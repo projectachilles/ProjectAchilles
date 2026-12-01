@@ -45,6 +45,38 @@ describe('findOrgKeyedData', () => {
     expect(findOrgKeyedData(db, file).settingsOrgIds).toEqual(['org_A']); // an empty section is no data
   });
 
+  it('does not count an orgs.default section as an organization', () => {
+    writeFileSync(file, JSON.stringify({ orgs: { default: { alerts: {} }, org_A: { alerts: {} } } }));
+    expect(findOrgKeyedData(db, file).settingsOrgIds).toEqual(['org_A']);
+  });
+
+  it('throws on a table with an org_id column whose name is not a plain identifier', () => {
+    db.exec('CREATE TABLE "agents-v2" (org_id TEXT)');
+    expect(() => findOrgKeyedData(db, missingFile)).toThrow('table name not supported');
+  });
+
+  it('throws on an odd table name that holds a quote', () => {
+    db.exec('CREATE TABLE "my ""t"" x" (org_id TEXT)');
+    expect(() => findOrgKeyedData(db, missingFile)).toThrow('table name not supported');
+  });
+
+  it('ignores an odd table name that has no org_id column', () => {
+    db.exec('CREATE TABLE "other-table" (id TEXT)');
+    expect(() => findOrgKeyedData(db, missingFile)).not.toThrow();
+  });
+
+  it('counts an empty org_id under the empty id', () => {
+    insertTestAgent(db, { id: 'a1', org_id: '' });
+    expect([...findOrgKeyedData(db, missingFile).rows]).toEqual([['', 1]]);
+  });
+
+  it('reads a numeric org_id as text and groups it with the same text', () => {
+    // A column with no declared type keeps the number as a number.
+    db.exec("CREATE TABLE loose (org_id); INSERT INTO loose VALUES (42), ('42')");
+    insertTestAgent(db, { id: 'n2', org_id: '42' });
+    expect([...findOrgKeyedData(db, missingFile).rows]).toEqual([['42', 3]]);
+  });
+
   it('finds no data in a missing settings file', () => {
     expect(findOrgKeyedData(db, missingFile).settingsOrgIds).toEqual([]);
   });
@@ -78,6 +110,19 @@ describe('oidcOrgVerdict', () => {
   it('is silent with no data, or with data only under OIDC_ORG_ID', () => {
     expect(oidcOrgVerdict(data([]), undefined)).toEqual({ refuse: null, warn: null });
     expect(oidcOrgVerdict(data([['org_A', 3]]), 'org_A')).toEqual({ refuse: null, warn: null });
+  });
+
+  it('shows an empty id visibly and says it must be corrected in the database', () => {
+    const v = oidcOrgVerdict(data([['', 3]]), undefined);
+    expect(v.refuse).toContain('"" (3 rows)');
+    expect(v.refuse).toContain('empty organization id');
+    expect(v.refuse).toContain('corrected in the database');
+  });
+
+  it('warns about an empty id even when OIDC_ORG_ID is set', () => {
+    const v = oidcOrgVerdict(data([['', 3]]), 'org_A');
+    expect(v.warn).toContain('"" (3 rows)');
+    expect(v.warn).toContain('empty organization id');
   });
 
   it('warns about data under another id', () =>

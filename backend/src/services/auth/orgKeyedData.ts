@@ -15,7 +15,7 @@ export interface OrgKeyedData {
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function quoteIdentifier(name: string): string {
-  return `"${name}"`;
+  return `"${name.replace(/"/g, '""')}"`;
 }
 
 function defaultIntegrationsFile(): string {
@@ -40,8 +40,9 @@ function readSettingsOrgIds(file: string): string[] {
   const orgs = (parsed as { orgs?: unknown } | null)?.orgs;
   if (!orgs || typeof orgs !== 'object' || Array.isArray(orgs)) return [];
   return Object.entries(orgs as Record<string, unknown>)
-    .filter(([, section]) =>
-      section !== null && typeof section === 'object' && Object.keys(section as object).length > 0)
+    // "default" is no organization here, as it is not in the rows.
+    .filter(([id, section]) =>
+      id !== 'default' && section !== null && typeof section === 'object' && Object.keys(section as object).length > 0)
     .map(([id]) => id)
     .sort();
 }
@@ -52,7 +53,6 @@ export function findOrgKeyedData(db: Database.Database, integrationsFile?: strin
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
   ).all() as { name: string }[])
     .map((r) => r.name)
-    .filter((n) => IDENTIFIER.test(n))
     .sort();
 
   const tables: string[] = [];
@@ -60,10 +60,12 @@ export function findOrgKeyedData(db: Database.Database, integrationsFile?: strin
   for (const table of tableNames) {
     const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as { name: string }[];
     if (!columns.some((c) => c.name === 'org_id')) continue;
+    // Never skipped: a table left out would read as "no data". The name goes into SQL text.
+    if (!IDENTIFIER.test(table)) throw new Error(`table name not supported: ${JSON.stringify(table)}`);
     tables.push(table);
     const counts = db.prepare(
-      `SELECT "org_id" AS id, COUNT(*) AS n FROM ${quoteIdentifier(table)} ` +
-      `WHERE "org_id" IS NOT NULL AND "org_id" <> 'default' GROUP BY "org_id"`,
+      `SELECT CAST("org_id" AS TEXT) AS id, COUNT(*) AS n FROM ${quoteIdentifier(table)} ` +
+      `WHERE "org_id" IS NOT NULL AND CAST("org_id" AS TEXT) <> 'default' GROUP BY CAST("org_id" AS TEXT)`,
     ).all() as { id: string; n: number }[];
     for (const { id, n } of counts) totals.set(id, (totals.get(id) ?? 0) + n);
   }
@@ -73,13 +75,21 @@ export function findOrgKeyedData(db: Database.Database, integrationsFile?: strin
   return { rows, settingsOrgIds, tables };
 }
 
+// An empty id is shown as "" so the operator can see it.
+function showId(id: string): string {
+  return id === '' ? '""' : id;
+}
+
+const EMPTY_ID_NOTE =
+  ' Rows with an empty organization id must be corrected in the database, because OIDC_ORG_ID cannot name them.';
+
 function describeIds(data: OrgKeyedData, skip?: string): string[] {
   const out: string[] = [];
   for (const [id, n] of data.rows) {
-    if (id !== skip) out.push(`${id} (${n} ${n === 1 ? 'row' : 'rows'})`);
+    if (id !== skip) out.push(`${showId(id)} (${n} ${n === 1 ? 'row' : 'rows'})`);
   }
   for (const id of data.settingsOrgIds) {
-    if (id !== skip && !data.rows.has(id)) out.push(`${id} (settings)`);
+    if (id !== skip && !data.rows.has(id)) out.push(`${showId(id)} (settings)`);
   }
   return out;
 }
@@ -95,7 +105,8 @@ export function oidcOrgVerdict(
     return {
       refuse:
         `This install already stores data under organization ids: ${ids.join(', ')}. ` +
-        'OIDC sign-in would hide it. Set OIDC_ORG_ID to the id that should keep it.',
+        'OIDC sign-in would hide it. Set OIDC_ORG_ID to the id that should keep it.' +
+        (data.rows.has('') ? EMPTY_ID_NOTE : ''),
       warn: null,
     };
   }
@@ -103,6 +114,7 @@ export function oidcOrgVerdict(
   if (others.length === 0) return { refuse: null, warn: null };
   return {
     refuse: null,
-    warn: `Data is stored under organization ids other than OIDC_ORG_ID (${oidcOrgId}) and will not be visible: ${others.join(', ')}.`,
+    warn: `Data is stored under organization ids other than OIDC_ORG_ID (${oidcOrgId}) and will not be visible: ${others.join(', ')}.` +
+      (others.some((o) => o.startsWith('""')) ? EMPTY_ID_NOTE : ''),
   };
 }
