@@ -1,13 +1,13 @@
 /**
- * Express type extensions for Clerk auth
+ * Express type extensions for request auth
  */
 
-import type { AuthObject } from '@clerk/express';
+import type { AuthLike } from './auth.js';
 
 declare global {
   namespace Express {
     interface Request {
-      auth?: AuthObject;
+      auth?: AuthLike;
     }
   }
 }
