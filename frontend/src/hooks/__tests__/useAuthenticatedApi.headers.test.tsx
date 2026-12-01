@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { render } from '@testing-library/react';
-import { useEffect } from 'react';
+import { StrictMode, useEffect } from 'react';
 import { apiClient, useAuthenticatedApi } from '../useAuthenticatedApi';
 
 vi.mock('@/lib/auth', () => ({
@@ -35,5 +35,16 @@ describe('apiClient auth headers', () => {
     renderToString(<Parent />);
     await apiClient.get('/x');
     expect(seen).toEqual({ authorization: 'Bearer t', extra: '1' });
+  });
+  it('still sends the headers after React StrictMode has remounted the effect', async () => {
+    const seen: Record<string, unknown>[] = [];
+    apiClient.defaults.adapter = async (config) => {
+      seen.push({ Authorization: config.headers.get('Authorization'), 'X-Extra': config.headers.get('X-Extra') });
+      return { data: {}, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, config };
+    };
+    function Probe() { useAuthenticatedApi(); return null; }
+    render(<StrictMode><Probe /></StrictMode>);
+    await apiClient.get('/x');
+    expect(seen[0]).toMatchObject({ Authorization: 'Bearer t', 'X-Extra': '1' });
   });
 });
