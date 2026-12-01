@@ -49,7 +49,7 @@ export function ManagedUsersList() {
         <div>
           <h2 className="text-lg font-semibold">Users</h2>
           <p className="text-sm text-muted-foreground">
-            Users are managed in {providerName ?? 'your identity provider'}. To add someone or change a role,
+            Users are managed in {providerName || 'your identity provider'}. To add someone or change a role,
             change it there; it applies the next time they sign in.
           </p>
         </div>
@@ -68,7 +68,7 @@ export function ManagedUsersList() {
         <Loading message="Loading users..." />
       ) : error ? (
         <div className="flex items-center gap-3">
-          <span className="text-destructive">{error}</span>
+          <span role="alert" className="text-destructive">{error}</span>
           <Button type="button" size="sm" variant="outline" onClick={load}>Try again</Button>
         </div>
       ) : users.length === 0 ? (
@@ -78,16 +78,17 @@ export function ManagedUsersList() {
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-4 py-2 font-medium">Name</th>
-                <th className="px-4 py-2 font-medium">Email</th>
-                <th className="px-4 py-2 font-medium">Role</th>
-                <th className="px-4 py-2 font-medium">Last sign-in</th>
-                <th className="px-4 py-2 font-medium">Status</th>
+                <th scope="col" className="px-4 py-2 font-medium">Name</th>
+                <th scope="col" className="px-4 py-2 font-medium">Email</th>
+                <th scope="col" className="px-4 py-2 font-medium">Role</th>
+                <th scope="col" className="px-4 py-2 font-medium">Last sign-in</th>
+                <th scope="col" className="px-4 py-2 font-medium">Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {users.map((u) => {
-                const name = [u.firstName, u.lastName].filter(Boolean).join(' ');
+                // A provider may send no name: the email stands in, else a dash.
+                const name = [u.firstName, u.lastName].filter(Boolean).join(' ') || u.email || '—';
                 return (
                   <tr key={u.id}>
                     <td className="px-4 py-2.5 font-medium">

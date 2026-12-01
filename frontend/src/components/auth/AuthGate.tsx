@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { hasAuthImplementation } from '@/lib/auth';
 import { loadAuthImplementation, type AuthBootErrorKind } from '@/lib/auth/boot';
 import { Button } from '@/components/shared/ui/Button';
@@ -12,6 +13,15 @@ const QUIET_RETRY_MS = 5_000;
 function errorKind(err: unknown): AuthBootErrorKind {
   const kind = typeof err === 'object' && err !== null ? (err as { kind?: unknown }).kind : undefined;
   return kind === 'split_origin' || kind === 'chunk' ? kind : 'unreachable';
+}
+
+/** The origin the API base names, or the base itself when it is not an address. */
+function apiOrigin(): string {
+  try {
+    return new URL(apiBaseUrl || '/', window.location.origin).origin;
+  } catch {
+    return apiBaseUrl;
+  }
 }
 
 function GateScreen({ title, children }: { title: string; children: ReactNode }) {
@@ -113,6 +123,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
         <p className="text-muted-foreground">
           Sign-in through your organization's identity provider needs the console and its API on one address. Ask
           whoever installed it to check its configuration.
+        </p>
+        <p className="text-muted-foreground mt-2 text-sm break-words">
+          {`The console is at ${window.location.origin}; its API is at ${apiOrigin()}, from the VITE_API_URL setting.`}
         </p>
       </GateScreen>
     );

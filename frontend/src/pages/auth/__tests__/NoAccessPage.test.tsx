@@ -49,9 +49,17 @@ describe('NoAccessPage', () => {
     )).toBeInTheDocument();
   });
 
-  it('says "your organization" when the provider has no name', () => {
-    renderAt('/no-access', { mode: 'oidc' });
-    expect(screen.getByText(/one of these roles in your organization: Administrator/)).toBeInTheDocument();
+  it('says "your identity provider" when the provider has no name or an empty one', () => {
+    const first = renderAt('/no-access', { mode: 'oidc' });
+    expect(screen.getByText(/one of these roles in your identity provider: Administrator/)).toBeInTheDocument();
+    first.unmount();
+    renderAt('/no-access', { mode: 'oidc', providerName: '' });
+    expect(screen.getByText(/one of these roles in your identity provider: Administrator/)).toBeInTheDocument();
+  });
+
+  it('puts the focus on the Sign in again button', () => {
+    renderAt('/no-access');
+    expect(screen.getByRole('button', { name: 'Sign in again' })).toHaveFocus();
   });
 
   it('shows a provider name with markup as plain text', () => {

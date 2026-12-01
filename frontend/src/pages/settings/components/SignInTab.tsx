@@ -11,6 +11,8 @@ function idleText(minutes: number): string {
   return minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
 }
 
+const NONE = '(none)';
+
 function Field({ label, children, mono, wide }: { label: string; children: ReactNode; mono?: boolean; wide?: boolean }) {
   return (
     <div className={cn('flex flex-col gap-0.5 min-w-0', wide && 'sm:col-span-2')}>
@@ -75,25 +77,29 @@ export function SignInTab() {
         <Loading message="Loading sign-in settings..." />
       ) : error ? (
         <div className="flex items-center gap-3">
-          <span className="text-destructive">{error}</span>
+          <span role="alert" className="text-destructive">{error}</span>
           <Button type="button" size="sm" variant="outline" onClick={load}>Try again</Button>
         </div>
       ) : settings ? (
         <div className="space-y-4">
           <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2 border border-border rounded-lg p-4">
-            <Field label="provider">{settings.providerName}</Field>
+            <Field label="provider">{settings.providerName || 'your identity provider'}</Field>
             <Field label="issuer" mono>{settings.issuer}</Field>
             <Field label="client id" mono>{settings.clientId}</Field>
             <Field label="redirect" mono>{settings.redirectUri}</Field>
             <Field label="role claim">{settings.roleClaim}</Field>
-            <Field label="scopes">{settings.scopes}</Field>
+            <Field label="scopes">{settings.scopes || NONE}</Field>
             <Field label="roles" wide>
               <ul data-testid="role-map" className="space-y-0.5">
-                {APP_ROLES.map((role) => (
-                  <li key={role}>
-                    {ROLE_LABELS[role]} = {settings.roleMap[role].length > 0 ? settings.roleMap[role].join(', ') : '(none)'}
-                  </li>
-                ))}
+                {APP_ROLES.map((role) => {
+                  // A role the server left out of the map has no provider values.
+                  const values = settings.roleMap[role] ?? [];
+                  return (
+                    <li key={role}>
+                      {ROLE_LABELS[role]} = {values.length > 0 ? values.join(', ') : NONE}
+                    </li>
+                  );
+                })}
               </ul>
             </Field>
             <Field label="sessions">
@@ -101,11 +107,11 @@ export function SignInTab() {
             </Field>
             <Field label="sign-out">
               {settings.logout === 'provider'
-                ? `also signs out of ${settings.providerName}`
+                ? `also signs out of ${settings.providerName || 'your identity provider'}`
                 : 'ends the console session only'}
             </Field>
             <Field label="private CA">{settings.privateCa ? 'yes' : 'no'}</Field>
-            <Field label="organization">{settings.organizationId ?? '(none)'}</Field>
+            <Field label="organization">{settings.organizationId || NONE}</Field>
           </dl>
           <p className="text-sm text-muted-foreground">
             These settings decide who can become an administrator, so they can only be changed on the server

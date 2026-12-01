@@ -6,6 +6,8 @@ import { setAuthImplementation, type AuthImplementation } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 
 vi.mock('@/lib/auth/boot', () => ({ loadAuthImplementation: vi.fn() }));
+// An API on another origin than the page, as the split-origin screen describes it.
+vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: 'https://api.example.org/base' }));
 
 import { loadAuthImplementation } from '@/lib/auth/boot';
 import { AuthGate } from '../AuthGate';
@@ -117,6 +119,9 @@ describe('AuthGate', () => {
     render(<AuthGate><p>app</p></AuthGate>);
     expect(await screen.findByRole('heading', { name: 'This console is not set up for this sign-in mode' })).toBeInTheDocument();
     expect(screen.getByText(/needs the console and its API on one address/)).toBeInTheDocument();
+    expect(screen.getByText(
+      `The console is at ${window.location.origin}; its API is at https://api.example.org, from the VITE_API_URL setting.`,
+    )).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     expect(screen.queryByText('app')).not.toBeInTheDocument();
   });

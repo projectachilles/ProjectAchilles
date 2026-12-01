@@ -33,8 +33,11 @@ function ok(data: unknown): Adapter {
 }
 
 const CSRF_403 = { success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' };
+// The fixed sentences shown for the CSRF guard's two refusals.
+const CSRF_SENTENCE = 'Your session changed. Reload the page and try again.';
+const CROSS_SITE_SENTENCE = "The request was refused because it did not come from the console's own address.";
 
-let token: string;
+let token: string | undefined;
 let impl: AuthImplementation & { onUnauthorized: Mock<() => void>; refreshCsrf: Mock<() => Promise<boolean>> };
 let unmount: () => void;
 
@@ -60,7 +63,7 @@ beforeEach(() => {
   impl = {
     config: { mode: 'oidc', providerName: 'Example' },
     useAuthState: () => ({ isLoaded: true, isSignedIn: true, userId: 'ou_1' }),
-    useAuthHeaders: () => async () => ({ 'X-CSRF-Token': token }),
+    useAuthHeaders: () => async (): Promise<Record<string, string>> => (token ? { 'X-CSRF-Token': token } : {}),
     useCurrentUser: () => ({ isLoaded: true, user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', reload: async () => {} }),
     useSignOut: () => async () => {},
     AuthProvider: ({ children }) => <>{children}</>,
@@ -165,7 +168,7 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   it('does not repeat a stream body, which cannot be sent twice', async () => {
     const stream = new ReadableStream<Uint8Array>();
     adapter.mockImplementationOnce(httpError(403, CSRF_403));
-    await expect(apiClient.post('/stream', stream)).rejects.toMatchObject({ message: 'Missing or invalid CSRF token' });
+    await expect(apiClient.post('/stream', stream)).rejects.toMatchObject({ message: CSRF_SENTENCE });
     expect(adapter).toHaveBeenCalledTimes(1);
     expect(impl.refreshCsrf).not.toHaveBeenCalled();
   });
@@ -173,7 +176,7 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   it('does not repeat twice: a second csrf_token refusal is rejected', async () => {
     adapter.mockImplementation(httpError(403, CSRF_403));
     const err = await apiClient.post('/x', { a: 1 }).catch((e: unknown) => e);
-    expect(err).toMatchObject({ message: 'Missing or invalid CSRF token', response: { status: 403 } });
+    expect(err).toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(2);
     expect(impl.refreshCsrf).toHaveBeenCalledTimes(1);
   });
@@ -181,7 +184,7 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   it('does not repeat when the refresh says no', async () => {
     impl.refreshCsrf.mockResolvedValueOnce(false);
     adapter.mockImplementationOnce(httpError(403, CSRF_403));
-    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: 'Missing or invalid CSRF token', response: { status: 403 } });
+    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(1);
     expect(impl.refreshCsrf).toHaveBeenCalledTimes(1);
   });
@@ -189,14 +192,14 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   it('rejects with the refusal when the refresh itself fails', async () => {
     impl.refreshCsrf.mockRejectedValueOnce(new Error('network'));
     adapter.mockImplementationOnce(httpError(403, CSRF_403));
-    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: 'Missing or invalid CSRF token', response: { status: 403 } });
+    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 
   it('rejects with the refusal when the refresh throws before it returns a promise', async () => {
     impl.refreshCsrf.mockImplementationOnce(() => { throw new Error('sync'); });
     adapter.mockImplementationOnce(httpError(403, CSRF_403));
-    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: 'Missing or invalid CSRF token', response: { status: 403 } });
+    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 
@@ -212,6 +215,18 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
     expect(adapter).toHaveBeenCalledTimes(1);
   });
 
+  it('sends the repeat without the old token when the refreshed session gives none', async () => {
+    impl.refreshCsrf.mockImplementationOnce(async () => {
+      token = undefined;
+      return true;
+    });
+    adapter.mockImplementationOnce(httpError(403, CSRF_403)).mockImplementationOnce(ok({ success: true }));
+    await expect(apiClient.post('/x', { a: 1 })).resolves.toMatchObject({ data: { success: true } });
+    expect(adapter).toHaveBeenCalledTimes(2);
+    expect(sentHeader(0, 'X-CSRF-Token')).toBe('old');
+    expect(AxiosHeaders.from(adapter.mock.calls[1][0].headers).has('X-CSRF-Token')).toBe(false);
+  });
+
   it('handles a 401 on the repeated request like any 401', async () => {
     adapter
       .mockImplementationOnce(httpError(403, CSRF_403))
@@ -221,14 +236,14 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
     expect(adapter).toHaveBeenCalledTimes(2);
   });
 
-  it('leaves an ordinary 403 and a cross_site refusal alone', async () => {
+  it('does not repeat an ordinary 403 or a cross_site refusal', async () => {
     adapter
       .mockImplementationOnce(httpError(403, { success: false, error: 'Insufficient permissions' }))
       .mockImplementationOnce(httpError(403, { success: false, error: 'Cross-site request refused', code: 'cross_site' }))
       .mockImplementationOnce(httpError(400, { success: false, error: 'Bad', code: 'csrf_token' }))
       .mockImplementationOnce(httpError(403, 'csrf_token'));
     await expect(apiClient.post('/a', {})).rejects.toMatchObject({ message: 'Insufficient permissions', response: { status: 403 } });
-    await expect(apiClient.post('/b', {})).rejects.toMatchObject({ message: 'Cross-site request refused', response: { status: 403 } });
+    await expect(apiClient.post('/b', {})).rejects.toMatchObject({ message: CROSS_SITE_SENTENCE, response: { status: 403 } });
     await expect(apiClient.post('/c', {})).rejects.toMatchObject({ message: 'Bad', response: { status: 400 } });
     await expect(apiClient.post('/d', {})).rejects.toMatchObject({ response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(4);
@@ -244,19 +259,42 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   });
 });
 
+describe('apiClient error messages', () => {
+  it('shows a fixed sentence for the two CSRF-guard refusals, never the backend text', async () => {
+    impl.refreshCsrf.mockResolvedValueOnce(false);
+    adapter
+      .mockImplementationOnce(httpError(403, { success: false, error: 'backend text', code: 'csrf_token' }))
+      .mockImplementationOnce(httpError(403, { success: false, error: 'backend text', code: 'cross_site' }));
+    await expect(apiClient.post('/a', {})).rejects.toMatchObject({ message: CSRF_SENTENCE });
+    await expect(apiClient.get('/b')).rejects.toMatchObject({ message: CROSS_SITE_SENTENCE });
+  });
+
+  it('keeps the backend text for an ordinary 403 and for an unknown code', async () => {
+    adapter
+      .mockImplementationOnce(httpError(403, { success: false, error: 'Insufficient permissions' }))
+      .mockImplementationOnce(httpError(403, { success: false, error: 'Something else', code: 'constructor' }));
+    await expect(apiClient.get('/a')).rejects.toMatchObject({ message: 'Insufficient permissions' });
+    await expect(apiClient.get('/b')).rejects.toMatchObject({ message: 'Something else' });
+  });
+});
+
 describe('apiClient in Clerk mode', () => {
   it('does nothing new in Clerk mode', async () => {
     unmount();
     // clerkAuth has neither onUnauthorized nor refreshCsrf.
     setAuthImplementation(clerkAuth);
-    adapter
-      .mockImplementationOnce(httpError(401, { error: 'x' }))
-      .mockImplementationOnce(httpError(403, CSRF_403));
-    await expect(apiClient.get('/agents')).rejects.toMatchObject({ message: 'x', response: { status: 401 } });
-    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: 'Missing or invalid CSRF token', response: { status: 403 } });
+    const config = { headers: new AxiosHeaders() };
+    const unauthorized = new AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST');
+    unauthorized.response = { data: { error: 'x' }, status: 401, statusText: '401', headers: {}, config };
+    const refused = new AxiosError('Request failed with status code 403', 'ERR_BAD_REQUEST');
+    refused.response = { data: CSRF_403, status: 403, statusText: '403', headers: {}, config };
+    adapter.mockRejectedValueOnce(unauthorized).mockRejectedValueOnce(refused);
+    // The adapter's own error objects: nothing was repeated or replaced.
+    await expect(apiClient.get('/agents')).rejects.toBe(unauthorized);
+    await expect(apiClient.post('/x', { a: 1 })).rejects.toBe(refused);
+    expect(unauthorized).toMatchObject({ message: 'x', response: { status: 401 } });
+    expect(refused).toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(2);
-    expect(impl.onUnauthorized).not.toHaveBeenCalled();
-    expect(impl.refreshCsrf).not.toHaveBeenCalled();
     unmount = () => {};
   });
 

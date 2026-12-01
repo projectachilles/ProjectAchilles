@@ -1760,6 +1760,27 @@ elif [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
     # another origin; the Vite proxy (/api on the frontend's port) is the same.
     echo "  The backend runs in OIDC sign-in mode: the frontend calls the API through the Vite proxy (one origin)."
     export VITE_API_URL=""
+    # The provider sends the browser back to PUBLIC_APP_URL (the environment
+    # first, as dotenv does not override it, then backend/.env), so the console
+    # must run on that address's port: 5173 when the variable is absent.
+    oidc_public_url="${PUBLIC_APP_URL:-}"
+    if [ -z "$oidc_public_url" ] && [ -f "$BACKEND_ENV" ]; then
+        oidc_public_url=$(grep -E '^[[:space:]]*(export[[:space:]]+)?PUBLIC_APP_URL[[:space:]]*=' "$BACKEND_ENV" | tail -n 1 \
+            | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'"'"']//; s/["'"'"'][[:space:]]*$//')
+    fi
+    oidc_expected_port=5173
+    if [[ "$oidc_public_url" =~ ^([A-Za-z]+)://[^/:?#]+(:([0-9]+))? ]]; then
+        if [ -n "${BASH_REMATCH[3]}" ]; then
+            oidc_expected_port="${BASH_REMATCH[3]}"
+        elif [ "${BASH_REMATCH[1],,}" = "https" ]; then
+            oidc_expected_port=443
+        else
+            oidc_expected_port=80
+        fi
+    fi
+    if [ "$FRONTEND_PORT" != "$oidc_expected_port" ]; then
+        echo "  Warning: the console runs on port $FRONTEND_PORT, but sign-in expects port $oidc_expected_port (PUBLIC_APP_URL=${oidc_public_url:-unset}). The console's address, PUBLIC_APP_URL and the provider's redirect address must name the same port."
+    fi
 else
     export VITE_API_URL="http://localhost:$BACKEND_PORT"
 fi

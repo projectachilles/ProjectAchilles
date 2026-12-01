@@ -28,7 +28,7 @@ export default function SignedOutPage() {
 
   return (
     <AuthCard title={sentenceFor(params.get('reason'))}>
-      <Button className="w-full" size="lg" onClick={() => signIn(navigate)}>
+      <Button className="w-full" size="lg" onClick={() => signIn(navigate)} autoFocus>
         Sign in
       </Button>
     </AuthCard>

@@ -21,9 +21,9 @@ export default function NoAccessPage() {
   return (
     <AuthCard title="Your account has no role in this console.">
       <p className="text-sm text-muted-foreground">
-        {`Ask an administrator to give you one of these roles in ${providerName ?? 'your organization'}: ${ROLE_LIST}. Then sign in again.`}
+        {`Ask an administrator to give you one of these roles in ${providerName || 'your identity provider'}: ${ROLE_LIST}. Then sign in again.`}
       </p>
-      <Button className="w-full" size="lg" onClick={() => signIn(navigate)}>
+      <Button className="w-full" size="lg" onClick={() => signIn(navigate)} autoFocus>
         Sign in again
       </Button>
     </AuthCard>

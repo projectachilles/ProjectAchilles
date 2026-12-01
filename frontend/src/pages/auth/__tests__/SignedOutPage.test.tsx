@@ -59,6 +59,11 @@ describe('SignedOutPage', () => {
     if (reason) expect(screen.getByRole('main').textContent).not.toContain(reason);
   });
 
+  it('puts the focus on the Sign in button', () => {
+    renderAt('/signed-out');
+    expect(screen.getByRole('button', { name: 'Sign in' })).toHaveFocus();
+  });
+
   it('never starts sign-in by itself', async () => {
     vi.useFakeTimers();
     renderAt('/signed-out?reason=expired');

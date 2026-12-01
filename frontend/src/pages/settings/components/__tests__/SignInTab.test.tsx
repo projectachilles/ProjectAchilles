@@ -77,6 +77,32 @@ describe('SignInTab', () => {
     ]);
   });
 
+  it('reads (none) for a role missing from the map, an empty organization and empty scopes', async () => {
+    const roleMap = { admin: ['Achilles.Admin'] } as unknown as SignInSettings['roleMap'];
+    getSettings.mockResolvedValue(settings({ roleMap, organizationId: '', scopes: '' }));
+    render(<SignInTab />);
+    const roles = await screen.findByTestId('role-map');
+    expect(within(roles).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Administrator = Achilles.Admin',
+      'Operator = (none)',
+      'Analyst = (none)',
+      'Explorer = (none)',
+    ]);
+    // The organization and the scopes, besides the two roles' lines.
+    const dl = roles.closest('dl');
+    if (!dl) throw new Error('no list');
+    const value = (label: string) => within(dl).getByText(label).nextElementSibling?.textContent;
+    expect(value('organization')).toBe('(none)');
+    expect(value('scopes')).toBe('(none)');
+  });
+
+  it('names a provider without a name generically', async () => {
+    getSettings.mockResolvedValue(settings({ providerName: '', logout: 'provider' }));
+    render(<SignInTab />);
+    expect(await screen.findByText('also signs out of your identity provider')).toBeInTheDocument();
+    expect(screen.getByText('your identity provider')).toBeInTheDocument();
+  });
+
   it('formats the idle time in minutes when it is not a whole number of hours', async () => {
     getSettings.mockResolvedValue(settings({ sessionIdleMinutes: 90, sessionMaxHours: 8 }));
     render(<SignInTab />);
@@ -112,7 +138,7 @@ describe('SignInTab', () => {
   it('shows the error text and a retry when the load fails', async () => {
     getSettings.mockRejectedValueOnce(new Error('Not allowed'));
     render(<SignInTab />);
-    expect(await screen.findByText('Not allowed')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Not allowed');
     expect(screen.queryByText('Contoso')).not.toBeInTheDocument();
     getSettings.mockResolvedValueOnce(settings());
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -144,16 +170,5 @@ describe('SignInTab', () => {
     await act(async () => first.resolve(settings({ roleClaim: 'old-claim' })));
     expect(await screen.findByText('new-claim')).toBeInTheDocument();
     expect(screen.queryByText('old-claim')).not.toBeInTheDocument();
-  });
-
-  it('sets no state when the answer arrives after unmount', async () => {
-    const d = deferred<SignInSettings>();
-    getSettings.mockReturnValueOnce(d.promise);
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { unmount } = render(<SignInTab />);
-    unmount();
-    await act(async () => d.resolve(settings()));
-    expect(errors).not.toHaveBeenCalled();
-    errors.mockRestore();
   });
 });

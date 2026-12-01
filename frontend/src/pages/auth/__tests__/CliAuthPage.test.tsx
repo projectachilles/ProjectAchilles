@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -10,6 +10,8 @@ vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => auth,
 }));
 
+import { setAuthImplementation } from '@/lib/auth';
+import { clerkAuth } from '@/lib/auth/clerk';
 import CliAuthPage from '../CliAuthPage';
 
 const fetchMock = vi.fn();
@@ -21,7 +23,25 @@ beforeEach(() => {
   window.history.replaceState({}, '', '/cli-auth');
 });
 
+afterEach(() => setAuthImplementation(clerkAuth));
+
 describe('CliAuthPage', () => {
+  it('says the CLI is not available in OIDC mode, with no form', () => {
+    setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
+    render(<CliAuthPage />);
+    expect(screen.getByText('The CLI is not available with this sign-in mode yet.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Device Code')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Authorize CLI' })).not.toBeInTheDocument();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('shows the form in Clerk mode', () => {
+    render(<CliAuthPage />);
+    expect(screen.getByLabelText('Device Code')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Authorize CLI' })).toBeInTheDocument();
+    expect(screen.queryByText('The CLI is not available with this sign-in mode yet.')).not.toBeInTheDocument();
+  });
+
   it('ignores a device code supplied by an untrusted verification link', () => {
     window.history.replaceState({}, '', '/cli-auth?code=EVIL-2345');
 

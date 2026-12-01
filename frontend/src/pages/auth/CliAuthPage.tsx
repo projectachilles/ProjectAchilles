@@ -7,7 +7,7 @@
  */
 
 import { useState } from 'react';
-import { useAuthHeaders } from '@/lib/auth';
+import { useAuthConfig, useAuthHeaders } from '@/lib/auth';
 import { useConsoleIdentity } from '@/hooks/useConsoleIdentity';
 import { IdentityChipFromContext } from '@/components/layout/ConsoleIdentity';
 
@@ -17,6 +17,8 @@ export default function CliAuthPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const authHeaders = useAuthHeaders();
   const { identity } = useConsoleIdentity();
+  // The CLI has no sign-in in OIDC mode yet (the backend does not mount its routes).
+  const cliAvailable = useAuthConfig().mode !== 'oidc';
 
   async function verify(userCode: string) {
     if (!userCode.trim()) return;
@@ -65,7 +67,9 @@ export default function CliAuthPage() {
         </div>
 
         <div className="border border-border rounded-lg bg-card p-6 shadow-lg">
-          {status === 'success' ? (
+          {!cliAvailable ? (
+            <p className="text-center text-muted-foreground">The CLI is not available with this sign-in mode yet.</p>
+          ) : status === 'success' ? (
             <div className="text-center space-y-4">
               <div className="text-4xl">✓</div>
               <h2 className="text-xl font-semibold text-success">CLI Authorized</h2>

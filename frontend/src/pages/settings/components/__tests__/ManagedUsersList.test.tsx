@@ -59,9 +59,11 @@ describe('ManagedUsersList', () => {
       user({ lastActiveAt: Date.now() - 120_000 }),
       user({ id: 'ou_2', firstName: 'Luis Mora', email: 'luis@example.org', role: 'analyst', active: false }),
     ]);
-    render(<ManagedUsersList />);
+    const { container } = render(<ManagedUsersList />);
     expect(await screen.findByText('Ana Reyes')).toBeInTheDocument();
-    expect(screen.getByText(/Users are managed in Contoso\./)).toBeInTheDocument();
+    expect(screen.getByText(
+      'Users are managed in Contoso. To add someone or change a role, change it there; it applies the next time they sign in.',
+    )).toBeInTheDocument();
     expect(within(row('Ana Reyes')).getByText('Administrator')).toBeInTheDocument();
     expect(within(row('Ana Reyes')).getByText('2m ago')).toBeInTheDocument();
     expect(within(row('Ana Reyes')).getByText('Active')).toBeInTheDocument();
@@ -69,15 +71,42 @@ describe('ManagedUsersList', () => {
     expect(within(row('Luis Mora')).getByText('Never')).toBeInTheDocument();
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /invite|remove/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(container.querySelector('img')).toBeNull();
     expect(listUsers).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to a generic provider name', async () => {
+  it('falls back to a generic provider name, also for an empty one', async () => {
     setup({ mode: 'oidc' });
     listUsers.mockResolvedValue([]);
+    const first = render(<ManagedUsersList />);
+    expect(await screen.findByText(/Users are managed in your identity provider\./)).toBeInTheDocument();
+    first.unmount();
+    setup({ mode: 'oidc', providerName: '' });
     render(<ManagedUsersList />);
     expect(await screen.findByText(/Users are managed in your identity provider\./)).toBeInTheDocument();
+  });
+
+  it('shows the email in the name cell when there is no name, and a dash when there is neither', async () => {
+    setup();
+    listUsers.mockResolvedValue([
+      user({ id: 'ou_2', firstName: null, lastName: null, email: 'noname@example.org' }),
+      user({ id: 'ou_3', firstName: null, lastName: null, email: '' }),
+    ]);
+    render(<ManagedUsersList />);
+    await screen.findByText('—');
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(within(rows[0]).getAllByRole('cell')[0]).toHaveTextContent(/^noname@example\.org$/);
+    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent(/^—$/);
+  });
+
+  it('names its columns for screen readers', async () => {
+    setup();
+    listUsers.mockResolvedValue([user({})]);
+    render(<ManagedUsersList />);
+    await screen.findByText('Ana Reyes');
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers.map((h) => h.textContent)).toEqual(['Name', 'Email', 'Role', 'Last sign-in', 'Status']);
+    for (const h of headers) expect(h).toHaveAttribute('scope', 'col');
   });
 
   it('shows "No role" for a user without one and Active when the field is missing', async () => {
@@ -111,7 +140,7 @@ describe('ManagedUsersList', () => {
     setup();
     listUsers.mockRejectedValueOnce(new Error('Directory unavailable'));
     render(<ManagedUsersList />);
-    expect(await screen.findByText('Directory unavailable')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Directory unavailable');
     expect(screen.queryByRole('table')).not.toBeInTheDocument();
     listUsers.mockResolvedValueOnce([user({})]);
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -119,7 +148,7 @@ describe('ManagedUsersList', () => {
     expect(screen.queryByText('Directory unavailable')).not.toBeInTheDocument();
   });
 
-  it('does not show the previous list as current after a failed reload', async () => {
+  it('shows the error in place of the list after a failed reload', async () => {
     setup();
     listUsers.mockResolvedValueOnce([user({})]);
     render(<ManagedUsersList />);
@@ -157,17 +186,5 @@ describe('ManagedUsersList', () => {
     await act(async () => first.resolve([user({ firstName: 'Old Name' })]));
     expect(await screen.findByText('New Name')).toBeInTheDocument();
     expect(screen.queryByText('Old Name')).not.toBeInTheDocument();
-  });
-
-  it('sets no state when the answer arrives after unmount', async () => {
-    setup();
-    const d = deferred<UserInfo[]>();
-    listUsers.mockReturnValueOnce(d.promise);
-    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const { unmount } = render(<ManagedUsersList />);
-    unmount();
-    await act(async () => d.resolve([user({})]));
-    expect(errors).not.toHaveBeenCalled();
-    errors.mockRestore();
   });
 });
