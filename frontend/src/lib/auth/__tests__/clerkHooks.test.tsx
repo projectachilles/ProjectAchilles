@@ -2,8 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 
 const clerk = vi.hoisted(() => ({
-  auth: { isLoaded: true, isSignedIn: true, userId: 'user_1' as string | null, getToken: vi.fn() },
-  user: null as unknown, userLoaded: true, signOut: vi.fn(),
+  auth: { isLoaded: true as boolean, isSignedIn: true as boolean | undefined, userId: 'user_1' as string | null | undefined, getToken: vi.fn() },
+  user: null as unknown, userLoaded: true as boolean, signOut: vi.fn(),
 }));
 vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => clerk.auth,
@@ -13,7 +13,10 @@ vi.mock('@clerk/clerk-react', () => ({
 
 import { useAuthState, useAuthHeaders, useCurrentUser, useSignOut } from '@/lib/auth';
 
-beforeEach(() => { clerk.auth.getToken.mockReset(); clerk.user = null; clerk.auth.userId = 'user_1'; });
+beforeEach(() => {
+  clerk.auth.getToken.mockReset(); clerk.user = null; clerk.auth.userId = 'user_1';
+  clerk.auth.isLoaded = true; clerk.auth.isSignedIn = true; clerk.userLoaded = true;
+});
 
 describe('auth seam over Clerk', () => {
   it('reports the signed-in state and user id', () => {
@@ -70,5 +73,25 @@ describe('auth seam over Clerk', () => {
     clerk.auth.userId = 'user_9';
     hook.rerender();
     expect(hook.result.current.state).not.toBe(first.state);
+  });
+  it('reload does nothing, and resolves, when there is no user', async () => {
+    await expect(renderHook(() => useCurrentUser()).result.current.reload()).resolves.toBeUndefined();
+  });
+  it("reload reloads the Clerk user once, so a changed role is read without a page refresh", async () => {
+    const reload = vi.fn().mockResolvedValue(undefined);
+    clerk.user = { id: 'user_1', fullName: 'Ada', reload };
+    await renderHook(() => useCurrentUser()).result.current.reload();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+  it("maps Clerk's not-yet-loaded shape to not loaded, signed out, no user", () => {
+    Object.assign(clerk.auth, { isLoaded: false, isSignedIn: undefined, userId: undefined });
+    clerk.userLoaded = false;
+    clerk.user = undefined;
+    expect(renderHook(() => useAuthState()).result.current)
+      .toEqual({ isLoaded: false, isSignedIn: false, userId: null });
+    const cur = renderHook(() => useCurrentUser()).result.current;
+    expect(cur.isLoaded).toBe(false);
+    expect(cur.user).toBeNull();
+    expect(cur.role).toBeUndefined();
   });
 });

@@ -34,7 +34,8 @@ export function useCurrentUser(): CurrentUser {
   const id = user?.id ?? '';
   const name = user ? (user.fullName ?? '').trim() || user.username?.trim() || '' : '';
   const email = user?.primaryEmailAddress?.emailAddress ?? '';
-  // Stable identity: consumers put `user` in effect dependency lists.
+  // Stable identity: the object only changes when id, name or email do, so
+  // consumers can put `user` in effect dependency lists.
   const authUser = useMemo<AuthUser | null>(
     () => (present ? { id, name, email } : null),
     [present, id, name, email],
