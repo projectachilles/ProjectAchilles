@@ -1,10 +1,10 @@
 import { useEffect } from 'react';
 import axios from 'axios';
+import type { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { useAuthHeaders } from '@/lib/auth';
 import type { AuthHeaders } from '@/lib/auth';
-
-// Resolve API base URL: runtime env (Docker/PaaS entrypoint) → build-time env → relative path
-const apiBaseUrl = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
+import { notifyUnauthorized, refreshCsrf } from '@/lib/auth/implementation';
 
 // Create axios instance
 export const apiClient = axios.create({
@@ -61,6 +61,57 @@ apiClient.interceptors.response.use((response) => {
     );
   }
   return response;
+});
+
+// A request sent again after a CSRF refusal carries this flag in its config,
+// so it is never sent a third time. Axios keeps unknown config keys and sends
+// none of them: it is neither a header nor a parameter.
+type RepeatableConfig = InternalAxiosRequestConfig & { csrfRepeated?: boolean };
+
+/** True for the backend's refusal of a stale or missing CSRF token. */
+function isCsrfRefusal(error: AxiosError): boolean {
+  if (error.response?.status !== 403) return false;
+  const body: unknown = error.response.data;
+  return typeof body === 'object' && body !== null && (body as { code?: unknown }).code === 'csrf_token';
+}
+
+/**
+ * True when the request can be sent a second time: not aborted, and its body
+ * can be read again. A string, FormData, Blob or ArrayBuffer can; a stream is
+ * used up by the first attempt.
+ */
+function canRepeat(config: RepeatableConfig): boolean {
+  if (config.signal?.aborted) return false;
+  return !(typeof ReadableStream !== 'undefined' && config.data instanceof ReadableStream);
+}
+
+// Response error interceptor for the sign-in modes that need it (OIDC; Clerk
+// has neither method, so nothing changes there). Registered after the two
+// above, so the error it sees already carries the backend's message.
+// - A 401 means the session ended: the mode is told, and the error is
+//   rejected as before.
+// - A 403 with code 'csrf_token' means the CSRF token went stale: the mode
+//   fetches a new one, and when it says so the same request is sent once more.
+//   The request interceptor runs again and sets the new token.
+apiClient.interceptors.response.use(undefined, async (error: unknown) => {
+  if (!axios.isAxiosError(error) || !error.response) return Promise.reject(error);
+  if (error.response.status === 401) {
+    try {
+      notifyUnauthorized();
+    } catch {
+      // The caller must still get the 401, whatever the mode did with it.
+    }
+    return Promise.reject(error);
+  }
+  const config = error.config as RepeatableConfig | undefined;
+  if (!config || config.csrfRepeated || !isCsrfRefusal(error) || !canRepeat(config)) {
+    return Promise.reject(error);
+  }
+  const refreshed = await refreshCsrf().catch(() => false);
+  // The caller may have aborted while the token was fetched.
+  if (!refreshed || !canRepeat(config)) return Promise.reject(error);
+  const again: RepeatableConfig = { ...config, csrfRepeated: true };
+  return apiClient.request(again);
 });
 
 export function useAuthenticatedApi() {

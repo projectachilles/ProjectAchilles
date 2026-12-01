@@ -6,12 +6,12 @@
 // never Clerk. The one exception is the backend's own 404, which is a backend
 // that predates the endpoint (backend-serverless, older releases), and those
 // only run Clerk.
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { isChunkReloadPending } from '@/lib/chunkReload';
 import { setAuthImplementation } from './implementation';
 import type { AuthConfigInfo, AuthImplementation } from './types';
 
-/** The API's base address, read the same way as the API client reads it. */
-export const apiBaseUrl: string = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
+export { apiBaseUrl };
 
 /**
  * unreachable: no usable answer from the backend. split_origin: OIDC mode with
