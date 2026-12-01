@@ -1,12 +1,13 @@
-// IdentityDirectory backed by Clerk. Imports only the Clerk client, never
-// middleware/clerk.middleware.ts, which starts Clerk and opens the database
-// when it loads.
+// IdentityDirectory backed by Clerk. Loaded only in Clerk mode, by
+// directory.ts. Imports only the Clerk client, never
+// middleware/clerk.middleware.ts, which builds Clerk's session middleware when
+// it loads and also reads the database.
 
 import { clerkClient } from '@clerk/express';
 import { AppError } from '../../middleware/error.middleware.js';
 import { parseAppRole } from '../../types/roles.js';
 import { revokeCliSessions } from '../cliSessions.js';
-import { toDirectoryUser } from './directory.js';
+import { toDirectoryUser } from './directoryUser.js';
 import type { ActiveCliUser, IdentityDirectory, ListedInvitation, ListedUser, UserAdmin } from './directory.js';
 import type { AppRole } from '../../types/roles.js';
 

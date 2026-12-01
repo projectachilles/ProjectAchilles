@@ -1,14 +1,24 @@
-import { clerkMiddleware, requireAuth } from '@clerk/express';
 import type { Request, Response, NextFunction } from 'express';
 import { getDatabase } from '../services/agent/database.js';
+import { authMode } from '../services/auth/authMode.js';
 import type { AppRole, Permission } from '../types/roles.js';
 import { hasPermissions, parseAppRole } from '../types/roles.js';
+import { safeClerkAuth } from './clerkAuthHelpers.js';
 import { AppError } from './error.middleware.js';
 
-const clerkSessionAuth = clerkMiddleware({
-  publishableKey: process.env.CLERK_PUBLISHABLE_KEY,
-  secretKey: process.env.CLERK_SECRET_KEY,
-});
+// Every route imports this module, so the Clerk SDK is loaded here only in
+// Clerk mode. In OIDC mode no module under @clerk/* is ever loaded.
+// This module and directory.ts read the mode from the environment while they
+// load; authChain.ts goes by the configuration object. They cannot differ
+// outside tests, because the configuration is derived from the same variable.
+const clerk = authMode() === 'clerk' ? await import('@clerk/express') : null;
+
+const clerkSessionAuth = clerk
+  ? clerk.clerkMiddleware({
+    publishableKey: process.env.CLERK_PUBLISHABLE_KEY,
+    secretKey: process.env.CLERK_SECRET_KEY,
+  })
+  : null;
 
 /** A Clerk session token (or a CLI token) is a JWT: three base64url segments. */
 const JWT_SHAPE = /^[\w-]+\.[\w-]+\.[\w-]*$/;
@@ -26,8 +36,15 @@ const JWT_SHAPE = /^[\w-]+\.[\w-]+\.[\w-]*$/;
  * JWT-shaped bearers: for anything else the Authorization header is hidden
  * while Clerk runs (the request is signed out to Clerk, req.auth still set)
  * and restored for the agent / API-key middleware that owns it.
+ *
+ * Outside Clerk mode there is no Clerk session to read: the request passes on
+ * untouched.
  */
 export function clerkAuth(req: Request, res: Response, next: NextFunction): void {
+  if (!clerkSessionAuth) {
+    next();
+    return;
+  }
   const header = req.headers.authorization;
   const bearer = header?.startsWith('Bearer ') ? header.slice(7) : null;
   if (!header || (bearer !== null && JWT_SHAPE.test(bearer))) {
@@ -44,9 +61,19 @@ export function clerkAuth(req: Request, res: Response, next: NextFunction): void
 /**
  * Require Clerk authentication
  * Returns 401 if user is not authenticated
+ *
+ * Outside Clerk mode a request passes when a principal is set on req.auth (a
+ * session, or one the API key middleware synthesised), else it gets a 401.
  */
 export function requireClerkAuth() {
-  return requireAuth();
+  if (clerk) return clerk.requireAuth();
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (safeClerkAuth(req)?.userId) {
+      next();
+      return;
+    }
+    res.status(401).json({ success: false, error: 'Authentication required' });
+  };
 }
 
 /**
