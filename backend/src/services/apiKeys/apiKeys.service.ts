@@ -74,7 +74,7 @@ interface GenerateParams {
 export function generateApiKey(params: GenerateParams): GeneratedApiKey {
   const id = crypto.randomUUID();
   // 32 random bytes encoded as hex — matches the existing token pattern used
-  // by generateDeviceCode() in cli-auth.routes.ts.
+  // by generateDeviceCode() in the CLI device-flow routes.
   const rawKey = 'pa_' + crypto.randomBytes(32).toString('hex');
   const tokenHash = crypto.createHash('sha256').update(rawKey).digest('hex');
   const keyPrefix = rawKey.slice(0, 12);

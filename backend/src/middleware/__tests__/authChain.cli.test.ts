@@ -13,7 +13,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => {
   return { ...actual, getDatabase: () => testDb };
 });
 
-const { buildCliAuth } = await import('../authChain.js');
+const { buildCliAuth, buildCliRoutes } = await import('../authChain.js');
 const { cliTokenAudience } = await import('../cliAuth.middleware.js');
 const { safeClerkAuth } = await import('../clerkAuthHelpers.js');
 
@@ -63,5 +63,25 @@ describe('buildCliAuth', () => {
     const res = await request(appWith(chain)).get('/who').set('Authorization', `Bearer ${token()}`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ userId: null });
+  });
+});
+
+describe('buildCliRoutes', () => {
+  it('returns the CLI device-flow router in Clerk mode', async () => {
+    const routes = buildCliRoutes({ mode: 'clerk' });
+    expect(routes).not.toBeNull();
+    const app = express().use(express.json()).use('/api/cli/auth', routes!);
+    const res = await request(app).post('/api/cli/auth/device-code');
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      success: true,
+      data: { device_code: expect.any(String), user_code: expect.any(String), poll_interval: 2 },
+    });
+    // The code was stored, so the device flow can go on from it.
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_auth_codes').get()).toEqual({ n: 1 });
+  });
+
+  it('returns null in OIDC mode, so nothing is mounted', () => {
+    expect(buildCliRoutes(oidcConfig)).toBeNull();
   });
 });

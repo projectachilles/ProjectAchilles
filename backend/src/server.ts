@@ -14,7 +14,7 @@ import { fileURLToPath } from 'url';
 import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
-import { buildSessionAuth, buildCliAuth } from './middleware/authChain.js';
+import { buildSessionAuth, buildCliAuth, buildCliRoutes } from './middleware/authChain.js';
 import { corsOptions } from './middleware/corsOptions.js';
 import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
@@ -66,7 +66,6 @@ import campaignsRoutes from './api/campaigns.routes.js';
 import { processNotices } from './services/notices/notices.service.js';
 import { processAdvanceDigests } from './services/notices/digest.service.js';
 import reportsRoutes from './api/reports.routes.js';
-import cliAuthRoutes from './api/cli-auth.routes.js';
 import apiKeysRoutes from './api/api-keys.routes.js';
 import consoleIdentityRoutes from './api/consoleIdentity.routes.js';
 import aboutRoutes from './api/about.routes.js';
@@ -482,10 +481,9 @@ async function startServer() {
   app.use('/api/reports', reportsRoutes);
 
   // CLI auth - device flow for headless CLI authentication (Clerk mode only,
-  // see buildCliAuth)
-  if (authConfig.mode === 'clerk') {
-    app.use('/api/cli/auth', cliAuthRoutes);
-  }
+  // see buildCliRoutes)
+  const cliRoutes = buildCliRoutes(authConfig);
+  if (cliRoutes) app.use('/api/cli/auth', cliRoutes);
 
   app.use('/api/api-keys', apiKeysRoutes);
 

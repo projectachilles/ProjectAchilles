@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { sourceFilesRelative } from './helpers/sourceFiles.js';
 
 // The mode is read while modules load, so the env file must be loaded by the
 // first import, not in the body of server.ts.
@@ -33,69 +34,22 @@ describe('server.ts CLI wiring', () => {
     expect(src).not.toMatch(/acceptCliAuth/);
   });
 
-  it("mounts '/api/cli/auth' only inside a Clerk-mode block", () => {
-    const mounts = lines.flatMap((l, i) => (l.includes("'/api/cli/auth'") ? [i] : []));
-    expect(mounts).toHaveLength(1);
-    // The nearest line above the mount that opens an if block.
-    let opener = mounts[0] - 1;
-    while (opener >= 0 && !/\bif \(.*\{\s*$/.test(lines[opener])) opener--;
-    expect(opener).toBeGreaterThanOrEqual(0);
-    expect(lines[opener]).toContain("authConfig.mode === 'clerk'");
+  // The CLI device-flow routes are reached only through buildCliRoutes
+  // (authChain.ts), whose behaviour in each mode is tested in
+  // middleware/__tests__/authChain.cli.test.ts. Matched as bare text, so the
+  // quote style of an import cannot hide one.
+  it('loads the CLI routes only in authChain.ts', () => {
+    const files = sourceFilesRelative();
+    // A wrong SRC would scan nothing and pass; prove the scan saw the tree.
+    expect(files.length).toBeGreaterThan(100);
+    const importers = files.filter((f) => readFileSync(join(SRC, f), 'utf8').includes('cli-auth.routes'));
+    expect(importers).toEqual(['middleware/authChain.ts']);
   });
 
-  it("mounts '/api/cli/auth' in the block that an exact Clerk-mode test opens", () => {
-    expect(cliMountsOnlyInClerkBlock(src)).toBe(true);
-  });
-
-  it('the strict check refuses a mount outside that block or under a wider condition', () => {
-    const mount = "  app.use('/api/cli/auth', cliAuthRoutes);";
-    const accepted = ["if (authConfig.mode === 'clerk') {", mount, '}'];
-    expect(cliMountsOnlyInClerkBlock(accepted.join('\n'))).toBe(true);
-    const refused = [
-      // After a closed Clerk block.
-      ["if (authConfig.mode === 'clerk') {", '  other();', '}', mount],
-      // In its else.
-      ["if (authConfig.mode === 'clerk') {", '  other();', '} else {', mount, '}'],
-      // Under a condition that is not the mode test alone.
-      ["if (authConfig.mode === 'clerk' || true) {", mount, '}'],
-      ["if (authConfig.mode === 'clerk' && x) {", mount, '}'],
-      ["if (authConfig.mode !== 'clerk') {", mount, '}'],
-      // In a nested block of its own, or a block another statement opens.
-      ["if (authConfig.mode === 'clerk') {", '  if (x) {', mount, '  }', '}'],
-      ["if (authConfig.mode === 'clerk') {", '}', 'for (const x of y) {', mount, '}'],
-      // At the top level, and mounted twice.
-      [mount],
-      ["if (authConfig.mode === 'clerk') {", mount, mount, '}'],
-    ];
-    for (const layout of refused) expect(cliMountsOnlyInClerkBlock(layout.join('\n'))).toBe(false);
+  it('server.ts does not load or mount the CLI router itself', () => {
+    expect(src).not.toContain('cli-auth.routes');
+    expect(src).not.toContain('cliAuthRoutes');
+    expect(src).not.toContain('acceptCliAuth');
+    expect(src).toContain('buildCliRoutes(authConfig)');
   });
 });
-
-/**
- * True when the source mounts '/api/cli/auth' exactly once, and the innermost
- * block holding that line is opened by a line that is exactly
- * `if (authConfig.mode === 'clerk') {`. Walks back from the mount counting
- * braces, so a block closed before the mount (and any else after it) is
- * skipped rather than taken for the enclosing one.
- */
-function cliMountsOnlyInClerkBlock(text: string): boolean {
-  const lines = text.split('\n');
-  const mounts = lines.flatMap((l, i) => (l.includes("'/api/cli/auth'") ? [i] : []));
-  if (mounts.length !== 1) return false;
-  let depth = 0;
-  for (let i = mounts[0] - 1; i >= 0; i--) {
-    const line = lines[i];
-    for (let c = line.length - 1; c >= 0; c--) {
-      if (line[c] === '}') depth++;
-      else if (line[c] === '{') {
-        if (depth > 0) {
-          depth--;
-          continue;
-        }
-        // The brace that opens the block holding the mount.
-        return c === line.trimEnd().length - 1 && /^\s*if \(authConfig\.mode === 'clerk'\) \{\s*$/.test(line);
-      }
-    }
-  }
-  return false;
-}
