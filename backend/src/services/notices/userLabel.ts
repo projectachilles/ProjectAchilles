@@ -1,8 +1,9 @@
 // Display name for the person who triggered a run ("Jane Doe (jane@x.io)"),
-// looked up in Clerk when a notice is sent. Notices store only the Clerk
-// user id, and the default session token carries no name or email.
+// looked up in the identity directory when a notice is sent. Notices store
+// only the user id, and the default session token carries no name or email.
 
-import { clerkClient } from '@clerk/express';
+import { getIdentityDirectory, toDirectoryUser } from '../identity/directory.js';
+import type { DirectoryUser } from '../identity/directory.js';
 
 const CACHE_TTL_MS = 60 * 60_000;
 const LOOKUP_TIMEOUT_MS = 3_000;
@@ -20,20 +21,19 @@ interface ClerkUserLike {
   emailAddresses?: Array<{ id: string; emailAddress: string }>;
 }
 
+function labelOf(u: DirectoryUser, fallback: string): string {
+  if (u.name && u.email) return `${u.name} (${u.email})`;
+  return u.name || u.email || fallback;
+}
+
 export function formatUserLabel(u: ClerkUserLike, fallback: string): string {
-  const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || '';
-  const email =
-    u.emailAddresses?.find((e) => e.id === u.primaryEmailAddressId)?.emailAddress ??
-    u.emailAddresses?.[0]?.emailAddress ??
-    '';
-  if (name && email) return `${name} (${email})`;
-  return name || email || fallback;
+  return labelOf(toDirectoryUser(fallback, u), fallback);
 }
 
 /**
  * Resolves a user id to "Name (email)". Never throws and never waits more
- * than a few seconds: on any failure it returns the id, so a Clerk outage
- * can't hold up a notice. Successful lookups are cached for an hour.
+ * than a few seconds: on any failure it returns the id, so an
+ * identity provider outage can't hold up a notice. Successful lookups are cached for an hour.
  */
 export async function resolveUserLabel(userId: string, now = Date.now()): Promise<string> {
   if (!userId || !isClerkUserId(userId)) return userId;
@@ -43,12 +43,12 @@ export async function resolveUserLabel(userId: string, now = Date.now()): Promis
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const user = await Promise.race([
-      clerkClient.users.getUser(userId),
+      getIdentityDirectory().getUser(userId),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('Clerk lookup timed out')), LOOKUP_TIMEOUT_MS);
       }),
     ]);
-    const label = formatUserLabel(user, userId);
+    const label = labelOf(user, userId);
     cache.set(userId, { label, at: now });
     return label;
   } catch (err) {

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { clerkClient } from '@clerk/express';
+import { getIdentityDirectory } from '../services/identity/directory.js';
 import { requireClerkAuth, requirePermission, getUserId } from '../middleware/clerk.middleware.js';
 // callerOrg, not the raw org claim: with REQUIRE_ORG_ISOLATION=true a caller
 // without an organization is refused (403) instead of reading and writing
@@ -45,11 +45,9 @@ router.post('/', requirePermission('analytics:risk:write'), validate(AcceptRiskS
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // Resolve display name from Clerk user profile
-  const user = await clerkClient.users.getUser(userId);
-  const displayName = [user.firstName, user.lastName].filter(Boolean).join(' ')
-    || user.emailAddresses[0]?.emailAddress
-    || userId;
+  // The display name comes from the identity directory
+  const user = await getIdentityDirectory().getUser(userId);
+  const displayName = user.name || user.email || userId;
 
   const orgId = callerOrg(req);
 
@@ -82,11 +80,9 @@ router.post('/:id/revoke', requirePermission('analytics:risk:write'), validate(R
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // Resolve display name from Clerk user profile
-  const user = await clerkClient.users.getUser(userId);
-  const displayName = [user.firstName, user.lastName].filter(Boolean).join(' ')
-    || user.emailAddresses[0]?.emailAddress
-    || userId;
+  // The display name comes from the identity directory
+  const user = await getIdentityDirectory().getUser(userId);
+  const displayName = user.name || user.email || userId;
 
   const orgId = callerOrg(req);
 

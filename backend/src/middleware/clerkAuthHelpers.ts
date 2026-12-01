@@ -1,19 +1,8 @@
 import type { Request } from 'express';
+import type { AuthLike } from '../types/auth.js';
 
-/**
- * Subset of the Clerk auth object that ProjectAchilles middleware reads.
- * `@clerk/express` v5 returns this from `req.auth()`; legacy SDKs expose it
- * directly as a property. Synthetic auth attached by `acceptCliAuth` and
- * `acceptApiKey` follows the same shape.
- */
-export interface ClerkAuthLike {
-  userId?: string;
-  orgId?: string;
-  sessionClaims?: unknown;
-  /** Clerk's token kind: 'session_token', 'api_key', 'oauth_token', 'm2m_token'. */
-  tokenType?: string;
-  apiKeyPermissions?: ReadonlySet<string>;
-}
+/** Kept under its old name; the shape lives in `types/auth.ts`. */
+export type ClerkAuthLike = AuthLike;
 
 /**
  * Safely read `req.auth` from a Clerk-augmented Express request.

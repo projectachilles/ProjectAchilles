@@ -92,6 +92,7 @@ Key directories:
   - `analytics/` - Elasticsearch queries, client factory, encrypted settings
   - `browser/` - Git sync, test indexing, metadata extraction
   - `tests/` - Go cross-compilation (build service), multi-cert management
+  - `identity/` - The identity directory (`getIdentityDirectory()`): user labels, the CLI session re-check, user listing and an optional `userAdmin`. Only `middleware/clerk*.ts` and `services/identity/clerk*.ts` may import `@clerk/*`, held by `__tests__/clerkImportGuard.test.ts` (test files are exempt); `/api/users` write routes answer 409 when the directory has no `userAdmin`; `req.auth` is typed as our own `AuthLike` (`types/auth.ts`).
 - `middleware/` - Auth, error handling, rate limiting
 
 ### Agent (`agent/`)

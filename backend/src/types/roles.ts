@@ -184,3 +184,8 @@ export function hasPermissions(role: AppRole | undefined, ...permissions: Permis
 }
 
 export const VALID_ROLES: readonly AppRole[] = ['admin', 'operator', 'analyst', 'explorer'] as const;
+
+/** The value when it is one of the four roles, else undefined. */
+export function parseAppRole(value: unknown): AppRole | undefined {
+  return VALID_ROLES.find((role) => role === value);
+}
