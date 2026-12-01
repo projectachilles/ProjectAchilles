@@ -1,3 +1,4 @@
+import './env.js';
 import cluster from 'node:cluster';
 import express from 'express';
 import cors from 'cors';
@@ -5,7 +6,6 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import { esTimingMiddleware } from './services/analytics/esTiming.js';
 import rateLimit from 'express-rate-limit';
-import dotenv from 'dotenv';
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
@@ -70,9 +70,6 @@ import { uiLimiterKey, uiLimiterSkip } from './middleware/rateLimitKeys.js';
 // Get __dirname equivalent in ES modules
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-
-// Load environment variables
-dotenv.config();
 
 // Validate required environment variables
 if (!process.env.CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
@@ -739,8 +736,6 @@ function startBackgroundJobs(httpServer?: http.Server) {
 const CLUSTER_WORKERS = Math.max(0, parseInt(process.env.CLUSTER_WORKERS || '0', 10) || 0);
 
 if (cluster.isPrimary && CLUSTER_WORKERS > 1) {
-  dotenv.config(); // ensure env is loaded in primary
-
   console.log(`[cluster] Primary ${process.pid} forking ${CLUSTER_WORKERS} workers`);
   for (let i = 0; i < CLUSTER_WORKERS; i++) {
     cluster.fork();
