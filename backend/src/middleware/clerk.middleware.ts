@@ -2,7 +2,7 @@ import { clerkMiddleware, requireAuth } from '@clerk/express';
 import type { Request, Response, NextFunction } from 'express';
 import { getDatabase } from '../services/agent/database.js';
 import type { AppRole, Permission } from '../types/roles.js';
-import { hasPermissions } from '../types/roles.js';
+import { hasPermissions, parseAppRole } from '../types/roles.js';
 import { AppError } from './error.middleware.js';
 
 const clerkSessionAuth = clerkMiddleware({
@@ -173,11 +173,7 @@ export function validateRequestOrgId(reqOrgId: string, auth: any): void {
  * Returns undefined when no role is assigned (= explorer read-only access).
  */
 export function getUserRole(auth: any): AppRole | undefined {
-  const role = auth?.sessionClaims?.metadata?.role;
-  if (role === 'admin' || role === 'operator' || role === 'analyst' || role === 'explorer') {
-    return role;
-  }
-  return undefined;
+  return parseAppRole(auth?.sessionClaims?.metadata?.role);
 }
 
 /**

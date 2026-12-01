@@ -8,8 +8,6 @@ const ALLOWED = [/^middleware\/clerk[^/]*\.ts$/, /^services\/identity\/clerk[^/]
 const IMPORTS_CLERK = /(from\s+['"]@clerk\/|import\(\s*['"]@clerk\/)/;
 /** Files still to be moved behind the seam. Tasks 3-5 empty this list; it never grows. */
 const KNOWN = [
-  'api/cli-auth.routes.ts',
-  'api/risk-acceptance.routes.ts',
   'api/users.routes.ts',
 ];
 
