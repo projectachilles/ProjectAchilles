@@ -12,6 +12,8 @@ import { Alert } from '../components/shared/ui/Alert';
 // Auth pages — eagerly loaded (must be instant for sign-in flow)
 import SignInPage from '../pages/auth/SignInPage';
 import SignUpPage from '../pages/auth/SignUpPage';
+import SignedOutPage from '../pages/auth/SignedOutPage';
+import NoAccessPage from '../pages/auth/NoAccessPage';
 
 // All other pages — lazy-loaded for code splitting
 const Landing = lazy(() => import('../pages/landing/Landing'));
@@ -100,6 +102,9 @@ export default function AppRouter() {
       {/* Auth routes */}
       <Route path="/sign-in/*" element={<SignInPage />} />
       <Route path="/sign-up/*" element={<SignUpPage />} />
+      {/* Sign-in results in OIDC mode; both redirect to / in Clerk mode */}
+      <Route path="/signed-out" element={<SignedOutPage />} />
+      <Route path="/no-access" element={<NoAccessPage />} />
 
       {/* CLI device flow authorization — authenticated but no app layout */}
       <Route path="/cli-auth" element={<RequireAuth><CliAuthPage /></RequireAuth>} />

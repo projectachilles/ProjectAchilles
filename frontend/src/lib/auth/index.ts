@@ -56,6 +56,18 @@ export function ProfileScreen() {
   return createElement(authImplementation().ProfileScreen);
 }
 
+/**
+ * Router state for a move to /sign-in that the person asked for with a click
+ * (a "Sign in" button on another page): the sign-in screen then starts sign-in
+ * at once, even when another tab started one a moment ago.
+ */
+export const SIGN_IN_CLICKED = { signInClicked: true } as const;
+
+/** True when the router state is SIGN_IN_CLICKED. */
+export function isSignInClicked(state: unknown): boolean {
+  return typeof state === 'object' && state !== null && (state as { signInClicked?: unknown }).signInClicked === true;
+}
+
 export { setAuthImplementation, hasAuthImplementation, notifyUnauthorized, refreshCsrf } from './implementation';
 export type {
   AuthUser,

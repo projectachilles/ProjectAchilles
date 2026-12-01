@@ -139,15 +139,72 @@ describe('loadAuthImplementation', () => {
     expect(hasAuthImplementation()).toBe(false);
   });
 
-  it('does not offer OIDC mode yet when the API shares the origin', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(loadAuthImplementation(answer(200, { mode: 'oidc', providerName: 'Contoso' }), ''))
-      .rejects.toMatchObject({ kind: 'unreachable' });
-    await expect(loadAuthImplementation(answer(200, { mode: 'oidc' }), window.location.origin))
-      .rejects.toMatchObject({ kind: 'unreachable' });
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(warn.mock.calls[0][0]).toMatch(/OIDC/);
-    expect(hasAuthImplementation()).toBe(false);
+  it('loads OIDC mode when the API shares the origin', async () => {
+    const impl = await loadAuthImplementation(answer(200, { mode: 'oidc', providerName: 'Contoso' }), '');
+    expect(impl.config).toEqual({ mode: 'oidc', providerName: 'Contoso' });
+    expect(impl).not.toBe(clerkAuth);
+    expect(typeof impl.onUnauthorized).toBe('function');
+    expect(typeof impl.refreshCsrf).toBe('function');
+    expect(hasAuthImplementation()).toBe(true);
+
+    resetAuthBootForTests();
+    setAuthImplementation(null);
+    const named = await loadAuthImplementation(answer(200, { mode: 'oidc' }), window.location.origin);
+    expect(named.config).toEqual({ mode: 'oidc' });
+    expect(hasAuthImplementation()).toBe(true);
+  });
+
+  it('reports an OIDC chunk that fails to load as a chunk failure', async () => {
+    vi.doMock('@/lib/auth/oidc', () => {
+      throw new Error('Failed to fetch dynamically imported module: http://localhost:3000/assets/oidc-old.js');
+    });
+    try {
+      await expect(loadAuthImplementation(answer(200, { mode: 'oidc' }), '')).rejects.toMatchObject({ kind: 'chunk' });
+      expect(hasAuthImplementation()).toBe(false);
+    } finally {
+      vi.doUnmock('@/lib/auth/oidc');
+    }
+  });
+
+  it('gives up on the OIDC chunk after 15 seconds', async () => {
+    vi.doMock('@/lib/auth/oidc', () => new Promise(() => {}));
+    vi.useFakeTimers();
+    try {
+      const p = loadAuthImplementation(answer(200, { mode: 'oidc' }), '');
+      const outcome = p.then(() => 'loaded', (e: { kind?: string }) => e.kind);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(await Promise.race([outcome, Promise.resolve('pending')])).toBe('pending');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await outcome).toBe('chunk');
+      expect(hasAuthImplementation()).toBe(false);
+    } finally {
+      vi.doUnmock('@/lib/auth/oidc');
+    }
+  });
+
+  it('keeps loading, with no retry screen, while the page reloads for a stale OIDC chunk', async () => {
+    vi.doMock('@/lib/auth/oidc', () => {
+      throw new Error('Failed to fetch dynamically imported module: http://localhost:3000/assets/oidc-old.js');
+    });
+    vi.mocked(isChunkReloadPending).mockReturnValue(true);
+    try {
+      expect(await settles(loadAuthImplementation(answer(200, { mode: 'oidc' }), ''))).toBe('pending');
+      expect(hasAuthImplementation()).toBe(false);
+    } finally {
+      vi.doUnmock('@/lib/auth/oidc');
+    }
+  });
+
+  it('does not load the OIDC code when the API is on another origin', async () => {
+    const factory = vi.fn(() => ({ oidcAuth: () => clerkAuth }));
+    vi.doMock('@/lib/auth/oidc', factory);
+    try {
+      await expect(loadAuthImplementation(answer(200, { mode: 'oidc' }), 'https://api.example.org'))
+        .rejects.toMatchObject({ kind: 'split_origin' });
+      expect(factory).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('@/lib/auth/oidc');
+    }
   });
 
   it('reports a Clerk chunk that fails to load as a chunk failure', async () => {

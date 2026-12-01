@@ -6,7 +6,8 @@ import type { AuthHeaders, AuthState, AuthUser, CurrentUser } from '../types';
 import { getSnapshot, loadSession, signOut, subscribe } from './session';
 import type { SessionSnapshot } from './session';
 
-function useSession(): SessionSnapshot {
+/** The store's current state; renders again when it changes. */
+export function useSession(): SessionSnapshot {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 

@@ -1747,6 +1747,13 @@ if [ "$TUNNEL_MODE" = true ]; then
         sed -i.bak 's|^VITE_API_URL=.*|# VITE_API_URL= # cleared for tunnel mode|' "$FRONTEND_ENV" && rm -f "${FRONTEND_ENV}.bak"
     fi
     export VITE_API_URL=""
+elif [ "${AUTH_MODE:-}" = "oidc" ] \
+     || { [ -f "$BACKEND_ENV" ] && grep -qE "^[[:space:]]*AUTH_MODE[[:space:]]*=[[:space:]]*[\"']?oidc[\"']?[[:space:]]*$" "$BACKEND_ENV"; }; then
+    # OIDC sign-in keeps the session in a cookie of the API's origin, so the
+    # console and its API must share one origin. The backend's own port is
+    # another origin; the Vite proxy (/api on the frontend's port) is the same.
+    echo "  The backend runs in OIDC sign-in mode: the frontend calls the API through the Vite proxy (one origin)."
+    export VITE_API_URL=""
 else
     export VITE_API_URL="http://localhost:$BACKEND_PORT"
 fi

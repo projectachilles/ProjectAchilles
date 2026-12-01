@@ -136,6 +136,24 @@ describe('AuthGate', () => {
     expect(screen.getByText('app')).toBeInTheDocument();
   });
 
+  it('shows that a try is running: the button is disabled and reads "Trying…" until it ends', async () => {
+    setAuthImplementation(null);
+    let fail!: (e: unknown) => void;
+    vi.mocked(loadAuthImplementation)
+      .mockRejectedValueOnce(unreachable())
+      .mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    render(<AuthGate><p>app</p></AuthGate>);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    const busy = screen.getByRole('button', { name: 'Trying…' });
+    expect(busy).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    await act(async () => { fail(unreachable()); });
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
+  });
+
   it('tries again every 5 seconds and starts the app without a click once the backend answers', async () => {
     vi.useFakeTimers();
     setAuthImplementation(null);

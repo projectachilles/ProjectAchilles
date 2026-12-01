@@ -1,0 +1,113 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// The API base comes from the environment; pin it so a local VITE_API_URL
+// cannot change the addresses these tests expect.
+vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
+
+import { SIGN_IN_START_KEY, claimSignInStart, safeReturnTo, signInUrl } from '@/lib/auth/oidc/signInStart';
+
+beforeEach(() => localStorage.clear());
+afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe('safeReturnTo', () => {
+  it.each([
+    ['/tests?x=1', '/tests?x=1'],
+    [null, '/dashboard'],
+    ['', '/dashboard'],
+    ['tests', '/dashboard'],
+    ['//evil.example', '/dashboard'],
+    ['/\\evil.example', '/dashboard'],
+    ['https://evil.example', '/dashboard'],
+    ['/sign-in', '/dashboard'],
+    ['/sign-in?returnTo=/x', '/dashboard'],
+    ['/signed-out', '/dashboard'],
+    ['/no-access', '/dashboard'],
+    ['/api/auth/session', '/dashboard'],
+    ['/' + 'a'.repeat(600), '/dashboard'],
+  ])('safeReturnTo(%j) is %j', (value, expected) => {
+    expect(safeReturnTo(value)).toBe(expected);
+  });
+
+  it.each([
+    ['/sign-up', 'the sign-up page'],
+    ['/sign-in/factor-one', 'a path under the sign-in page'],
+    ['/Sign-In', 'the sign-in page in other letter case'],
+    ['/signed-out?reason=expired', 'the signed-out page with a query'],
+    ['/no-access/x', 'a path under the no-access page'],
+    ['/API/agent', '/api in capitals'],
+    ['/api', '/api alone'],
+    ['/api?x=1', '/api with a query'],
+    ['/./api/x', '/api behind a dot segment'],
+    ['/tests\u0000', 'a control character'],
+    ['/tests\nx', 'a line break'],
+    ['/tests\u007f', 'a delete character'],
+  ])('refuses %j (%s)', (value) => {
+    expect(safeReturnTo(value)).toBe('/dashboard');
+  });
+
+  it.each([
+    ['/dashboard', '/dashboard'],
+    ['/agents?tag=x', '/agents?tag=x'],
+    ['/tests/abc#stage-1', '/tests/abc#stage-1'],
+    ['/apiary', '/apiary'],
+    ['/sign-inside', '/sign-inside'],
+  ])('keeps %j', (value, expected) => {
+    expect(safeReturnTo(value)).toBe(expected);
+  });
+
+  it('counts the length in UTF-8 bytes, up to 512', () => {
+    // 'é' is two bytes in UTF-8: 1 + 2 * 255 = 511 bytes, then 513.
+    const fits = '/' + 'é'.repeat(255);
+    expect(safeReturnTo(fits)).toBe(fits);
+    expect(safeReturnTo(fits + 'é')).toBe('/dashboard');
+    const exact = '/' + 'a'.repeat(511);
+    expect(safeReturnTo(exact)).toBe(exact);
+    expect(safeReturnTo(exact + 'a')).toBe('/dashboard');
+  });
+});
+
+describe('signInUrl', () => {
+  it('builds the backend sign-in address', () =>
+    expect(signInUrl('/tests?x=1')).toBe('/api/auth/oidc/login?returnTo=%2Ftests%3Fx%3D1'));
+});
+
+describe('claimSignInStart', () => {
+  it('one tab at a time: lets the first claim through and holds the next for 15 seconds', () => {
+    expect(claimSignInStart(1000)).toBe(true);
+    expect(claimSignInStart(1000 + 14_999)).toBe(false);
+    expect(claimSignInStart(1000 + 15_000)).toBe(true);
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toMatch(/^\d+$/);          // a timestamp, nothing else
+  });
+
+  it('records the time of the claim it lets through, and not of one it holds', () => {
+    claimSignInStart(1000);
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toBe('1000');
+    claimSignInStart(5000);
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toBe('1000');
+  });
+
+  it('ignores a value that is not a timestamp', () => {
+    localStorage.setItem(SIGN_IN_START_KEY, 'not a time');
+    expect(claimSignInStart(1000)).toBe(true);
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toBe('1000');
+  });
+
+  it('ignores a start recorded in the future', () => {
+    localStorage.setItem(SIGN_IN_START_KEY, String(1000 + 60_000));
+    expect(claimSignInStart(1000)).toBe(true);
+  });
+
+  it('allows the start when localStorage is unavailable', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('SecurityError'); });
+    expect(claimSignInStart(1000)).toBe(true);
+    expect(claimSignInStart(1001)).toBe(true);
+  });
+
+  it('allows the start when localStorage cannot be written', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    expect(claimSignInStart(1000)).toBe(true);
+  });
+});

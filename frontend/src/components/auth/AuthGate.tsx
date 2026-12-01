@@ -30,6 +30,8 @@ function GateScreen({ title, children }: { title: string; children: ReactNode })
 // them, and no hook of the auth seam: none is usable before the mode is known.
 export function AuthGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>(() => (hasAuthImplementation() ? 'ready' : 'loading'));
+  // True while a try runs, so the retry button can show it.
+  const [trying, setTrying] = useState(false);
   const mounted = useRef(false);
   const loading = useRef(false);
   const lastWarning = useRef<string | null>(null);
@@ -39,13 +41,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const attempt = useCallback(() => {
     if (loading.current) return;
     loading.current = true;
+    if (mounted.current) setTrying(true);
     loadAuthImplementation().then(
       () => {
         loading.current = false;
-        if (mounted.current) setState('ready');
+        if (mounted.current) {
+          setTrying(false);
+          setState('ready');
+        }
       },
       (err: unknown) => {
         loading.current = false;
+        if (mounted.current) setTrying(false);
         const message = err instanceof Error ? err.message : String(err);
         // The same failure every 5 seconds is logged once.
         if (message !== lastWarning.current) {
@@ -125,7 +132,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <p className="text-muted-foreground mb-4">
         It may still be starting, or your connection may be down. This page keeps trying.
       </p>
-      <Button onClick={attempt}>Try again</Button>
+      <Button onClick={attempt} disabled={trying}>{trying ? 'Trying…' : 'Try again'}</Button>
     </GateScreen>
   );
 }

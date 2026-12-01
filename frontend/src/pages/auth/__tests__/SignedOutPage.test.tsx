@@ -1,0 +1,82 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { setAuthImplementation, SIGN_IN_CLICKED, type AuthConfigInfo } from '@/lib/auth';
+import { clerkAuth } from '@/lib/auth/clerk';
+import SignedOutPage from '../SignedOutPage';
+
+const GENERIC = 'Sign-in did not complete. Try again, or ask your administrator.';
+
+const assign = vi.fn();
+const realLocation = window.location;
+
+function Where() {
+  const { pathname, search, state } = useLocation();
+  return <p data-testid="location" data-state={JSON.stringify(state ?? null)}>{pathname + search}</p>;
+}
+
+function renderAt(url: string, config: AuthConfigInfo = { mode: 'oidc', providerName: 'Contoso' }) {
+  // The page reads only the mode and the provider's name from the seam.
+  setAuthImplementation({ ...clerkAuth, config });
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route path="/signed-out" element={<SignedOutPage />} />
+        <Route path="*" element={null} />
+      </Routes>
+      <Where />
+    </MemoryRouter>,
+  );
+}
+
+beforeEach(() => {
+  assign.mockReset();
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign } });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  Object.defineProperty(window, 'location', { configurable: true, value: realLocation });
+  setAuthImplementation(clerkAuth);
+});
+
+describe('SignedOutPage', () => {
+  it.each([
+    [null, 'You are signed out.'],
+    ['expired', 'Sign-in took too long or was already completed. Try again.'],
+    ['provider_unreachable', "Your organization's sign-in service could not be reached. Try again in a moment."],
+    ['sign_in_failed', GENERIC],
+    ['<script>alert(1)</script>', GENERIC],
+    ['constructor', GENERIC],
+    ['', GENERIC],
+  ])('reason %j shows %j', (reason, sentence) => {
+    renderAt(reason === null ? '/signed-out' : `/signed-out?reason=${encodeURIComponent(reason)}`);
+    expect(screen.getByRole('heading', { name: sentence })).toBeInTheDocument();
+    expect(document.querySelector('script')).toBeNull();
+    // The page shows the fixed sentence, never the value it was given.
+    if (reason) expect(screen.getByRole('main').textContent).not.toContain(reason);
+  });
+
+  it('never starts sign-in by itself', async () => {
+    vi.useFakeTimers();
+    renderAt('/signed-out?reason=expired');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    window.dispatchEvent(new Event('focus'));
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=expired');
+  });
+
+  it('the Sign in button goes to the sign-in page, as a click', async () => {
+    renderAt('/signed-out?reason=provider_unreachable');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    const where = screen.getByTestId('location');
+    expect(where).toHaveTextContent(/^\/sign-in$/);
+    expect(JSON.parse(where.getAttribute('data-state') ?? 'null')).toEqual(SIGN_IN_CLICKED);
+  });
+
+  it('redirects to / in Clerk mode', () => {
+    renderAt('/signed-out?reason=expired', { mode: 'clerk' });
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/);
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
+  });
+});
