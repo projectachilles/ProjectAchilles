@@ -1736,6 +1736,12 @@ fi
 export PORT=$BACKEND_PORT
 export VITE_BACKEND_PORT=$BACKEND_PORT
 
+# A backend/.env line that puts the backend in OIDC mode, as dotenv reads it:
+# an optional "export", "=" (or ": "), the value bare or in single or double
+# quotes, and an optional "# comment". The backend trims the value and accepts
+# exactly "oidc", in lower case. Commented-out lines do not match.
+AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
+
 # VITE_API_URL tells the frontend to make direct requests to the backend
 # instead of using Vite's /api proxy. In tunnel mode, the proxy is required
 # (the browser can't reach localhost on the remote server), so leave it unset.
@@ -1747,8 +1753,8 @@ if [ "$TUNNEL_MODE" = true ]; then
         sed -i.bak 's|^VITE_API_URL=.*|# VITE_API_URL= # cleared for tunnel mode|' "$FRONTEND_ENV" && rm -f "${FRONTEND_ENV}.bak"
     fi
     export VITE_API_URL=""
-elif [ "${AUTH_MODE:-}" = "oidc" ] \
-     || { [ -f "$BACKEND_ENV" ] && grep -qE "^[[:space:]]*AUTH_MODE[[:space:]]*=[[:space:]]*[\"']?oidc[\"']?[[:space:]]*$" "$BACKEND_ENV"; }; then
+elif [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
+     || { [ -f "$BACKEND_ENV" ] && grep -qE "$AUTH_MODE_OIDC_LINE" "$BACKEND_ENV"; }; then
     # OIDC sign-in keeps the session in a cookie of the API's origin, so the
     # console and its API must share one origin. The backend's own port is
     # another origin; the Vite proxy (/api on the frontend's port) is the same.

@@ -26,6 +26,15 @@ export function notifyUnauthorized(): void {
 }
 
 /**
+ * Tells the sign-in mode that the person clicked to sign in, just before a
+ * move to /sign-in. Does nothing before a mode is loaded, or when the mode has
+ * no such method.
+ */
+export function noteSignInClick(): void {
+  current?.noteSignInClick?.();
+}
+
+/**
  * Asks the sign-in mode for a fresh CSRF token after the backend refused one.
  * Resolves true when the refused request is worth sending again; false before
  * a mode is loaded, or when the mode has no such method. Async so that a

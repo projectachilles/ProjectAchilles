@@ -2,11 +2,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { setAuthImplementation, SIGN_IN_CLICKED, type AuthConfigInfo } from '@/lib/auth';
+import { setAuthImplementation, type AuthConfigInfo } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import NoAccessPage from '../NoAccessPage';
 
 const assign = vi.fn();
+const noteSignInClick = vi.fn();
 const realLocation = window.location;
 
 function Where() {
@@ -16,7 +17,7 @@ function Where() {
 
 function renderAt(url: string, config: AuthConfigInfo = { mode: 'oidc', providerName: 'Contoso' }) {
   // The page reads only the mode and the provider's name from the seam.
-  setAuthImplementation({ ...clerkAuth, config });
+  setAuthImplementation({ ...clerkAuth, config, noteSignInClick });
   return render(
     <MemoryRouter initialEntries={[url]}>
       <Routes>
@@ -30,6 +31,7 @@ function renderAt(url: string, config: AuthConfigInfo = { mode: 'oidc', provider
 
 beforeEach(() => {
   assign.mockReset();
+  noteSignInClick.mockReset();
   Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign } });
 });
 afterEach(() => {
@@ -66,12 +68,15 @@ describe('NoAccessPage', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('/no-access');
   });
 
-  it('the Sign in again button goes to the sign-in page, as a click', async () => {
+  it('the Sign in again button goes to the sign-in page, noting the click through the seam', async () => {
     renderAt('/no-access');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
     const where = screen.getByTestId('location');
     expect(where).toHaveTextContent(/^\/sign-in$/);
-    expect(JSON.parse(where.getAttribute('data-state') ?? 'null')).toEqual(SIGN_IN_CLICKED);
+    // The click goes through the seam, in memory; the history entry carries nothing.
+    expect(noteSignInClick).toHaveBeenCalledTimes(1);
+    expect(where.getAttribute('data-state')).toBe('null');
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('redirects to / in Clerk mode', () => {

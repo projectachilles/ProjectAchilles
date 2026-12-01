@@ -47,4 +47,6 @@ export interface AuthImplementation {
   onUnauthorized?(): void;
   /** Called by the API client on a 403 with code 'csrf_token'. Resolves true when the request is worth repeating. */
   refreshCsrf?(): Promise<boolean>;
+  /** Called by a page's "Sign in" button before it moves to /sign-in: the sign-in screen then starts at once. Clerk: nothing. */
+  noteSignInClick?(): void;
 }

@@ -11,7 +11,7 @@ vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
 import {
   AuthProvider,
   ProfileScreen,
-  SIGN_IN_CLICKED,
+  noteSignInClick,
   SignedInOnly,
   SignInScreen,
   SignUpScreen,
@@ -23,7 +23,7 @@ import type { AuthConfigInfo } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { oidcAuth } from '@/lib/auth/oidc';
 import { getSnapshot, markSignedOut, resetSessionForTests } from '@/lib/auth/oidc/session';
-import { SIGN_IN_START_KEY } from '@/lib/auth/oidc/signInStart';
+import { SIGN_IN_START_KEY, resetSignInClickForTests } from '@/lib/auth/oidc/signInStart';
 
 const fetchMock = vi.fn();
 const json = (status: number, payload: unknown) =>
@@ -67,6 +67,7 @@ function setVisibility(state: 'visible' | 'hidden') {
 
 beforeEach(() => {
   resetSessionForTests();
+  resetSignInClickForTests();
   localStorage.clear();
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(noSession());
@@ -217,11 +218,66 @@ describe('OIDC screens', () => {
     expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests');
   });
 
-  it('starts at once when the person came from a sign-in button, even while another tab has just started', async () => {
-    localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
-    render(at({ pathname: '/sign-in', state: SIGN_IN_CLICKED }));
+  // The reason for the click flag: this tab's own start a moment ago (the
+  // provider sent it straight back to /signed-out or /no-access) must not make
+  // the next click wait for "another tab".
+  it('a click within 15 seconds of this tab\'s own earlier start begins sign-in', async () => {
+    const earlier = Date.now() - 5_000;
+    localStorage.setItem(SIGN_IN_START_KEY, String(earlier));
+    setAuthImplementation(oidcAuth(contoso));
+    noteSignInClick();
+    render(at('/sign-in'));
     await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard'));
+    expect(assign).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+  });
+
+  it('a click inside another tab\'s hold starts at once and records its own start, extending the hold', async () => {
+    const earlier = Date.now() - 10_000;
+    localStorage.setItem(SIGN_IN_START_KEY, String(earlier));
+    setAuthImplementation(oidcAuth(contoso));
+    noteSignInClick();
+    render(at('/sign-in?returnTo=%2Ftests'));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
+    expect(Number(localStorage.getItem(SIGN_IN_START_KEY))).toBeGreaterThan(earlier);
+  });
+
+  it('a reload or a Back into /sign-in after a click does not start again: the click is not in the history', async () => {
+    setAuthImplementation(oidcAuth(contoso));
+    noteSignInClick();
+    const first = render(at('/sign-in?returnTo=%2Ftests'));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    first.unmount();
+
+    // A fresh document: new module memory, the same history entry, the hold
+    // from that click still active.
+    resetSignInClickForTests();
+    resetSessionForTests();
+    assign.mockReset();
+    render(at('/sign-in?returnTo=%2Ftests'));
+    expect(await screen.findByText('Sign-in is in progress in another tab.')).toBeInTheDocument();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('the click path starts once under StrictMode', async () => {
+    localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
+    setAuthImplementation(oidcAuth(contoso));
+    noteSignInClick();
+    render(<StrictMode>{at('/sign-in?returnTo=%2Ftests')}</StrictMode>);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    await act(async () => {});
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+  });
+
+  it('the screen\'s own button records its start even inside another tab\'s hold', async () => {
+    const earlier = Date.now() - 10_000;
+    localStorage.setItem(SIGN_IN_START_KEY, String(earlier));
+    render(at('/sign-in?returnTo=%2Ftests'));
+    await screen.findByText('Sign-in is in progress in another tab.');
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in with Contoso' }));
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(Number(localStorage.getItem(SIGN_IN_START_KEY))).toBeGreaterThan(earlier);
   });
 
   it('names the provider on the button, or "your organization"', async () => {

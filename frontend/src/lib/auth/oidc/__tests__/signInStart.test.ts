@@ -4,9 +4,21 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // cannot change the addresses these tests expect.
 vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
 
-import { SIGN_IN_START_KEY, claimSignInStart, safeReturnTo, signInUrl } from '@/lib/auth/oidc/signInStart';
+import {
+  SIGN_IN_START_KEY,
+  claimSignInStart,
+  noteSignInClick,
+  recordSignInStart,
+  resetSignInClickForTests,
+  safeReturnTo,
+  signInUrl,
+  takeSignInClick,
+} from '@/lib/auth/oidc/signInStart';
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  resetSignInClickForTests();
+});
 afterEach(() => {
   vi.restoreAllMocks();
   localStorage.clear();
@@ -109,5 +121,42 @@ describe('claimSignInStart', () => {
   it('allows the start when localStorage cannot be written', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
     expect(claimSignInStart(1000)).toBe(true);
+  });
+});
+
+describe('recordSignInStart', () => {
+  it('records the time even while another start holds', () => {
+    expect(claimSignInStart(1000)).toBe(true);
+    recordSignInStart(5000);
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toBe('5000');
+    // The hold now runs from the recorded start.
+    expect(claimSignInStart(5000 + 14_999)).toBe(false);
+    expect(claimSignInStart(5000 + 15_000)).toBe(true);
+  });
+
+  it('ignores storage that cannot be written', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    expect(() => recordSignInStart(1000)).not.toThrow();
+  });
+});
+
+describe('the sign-in click flag', () => {
+  it('is one-shot: true once after a click, then false', () => {
+    expect(takeSignInClick()).toBe(false);
+    noteSignInClick();
+    expect(takeSignInClick()).toBe(true);
+    expect(takeSignInClick()).toBe(false);
+  });
+
+  it('is kept in memory only, never in storage', () => {
+    noteSignInClick();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('is cleared by the test reset, as a fresh document has it', () => {
+    noteSignInClick();
+    resetSignInClickForTests();
+    expect(takeSignInClick()).toBe(false);
   });
 });

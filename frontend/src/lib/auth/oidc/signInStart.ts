@@ -60,9 +60,47 @@ export function claimSignInStart(now: number = Date.now()): boolean {
     // A missing or unreadable value is 0. A time ahead of this one, from a
     // clock that was turned back, holds nothing.
     if (last > 0 && last <= now && now - last < HOLD_MS) return false;
+  } catch {
+    // Storage is off: starting is better than never starting.
+    return true;
+  }
+  recordSignInStart(now);
+  return true;
+}
+
+/**
+ * Records a start whatever the other tabs did, so that the hold runs from
+ * now. A click starts sign-in even inside another tab's hold, and records it
+ * this way. Storage errors are ignored.
+ */
+export function recordSignInStart(now: number = Date.now()): void {
+  try {
     localStorage.setItem(SIGN_IN_START_KEY, String(Math.floor(now)));
   } catch {
-    // Storage is off or full: starting is better than never starting.
+    // Storage is off or full: nothing to hold the other tabs back with.
   }
-  return true;
+}
+
+// Set when the person clicks a "Sign in" button on another page of this
+// console, read once by the sign-in screen. It lives in module memory on
+// purpose: a reload, Back or Forward into /sign-in, or a restored tab loads a
+// fresh document without it, so none of them counts as a click. Router state
+// would survive all three in the browser's history.
+let signInClicked = false;
+
+/** Notes that the person clicked to sign in; the sign-in screen then starts at once. */
+export function noteSignInClick(): void {
+  signInClicked = true;
+}
+
+/** True once after noteSignInClick(), then false until the next click. */
+export function takeSignInClick(): boolean {
+  const clicked = signInClicked;
+  signInClicked = false;
+  return clicked;
+}
+
+/** Forgets a click, as a fresh document has it. Tests only. */
+export function resetSignInClickForTests(): void {
+  signInClicked = false;
 }

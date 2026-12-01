@@ -3,7 +3,7 @@
 // backend's sign-in and sign-out addresses.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { isSignInClicked, useAuthConfig } from '@/lib/auth';
+import { useAuthConfig } from '@/lib/auth';
 import { AuthCard } from '@/components/auth/AuthCard';
 import { Button } from '@/components/shared/ui/Button';
 import { Card } from '@/components/shared/ui/Card';
@@ -11,7 +11,14 @@ import { Loading } from '@/components/shared/ui/Spinner';
 import { ROLE_LABELS } from '@/types/roles';
 import { useSession, useSignOut } from './hooks';
 import { loadSession } from './session';
-import { SIGN_IN_START_KEY, claimSignInStart, safeReturnTo, signInUrl } from './signInStart';
+import {
+  SIGN_IN_START_KEY,
+  claimSignInStart,
+  recordSignInStart,
+  safeReturnTo,
+  signInUrl,
+  takeSignInClick,
+} from './signInStart';
 
 // While another tab signs in, how often and for how long this one looks for
 // the session that tab will set.
@@ -79,25 +86,27 @@ export function SignInScreen() {
   const { status } = useSession();
   const { providerName } = useAuthConfig();
   const [params] = useSearchParams();
-  const location = useLocation();
   const returnTo = safeReturnTo(params.get('returnTo'));
-  const clicked = isSignInClicked(location.state);
   const [phase, setPhase] = useState<SignInPhase>('idle');
   // Decided once per mount. StrictMode runs effects twice in development, and
-  // the second run must neither claim again nor navigate again.
+  // the second run must neither take the click again, claim again nor
+  // navigate again.
   const decided = useRef(false);
 
   useEffect(() => {
     if (status !== 'signedOut' || decided.current) return;
     decided.current = true;
-    const claimed = claimSignInStart();
-    if (claimed || clicked) {
-      setPhase('started');
-      window.location.assign(signInUrl(returnTo));
-    } else {
+    // A click on another page of this console starts at once, even inside a
+    // hold, and records its start so the other tabs wait.
+    if (takeSignInClick()) {
+      recordSignInStart();
+    } else if (!claimSignInStart()) {
       setPhase('waiting');
+      return;
     }
-  }, [status, clicked, returnTo]);
+    setPhase('started');
+    window.location.assign(signInUrl(returnTo));
+  }, [status, returnTo]);
 
   useEffect(() => {
     if (phase !== 'waiting') return;
@@ -128,8 +137,8 @@ export function SignInScreen() {
   if (status === 'signedIn') return <Navigate to={returnTo} replace />;
 
   const start = () => {
-    // A click always starts; recording it holds back the other tabs.
-    claimSignInStart();
+    // A click always starts, and records its start so the other tabs wait.
+    recordSignInStart();
     setPhase('started');
     window.location.assign(signInUrl(returnTo));
   };

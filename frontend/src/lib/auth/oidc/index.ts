@@ -2,6 +2,7 @@ import type { AuthConfigInfo, AuthImplementation } from '../types';
 import { useAuthState, useAuthHeaders, useCurrentUser, useSignOut } from './hooks';
 import { AuthProvider, SignedInOnly, SignInScreen, SignUpScreen, ProfileScreen } from './components';
 import { loadSession, markSignedOut } from './session';
+import { noteSignInClick } from './signInStart';
 
 /**
  * Re-reads the session after the backend refused a CSRF token. Writes refused
@@ -31,5 +32,6 @@ export function oidcAuth(config: AuthConfigInfo): AuthImplementation {
     ProfileScreen,
     onUnauthorized: markSignedOut,
     refreshCsrf,
+    noteSignInClick,
   };
 }

@@ -1,5 +1,5 @@
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { SIGN_IN_CLICKED, useAuthConfig } from '@/lib/auth';
+import { noteSignInClick, useAuthConfig } from '@/lib/auth';
 import { AuthCard } from '@/components/auth/AuthCard';
 import { Button } from '@/components/shared/ui/Button';
 
@@ -28,9 +28,17 @@ export default function SignedOutPage() {
 
   return (
     <AuthCard title={sentenceFor(params.get('reason'))}>
-      <Button className="w-full" size="lg" onClick={() => navigate('/sign-in', { state: SIGN_IN_CLICKED })}>
+      <Button className="w-full" size="lg" onClick={() => signIn(navigate)}>
         Sign in
       </Button>
     </AuthCard>
   );
+}
+
+// A click starts sign-in at once on /sign-in, even within 15 seconds of this
+// tab's own earlier start. The click is noted in memory, never in the history
+// entry, so a reload or Back into /sign-in does not count as one.
+function signIn(navigate: (to: string) => void): void {
+  noteSignInClick();
+  navigate('/sign-in');
 }
