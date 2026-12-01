@@ -7,9 +7,7 @@ const SRC = fileURLToPath(new URL('..', import.meta.url));
 const ALLOWED = [/^middleware\/clerk[^/]*\.ts$/, /^services\/identity\/clerk[^/]*\.ts$/];
 const IMPORTS_CLERK = /(from\s+['"]@clerk\/|import\(\s*['"]@clerk\/)/;
 /** Files still to be moved behind the seam. Tasks 3-5 empty this list; it never grows. */
-const KNOWN = [
-  'api/users.routes.ts',
-];
+const KNOWN: string[] = [];
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {

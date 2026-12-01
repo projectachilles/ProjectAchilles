@@ -1,14 +1,22 @@
 import { Router } from 'express';
-import { clerkClient } from '@clerk/express';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { requireClerkAuth, requirePermission, getUserId } from '../middleware/clerk.middleware.js';
 import { requireUserSession } from '../middleware/userSession.middleware.js';
-import type { AppRole } from '../types/roles.js';
 import { validate } from '../middleware/validation.js';
 import { InviteUserSchema, SetRoleSchema } from '../schemas/users.schemas.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
+import { getIdentityDirectory } from '../services/identity/directory.js';
+import type { AppRole } from '../types/roles.js';
+import type { UserAdmin } from '../services/identity/directory.js';
 
 const router = Router();
+
+/** The directory's user administration; 409 when users are managed in the identity provider. */
+function requireUserAdmin(): UserAdmin {
+  const admin = getIdentityDirectory().userAdmin;
+  if (!admin) throw new AppError('Users are managed in your identity provider', 409);
+  return admin;
+}
 
 router.use(requireClerkAuth());
 router.use(requirePermission('settings:users:manage'));
@@ -29,20 +37,7 @@ router.use((req, res, next) => {
  * List all Clerk users with their roles.
  */
 router.get('/', asyncHandler(async (_req, res) => {
-  const userList = await clerkClient.users.getUserList({ limit: 100 });
-
-  const users = userList.data.map(u => ({
-    id: u.id,
-    firstName: u.firstName,
-    lastName: u.lastName,
-    email: u.emailAddresses[0]?.emailAddress ?? null,
-    imageUrl: u.imageUrl,
-    role: (u.publicMetadata as Record<string, unknown>).role as AppRole | undefined ?? null,
-    lastActiveAt: u.lastActiveAt,
-    createdAt: u.createdAt,
-  }));
-
-  res.json({ success: true, data: users });
+  res.json({ success: true, data: await getIdentityDirectory().listUsers() });
 }));
 
 /**
@@ -50,34 +45,14 @@ router.get('/', asyncHandler(async (_req, res) => {
  * Send an invitation email and pre-assign a role.
  */
 router.post('/invite', validate(InviteUserSchema), asyncHandler(async (req, res) => {
+  const admin = requireUserAdmin();
   const { email, role } = req.body as { email: string; role: string };
 
   const redirectUrl = `${process.env.PUBLIC_APP_URL || process.env.CORS_ORIGIN || 'http://localhost:5173'}/sign-up`;
 
-  let invitation;
-  try {
-    invitation = await clerkClient.invitations.createInvitation({
-      emailAddress: email,
-      publicMetadata: { role },
-      redirectUrl,
-      ignoreExisting: true,
-    });
-  } catch (err: unknown) {
-    const clerkErr = err as { status?: number; errors?: Array<{ message?: string; longMessage?: string; code?: string }> };
-    const detail = clerkErr.errors?.[0]?.longMessage || clerkErr.errors?.[0]?.message || String(err);
-    throw new AppError(detail, clerkErr.status || 500);
-  }
+  const invitation = await admin.invite(email, role, redirectUrl);
 
-  res.json({
-    success: true,
-    data: {
-      id: invitation.id,
-      emailAddress: invitation.emailAddress,
-      role,
-      status: invitation.status,
-      createdAt: invitation.createdAt,
-    },
-  });
+  res.json({ success: true, data: invitation });
 }));
 
 /**
@@ -85,17 +60,8 @@ router.post('/invite', validate(InviteUserSchema), asyncHandler(async (req, res)
  * List pending invitations.
  */
 router.get('/invitations', asyncHandler(async (_req, res) => {
-  const invitations = await clerkClient.invitations.getInvitationList({ status: 'pending' });
-
-  const data = invitations.data.map(inv => ({
-    id: inv.id,
-    emailAddress: inv.emailAddress,
-    role: (inv.publicMetadata as Record<string, unknown>).role as string | null ?? null,
-    status: inv.status,
-    createdAt: inv.createdAt,
-  }));
-
-  res.json({ success: true, data });
+  const admin = getIdentityDirectory().userAdmin;
+  res.json({ success: true, data: admin ? await admin.listInvitations() : [] });
 }));
 
 /**
@@ -103,8 +69,9 @@ router.get('/invitations', asyncHandler(async (_req, res) => {
  * Revoke a pending invitation.
  */
 router.post('/invitations/:invitationId/revoke', asyncHandler(async (req, res) => {
+  const admin = requireUserAdmin();
   const { invitationId } = req.params;
-  await clerkClient.invitations.revokeInvitation(invitationId);
+  await admin.revokeInvitation(invitationId);
   res.json({ success: true });
 }));
 
@@ -113,12 +80,11 @@ router.post('/invitations/:invitationId/revoke', asyncHandler(async (req, res) =
  * Set a user's role. Body: { role: AppRole }
  */
 router.put('/:userId/role', validate(SetRoleSchema), asyncHandler(async (req, res) => {
+  const admin = requireUserAdmin();
   const { userId } = req.params;
-  const { role } = req.body as { role: string };
+  const { role } = req.body as { role: AppRole };
 
-  await clerkClient.users.updateUserMetadata(userId, {
-    publicMetadata: { role },
-  });
+  await admin.setRole(userId, role);
   // CLI sessions carry the role they were issued with: end them so the new
   // role applies at once (the user signs the CLI in again).
   revokeCliSessions(userId);
@@ -131,11 +97,10 @@ router.put('/:userId/role', validate(SetRoleSchema), asyncHandler(async (req, re
  * Remove a user's role. Without one the user is read-only (explorer).
  */
 router.delete('/:userId/role', asyncHandler(async (req, res) => {
+  const admin = requireUserAdmin();
   const { userId } = req.params;
 
-  await clerkClient.users.updateUserMetadata(userId, {
-    publicMetadata: { role: null },
-  });
+  await admin.setRole(userId, null);
   revokeCliSessions(userId);
 
   res.json({ success: true, data: { userId, role: null } });
@@ -146,13 +111,14 @@ router.delete('/:userId/role', asyncHandler(async (req, res) => {
  * Permanently remove a user from Clerk.
  */
 router.delete('/:userId', asyncHandler(async (req, res) => {
+  const admin = requireUserAdmin();
   const { userId } = req.params;
 
   if (getUserId(req.auth) === userId) {
     throw new AppError('You cannot delete your own account', 400);
   }
 
-  await clerkClient.users.deleteUser(userId);
+  await admin.deleteUser(userId);
   // Clerk ends the browser sessions; the CLI sessions are ours to end.
   revokeCliSessions(userId);
   res.json({ success: true });

@@ -7,9 +7,8 @@ import { AppError } from '../../middleware/error.middleware.js';
 import { parseAppRole } from '../../types/roles.js';
 import { revokeCliSessions } from '../cliSessions.js';
 import { toDirectoryUser } from './directory.js';
-import type { ActiveCliUser, IdentityDirectory, UserAdmin } from './directory.js';
-
-const notImplemented = (): Promise<never> => Promise.reject(new Error('not implemented'));
+import type { ActiveCliUser, IdentityDirectory, ListedInvitation, ListedUser, UserAdmin } from './directory.js';
+import type { AppRole } from '../../types/roles.js';
 
 /**
  * The Clerk user behind a CLI session, as they are now. Every token the CLI
@@ -85,12 +84,64 @@ async function loadActiveCliUser(userId: string, organizationId: string | null):
   };
 }
 
+// The role is whatever public metadata holds, not validated: the Users page
+// shows what Clerk has.
+async function listUsers(): Promise<ListedUser[]> {
+  const userList = await clerkClient.users.getUserList({ limit: 100 });
+  return userList.data.map((u) => ({
+    id: u.id,
+    firstName: u.firstName,
+    lastName: u.lastName,
+    email: u.emailAddresses[0]?.emailAddress ?? null,
+    imageUrl: u.imageUrl,
+    role: ((u.publicMetadata as Record<string, unknown>).role as AppRole | undefined) ?? null,
+    lastActiveAt: u.lastActiveAt,
+    createdAt: u.createdAt,
+  }));
+}
+
 const userAdmin: UserAdmin = {
-  invite: notImplemented,
-  listInvitations: notImplemented,
-  revokeInvitation: notImplemented,
-  setRole: notImplemented,
-  deleteUser: notImplemented,
+  async invite(email, role, redirectUrl) {
+    let invitation;
+    try {
+      invitation = await clerkClient.invitations.createInvitation({
+        emailAddress: email,
+        publicMetadata: { role },
+        redirectUrl,
+        ignoreExisting: true,
+      });
+    } catch (err: unknown) {
+      const clerkErr = err as { status?: number; errors?: Array<{ message?: string; longMessage?: string; code?: string }> };
+      const detail = clerkErr.errors?.[0]?.longMessage || clerkErr.errors?.[0]?.message || String(err);
+      throw new AppError(detail, clerkErr.status || 500);
+    }
+    return {
+      id: invitation.id,
+      emailAddress: invitation.emailAddress,
+      role,
+      status: invitation.status,
+      createdAt: invitation.createdAt,
+    };
+  },
+  async listInvitations(): Promise<ListedInvitation[]> {
+    const invitations = await clerkClient.invitations.getInvitationList({ status: 'pending' });
+    return invitations.data.map((inv) => ({
+      id: inv.id,
+      emailAddress: inv.emailAddress,
+      role: ((inv.publicMetadata as Record<string, unknown>).role as string | null) ?? null,
+      status: inv.status,
+      createdAt: inv.createdAt,
+    }));
+  },
+  async revokeInvitation(invitationId) {
+    await clerkClient.invitations.revokeInvitation(invitationId);
+  },
+  async setRole(userId, role) {
+    await clerkClient.users.updateUserMetadata(userId, { publicMetadata: { role } });
+  },
+  async deleteUser(userId) {
+    await clerkClient.users.deleteUser(userId);
+  },
 };
 
 export const clerkDirectory: IdentityDirectory = {
@@ -98,6 +149,6 @@ export const clerkDirectory: IdentityDirectory = {
     return toDirectoryUser(userId, await clerkClient.users.getUser(userId));
   },
   loadActiveCliUser,
-  listUsers: notImplemented,
+  listUsers,
   userAdmin,
 };
