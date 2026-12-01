@@ -40,6 +40,7 @@ import { processSchedules } from './services/agent/schedules.service.js';
 import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
+import { deleteExpiredSessions } from './services/auth/sessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
 import type { TestSource } from './types/test.js';
@@ -578,6 +579,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       runRetentionTick();
     } catch (err) {
       console.error('[retention] Tick failed:', err);
+    }
+    try {
+      deleteExpiredSessions();
+    } catch (err) {
+      console.error('[sessions] Expired session cleanup failed:', err);
     }
   }, 60 * 60 * 1000);
 
