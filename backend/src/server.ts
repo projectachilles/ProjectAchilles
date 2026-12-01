@@ -15,7 +15,11 @@ import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
 import { buildSessionAuth } from './middleware/authChain.js';
-import { getAuthConfig } from './services/auth/authConfig.js';
+import { getAuthConfig, AuthConfigError } from './services/auth/authConfig.js';
+import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
+import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
+import { getDatabase } from './services/agent/database.js';
+import { createAuthRouter } from './api/auth.routes.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -71,10 +75,49 @@ import { uiLimiterKey, uiLimiterSkip } from './middleware/rateLimitKeys.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// The sign-in settings, read once. Everything below uses this one value.
+function readAuthConfig(): AuthConfig {
+  try {
+    return getAuthConfig();
+  } catch (error) {
+    if (!(error instanceof AuthConfigError)) throw error;
+    console.error('❌ Sign-in configuration:');
+    for (const problem of error.problems) console.error(`   - ${problem}`);
+    process.exit(1);
+  }
+}
+const authConfig = readAuthConfig();
+
 // Validate required environment variables
-if (!process.env.CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY) {
+if (authConfig.mode === 'clerk' && (!process.env.CLERK_PUBLISHABLE_KEY || !process.env.CLERK_SECRET_KEY)) {
   console.error('❌ CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY must be set');
   process.exit(1);
+}
+
+// Printed once per start: by the lone process, or by the cluster primary.
+if (!cluster.isWorker) {
+  console.log(authConfig.mode === 'oidc' ? `Sign-in: OIDC (${authConfig.issuer})` : 'Sign-in: Clerk');
+}
+
+/**
+ * OIDC mode only. Refuses to start when the install already stores data under
+ * organization ids that OIDC sign-in would hide (OIDC_ORG_ID unset), or when
+ * that cannot be checked. Runs in every process before it serves or forks.
+ */
+function checkOidcOrganizations(config: OidcConfig): void {
+  let verdict: ReturnType<typeof oidcOrgVerdict>;
+  try {
+    verdict = oidcOrgVerdict(findOrgKeyedData(getDatabase()), config.orgId);
+  } catch (error) {
+    console.error(`❌ Organization check failed: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+  if (verdict.refuse) {
+    console.error(`❌ ${verdict.refuse}`);
+    process.exit(1);
+  }
+  // Cluster workers make the same check; only the first process says it.
+  if (verdict.warn && !cluster.isWorker) console.warn(`⚠ ${verdict.warn}`);
 }
 
 const app = express();
@@ -135,7 +178,7 @@ app.use(express.urlencoded({ extended: true }));
 // session token customisation). Runs before CLI and API key auth, so the
 // claims fallback only ever sees Clerk-verified users. app.use() with no
 // handler throws, so an empty chain mounts nothing.
-const sessionAuth = await buildSessionAuth(getAuthConfig());
+const sessionAuth = await buildSessionAuth(authConfig);
 if (sessionAuth.length > 0) app.use(sessionAuth);
 
 // Rate-limit unverified Bearer tokens before acceptCliAuth runs jwt.verify
@@ -143,19 +186,23 @@ if (sessionAuth.length > 0) app.use(sessionAuth);
 // against an attacker hammering the CLI JWT verifier (e.g. probing for
 // a weak CLI_AUTH_SECRET). Skip predicate filters out everything that
 // isn't a CLI-token candidate — see cliBearerLimiterSkip for the rules.
-const cliBearerAuthLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, error: 'Too many authentication attempts' },
-  skip: cliBearerLimiterSkip,
-});
-app.use(cliBearerAuthLimiter);
+// The CLI is off in OIDC mode: its tokens need an hourly re-check of the user
+// with the provider, which that mode does not have yet.
+if (authConfig.mode === 'clerk') {
+  const cliBearerAuthLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: 'Too many authentication attempts' },
+    skip: cliBearerLimiterSkip,
+  });
+  app.use(cliBearerAuthLimiter);
 
-// CLI token auth — if a valid CLI JWT is present and Clerk didn't parse anything,
-// inject a Clerk-compatible req.auth so downstream requireClerkAuth() works.
-app.use(acceptCliAuth());
+  // CLI token auth — if a valid CLI JWT is present and Clerk didn't parse anything,
+  // inject a Clerk-compatible req.auth so downstream requireClerkAuth() works.
+  app.use(acceptCliAuth());
+}
 
 // Rate-limit pa_-prefixed bearer authentication attempts. The acceptApiKey
 // middleware below performs a SHA-256 hash + indexed DB lookup on every
@@ -179,7 +226,7 @@ const apiKeyAuthLimiter = rateLimit({
 app.use(apiKeyAuthLimiter);
 
 // API key auth — accepts `Authorization: Bearer pa_…` and synthesises req.auth.
-// Runs after acceptCliAuth so Clerk/CLI tokens take precedence.
+// Runs after acceptCliAuth (Clerk mode) so Clerk/CLI tokens take precedence.
 app.use(acceptApiKey());
 
 // Global API rate limiter (dashboard/UI traffic only).
@@ -202,6 +249,8 @@ app.use('/api', apiLimiter);
 
 // ============ ASYNC STARTUP ============
 async function startServer() {
+  if (authConfig.mode === 'oidc') checkOidcOrganizations(authConfig);
+
   // ============ GIT SYNC INITIALIZATION ============
   let gitSyncService: GitSyncService | undefined;
   let testsSourcePath: string;
@@ -443,8 +492,9 @@ async function startServer() {
   // Compliance reports (SB-PC-2026-001 etc.) - read-only ES projections
   app.use('/api/reports', reportsRoutes);
 
-  // CLI auth - device flow for headless CLI authentication
-  app.use('/api/cli/auth', cliAuthRoutes);
+  // CLI auth - device flow for headless CLI authentication (Clerk mode only,
+  // see the CLI token middleware above)
+  if (authConfig.mode === 'clerk') app.use('/api/cli/auth', cliAuthRoutes);
 
   app.use('/api/api-keys', apiKeysRoutes);
 
@@ -453,6 +503,9 @@ async function startServer() {
 
   // About dialog: running release, its notes, official agent version
   app.use('/api/about', aboutRoutes);
+
+  // Sign-in: which mode the install runs (public, read before sign-in)
+  app.use('/api/auth', createAuthRouter(authConfig));
 
   // ============ ERROR HANDLING ============
   app.use(notFoundHandler);
@@ -737,6 +790,7 @@ function startBackgroundJobs(httpServer?: http.Server) {
 const CLUSTER_WORKERS = Math.max(0, parseInt(process.env.CLUSTER_WORKERS || '0', 10) || 0);
 
 if (cluster.isPrimary && CLUSTER_WORKERS > 1) {
+  if (authConfig.mode === 'oidc') checkOidcOrganizations(authConfig);
   console.log(`[cluster] Primary ${process.pid} forking ${CLUSTER_WORKERS} workers`);
   for (let i = 0; i < CLUSTER_WORKERS; i++) {
     cluster.fork();
