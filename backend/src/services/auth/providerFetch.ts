@@ -106,6 +106,10 @@ function send(agent: HttpsAgent, req: Outgoing): Promise<Response> {
   if (!https && !(url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) {
     return Promise.reject(networkError(`refused a request to ${url.protocol}//${url.host}: only https is allowed`));
   }
+  // As the default fetch does. The address is not quoted: it holds the credentials.
+  if (url.username !== '' || url.password !== '') {
+    return Promise.reject(networkError('refused an address with a user name or password'));
+  }
   if (signal?.aborted) return Promise.reject(abortReason(signal));
 
   return new Promise<Response>((resolve, reject) => {
@@ -173,7 +177,7 @@ function send(agent: HttpsAgent, req: Outgoing): Promise<Response> {
  * It never follows a redirect, stops when the init's signal aborts (rejecting
  * with the signal's reason), refuses a response body over
  * MAX_PROVIDER_RESPONSE_BYTES, and refuses any address that is not https or
- * plain http to this machine.
+ * plain http to this machine, or that holds a user name or password.
  */
 export function providerFetch(caPem: string | undefined): typeof fetch | undefined {
   if (caPem === undefined) return undefined;

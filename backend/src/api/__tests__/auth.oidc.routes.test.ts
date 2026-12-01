@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import request from 'supertest';
 import type { Response as TestResponse } from 'supertest';
 import { inspect } from 'node:util';
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
 import { configFor, startFakeProvider } from '../../__tests__/helpers/fakeOidcProvider.js';
@@ -36,10 +37,11 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
 
 const { createAuthRouter, logSafeUrl } = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
-const { requireClerkAuth } = await import('../../middleware/clerk.middleware.js');
+const { requireClerkAuth, requirePermission } = await import('../../middleware/clerk.middleware.js');
 const { acceptApiKey } = await import('../../middleware/apiKeyAuth.middleware.js');
 const { createOidcClient } = await import('../../services/auth/oidcClient.js');
 const { listAuthUsers } = await import('../../services/auth/authUsers.js');
+const { localDirectory } = await import('../../services/identity/localDirectory.js');
 const { seal } = await import('../../services/auth/sealed.js');
 const { generateApiKey } = await import('../../services/apiKeys/apiKeys.service.js');
 
@@ -62,6 +64,8 @@ async function buildApp(cfg: OidcConfig, opts: { apiKeys?: boolean } = {}): Prom
   const ok = (_req: Request, res: Response) => { res.json({ ok: true }); };
   a.get('/api/x', requireClerkAuth(), ok);
   a.post('/api/x', requireClerkAuth(), ok);
+  a.get('/api/admin-only', requireClerkAuth(), requirePermission('settings:users:manage'), ok);
+  a.get('/echo-cookie', (req: Request, res: Response) => { res.json({ cookie: req.headers.cookie ?? '' }); });
   return a;
 }
 
@@ -91,6 +95,31 @@ function setCookies(res: TestResponse): string[] {
   if (Array.isArray(h)) return h.map(String);
   return typeof h === 'string' ? [h] : [];
 }
+
+// Transaction cookies are named per sign-in: the base name, "_", and the
+// first 16 hex characters of the SHA-256 of the transaction's state.
+const TX = 'achilles_oidc_tx';
+const txName = (state: string, base = TX) => `${base}_${createHash('sha256').update(state).digest('hex').slice(0, 16)}`;
+const stateOf = (location: string) => new URL(location).searchParams.get('state')!;
+// The Set-Cookie lines for transaction cookies of any suffix.
+const txSetCookies = (res: TestResponse, base = TX) => setCookies(res).filter((c) => c.startsWith(`${base}_`));
+// The transaction cookie a login set (the one with a value), as name and value.
+function txCookieOf(res: TestResponse, base = TX): { name: string; value: string; line: string } | undefined {
+  for (const line of txSetCookies(res, base)) {
+    const m = /^([^=]+)=([^;]+)/.exec(line);
+    if (m) return { name: m[1], value: m[2], line };
+  }
+  return undefined;
+}
+// The names of the cookies a jar sends, from a route that echoes the Cookie header.
+async function jarNames(a: Agent): Promise<string[]> {
+  const res = await a.get('/echo-cookie');
+  const header = String(res.body.cookie ?? '');
+  return header === '' ? [] : header.split(';').map((p) => p.slice(0, p.indexOf('=')).trim());
+}
+// A sealed transaction, as the login route makes one.
+const sealTx = (tx: { state: string; expiresAt: number; returnTo?: string }) =>
+  seal('oidc-tx-v1', JSON.stringify({ nonce: 'n', verifier: 'v', returnTo: '/', ...tx }));
 // The full Set-Cookie line for one cookie name, or undefined.
 function setCookieFor(res: TestResponse, name: string): string | undefined {
   return setCookies(res).find((c) => c.startsWith(`${name}=`));
@@ -171,6 +200,79 @@ describe('sign-in routes (OIDC mode)', () => {
     expect((await agent.get('/api/auth/session')).status).toBe(200);
   });
 
+  it('a new sign-in\'s role applies to the person\'s other sessions, and no mapped role ends them all', async () => {
+    const jar1 = request.agent(app);
+    const jar2 = request.agent(app);
+    const jar3 = request.agent(app);
+    const jar4 = request.agent(app);
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['admin'] });
+    expect((await signIn(jar1)).headers.location).toBe('/tests');
+    expect((await jar1.get('/api/admin-only')).status).toBe(200);
+
+    // The provider now says analyst.
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['analyst'] });
+    expect((await signIn(jar2)).headers.location).toBe('/tests');
+    expect((await jar1.get('/api/admin-only')).status).toBe(403);
+    expect((await jar1.get('/api/x')).status).toBe(200);
+    expect((await jar1.get('/api/auth/session')).body.role).toBe('analyst');
+    expect((await jar2.get('/api/admin-only')).status).toBe(403);
+    expect((await localDirectory.listUsers()).map((u) => [u.email, u.role])).toEqual([['ana@example.org', 'analyst']]);
+
+    // The provider now gives no mapped role.
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['Everyone'] });
+    const refused = await signIn(jar3);
+    expect(refused.headers.location).toBe('/no-access');
+    expect(sessionCookieOf(refused)).toBeUndefined();
+    expect((await jar1.get('/api/x')).status).toBe(401);
+    expect((await jar2.get('/api/x')).status).toBe(401);
+    expect(testDb.prepare('SELECT active FROM auth_users').all()).toEqual([{ active: 0 }]);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_sessions WHERE revoked_at IS NULL').get()).toEqual({ n: 0 });
+
+    // A later sign-in with a mapped role makes the row active again.
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['operator'] });
+    expect((await signIn(jar4)).headers.location).toBe('/tests');
+    expect(testDb.prepare('SELECT active, role FROM auth_users').all()).toEqual([{ active: 1, role: 'operator' }]);
+    expect((await jar4.get('/api/x')).status).toBe(200);
+    expect((await jar1.get('/api/x')).status).toBe(401);
+  });
+
+  it('no mapped role ends the session the browser carried, whoever it belongs to', async () => {
+    // Bo is signed in in this browser; Ana then signs in here with no mapped role.
+    p.setUser({ sub: 'bo', roles: ['admin'] });
+    const bo = sessionCookieOf(await signIn(agent));
+    expect((await agent.get('/api/x')).status).toBe(200);
+    p.setUser({ sub: 'ana', roles: ['Everyone'] });
+    expect((await signIn(agent)).headers.location).toBe('/no-access');
+    expect((await request(app).get('/api/x').set('Cookie', `achilles_session=${bo}`)).status).toBe(401);
+    // Bo's row stays active and only Bo's row exists: no row is made for Ana.
+    expect(testDb.prepare('SELECT subject, active FROM auth_users').all()).toEqual([{ subject: 'bo', active: 1 }]);
+  });
+
+  it('a failure while storing the sign-in changes nothing and ends at the signed-out page', async () => {
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['admin'] });
+    const carried = sessionCookieOf(await signIn(agent));
+    expect((await agent.get('/api/admin-only')).status).toBe(200);
+    const rowsBefore = testDb.prepare('SELECT * FROM auth_sessions ORDER BY id_hash').all();
+    const userBefore = testDb.prepare('SELECT * FROM auth_users').all();
+
+    // The provider now says analyst under another name; creating the new session fails once.
+    p.setUser({ sub: 's1', name: 'Ana R.', email: 'ana@example.org', roles: ['analyst'] });
+    testDb.exec(`CREATE TRIGGER fail_session BEFORE INSERT ON auth_sessions
+      BEGIN SELECT RAISE(ABORT, 'insert refused'); END`);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failed = await signIn(agent);
+    testDb.exec('DROP TRIGGER fail_session');
+    expect(failed.status).toBe(302);
+    expect(failed.headers.location).toBe('/signed-out?reason=sign_in_failed');
+    expect(sessionCookieOf(failed)).toBeUndefined();
+    expect(errors.mock.calls.map((c) => c.join(' ')).some((l) => l.startsWith('[auth]'))).toBe(true);
+
+    // Rolled back: the carried session is not revoked and keeps its role, no new row, the user is as it was.
+    expect(testDb.prepare('SELECT * FROM auth_sessions ORDER BY id_hash').all()).toEqual(rowsBefore);
+    expect(testDb.prepare('SELECT * FROM auth_users').all()).toEqual(userBefore);
+    expect((await request(app).get('/api/admin-only').set('Cookie', `achilles_session=${carried}`)).status).toBe(200);
+  });
+
   it('gives no session without a mapped role', async () => {
     for (const claims of [{ sub: 'n1' }, { sub: 'n2', roles: ['Everyone'] }]) {
       p.setUser(claims);
@@ -191,15 +293,18 @@ describe('sign-in routes (OIDC mode)', () => {
     expect((await request(app).get('/api/auth/oidc/callback?code=a&state=b')).headers.location)
       .toBe('/signed-out?reason=expired');
 
-    // Wrong state: a second browser's transaction with the first browser's callback.
+    // Wrong state: a second browser's transaction with the first browser's
+    // callback. The callback's state selects a cookie the second browser does
+    // not have, so the provider is never asked.
     const startA = await agent.get('/api/auth/oidc/login');
     const cbA = new URL(await p.authorize(startA.headers.location));
     const other = request.agent(app);
     await other.get('/api/auth/oidc/login');
     const wrong = await other.get(cbA.pathname + cbA.search);
     expect(wrong.status).toBe(302);
-    expect(wrong.headers.location).toBe('/signed-out?reason=sign_in_failed');
+    expect(wrong.headers.location).toBe('/signed-out?reason=expired');
     expect(sessionCookieOf(wrong)).toBeUndefined();
+    expect(p.tokenRequests()).toBe(0);
 
     // The provider refuses: its text is logged by the client, never sent.
     p.tamper({ authorizeError: { error: 'access_denied', description: 'PROVIDER-DETAIL-123' } });
@@ -214,20 +319,24 @@ describe('sign-in routes (OIDC mode)', () => {
 
   it('reads a transaction it cannot use as expired', async () => {
     const start = await request(app).get('/api/auth/oidc/login');
-    const tx = cookieValueOf(start, 'achilles_oidc_tx');
-    expect(tx).toEqual(expect.any(String));
+    const tx = txCookieOf(start);
+    expect(tx?.value).toEqual(expect.any(String));
+    const { name, value } = tx!;
+    expect(name).toBe(txName(stateOf(start.headers.location)));
     const cb = new URL(await p.authorize(start.headers.location));
     const callback = (cookie: string) => request(app).get(cb.pathname + cb.search).set('Cookie', cookie);
-    const good = { state: 's', nonce: 'n', verifier: 'v', returnTo: '/', expiresAt: Date.now() + 60_000 };
+    const good = { state: cb.searchParams.get('state'), nonce: 'n', verifier: 'v', returnTo: '/', expiresAt: Date.now() + 60_000 };
     const cases = [
-      `achilles_oidc_tx=${tx}; achilles_oidc_tx=${tx}`, // sent twice
-      `achilles_oidc_tx=${tx}x`, // tampered
-      `achilles_oidc_tx=${seal('another-purpose', JSON.stringify(good))}`,
-      `achilles_oidc_tx=${seal('oidc-tx-v1', 'not json')}`,
-      `achilles_oidc_tx=${seal('oidc-tx-v1', JSON.stringify({ ...good, verifier: 7 }))}`,
-      `achilles_oidc_tx=${seal('oidc-tx-v1', JSON.stringify({ ...good, expiresAt: String(good.expiresAt) }))}`,
-      `achilles_oidc_tx=${seal('oidc-tx-v1', JSON.stringify([good]))}`,
-      `achilles_oidc_tx=${seal('oidc-tx-v1', JSON.stringify({ ...good, expiresAt: Date.now() - 1 }))}`,
+      `${name}=${value}; ${name}=${value}`, // sent twice
+      `${name}=${value}x`, // tampered
+      `${TX}=${value}`, // the old, unsuffixed name
+      `${txName('another state')}=${value}`, // another sign-in's name
+      `${name}=${seal('another-purpose', JSON.stringify(good))}`,
+      `${name}=${seal('oidc-tx-v1', 'not json')}`,
+      `${name}=${seal('oidc-tx-v1', JSON.stringify({ ...good, verifier: 7 }))}`,
+      `${name}=${seal('oidc-tx-v1', JSON.stringify({ ...good, expiresAt: String(good.expiresAt) }))}`,
+      `${name}=${seal('oidc-tx-v1', JSON.stringify([good]))}`,
+      `${name}=${seal('oidc-tx-v1', JSON.stringify({ ...good, expiresAt: Date.now() - 1 }))}`,
     ];
     for (const cookie of cases) {
       const res = await callback(cookie);
@@ -236,9 +345,122 @@ describe('sign-in routes (OIDC mode)', () => {
     }
     // None of them reached the provider's token endpoint; the real transaction still works.
     expect(p.tokenRequests()).toBe(0);
-    const done = await callback(`achilles_oidc_tx=${tx}`);
+    const done = await callback(`${name}=${value}`);
     expect(done.headers.location).toBe('/');
     expect(p.tokenRequests()).toBe(1);
+  });
+
+  it('reads a callback state that is not one string of at most 512 characters as expired, without asking the provider', async () => {
+    const start = await agent.get('/api/auth/oidc/login');
+    const cb = new URL(await p.authorize(start.headers.location));
+    const code = cb.searchParams.get('code')!;
+    const state = cb.searchParams.get('state')!;
+    const queries = [
+      `code=${code}`, // no state
+      `code=${code}&state=${state}&state=${state}`, // twice
+      `code=${code}&state[a]=${state}`, // an object
+      `code=${code}&state=${'s'.repeat(513)}`, // too long
+      `code=${code}&state=`, // empty
+    ];
+    for (const q of queries) {
+      const res = await agent.get(`/api/auth/oidc/callback?${q}`);
+      expect(res.status).toBe(302);
+      expect(res.headers.location).toBe('/signed-out?reason=expired');
+      expect(sessionCookieOf(res)).toBeUndefined();
+      // Nothing is cleared, so the sign-in in progress is untouched.
+      expect(txSetCookies(res)).toEqual([]);
+    }
+    expect(p.tokenRequests()).toBe(0);
+    expect((await agent.get(cb.pathname + cb.search)).headers.location).toBe('/');
+  });
+
+  it('still has the client check the state: a cookie named for the callback\'s state that holds another fails', async () => {
+    const start = await request(app).get('/api/auth/oidc/login');
+    const { value } = txCookieOf(start)!;
+    const cb = new URL(await p.authorize(start.headers.location));
+    // The real transaction (state A) under the name of another state B, and a callback that says B.
+    cb.searchParams.set('state', 'state-B');
+    const res = await request(app).get(cb.pathname + cb.search).set('Cookie', `${txName('state-B')}=${value}`);
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('/signed-out?reason=sign_in_failed');
+    expect(sessionCookieOf(res)).toBeUndefined();
+    expect(p.tokenRequests()).toBe(0);
+  });
+
+  it.each([['A then B', ['A', 'B']], ['B then A', ['B', 'A']]])(
+    'two sign-ins started together in one browser both complete (%s)',
+    async (_name, order) => {
+      const begin = async (returnTo: string) => {
+        const start = await agent.get('/api/auth/oidc/login').query({ returnTo });
+        expect(start.status).toBe(302);
+        return new URL(await p.authorize(start.headers.location));
+      };
+      const tabs: Record<string, { cb: URL; returnTo: string }> = {
+        A: { cb: await begin('/tests'), returnTo: '/tests' },
+        B: { cb: await begin('/analytics'), returnTo: '/analytics' },
+      };
+      expect((await jarNames(agent)).filter((n) => n.startsWith(`${TX}_`))).toHaveLength(2);
+
+      const sessions: string[] = [];
+      for (const tab of order) {
+        const { cb, returnTo } = tabs[tab];
+        const done = await agent.get(cb.pathname + cb.search);
+        expect(done.status).toBe(302);
+        expect(done.headers.location).toBe(returnTo);
+        sessions.push(sessionCookieOf(done)!);
+        expect((await agent.get('/api/auth/session')).status).toBe(200);
+      }
+      expect(p.tokenRequests()).toBe(2);
+      // One session cookie and no transaction cookie are left, and the session works.
+      const names = await jarNames(agent);
+      expect(names).toEqual(['achilles_session']);
+      expect((await agent.get('/api/x')).status).toBe(200);
+      // The browser's first session ended when the second sign-in completed.
+      expect((await request(app).get('/api/x').set('Cookie', `achilles_session=${sessions[0]}`)).status).toBe(401);
+      expect((await request(app).get('/api/x').set('Cookie', `achilles_session=${sessions[1]}`)).status).toBe(200);
+    },
+  );
+
+  it('six logins in a row leave at most five transaction cookies in the browser', async () => {
+    const names: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const start = await agent.get('/api/auth/oidc/login');
+      expect(start.status).toBe(302);
+      names.push(txCookieOf(start)!.name);
+      const held = (await jarNames(agent)).filter((n) => n.startsWith(`${TX}_`));
+      expect(held.length).toBeLessThanOrEqual(5);
+    }
+    const held = (await jarNames(agent)).filter((n) => n.startsWith(`${TX}_`));
+    expect(held).toHaveLength(5);
+    // All six were distinct, the newest is kept, and every one held was set by these logins.
+    expect(new Set(names).size).toBe(6);
+    expect(held).toContain(names[5]);
+    for (const n of held) expect(names).toContain(n);
+  });
+
+  it('at login, clears unreadable, expired and old-shape transaction cookies, and keeps the four latest readable ones', async () => {
+    const now = Date.now();
+    const readable = [1, 2, 3, 4, 5].map((i) => ({ name: txName(`ok-${i}`), value: sealTx({ state: `ok-${i}`, expiresAt: now + i * 60_000 }) }));
+    const expired = { name: txName('old'), value: sealTx({ state: 'old', expiresAt: now - 1 }) };
+    const garbage = { name: `${TX}_0123456789abcdef`, value: 'garbage' };
+    const header = [
+      `${TX}=old-shape`, `other=1`,
+      ...[...readable].reverse().map((c) => `${c.name}=${c.value}`),
+      `${expired.name}=${expired.value}`, `${garbage.name}=${garbage.value}`,
+    ].join('; ');
+    const start = await request(app).get('/api/auth/oidc/login').set('Cookie', header);
+    expect(start.status).toBe(302);
+    const clearedNames = setCookies(start)
+      .filter((l) => /^[^=]+=;/.test(l) && l.includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'))
+      .map((l) => l.slice(0, l.indexOf('=')));
+    // The earliest readable one (ok-1) goes, so four remain beside the new one.
+    expect(clearedNames.sort()).toEqual([TX, garbage.name, expired.name, readable[0].name].sort());
+    const fresh = txCookieOf(start)!;
+    expect(fresh.name).toBe(txName(stateOf(start.headers.location)));
+    expect(setCookies(start).filter((l) => !/^[^=]+=;/.test(l))).toHaveLength(1);
+    for (const part of ['Path=/', 'HttpOnly', 'SameSite=Lax']) {
+      for (const line of setCookies(start)) expect(line.split('; ')).toContain(part);
+    }
   });
 
   it('callback twice: the second time ends at the signed-out page and the session stays', async () => {
@@ -270,7 +492,7 @@ describe('sign-in routes (OIDC mode)', () => {
     const login = await agent.get('/api/auth/oidc/login');
     expect(login.status).toBe(302);
     expect(login.headers.location).toBe('/signed-out?reason=provider_unreachable');
-    expect(setCookieFor(login, 'achilles_oidc_tx')).toBeUndefined();
+    expect(txSetCookies(login)).toEqual([]);
     expect((await request(appWithApiKeyAuth).get('/api/x').set('Authorization', `Bearer ${key.key}`)).status).toBe(200);
     // A session made before the outage keeps working: it never asks the provider.
     expect((await request(app).get('/api/x').set('Cookie', `achilles_session=${before}`)).status).toBe(200);
@@ -294,14 +516,14 @@ describe('sign-in routes (OIDC mode)', () => {
     // loadAuthConfig derives from an https public URL.
     const httpsApp = await buildApp(configFor(p, { secureCookies: true }));
     const start = await request(httpsApp).get('/api/auth/oidc/login');
-    const tx = String(start.headers['set-cookie']);
-    expect(tx.startsWith('__Host-achilles_oidc_tx=')).toBe(true);
-    for (const part of ['Max-Age=600', 'Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) expect(tx.split('; ')).toContain(part);
-    expect(tx).not.toMatch(/Domain=/i);
+    expect(setCookies(start)).toHaveLength(1);
+    const tx = txCookieOf(start, '__Host-achilles_oidc_tx')!;
+    expect(tx.name).toBe(txName(stateOf(start.headers.location), '__Host-achilles_oidc_tx'));
+    for (const part of ['Max-Age=600', 'Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) expect(tx.line.split('; ')).toContain(part);
+    expect(tx.line).not.toMatch(/Domain=/i);
 
     const cb = new URL(await p.authorize(start.headers.location));
-    const txValue = cookieValueOf(start, '__Host-achilles_oidc_tx');
-    const done = await request(httpsApp).get(cb.pathname + cb.search).set('Cookie', `__Host-achilles_oidc_tx=${txValue}`);
+    const done = await request(httpsApp).get(cb.pathname + cb.search).set('Cookie', `${tx.name}=${tx.value}`);
     expect(done.headers.location).toBe('/');
     const session = setCookieFor(done, '__Host-achilles_session');
     expect(session).toEqual(expect.any(String));
@@ -317,7 +539,7 @@ describe('sign-in routes (OIDC mode)', () => {
 
   it('sets the cookies without the prefix and without Secure on http://localhost', async () => {
     const start = await request(app).get('/api/auth/oidc/login');
-    const tx = setCookieFor(start, 'achilles_oidc_tx');
+    const tx = txCookieOf(start)?.line;
     expect(tx).toEqual(expect.any(String));
     for (const part of ['Max-Age=600', 'Path=/', 'HttpOnly', 'SameSite=Lax']) expect(tx!.split('; ')).toContain(part);
     expect(tx!.split('; ')).not.toContain('Secure');
@@ -328,57 +550,61 @@ describe('sign-in routes (OIDC mode)', () => {
   });
 
   it('clears the transaction cookie on every way out of the callback', async () => {
-    const cleared = (res: TestResponse) => {
-      const line = setCookieFor(res, 'achilles_oidc_tx');
-      expect(line).toEqual(expect.any(String));
-      const parts = line!.split('; ');
-      expect(parts[0]).toBe('achilles_oidc_tx=');
+    // Only the cookie the callback's state names is cleared, with the flags it was set with.
+    const cleared = (res: TestResponse, state: string) => {
+      const lines = txSetCookies(res);
+      expect(lines).toHaveLength(1);
+      const parts = lines[0].split('; ');
+      expect(parts[0]).toBe(`${txName(state)}=`);
       for (const part of ['Path=/', 'HttpOnly', 'SameSite=Lax', 'Expires=Thu, 01 Jan 1970 00:00:00 GMT']) expect(parts).toContain(part);
-      expect(line).not.toMatch(/Domain=/i);
+      expect(lines[0]).not.toMatch(/Domain=/i);
     };
     const begin = async (a: Agent) => {
-      const start = await a.get('/api/auth/oidc/login');
+      const start = await a.get('/api/auth/oidc/login').query({ returnTo: '/tests' });
       const cb = new URL(await p.authorize(start.headers.location));
-      return () => a.get(cb.pathname + cb.search);
+      return { state: stateOf(start.headers.location), finish: () => a.get(cb.pathname + cb.search) };
     };
 
     // Signed in.
-    const ok = await signIn(request.agent(app));
+    const okRun = await begin(request.agent(app));
+    const ok = await okRun.finish();
     expect(ok.headers.location).toBe('/tests');
-    cleared(ok);
+    cleared(ok, okRun.state);
     // No role.
     p.setUser({ sub: 'n1' });
-    const noRole = await signIn(request.agent(app));
+    const noRoleRun = await begin(request.agent(app));
+    const noRole = await noRoleRun.finish();
     expect(noRole.headers.location).toBe('/no-access');
-    cleared(noRole);
+    cleared(noRole, noRoleRun.state);
     p.setUser({ sub: 's1', roles: ['admin'] });
     // Refused by the provider.
     p.tamper({ authorizeError: { error: 'access_denied', description: 'no' } });
-    const failed = await signIn(request.agent(app));
+    const failedRun = await begin(request.agent(app));
+    const failed = await failedRun.finish();
     expect(failed.headers.location).toBe('/signed-out?reason=sign_in_failed');
-    cleared(failed);
+    cleared(failed, failedRun.state);
     // No transaction, and an unreadable one.
     const none = await request(app).get('/api/auth/oidc/callback?code=a&state=b');
     expect(none.headers.location).toBe('/signed-out?reason=expired');
-    cleared(none);
-    const bad = await request(app).get('/api/auth/oidc/callback?code=a&state=b').set('Cookie', 'achilles_oidc_tx=zzz');
+    cleared(none, 'b');
+    const bad = await request(app).get('/api/auth/oidc/callback?code=a&state=b').set('Cookie', `${txName('b')}=zzz`);
     expect(bad.headers.location).toBe('/signed-out?reason=expired');
-    cleared(bad);
+    cleared(bad, 'b');
     // The provider is down at the callback.
     const unreachable = await begin(request.agent(app));
     p.down(true);
-    const down = await unreachable();
+    const down = await unreachable.finish();
     expect(down.headers.location).toBe('/signed-out?reason=provider_unreachable');
-    cleared(down);
+    cleared(down, unreachable.state);
     p.down(false);
     // An unexpected failure after the provider answered (the database is gone).
     const broken = await begin(request.agent(app));
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     testDb.close();
-    const crashed = await broken();
+    const crashed = await broken.finish();
     expect(crashed.status).toBe(302);
     expect(crashed.headers.location).toBe('/signed-out?reason=sign_in_failed');
-    cleared(crashed);
+    cleared(crashed, broken.state);
     expect(sessionCookieOf(crashed)).toBeUndefined();
     const logged = [...errors.mock.calls, ...warn.mock.calls].map((c) => c.join(' '));
     expect(logged.some((l) => l.startsWith('[auth]'))).toBe(true);
@@ -434,6 +660,31 @@ describe('sign-in routes (OIDC mode)', () => {
     expect((await a.get('/api/auth/session')).status).toBe(401);
   });
 
+  it('answers only GET on login and callback: HEAD gets 405 with Allow: GET and changes nothing', async () => {
+    const head = await request(app).head('/api/auth/oidc/login').query({ returnTo: '/tests' });
+    expect(head.status).toBe(405);
+    expect(head.headers.allow).toBe('GET');
+    expect(setCookies(head)).toEqual([]);
+    expect(p.discoveryRequests()).toBe(0);
+
+    const start = await agent.get('/api/auth/oidc/login');
+    const cb = new URL(await p.authorize(start.headers.location));
+    const headCb = await agent.head(cb.pathname + cb.search);
+    expect(headCb.status).toBe(405);
+    expect(headCb.headers.allow).toBe('GET');
+    expect(setCookies(headCb)).toEqual([]);
+    expect(p.tokenRequests()).toBe(0);
+    for (const method of ['post', 'put', 'delete'] as const) {
+      const res = await request(app)[method]('/api/auth/oidc/callback');
+      expect(res.status).toBe(405);
+      expect(res.headers.allow).toBe('GET');
+    }
+    // The sign-in in progress is untouched.
+    const done = await agent.get(cb.pathname + cb.search);
+    expect(done.headers.location).toBe('/');
+    expect(p.tokenRequests()).toBe(1);
+  });
+
   it('limits sign-in attempts per address', async () => {
     const codes: number[] = [];
     let limited: TestResponse | undefined;
@@ -464,7 +715,7 @@ describe('sign-in routes (OIDC mode)', () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const)
       .map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
     const start = await agent.get('/api/auth/oidc/login').query({ returnTo: '/tests' });
-    const tx = cookieValueOf(start, 'achilles_oidc_tx')!;
+    const tx = txCookieOf(start)!.value;
     const cb = new URL(await p.authorize(start.headers.location));
     const done = await agent.get(cb.pathname + cb.search);
     const session = sessionCookieOf(done)!;

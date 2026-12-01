@@ -57,7 +57,9 @@ export interface OidcClient {
 
 type OpenIdClient = typeof import('openid-client');
 
-const TX_LIFETIME_MS = 10 * 60_000;
+/** How long a started sign-in can be completed: the transaction's expiry and its cookie's Max-Age. */
+export const TX_LIFETIME_MS = 10 * 60_000;
+const MAX_RETURN_TO_BYTES = 1024;
 const DISCOVERY_TTL_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_SECONDS = 10;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -142,10 +144,11 @@ function refused(step: string, reason: string): SignInError {
 /**
  * The path to return to after sign-in: a same-origin path, else "/".
  * Refuses another origin ("//host", "/\host", "https://..."), control
- * characters, API paths and anything over 2048 characters.
+ * characters, API paths in any letter case and anything over 1024 bytes of
+ * UTF-8 (the value travels in a cookie).
  */
 export function safeReturnTo(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 2048) return '/';
+  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_RETURN_TO_BYTES) return '/';
   if (!value.startsWith('/') || value.startsWith('//')) return '/';
   if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '/';
   const base = 'http://return-to.invalid';
@@ -156,7 +159,8 @@ export function safeReturnTo(value: unknown): string {
     return '/';
   }
   if (url.origin !== base) return '/';
-  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return '/';
+  const path = url.pathname.toLowerCase();
+  if (path === '/api' || path.startsWith('/api/')) return '/';
   return value;
 }
 
@@ -216,7 +220,8 @@ export function createOidcClient(config: OidcConfig): OidcClient {
       } catch {
         url = null;
       }
-      const ok = url !== null && (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url)));
+      // Plain http only when the issuer itself is plain http on this machine.
+      const ok = url !== null && (url.protocol === 'https:' || (allowHttp && url.protocol === 'http:' && isLoopback(url)));
       if (!ok) throw refused('discovery', `the provider's ${name} is not an https address`);
     }
     return configuration;
@@ -280,6 +285,10 @@ export function createOidcClient(config: OidcConfig): OidcClient {
         });
         const idClaims = tokens.claims();
         if (!idClaims) throw refused('completing the sign-in', 'the token response holds no ID token');
+        // The subject is the user's key: an empty one would name no one.
+        if (typeof idClaims.sub !== 'string' || idClaims.sub.trim() === '') {
+          throw refused('completing the sign-in', 'the ID token has an empty subject');
+        }
         const claims: Record<string, unknown> = { ...idClaims };
         return {
           issuer: config.issuer,

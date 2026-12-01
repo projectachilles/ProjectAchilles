@@ -59,16 +59,24 @@ function toAuthUser(row: AuthUserRow): AuthUser | null {
 
 const COLUMNS = 'id, issuer, subject, name, email, role, active, validated_at, first_seen_at, last_seen_at';
 
+function isBlank(value: unknown): boolean {
+  return typeof value !== 'string' || value.trim() === '';
+}
+
 /**
  * Records a sign-in: creates the user or updates the existing one with the
  * name, email and role the provider gave this time, and makes them active.
  * One statement, so two sign-ins at the same moment cannot make two rows.
+ * Throws on an empty issuer or subject: such a key would name no one.
  */
 export function upsertSignedInUser(
   who: Pick<VerifiedIdentity, 'issuer' | 'subject' | 'name' | 'email' | 'oid' | 'tid'>,
   role: AppRole,
   now: Date = new Date(),
 ): AuthUser {
+  if (isBlank(who.issuer) || isBlank(who.subject)) {
+    throw new Error('A signed-in user needs an issuer and a subject');
+  }
   const db = getDatabase();
   const at = now.toISOString();
   const row = db.prepare(`
@@ -92,6 +100,18 @@ export function upsertSignedInUser(
   const user = toAuthUser(row);
   if (!user) throw new Error('Signed-in user was stored with an invalid role');
   return user;
+}
+
+/**
+ * Marks the user with this issuer and subject inactive and returns their id,
+ * or null when there is no such user. One statement, so it can run inside a
+ * caller's transaction; the caller ends the user's sessions.
+ */
+export function deactivateUserByIdentity(issuer: string, subject: string): string | null {
+  const row = getDatabase()
+    .prepare('UPDATE auth_users SET active = 0 WHERE issuer = ? AND subject = ? RETURNING id')
+    .get(issuer, subject) as { id: string } | undefined;
+  return row ? row.id : null;
 }
 
 export function getAuthUser(id: string): AuthUser | null {

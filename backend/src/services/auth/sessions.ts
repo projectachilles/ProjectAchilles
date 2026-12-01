@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { getDatabase } from '../agent/database.js';
-import type { AppRole } from '../../types/roles.js';
+import { parseAppRole, type AppRole } from '../../types/roles.js';
 
 export type SessionKind = 'oidc' | 'break_glass';
 export interface SessionLifetimes { idleMinutes: number; maxHours: number; }
@@ -14,10 +14,22 @@ export interface SessionRecord {
 export interface NewSession { cookieValue: string; csrfToken: string; expiresAt: string; }
 
 const COOKIE_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-const ROLES: readonly string[] = ['admin', 'operator', 'analyst', 'explorer'];
 const KINDS: readonly string[] = ['oidc', 'break_glass'];
-// last_seen_at is written at most this often, so a busy page does not write on every request.
-const TOUCH_INTERVAL_MS = 60_000;
+// last_seen_at is written at most once a minute, so a busy page does not write
+// on every request, and at least every half idle timeout, so a short timeout
+// (one minute) does not end a session that is in use.
+const MAX_TOUCH_INTERVAL_MS = 60_000;
+
+function isCookieValue(value: unknown): value is string {
+  return typeof value === 'string' && COOKIE_SHAPE.test(value);
+}
+
+// The name of an error, and its code when it has a string one. Never its message.
+function errorKind(err: unknown): string {
+  const name = err instanceof Error ? err.name : typeof err;
+  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? `${name} ${code}` : name;
+}
 
 function hashCookie(cookieValue: string): string {
   return crypto.createHash('sha256').update(cookieValue).digest('hex');
@@ -50,13 +62,21 @@ interface SessionRow {
   expires_at: string;
 }
 
-/** Returns the live session for a cookie value, or null. Touches last_seen_at at most once a minute. */
+/**
+ * Returns the live session for a cookie value, or null. A session lives while
+ * now is before both its stored expiry and its creation plus the configured
+ * absolute lifetime (so a lowered OIDC_SESSION_MAX_HOURS shortens existing
+ * sessions), and before its last request plus the idle timeout. A stored time
+ * that does not parse means no session. Touches last_seen_at once a minute,
+ * or every half idle timeout when that is shorter; a failed touch is logged
+ * and the session is still returned.
+ */
 export function findSession(
   cookieValue: string,
   life: SessionLifetimes,
   now: Date = new Date(),
 ): SessionRecord | null {
-  if (typeof cookieValue !== 'string' || !COOKIE_SHAPE.test(cookieValue)) return null;
+  if (!isCookieValue(cookieValue)) return null;
   const db = getDatabase();
   const idHash = hashCookie(cookieValue);
   const row = db
@@ -68,19 +88,31 @@ export function findSession(
   if (!row) return null;
 
   const nowMs = now.getTime();
-  const nowIso = now.toISOString();
-  if (!(nowIso < row.expires_at)) return null;
-  const idleEnds = new Date(new Date(row.last_seen_at).getTime() + life.idleMinutes * 60_000).getTime();
-  if (!(nowMs < idleEnds)) return null;
+  const createdMs = Date.parse(row.created_at);
+  const expiresMs = Date.parse(row.expires_at);
+  const lastSeenMs = Date.parse(row.last_seen_at);
+  // NaN fails every comparison below, so an unreadable time is no session.
+  if (!Number.isFinite(createdMs) || !Number.isFinite(expiresMs) || !Number.isFinite(lastSeenMs)) return null;
+  const ends = Math.min(expiresMs, createdMs + life.maxHours * 3_600_000);
+  if (!(nowMs < ends)) return null;
+  const idleMs = life.idleMinutes * 60_000;
+  if (!(nowMs < lastSeenMs + idleMs)) return null;
   // The table has no CHECK, so a value that is not a known one is refused here.
-  if (!ROLES.includes(row.role) || !KINDS.includes(row.kind)) return null;
+  const role = parseAppRole(row.role);
+  if (!role || !KINDS.includes(row.kind)) return null;
 
-  if (nowMs - new Date(row.last_seen_at).getTime() >= TOUCH_INTERVAL_MS) {
-    db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id_hash = ?').run(nowIso, idHash);
+  if (nowMs - lastSeenMs >= Math.min(MAX_TOUCH_INTERVAL_MS, idleMs / 2)) {
+    try {
+      db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id_hash = ?').run(now.toISOString(), idHash);
+    } catch (err) {
+      // Best effort: the session was found and is live. The error's name and
+      // code only; the statement never holds the cookie value, only its hash.
+      console.error(`[sessions] Could not record the session's last request (${errorKind(err)})`);
+    }
   }
   return {
     userId: row.user_id,
-    role: row.role as AppRole,
+    role,
     kind: row.kind as SessionKind,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
@@ -92,15 +124,16 @@ export function csrfTokenFor(cookieValue: string): string {
   return crypto.createHmac('sha256', cookieValue).update('achilles-csrf-v1').digest('base64url');
 }
 
+/** Whether a presented token is the session's. False, never a throw, for a value that is not a session cookie. */
 export function csrfTokenMatches(cookieValue: string, presented: unknown): boolean {
-  if (typeof presented !== 'string') return false;
+  if (!isCookieValue(cookieValue) || typeof presented !== 'string') return false;
   const expected = Buffer.from(csrfTokenFor(cookieValue));
   const given = Buffer.from(presented);
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
 export function revokeSession(cookieValue: string, now: Date = new Date()): void {
-  if (typeof cookieValue !== 'string' || !COOKIE_SHAPE.test(cookieValue)) return;
+  if (!isCookieValue(cookieValue)) return;
   getDatabase()
     .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id_hash = ? AND revoked_at IS NULL')
     .run(now.toISOString(), hashCookie(cookieValue));
@@ -111,6 +144,16 @@ export function revokeUserSessions(userId: string, now: Date = new Date()): numb
   return getDatabase()
     .prepare('UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
     .run(now.toISOString(), userId).changes;
+}
+
+/**
+ * Sets the role of every live session of a user, and returns how many it
+ * changed. One statement, so it can run inside a caller's transaction.
+ */
+export function setUserSessionsRole(userId: string, role: AppRole): number {
+  return getDatabase()
+    .prepare('UPDATE auth_sessions SET role = ? WHERE user_id = ? AND revoked_at IS NULL')
+    .run(role, userId).changes;
 }
 
 /** Deletes sessions whose absolute lifetime has passed. */

@@ -3,7 +3,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
-import { createOidcClient, safeReturnTo, SignInError } from '../oidcClient.js';
+import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../oidcClient.js';
 
 let p: FakeProvider;
@@ -140,7 +140,8 @@ describe('createOidcClient', () => {
   it('sets the expiry from the time it is given, and keeps only a safe return path', async () => {
     const now = new Date('2026-12-01T10:00:00.000Z');
     const { tx } = await client.beginSignIn('//evil.example', now);
-    expect(tx.expiresAt).toBe(now.getTime() + 10 * 60_000);
+    expect(TX_LIFETIME_MS).toBe(10 * 60_000);
+    expect(tx.expiresAt).toBe(now.getTime() + TX_LIFETIME_MS);
     expect(tx.returnTo).toBe('/');
     expect((await client.beginSignIn('/tests?x=1')).tx.returnTo).toBe('/tests?x=1');
   });
@@ -181,6 +182,14 @@ describe('createOidcClient', () => {
     p.tamper(fault);
     await fails('sign_in_failed', async () => client.completeSignIn(new URL(await p.authorize(url)), tx));
     expect(p.tokenRequests()).toBe(1);
+  });
+
+  it.each([[''], ['   ']])('refuses an ID token whose subject is %j', async (sub) => {
+    const warn = quiet();
+    p.setUser({ sub, roles: ['admin'] });
+    const { tx, callback } = await signIn();
+    await fails('sign_in_failed', () => client.completeSignIn(callback, tx));
+    expect(warn).toHaveBeenCalled();
   });
 
   it('refuses a wrong PKCE verifier', async () => {
@@ -313,5 +322,19 @@ describe('safeReturnTo', () => {
     ['/tests?x=1#y', '/tests?x=1#y'], ['/', '/'], [undefined, '/'], ['', '/'], ['tests', '/'],
     ['//evil.example', '/'], ['/\\evil.example', '/'], ['https://evil.example/', '/'],
     ['/a\nb', '/'], ['/api/auth/oidc/login', '/'], [['/a', '/b'], '/'], ['/' + 'a'.repeat(3000), '/'],
+    ['/API/x', '/'], ['/Api', '/'], ['/aPi/auth/oidc/login', '/'], ['/apix', '/apix'],
   ])('safeReturnTo(%j) is %j', (input, out) => expect(safeReturnTo(input)).toBe(out));
+
+  it('caps the value at 1024 bytes of UTF-8, not 1024 characters', () => {
+    const at = '/' + 'a'.repeat(1023);
+    expect(safeReturnTo(at)).toBe(at);
+    expect(safeReturnTo(at + 'a')).toBe('/');
+    // 601 characters, 1201 bytes.
+    const wide = '/' + 'é'.repeat(600);
+    expect(wide.length).toBeLessThan(1024);
+    expect(safeReturnTo(wide)).toBe('/');
+    // 512 bytes of two-byte characters plus the slash fit.
+    const fits = '/' + 'é'.repeat(511);
+    expect(safeReturnTo(fits)).toBe(fits);
+  });
 });

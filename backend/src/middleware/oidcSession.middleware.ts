@@ -49,6 +49,23 @@ export function readCookie(header: string | undefined, name: string): string | u
   return seen === 1 ? value : undefined;
 }
 
+/**
+ * The names in a Cookie header that start with `prefix` (compared exactly,
+ * from the start of the trimmed name), each listed once, in the order they
+ * first appear. A part with no `=` names no cookie.
+ */
+export function cookieNamesWithPrefix(header: string | undefined, prefix: string): string[] {
+  if (!header) return [];
+  const names: string[] = [];
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq < 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name.startsWith(prefix) && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
 // Error text is logged with the cookie value removed, should any layer have put it there.
 function describeError(err: unknown, cookieValue: string): string {
   const text = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
@@ -58,8 +75,9 @@ function describeError(err: unknown, cookieValue: string): string {
 /**
  * Sets `req.auth` (callable, with the same fields on the function, like the
  * CLI and API key principals) and `res.locals.oidcSession` for a request that
- * carries a live session of an active user. The role is the session's, fixed
- * at sign-in; the name and email come from the user's row. Mounted first in
+ * carries a live OIDC session of an active user whose issuer is OIDC_ISSUER.
+ * The role is the session's, set at sign-in and by the user's later sign-ins;
+ * the name and email come from the user's row. Mounted first in
  * the chain, so a cookie session wins over a bearer sent in the same request
  * and the CSRF guard applies to it.
  */
@@ -78,7 +96,9 @@ export function oidcSessionAuth(config: OidcConfig): RequestHandler {
     try {
       const session = findSession(cookieValue, life);
       const user = session ? getAuthUser(session.userId) : null;
-      if (session && user && user.active) {
+      // An OIDC session of an active user of the configured issuer: a session
+      // made under another OIDC_ISSUER ends when the setting changes.
+      if (session && session.kind === 'oidc' && user && user.active && user.issuer === config.issuer) {
         current = {
           cookieValue,
           csrfToken: csrfTokenFor(cookieValue),

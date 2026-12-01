@@ -7,7 +7,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../agent/database.js')>()),
   getDatabase: () => testDb,
 }));
-const { upsertSignedInUser, getAuthUser, listAuthUsers } = await import('../authUsers.js');
+const { upsertSignedInUser, getAuthUser, listAuthUsers, deactivateUserByIdentity } = await import('../authUsers.js');
 
 const ana = { issuer: 'https://idp', subject: 's1', name: 'Ana', email: 'ana@example.org', oid: null, tid: null };
 const t0 = new Date('2026-12-01T10:00:00.000Z');
@@ -70,6 +70,26 @@ describe('auth users', () => {
     const b = upsertSignedInUser(ana, 'admin', t0);
     expect(b.id).toBe(a.id);
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_users').get()).toEqual({ n: 1 });
+  });
+
+  it('refuses an empty issuer or subject and stores nothing', () => {
+    for (const who of [{ ...ana, issuer: '' }, { ...ana, subject: '' }, { ...ana, subject: '   ' }, { ...ana, issuer: ' ' }]) {
+      expect(() => upsertSignedInUser(who, 'admin', t0)).toThrow();
+    }
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_users').get()).toEqual({ n: 0 });
+  });
+
+  it('deactivates a user by issuer and subject and returns the id, or null when there is no such user', () => {
+    const a = upsertSignedInUser(ana, 'admin', t0);
+    const b = upsertSignedInUser({ ...ana, subject: 's2' }, 'admin', t0);
+    expect(deactivateUserByIdentity('https://other', 's1')).toBeNull();
+    expect(deactivateUserByIdentity(ana.issuer, 'nobody')).toBeNull();
+    expect(getAuthUser(a.id)?.active).toBe(true);
+    expect(deactivateUserByIdentity(ana.issuer, 's1')).toBe(a.id);
+    expect(getAuthUser(a.id)?.active).toBe(false);
+    expect(getAuthUser(b.id)?.active).toBe(true);
+    // A later sign-in makes the row active again.
+    expect(upsertSignedInUser(ana, 'analyst', t1)).toMatchObject({ id: a.id, active: true, role: 'analyst' });
   });
 
   it('stores the object id and tenant id when present, and no refresh token', () => {

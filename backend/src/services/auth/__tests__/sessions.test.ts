@@ -10,7 +10,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 
 const {
   createSession, findSession, csrfTokenFor, csrfTokenMatches,
-  revokeSession, revokeUserSessions, deleteExpiredSessions,
+  revokeSession, revokeUserSessions, deleteExpiredSessions, setUserSessionsRole,
 } = await import('../sessions.js');
 
 const life = { idleMinutes: 120, maxHours: 12 };
@@ -90,5 +90,79 @@ describe('session store', () => {
     make(); createSession({ userId: 'ou_2', role: 'analyst', kind: 'oidc' }, life, at(600));
     expect(deleteExpiredSessions(at(721))).toBe(1);
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get()).toEqual({ n: 1 });
+  });
+
+  it('ends existing sessions sooner when the absolute lifetime is lowered', () => {
+    const s = make();
+    const shorter = { idleMinutes: 120, maxHours: 2 };
+    expect(findSession(s.cookieValue, shorter, at(119))).not.toBeNull();
+    expect(findSession(s.cookieValue, shorter, at(120))).toBeNull();
+    // The stored expiry is still the earlier bound when the lifetime is raised.
+    expect(findSession(s.cookieValue, { idleMinutes: 120, maxHours: 24 }, at(720))).toBeNull();
+  });
+
+  it.each([['expires_at'], ['created_at']])('is no session when the stored %s is not a time', (column) => {
+    for (const bad of ['not a date', '', '9999-99-99T00:00:00.000Z']) {
+      const s = make();
+      testDb.prepare(`UPDATE auth_sessions SET ${column} = ?`).run(bad);
+      expect(findSession(s.cookieValue, life, at(1))).toBeNull();
+      testDb.prepare('DELETE FROM auth_sessions').run();
+    }
+  });
+
+  it('pins the idle boundary: alive 1 ms before last seen + idle, gone exactly at it', () => {
+    const idleMs = life.idleMinutes * 60_000;
+    expect(findSession(make().cookieValue, life, new Date(t0.getTime() + idleMs - 1))).not.toBeNull();
+    expect(findSession(make().cookieValue, life, new Date(t0.getTime() + idleMs))).toBeNull();
+  });
+
+  it('works with an idle timeout of one minute: last_seen_at is written at least every half timeout', () => {
+    const short = { idleMinutes: 1, maxHours: 12 };
+    const s = createSession({ userId: 'ou_1', role: 'admin', kind: 'oidc' }, short, t0);
+    const seen = () => (testDb.prepare('SELECT last_seen_at AS v FROM auth_sessions').get() as { v: string }).v;
+    const sec = (n: number) => new Date(t0.getTime() + n * 1000);
+    expect(findSession(s.cookieValue, short, sec(40))).not.toBeNull();
+    expect(seen()).toBe(sec(40).toISOString());
+    expect(findSession(s.cookieValue, short, sec(99))).not.toBeNull();
+    expect(findSession(s.cookieValue, short, sec(99 + 60))).toBeNull();
+  });
+
+  it('still finds the session when writing last_seen_at fails, and logs one line without the cookie', () => {
+    const s = make();
+    testDb.exec(`CREATE TRIGGER no_touch BEFORE UPDATE OF last_seen_at ON auth_sessions
+      BEGIN SELECT RAISE(ABORT, 'read-only'); END`);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(findSession(s.cookieValue, life, at(5))).toMatchObject({ userId: 'ou_1', role: 'admin' });
+      const lines = [...errors.mock.calls, ...warns.mock.calls].map((c) => c.map(String).join(' '));
+      expect(lines).toHaveLength(1);
+      expect(lines[0].startsWith('[sessions]')).toBe(true);
+      expect(lines[0]).not.toContain(s.cookieValue);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('answers false, without throwing, for a cookie value that is not of the cookie\'s shape', () => {
+    const a = make();
+    for (const bad of [undefined, null, 7, '', 'short', 'a'.repeat(44), ['x']] as unknown[]) {
+      expect(() => csrfTokenMatches(bad as string, a.csrfToken)).not.toThrow();
+      expect(csrfTokenMatches(bad as string, a.csrfToken)).toBe(false);
+    }
+    // A token derived from a malformed value is refused too.
+    expect(csrfTokenMatches('short', csrfTokenFor('short'))).toBe(false);
+  });
+
+  it('sets the role of every live session of a user, and of no other', () => {
+    const a = make();
+    const b = make();
+    const other = createSession({ userId: 'ou_2', role: 'admin', kind: 'oidc' }, life, t0);
+    revokeSession(b.cookieValue, at(1));
+    expect(setUserSessionsRole('ou_1', 'analyst')).toBe(1);
+    expect(findSession(a.cookieValue, life, at(2))?.role).toBe('analyst');
+    expect(findSession(other.cookieValue, life, at(2))?.role).toBe('admin');
+    const revoked = testDb.prepare('SELECT role FROM auth_sessions WHERE revoked_at IS NOT NULL').all();
+    expect(revoked).toEqual([{ role: 'admin' }]);
   });
 });

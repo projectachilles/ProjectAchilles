@@ -158,6 +158,16 @@ describe('a provider whose certificate a private CA signed', () => {
     expect(warn.mock.calls.flat().join(' ')).not.toContain('PRIVATE KEY-----');
   });
 
+  it('refuses a plain-http localhost endpoint named by an https issuer, without contacting it', async () => {
+    const warn = quiet();
+    const tokens = pA.tokenRequests();
+    pA.tamper({ discoveryTokenEndpoint: 'http://localhost:1/token' });
+    await expect(createOidcClient({ ...configFor(pA), caCertFile: caAFile }).beginSignIn('/'))
+      .rejects.toMatchObject({ category: 'sign_in_failed' });
+    expect(warn.mock.calls.flat().join(' ')).toContain('token_endpoint');
+    expect(pA.tokenRequests()).toBe(tokens);
+  });
+
   it('still trusts the public roots', () => {
     const { ca } = providerTlsOptions(caA.pem);
     expect(ca).toHaveLength(rootCertificates.length + 1);
@@ -307,18 +317,35 @@ describe('providerFetch', () => {
     }
   });
 
-  it('allows plain http to a loopback host only', async () => {
+  it('allows plain http to a loopback host only, and no address with a user name or password', async () => {
+    let served = 0;
     const s = await serve((_req, res) => {
+      served += 1;
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end('ok');
     }, null);
+    const tlsServer = await serve((_req, res) => {
+      served += 1;
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end('ok');
+    });
+    const f = providerFetch(caA.pem)!;
     try {
-      const res = await providerFetch(caA.pem)!(`${s.url}/x`);
+      const res = await f(`${s.url}/x`);
       expect(await res.text()).toBe('ok');
+      expect(served).toBe(1);
+      // Refused before any connection is made: a user name or password in the address.
+      const withCredentials = (base: string, userinfo: string) => base.replace('://', `://${userinfo}@`);
+      for (const base of [s.url, tlsServer.url]) {
+        for (const userinfo of ['user:pass', 'user', ':pass']) {
+          await expect(f(`${withCredentials(base, userinfo)}/x`)).rejects.toThrow(TypeError);
+        }
+      }
+      expect(served).toBe(1);
     } finally {
       await s.close();
+      await tlsServer.close();
     }
-    const f = providerFetch(caA.pem)!;
     // Refused before any connection is made.
     await expect(f('http://idp.example.org/.well-known/openid-configuration')).rejects.toThrow(TypeError);
     await expect(f('ftp://localhost/x')).rejects.toThrow(TypeError);

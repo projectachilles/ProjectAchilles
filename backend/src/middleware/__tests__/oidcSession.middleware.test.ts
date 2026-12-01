@@ -20,7 +20,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
-const { oidcSessionAuth, sessionCookieName, readCookie } = await import('../oidcSession.middleware.js');
+const { oidcSessionAuth, sessionCookieName, readCookie, cookieNamesWithPrefix } = await import('../oidcSession.middleware.js');
 const {
   requireClerkAuth, requirePermission, getUserId, getUserRole, getUserOrgId, getUserDisplayName,
 } = await import('../clerk.middleware.js');
@@ -150,6 +150,24 @@ describe('readCookie', () => {
   ])('readCookie(%j) is %j', (header, expected) => expect(readCookie(header, 'achilles_session')).toBe(expected));
 });
 
+describe('cookieNamesWithPrefix', () => {
+  it.each([
+    [undefined, []],
+    ['', []],
+    ['   ', []],
+    ['tx_a=1', ['tx_a']],
+    ['a=1; tx_a=2;tx_b=3', ['tx_a', 'tx_b']],
+    ['  tx_a = 1 ;   tx_b=2  ', ['tx_a', 'tx_b']],
+    // A name sent twice is listed once.
+    ['tx_a=1; tx_a=2; tx_b=3', ['tx_a', 'tx_b']],
+    // The prefix is matched exactly, from the start of the name.
+    ['xtx_a=1; TX_a=2; tx=3; tx_=4', ['tx_']],
+    // A part with no "=" names no cookie.
+    ['tx_a; tx_b=1', ['tx_b']],
+  ])('cookieNamesWithPrefix(%j, "tx_") is %j', (header, expected) =>
+    expect(cookieNamesWithPrefix(header, 'tx_')).toEqual(expected));
+});
+
 describe('oidcSessionAuth', () => {
   it('turns a valid cookie into a principal every existing guard accepts', async () => {
     const res = await request(app()).get('/whoami').set('Cookie', `achilles_session=${s.cookieValue}`);
@@ -183,6 +201,26 @@ describe('oidcSessionAuth', () => {
 
   it.each(['none', 'unknown', 'revoked', 'idle', 'expired', 'twice', 'inactive user', 'user row gone'])(
     'is 401 for %s', async (kind) => expect((await request(app()).get('/whoami').set(headersFor(kind))).status).toBe(401));
+
+  it('gives no principal for a session that is not an OIDC session, even with a user row', async () => {
+    const glass = createSession({ userId: user.id, role: 'admin', kind: 'break_glass' }, life);
+    const glassCookie = `achilles_session=${glass.cookieValue}`;
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body.session).toBeNull();
+    // The OIDC session of the same user still works.
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('gives no principal when the user row is from another issuer than OIDC_ISSUER', async () => {
+    // The same sessions, with the issuer changed in the settings.
+    const moved = appFor(configFor({ OIDC_ISSUER: 'https://login.example.org/other/v2.0' }));
+    expect((await request(moved).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    expect((await request(moved).get('/locals').set('Cookie', cookie)).body.session).toBeNull();
+    // And a row whose issuer differs from the configured one by a trailing slash.
+    testDb.prepare('UPDATE auth_users SET issuer = ? WHERE id = ?').run(`${ana.issuer}/`, user.id);
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    expect((await request(app()).get('/whoami').set('Cookie', analystCookie)).status).toBe(200);
+  });
 
   it('sets res.locals.oidcSession only with a principal', async () => {
     const res = await request(app()).get('/locals').set('Cookie', cookie);

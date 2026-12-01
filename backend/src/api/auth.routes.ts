@@ -1,26 +1,53 @@
+import { createHash } from 'crypto';
 import { Router } from 'express';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import type { AuthConfig, OidcConfig } from '../services/auth/authConfig.js';
-import { createOidcClient, safeReturnTo, SignInError } from '../services/auth/oidcClient.js';
+import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../services/auth/oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
-import { upsertSignedInUser } from '../services/auth/authUsers.js';
-import { createSession, revokeSession } from '../services/auth/sessions.js';
-import { readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
+import { deactivateUserByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
+import { createSession, revokeSession, revokeUserSessions, setUserSessionsRole } from '../services/auth/sessions.js';
+import { getDatabase } from '../services/agent/database.js';
+import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
 import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
 import { asyncHandler } from '../middleware/error.middleware.js';
 
 const TX_PURPOSE = 'oidc-tx-v1';
-// Matches the transaction's own expiresAt (oidcClient.ts).
-const TX_MAX_AGE_MS = 10 * 60_000;
+// The longest state the callback hashes to find its transaction cookie.
+// openid-client's states are 43 characters.
+const MAX_STATE_CHARS = 512;
+// Earlier sign-ins in progress kept beside a new one, so that several tabs can
+// sign in at once while the Cookie header stays bounded.
+const MAX_OTHER_TX_COOKIES = 4;
 
 type Failure = SignInFailure | 'expired';
 
-function txCookieName(config: Pick<OidcConfig, 'secureCookies'>): string {
+// The base of the transaction cookies' names. Each sign-in has its own cookie,
+// named by txCookieName, so two sign-ins in one browser do not overwrite each
+// other's transaction.
+function txCookieBase(config: Pick<OidcConfig, 'secureCookies'>): string {
   return config.secureCookies ? '__Host-achilles_oidc_tx' : 'achilles_oidc_tx';
+}
+
+// `<base>_<first 16 hex characters of the SHA-256 of the state>`. The suffix
+// only chooses the cookie: the sealed transaction carries the state, and the
+// client still compares it with the callback's.
+function txCookieName(base: string, state: string): string {
+  return `${base}_${createHash('sha256').update(state).digest('hex').slice(0, 16)}`;
+}
+
+// Login and callback answer GET only. Without this, Express would run the GET
+// handler for a HEAD request.
+function getOnly(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'GET') {
+    next();
+    return;
+  }
+  res.set('Allow', 'GET');
+  res.status(405).json({ success: false, error: 'Method not allowed' });
 }
 
 function noStore(_req: Request, res: Response, next: NextFunction): void {
@@ -103,7 +130,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   if (config.mode !== 'oidc') return router;
 
   const client = deps?.client ?? createOidcClient(config);
-  const txName = txCookieName(config);
+  const txBase = txCookieBase(config);
   const sessionName = sessionCookieName(config);
   const lifetimes = { idleMinutes: config.sessionIdleMinutes, maxHours: config.sessionMaxHours };
   // Host-only (no Domain), whole site, not readable by scripts. Lax, so the
@@ -121,12 +148,39 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     message: { success: false, error: 'Too many sign-in attempts' },
   });
 
+  // The transaction cookies a login clears before it sets its own: the old
+  // unsuffixed name, those that cannot be opened or have expired, and, past
+  // MAX_OTHER_TX_COOKIES readable ones, those that expire first.
+  function staleTxCookies(header: string | undefined, now: number): string[] {
+    const stale: string[] = [];
+    const readable: Array<{ name: string; expiresAt: number }> = [];
+    for (const name of cookieNamesWithPrefix(header, txBase)) {
+      if (name === txBase) {
+        stale.push(name);
+        continue;
+      }
+      if (!name.startsWith(`${txBase}_`)) continue;
+      // A name sent twice reads as undefined, so it is cleared.
+      const value = readCookie(header, name);
+      const tx = value === undefined ? null : openTx(value, now);
+      if (tx) readable.push({ name, expiresAt: tx.expiresAt });
+      else stale.push(name);
+    }
+    readable.sort((a, b) => a.expiresAt - b.expiresAt);
+    while (readable.length > MAX_OTHER_TX_COOKIES) stale.push(readable.shift()!.name);
+    return stale;
+  }
+
+  router.all(['/oidc/login', '/oidc/callback'], getOnly);
+
   // Starts a sign-in: the transaction (state, nonce, PKCE verifier, where to
-  // return) goes into a sealed cookie, and the browser goes to the provider.
+  // return) goes into a sealed cookie of its own, and the browser goes to the
+  // provider.
   router.get('/oidc/login', noStore, signInLimiter, async (req: Request, res: Response) => {
     try {
       const { url, tx } = await client.beginSignIn(safeReturnTo(req.query.returnTo));
-      res.cookie(txName, seal(TX_PURPOSE, JSON.stringify(tx)), { ...flags, maxAge: TX_MAX_AGE_MS });
+      for (const name of staleTxCookies(req.headers.cookie, Date.now())) res.clearCookie(name, flags);
+      res.cookie(txCookieName(txBase, tx.state), seal(TX_PURPOSE, JSON.stringify(tx)), { ...flags, maxAge: TX_LIFETIME_MS });
       res.redirect(302, url);
     } catch (err) {
       if (err instanceof SignInError) {
@@ -139,9 +193,18 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
   });
 
-  // The provider sends the browser back here. The transaction cookie is
-  // spent whatever happens next, so a callback can never be replayed with it.
+  // The provider sends the browser back here. The query's state is trusted
+  // for one thing only, choosing which transaction cookie to open: a state the
+  // browser has no cookie for reads as expired. That cookie is spent whatever
+  // happens next, so a callback can never be replayed with it; the browser's
+  // other sign-ins in progress keep theirs.
   router.get('/oidc/callback', noStore, signInLimiter, async (req: Request, res: Response) => {
+    const state = req.query.state;
+    if (typeof state !== 'string' || state.length === 0 || state.length > MAX_STATE_CHARS) {
+      signedOut(res, 'expired');
+      return;
+    }
+    const txName = txCookieName(txBase, state);
     const sealedTx = readCookie(req.headers.cookie, txName);
     res.clearCookie(txName, flags);
     try {
@@ -158,7 +221,19 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       const identity = await client.completeSignIn(callbackUrl, tx);
 
       const role = roleFromClaims(identity.claims, config.roleClaim, config.roleMap);
+      // A browser that signs in ends the session it held, whoever it belongs
+      // to. A malformed or duplicated cookie names no session and is ignored.
+      const carried = readCookie(req.headers.cookie, sessionName);
+      // The provider's answer is the person's current standing, so it applies
+      // to every session they hold. The writes are one transaction: a failure
+      // part way leaves nothing changed.
+      const db = getDatabase();
       if (!role) {
+        db.transaction(() => {
+          const userId = deactivateUserByIdentity(identity.issuer, identity.subject);
+          if (userId !== null) revokeUserSessions(userId);
+          if (carried !== undefined) revokeSession(carried);
+        })();
         // The subject and the claim's name only, never the values it held.
         console.warn(
           `[auth] Sign-in of subject ${JSON.stringify(identity.subject)} refused (no-access): `
@@ -168,12 +243,12 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         return;
       }
 
-      const user = upsertSignedInUser(identity, role);
-      // A browser that signs in again ends the session it held. A malformed
-      // or duplicated cookie names no session and is ignored.
-      const previous = readCookie(req.headers.cookie, sessionName);
-      if (previous !== undefined) revokeSession(previous);
-      const session = createSession({ userId: user.id, role, kind: 'oidc' }, lifetimes);
+      const session = db.transaction(() => {
+        const user = upsertSignedInUser(identity, role);
+        setUserSessionsRole(user.id, role);
+        if (carried !== undefined) revokeSession(carried);
+        return createSession({ userId: user.id, role, kind: 'oidc' }, lifetimes);
+      })();
       res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: config.sessionMaxHours * 3_600_000 });
       res.redirect(302, safeReturnTo(tx.returnTo));
     } catch (err) {

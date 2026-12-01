@@ -87,7 +87,7 @@ describe('csrfGuard', () => {
     for (const h of [{}, { 'X-CSRF-Token': 'nope' }, { 'X-CSRF-Token': other.csrfToken }] as Record<string, string>[]) {
       const res = await post(h);
       expect(res.status).toBe(403);
-      expect(res.body).toEqual({ success: false, error: 'Missing or invalid CSRF token' });
+      expect(res.body).toEqual({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
     }
   });
 
@@ -104,7 +104,7 @@ describe('csrfGuard', () => {
     };
     const refused = await send({});
     expect(refused.status).toBe(403);
-    expect(refused.body).toEqual({ success: false, error: 'Missing or invalid CSRF token' });
+    expect(refused.body).toEqual({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
     const wrong = await send({ 'X-CSRF-Token': other.csrfToken });
     expect(wrong.status).toBe(403);
     const allowed = await send({ 'X-CSRF-Token': s.csrfToken });
@@ -125,7 +125,7 @@ describe('csrfGuard', () => {
     for (const r of [request(app).get('/r'), request(app).post('/w').set('X-CSRF-Token', s.csrfToken)]) {
       const res = await r.set('Cookie', cookie).set(h);
       expect(res.status).toBe(403);
-      expect(res.body).toEqual({ success: false, error: 'Cross-site request refused' });
+      expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
     }
   });
 
@@ -135,7 +135,7 @@ describe('csrfGuard', () => {
   ])('refuses %j: the Origin must be the console\'s exactly and Sec-Fetch-Site is still read', async (h) => {
     const res = await request(app).get('/r').set('Cookie', cookie).set(h);
     expect(res.status).toBe(403);
-    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused' });
+    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
   });
 
   it.each([[{ Origin: config.publicUrl }], [{ 'Sec-Fetch-Site': 'same-origin' }], [{ 'Sec-Fetch-Site': 'none' }]])(
@@ -147,11 +147,11 @@ describe('csrfGuard', () => {
     const twiceToken = await request(app).post('/w').set('Cookie', cookie)
       .set('X-CSRF-Token', twice(s.csrfToken));
     expect(twiceToken.status).toBe(403);
-    expect(twiceToken.body).toEqual({ success: false, error: 'Missing or invalid CSRF token' });
+    expect(twiceToken.body).toEqual({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
     const twiceOrigin = await request(app).get('/r').set('Cookie', cookie)
       .set('Origin', twice(config.publicUrl));
     expect(twiceOrigin.status).toBe(403);
-    expect(twiceOrigin.body).toEqual({ success: false, error: 'Cross-site request refused' });
+    expect(twiceOrigin.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
 
     // Node joins most repeated headers into one string; an array is refused all the same.
     const guard = csrfGuard(config);
@@ -200,7 +200,7 @@ describe('csrfGuard', () => {
   ])('exempts no other spelling of the sign-in paths: %s', async (path) => {
     const res = await request(app).get(`${path}?code=x`).set('Cookie', cookie).set('Sec-Fetch-Site', 'cross-site');
     expect(res.status).toBe(403);
-    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused' });
+    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
   });
 
   it('exempts the callback for GET only, not HEAD', async () => {
@@ -237,7 +237,7 @@ describe('cookie session and API key in one request', () => {
     const key = generateApiKey({ name: 'k', scope: 'admin', createdBy: 'u', orgId: null });
     const res = await request(appWithApiKey).post('/w').set('Cookie', cookie).set('Authorization', `Bearer ${key.key}`);
     expect(res.status).toBe(403);
-    expect(res.body).toEqual({ success: false, error: 'Missing or invalid CSRF token' });
+    expect(res.body).toEqual({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
     const read = await request(appWithApiKey).get('/r').set('Cookie', cookie).set('Authorization', `Bearer ${key.key}`);
     expect(read.status).toBe(200);
     expect(read.body).toEqual({ userId });

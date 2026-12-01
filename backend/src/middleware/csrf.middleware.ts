@@ -17,8 +17,10 @@ const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(['same-origin', 'none']);
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
 
-const CROSS_SITE = 'Cross-site request refused';
-const BAD_TOKEN = 'Missing or invalid CSRF token';
+// The two refusals, each with a fixed code the frontend can tell apart.
+const CROSS_SITE = { error: 'Cross-site request refused', code: 'cross_site' } as const;
+const BAD_TOKEN = { error: 'Missing or invalid CSRF token', code: 'csrf_token' } as const;
+type Refusal = typeof CROSS_SITE | typeof BAD_TOKEN;
 
 function pathOf(req: Request): string {
   const url = req.originalUrl;
@@ -48,10 +50,10 @@ export function csrfGuard(config: OidcConfig): RequestHandler {
       return;
     }
 
-    const refuse = (error: string, reason: string): void => {
+    const refuse = (refusal: Refusal, reason: string): void => {
       // Method, path and a fixed reason only: never the token, the cookie or the query string.
       console.warn(`[csrf] Refused ${req.method} ${path}: ${reason}`);
-      res.status(403).json({ success: false, error });
+      res.status(403).json({ success: false, error: refusal.error, code: refusal.code });
     };
 
     const origin = req.headers.origin;
