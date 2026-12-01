@@ -11,7 +11,6 @@ const KNOWN = [
   'api/cli-auth.routes.ts',
   'api/risk-acceptance.routes.ts',
   'api/users.routes.ts',
-  'services/notices/userLabel.ts',
 ];
 
 function sourceFiles(dir: string): string[] {
