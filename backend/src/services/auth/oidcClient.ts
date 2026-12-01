@@ -1,0 +1,290 @@
+// The OpenID Connect client: Authorization Code flow with PKCE, as a
+// confidential client, through the openid-client library. Every protocol step
+// (discovery, authorization URL, token request, ID token checks) is the
+// library's; this file wires it and turns its errors into two categories.
+//
+// The library is loaded on first use, never when the client is created, so an
+// install that signs in with Clerk never loads it.
+import type { ClientAuth, Configuration } from 'openid-client';
+import type { OidcConfig } from './authConfig.js';
+
+export type SignInFailure = 'provider_unreachable' | 'sign_in_failed';
+
+const FAILURE_MESSAGES: Record<SignInFailure, string> = {
+  provider_unreachable: 'The sign-in provider could not be reached.',
+  sign_in_failed: 'The sign-in could not be completed.',
+};
+
+// The message is one of two fixed sentences: nothing the provider sent ever
+// reaches it. The library's error is kept as `cause` and logged.
+export class SignInError extends Error {
+  readonly category: SignInFailure;
+  constructor(category: SignInFailure, options?: { cause?: unknown }) {
+    super(FAILURE_MESSAGES[category], options);
+    this.name = 'SignInError';
+    this.category = category;
+  }
+}
+
+// Plain data: a later step seals it into a cookie as JSON.
+export interface SignInTx {
+  state: string;
+  nonce: string;
+  verifier: string;
+  returnTo: string;
+  // Epoch milliseconds. Checked by the caller, not by completeSignIn.
+  expiresAt: number;
+}
+
+export interface VerifiedIdentity {
+  issuer: string;
+  subject: string;
+  name: string;
+  email: string;
+  oid: string | null;
+  tid: string | null;
+  claims: Record<string, unknown>;
+  refreshToken: string | null;
+}
+
+export interface OidcClient {
+  beginSignIn(returnTo: string, now?: Date): Promise<{ url: string; tx: SignInTx }>;
+  completeSignIn(callbackUrl: URL, tx: SignInTx): Promise<VerifiedIdentity>;
+  endSessionUrl(): Promise<string | null>;
+}
+
+type OpenIdClient = typeof import('openid-client');
+
+const TX_LIFETIME_MS = 10 * 60_000;
+const DISCOVERY_TTL_MS = 60 * 60_000;
+const REQUEST_TIMEOUT_SECONDS = 10;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+// Endpoints of the discovery document that the client may contact or send a
+// browser to.
+const ENDPOINT_FIELDS = ['authorization_endpoint', 'token_endpoint', 'jwks_uri', 'end_session_endpoint'] as const;
+
+function loadLibrary(): Promise<OpenIdClient> {
+  return import('openid-client');
+}
+
+function isLoopback(url: URL): boolean {
+  return LOOPBACK_HOSTS.has(url.hostname);
+}
+
+function stringClaim(claims: Record<string, unknown>, name: string): string | null {
+  const v = claims[name];
+  return typeof v === 'string' && v !== '' ? v : null;
+}
+
+function field(err: unknown, name: string): unknown {
+  return typeof err === 'object' && err !== null ? (err as Record<string, unknown>)[name] : undefined;
+}
+
+function httpStatus(err: unknown): number | undefined {
+  const own = field(err, 'status');
+  if (typeof own === 'number') return own;
+  const response = field(err, 'response');
+  if (response instanceof Response) return response.status;
+  const cause = field(err, 'cause');
+  if (cause instanceof Response) return cause.status;
+  return undefined;
+}
+
+// A network error, a timeout or a 5xx from the provider. fetch() reports a
+// network failure as a TypeError with no code; the library's own argument
+// errors are TypeErrors that carry a code.
+function isUnreachable(err: unknown): boolean {
+  if (err instanceof TypeError && typeof field(err, 'code') !== 'string') return true;
+  const code = field(err, 'code');
+  if (code === 'OAUTH_TIMEOUT' || code === 'OAUTH_ABORT') return true;
+  const status = httpStatus(err);
+  return status !== undefined && status >= 500;
+}
+
+// Name, code and message of the error and of its direct cause, plus an OAuth
+// error response's error and error_description. Never the error object
+// itself: its cause can hold the token response or the ID token's claims.
+function describe(err: unknown): string {
+  const parts: string[] = [];
+  const add = (label: string, v: unknown) => {
+    if (typeof v === 'string' || typeof v === 'number') parts.push(`${label}=${JSON.stringify(v)}`);
+  };
+  add('name', field(err, 'name'));
+  add('code', field(err, 'code'));
+  add('message', field(err, 'message'));
+  add('status', httpStatus(err));
+  add('error', field(err, 'error'));
+  add('error_description', field(err, 'error_description'));
+  const cause = field(err, 'cause');
+  if (cause instanceof Error) {
+    add('cause.name', cause.name);
+    add('cause.code', field(cause, 'code'));
+    add('cause.message', cause.message);
+  }
+  return parts.join(' ');
+}
+
+function toSignInError(step: string, err: unknown): SignInError {
+  if (err instanceof SignInError) return err;
+  const category: SignInFailure = isUnreachable(err) ? 'provider_unreachable' : 'sign_in_failed';
+  console.warn(`[oidc] ${step} failed (${category}): ${describe(err)}`);
+  return new SignInError(category, { cause: err });
+}
+
+// A failure of our own checks, logged with a reason that holds no secret.
+function refused(step: string, reason: string): SignInError {
+  console.warn(`[oidc] ${step} failed (sign_in_failed): ${reason}`);
+  return new SignInError('sign_in_failed');
+}
+
+/**
+ * The path to return to after sign-in: a same-origin path, else "/".
+ * Refuses another origin ("//host", "/\host", "https://..."), control
+ * characters, API paths and anything over 2048 characters.
+ */
+export function safeReturnTo(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 2048) return '/';
+  if (!value.startsWith('/') || value.startsWith('//')) return '/';
+  if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '/';
+  const base = 'http://return-to.invalid';
+  let url: URL;
+  try {
+    url = new URL(value, base);
+  } catch {
+    return '/';
+  }
+  if (url.origin !== base) return '/';
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return '/';
+  return value;
+}
+
+export function createOidcClient(config: OidcConfig): OidcClient {
+  const issuerUrl = new URL(config.issuer);
+  const allowHttp = issuerUrl.protocol === 'http:' && isLoopback(issuerUrl);
+
+  let cached: { configuration: Configuration; at: number } | null = null;
+  let inflight: Promise<Configuration> | null = null;
+
+  async function discover(lib: OpenIdClient): Promise<Configuration> {
+    const execute: Array<(c: Configuration) => void> = [lib.enableNonRepudiationChecks];
+    // Plain http only for a provider on this machine (development and tests).
+    if (allowHttp) execute.push(lib.allowInsecureRequests);
+    const auth: ClientAuth = lib.ClientSecretBasic(config.clientSecret);
+    const configuration = await lib.discovery(issuerUrl, config.clientId, undefined, auth, {
+      execute,
+      timeout: REQUEST_TIMEOUT_SECONDS,
+    });
+
+    const metadata = configuration.serverMetadata();
+    // The library compares issuers as normalized URLs; Achilles requires the
+    // exact text, which the ID token's "iss" is then compared with.
+    if (metadata.issuer !== config.issuer) {
+      throw refused('discovery', `the provider names its issuer ${JSON.stringify(metadata.issuer)}, OIDC_ISSUER is ${JSON.stringify(config.issuer)}`);
+    }
+    for (const name of ENDPOINT_FIELDS) {
+      const value = metadata[name];
+      if (value === undefined) continue;
+      let url: URL | null = null;
+      try {
+        url = new URL(String(value));
+      } catch {
+        url = null;
+      }
+      const ok = url !== null && (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url)));
+      if (!ok) throw refused('discovery', `the provider's ${name} is not an https address`);
+    }
+    return configuration;
+  }
+
+  // One discovery in flight is shared by every caller; a success is kept for
+  // an hour, a failure is not kept.
+  async function configuration(lib: OpenIdClient): Promise<Configuration> {
+    if (cached && Date.now() - cached.at < DISCOVERY_TTL_MS) return cached.configuration;
+    inflight ??= discover(lib)
+      .then((c) => {
+        cached = { configuration: c, at: Date.now() };
+        return c;
+      })
+      .finally(() => {
+        inflight = null;
+      });
+    return inflight;
+  }
+
+  return {
+    async beginSignIn(returnTo, now = new Date()) {
+      try {
+        const lib = await loadLibrary();
+        const c = await configuration(lib);
+        const verifier = lib.randomPKCECodeVerifier();
+        const state = lib.randomState();
+        const nonce = lib.randomNonce();
+        const url = lib.buildAuthorizationUrl(c, {
+          redirect_uri: config.redirectUri,
+          scope: config.scopes,
+          code_challenge: await lib.calculatePKCECodeChallenge(verifier),
+          code_challenge_method: 'S256',
+          state,
+          nonce,
+        });
+        return {
+          url: url.href,
+          tx: { state, nonce, verifier, returnTo: safeReturnTo(returnTo), expiresAt: now.getTime() + TX_LIFETIME_MS },
+        };
+      } catch (err) {
+        throw toSignInError('beginning the sign-in', err);
+      }
+    },
+
+    async completeSignIn(callbackUrl, tx) {
+      try {
+        const lib = await loadLibrary();
+        const c = await configuration(lib);
+        // The library sends the callback URL, less its query, as the token
+        // request's redirect_uri. Build it from the configured redirect URI so
+        // that value is always the registered one, whatever address the
+        // browser came back on.
+        const current = new URL(config.redirectUri);
+        current.search = callbackUrl.search;
+        const tokens = await lib.authorizationCodeGrant(c, current, {
+          pkceCodeVerifier: tx.verifier,
+          expectedState: tx.state,
+          expectedNonce: tx.nonce,
+          idTokenExpected: true,
+        });
+        const idClaims = tokens.claims();
+        if (!idClaims) throw refused('completing the sign-in', 'the token response holds no ID token');
+        const claims: Record<string, unknown> = { ...idClaims };
+        return {
+          issuer: config.issuer,
+          subject: idClaims.sub,
+          name: stringClaim(claims, 'name') ?? stringClaim(claims, 'preferred_username') ?? '',
+          email: stringClaim(claims, 'email') ?? '',
+          oid: stringClaim(claims, 'oid'),
+          tid: stringClaim(claims, 'tid'),
+          claims,
+          refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : null,
+        };
+      } catch (err) {
+        throw toSignInError('completing the sign-in', err);
+      }
+    },
+
+    // The provider's sign-out page, or null when it has none or cannot be
+    // reached. No ID token hint: none is kept.
+    async endSessionUrl() {
+      try {
+        const lib = await loadLibrary();
+        const c = await configuration(lib);
+        if (!c.serverMetadata().end_session_endpoint) return null;
+        return lib.buildEndSessionUrl(c, {
+          client_id: config.clientId,
+          post_logout_redirect_uri: `${config.publicUrl}/signed-out`,
+        }).href;
+      } catch (err) {
+        toSignInError('building the sign-out address', err);
+        return null;
+      }
+    },
+  };
+}
