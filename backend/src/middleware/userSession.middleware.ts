@@ -2,8 +2,9 @@ import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import { isUserSession, safeClerkAuth } from './clerkAuthHelpers.js';
 
 /**
- * Allows only a real Clerk browser session. API-key and CLI auth attach
- * synthetic `req.auth` objects without a `tokenType`, so they are refused.
+ * Allows only a signed-in user's browser session (Clerk, or an OIDC session
+ * cookie). API-key and CLI auth attach synthetic `req.auth` objects without a
+ * `tokenType` or `session` marker, so they are refused.
  * Use after requireClerkAuth() on writes that must never be reachable with a
  * bearer credential.
  */

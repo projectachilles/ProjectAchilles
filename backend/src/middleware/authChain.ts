@@ -20,7 +20,9 @@ export async function buildSessionAuth(config: AuthConfig): Promise<RequestHandl
     // customisation).
     return [clerkAuth, hydrateClaimsFromClerk()];
   }
-  return [];
+  // OIDC: the session cookie becomes the principal. It never rejects either.
+  const { oidcSessionAuth } = await import('./oidcSession.middleware.js');
+  return [oidcSessionAuth(config)];
 }
 
 /**

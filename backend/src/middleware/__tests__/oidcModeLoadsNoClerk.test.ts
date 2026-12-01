@@ -31,7 +31,18 @@ describe('OIDC mode', () => {
     const mw = await import('../clerk.middleware.js');
     const dir = await import('../../services/identity/directory.js');
     const { buildSessionAuth } = await import('../authChain.js');
-    expect(await buildSessionAuth(oidcConfig)).toHaveLength(0);
+    const chain = await buildSessionAuth(oidcConfig);
+    expect(chain).toHaveLength(1);
+    // The session middleware: a request with no cookie goes on with no principal.
+    expect(typeof chain[0]).toBe('function');
+    const req = { headers: {} } as express.Request;
+    const res = { locals: {} } as express.Response;
+    const next = vi.fn();
+    chain[0](req, res, next);
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    expect((req as unknown as { auth?: unknown }).auth).toBeUndefined();
+    expect(res.locals.oidcSession).toBeUndefined();
     expect(dir.getIdentityDirectory().userAdmin).toBeNull();
     await expect(dir.getIdentityDirectory().listUsers()).resolves.toEqual([]);
     await expect(dir.getIdentityDirectory().getUser('user_1')).rejects.toThrow(Error);
