@@ -7,10 +7,17 @@ vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
 import {
   getSnapshot, loadSession, markSignedOut, resetSessionForTests, signOut, subscribe,
 } from '@/lib/auth/oidc/session';
+import { APP_ROLES } from '@/types/roles';
 
 const fetchMock = vi.fn();
 const json = (status: number, payload: unknown) =>
   new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } });
+
+// A 200 whose headers arrived and whose body never ends, as from a server or
+// proxy that stalls after the headers. Its stream is not tied to the request's
+// signal, so the store must stop waiting by itself.
+const stalledBody = () =>
+  new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200, headers: { 'content-type': 'application/json' } });
 
 const body = { user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', csrfToken: 'tok', expiresAt: '2026-12-02T10:00:00.000Z' };
 
@@ -66,6 +73,10 @@ describe('OIDC session store', () => {
     ['a user without an id', () => Promise.resolve(json(200, { ...body, user: { id: '', name: 'Ana', email: '' } }))],
     ['a name that is not a string', () => Promise.resolve(json(200, { ...body, user: { ...body.user, name: 7 } }))],
     ['an expiry that is not a date', () => Promise.resolve(json(200, { ...body, expiresAt: 'soon' }))],
+    ['an HTML 401 from a proxy', () => Promise.resolve(new Response('<html>401</html>', { status: 401, headers: { 'content-type': 'text/html' } }))],
+    ['a 401 with an empty body', () => Promise.resolve(new Response(null, { status: 401 }))],
+    ['a JSON 401 that does not parse', () => Promise.resolve(new Response('{', { status: 401, headers: { 'content-type': 'application/json' } }))],
+    ['a JSON 401 that is not the backend\'s answer', () => Promise.resolve(json(401, { error: 'Unauthorized' }))],
   ])('keeps a signed-in session through %s, and is signed out when there was none', async (_n, answer) => {
     fetchMock.mockImplementationOnce(answer);
     expect((await loadSession()).status).toBe('signedOut'); // nothing to keep
@@ -91,6 +102,36 @@ describe('OIDC session store', () => {
     expect(getSnapshot().status).toBe('loading');
     await vi.advanceTimersByTimeAsync(1);
     expect((await pending).status).toBe('signedOut');
+  });
+
+  it('the time limit covers a session body that never ends, and the next load asks again', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(stalledBody());
+    const first = loadSession();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(getSnapshot().status).toBe('loading');
+    const signal = (fetchMock.mock.calls[0][1] as RequestInit).signal;
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await first).status).toBe('signedOut'); // nothing to keep
+    expect(signal?.aborted).toBe(true); // which ends a real fetch's body read
+
+    fetchMock.mockResolvedValueOnce(json(200, body));
+    expect((await loadSession()).status).toBe('signedIn');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockResolvedValueOnce(stalledBody());
+    const stalled = loadSession();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await stalled).status).toBe('signedIn'); // a stalled answer does not sign the user out
+    fetchMock.mockResolvedValueOnce(json(401, { success: false, error: 'Not signed in' }));
+    expect((await loadSession()).status).toBe('signedOut');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(APP_ROLES)('accepts the role %s', async (role) => {
+    fetchMock.mockResolvedValue(json(200, { ...body, role }));
+    expect((await loadSession()).session?.role).toBe(role);
   });
 
   it('shares one request between callers', async () => {
@@ -193,6 +234,9 @@ describe('OIDC session store', () => {
     ['plain http elsewhere', 'http://idp.example/logout', null],
     ['a host that only starts with localhost', 'http://localhost.evil.example/logout', null],
     ['a script address', 'javascript:alert(1)', null],
+    ['localhost as a user name before another host', 'http://localhost@evil.example/x', null],
+    ['a host that only starts with the loopback address', 'http://127.0.0.1.evil.example/x', null],
+    ['a data address', 'data:text/html,<p>x</p>', null],
     ['a relative address', '/elsewhere', null],
     ['a value that is not a string', 42, null],
   ])('sign-out returns the provider URL only when it is safe to go to: %s', async (_n, logoutUrl, expected) => {
@@ -201,6 +245,19 @@ describe('OIDC session store', () => {
     fetchMock.mockResolvedValueOnce(json(200, { success: true, logoutUrl }));
     expect(await signOut()).toBe(expected);
     expect(getSnapshot().status).toBe('signedOut');
+  });
+
+  it('sign-out ends signed out and resolves null when the answer\'s body never ends', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, body));
+    await loadSession();
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(stalledBody());
+    const pending = signOut();
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(getSnapshot().status).toBe('signedIn');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toBeNull();
+    expect(getSnapshot()).toEqual({ status: 'signedOut', session: null });
   });
 
   it('a load in flight when sign-out starts does not sign the user back in', async () => {

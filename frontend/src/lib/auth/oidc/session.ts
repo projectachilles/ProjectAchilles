@@ -5,6 +5,7 @@
 // written to localStorage, sessionStorage, a cookie or the page.
 import { apiBaseUrl } from '../boot';
 import type { AuthUser } from '../types';
+import { APP_ROLES } from '@/types/roles';
 import type { AppRole } from '@/types/roles';
 
 export type SessionStatus = 'loading' | 'signedIn' | 'signedOut';
@@ -60,7 +61,7 @@ function setSnapshot(next: SessionSnapshot): void {
 }
 
 function isRole(value: unknown): value is AppRole {
-  return value === 'admin' || value === 'operator' || value === 'analyst' || value === 'explorer';
+  return (APP_ROLES as readonly unknown[]).includes(value);
 }
 
 /** Reads the session body field by field; null when any field is missing or of the wrong kind. */
@@ -77,30 +78,59 @@ function parseSession(body: unknown): OidcSession | null {
   return { user: { id, name, email }, role, csrfToken, expiresAt };
 }
 
-/** fetch with the options both requests share and a time limit; rejects on the timeout as on a network error. */
-async function request(path: string, init: { method: 'GET' | 'POST'; headers?: Record<string, string> }): Promise<Response> {
+/**
+ * Sends a request with the options both requests share and reads its answer
+ * with `read`, all within one time limit. fetch resolves as soon as the headers
+ * arrive, so the limit must also cover reading the body: a body that stalls
+ * after the headers would otherwise keep the read waiting for ever. On the
+ * limit the request is aborted (which ends the browser's body read too) and
+ * this rejects, as on a network error, whether or not the read noticed.
+ */
+async function request<T>(
+  path: string,
+  init: { method: 'GET' | 'POST'; headers?: Record<string, string> },
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
+  const expired = new Promise<never>((_resolve, reject) => {
+    controller.signal.addEventListener('abort', () => reject(new Error('The request took too long')), { once: true });
+  });
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
-    return await fetch(`${apiBaseUrl}${path}`, {
-      method: init.method,
-      headers: { Accept: 'application/json', ...init.headers },
-      credentials: 'same-origin',
-      cache: 'no-store',
-      signal: controller.signal,
-    });
+    const res = await Promise.race([
+      fetch(`${apiBaseUrl}${path}`, {
+        method: init.method,
+        headers: { Accept: 'application/json', ...init.headers },
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      }),
+      expired,
+    ]);
+    return await Promise.race([read(res), expired]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** The session the answer proves, 'none' for a clean 401, or null when the answer proves nothing. */
+/** True for the backend's own 401: JSON whose body is an object with `success: false`. */
+async function isBackendSignedOut(res: Response): Promise<boolean> {
+  if (!/\bapplication\/json\b/i.test(res.headers.get('content-type') ?? '')) return false;
+  const body: unknown = await res.json();
+  return typeof body === 'object' && body !== null && (body as { success?: unknown }).success === false;
+}
+
+/**
+ * The session the answer proves, 'none' for the backend's own 401, or null
+ * when the answer proves nothing (a 401 from a proxy among them).
+ */
 async function readAnswer(): Promise<OidcSession | 'none' | null> {
   try {
-    const res = await request('/api/auth/session', { method: 'GET' });
-    if (res.status === 401) return 'none';
-    if (res.status !== 200) return null;
-    return parseSession(await res.json());
+    return await request('/api/auth/session', { method: 'GET' }, async (res) => {
+      if (res.status === 401) return (await isBackendSignedOut(res)) ? 'none' : null;
+      if (res.status !== 200) return null;
+      return parseSession(await res.json());
+    });
   } catch {
     // A network error, the timeout's abort, or a body that is not JSON.
     return null;
@@ -170,16 +200,16 @@ export async function signOut(): Promise<string | null> {
   inFlight = null;
   let logoutUrl: string | null = null;
   try {
-    const res = await request('/api/auth/logout', {
-      method: 'POST',
-      headers: token ? { 'X-CSRF-Token': token } : {},
-    });
-    if (res.status === 200) {
-      const body: unknown = await res.json();
-      if (typeof body === 'object' && body !== null) {
-        logoutUrl = safeLogoutUrl((body as { logoutUrl?: unknown }).logoutUrl);
-      }
-    }
+    logoutUrl = await request(
+      '/api/auth/logout',
+      { method: 'POST', headers: token ? { 'X-CSRF-Token': token } : {} },
+      async (res) => {
+        if (res.status !== 200) return null;
+        const body: unknown = await res.json();
+        if (typeof body !== 'object' || body === null) return null;
+        return safeLogoutUrl((body as { logoutUrl?: unknown }).logoutUrl);
+      },
+    );
   } catch {
     // A network error, the timeout or a body that is not JSON: this tab
     // forgets the session all the same, and there is no address to go to.
@@ -189,7 +219,7 @@ export async function signOut(): Promise<string | null> {
   return logoutUrl;
 }
 
-/** Back to the first state, with no request in flight. Tests only. */
+/** Back to the first state, with no request in flight. Does not notify subscribers. Tests only. */
 export function resetSessionForTests(): void {
   generation += 1;
   inFlight = null;

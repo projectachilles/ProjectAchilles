@@ -3,7 +3,10 @@
  * Used for client-side UI filtering (backend enforces authorization regardless).
  */
 
-export type AppRole = 'admin' | 'operator' | 'analyst' | 'explorer';
+/** The four roles, as a list code can check a value against at run time. */
+export const APP_ROLES = ['admin', 'operator', 'analyst', 'explorer'] as const;
+
+export type AppRole = (typeof APP_ROLES)[number];
 
 export type Permission =
   | 'tests:library:read'
@@ -120,7 +123,7 @@ export const ROLE_COLORS: Record<AppRole, string> = {
   explorer: 'text-muted bg-raised border border-border',
 };
 
-export const VALID_ROLES: readonly AppRole[] = ['admin', 'operator', 'analyst', 'explorer'];
+export const VALID_ROLES: readonly AppRole[] = APP_ROLES;
 
 export const ROLE_DESCRIPTIONS: Record<AppRole, string> = {
   admin: 'Full platform access including user management and destructive actions',
