@@ -107,7 +107,7 @@ With the compose files (Docker Compose and server installs) and no `AGENT_REPO_U
 |----------|-------------|---------|
 | `PORT` | Server port | `3000` |
 | `NODE_ENV` | Node environment | `development` |
-| `TRUST_PROXY_HOPS` | Number of reverse proxies in front of the backend (Express `trust proxy`). It decides which address the backend takes as the client IP | `1` |
+| `TRUST_PROXY_HOPS` | Number of reverse proxies in front of the backend (Express `trust proxy`). It decides which address the backend takes as the client IP. Server installs set `2` in `docker-compose.server.yml` (Caddy, then nginx); plain Docker Compose has nginx only and stays at 1 | `1` |
 | `CLUSTER_WORKERS` | `2` or more starts that many HTTP worker processes, and the primary process runs the background jobs. Unset, `0` or `1`: one process | Unset |
 | `PUBLIC_APP_URL` | Console URL used for the sign-up link in user invitations | `CORS_ORIGIN` |
 | `AGENT_DOWNLOAD_BUDGET_MB_PER_MIN` | Test binary handouts per minute, in MB. Once a minute's worth of test binaries has been handed out, other agents get "no task" and pick theirs up at the next poll (agent update tasks are not paced). At 1500 MB/min, a 30-minute pre-execution notice pickup window covers about 2,600 agents with a 17 MB binary (about 1,100 with 40 MB); raise the budget or the window beyond that. `0` disables pacing. Read once at startup. Not used on Vercel. | `1500` |
