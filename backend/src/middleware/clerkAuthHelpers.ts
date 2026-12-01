@@ -36,10 +36,15 @@ export function safeClerkAuth(req: Request): ClerkAuthLike | undefined {
 }
 
 /**
- * Only a user's browser session gets the fallback. @clerk/express accepts
- * every token type, and a user-owned Clerk API key or an OAuth access token
- * also carries userId user_… without session claims: those stay roleless
- * (read-only) rather than inherit the user's role. No tokenType = no fallback.
+ * True for a signed-in user's browser session: a Clerk session token, or an
+ * OIDC session cookie (`session: true`, set only by the OIDC session
+ * middleware). CLI tokens and API keys are never one.
+ *
+ * Only a user's browser session gets the Clerk claims fallback. @clerk/express
+ * accepts every token type, and a user-owned Clerk API key or an OAuth access
+ * token also carries userId user_… without session claims: those stay
+ * roleless (read-only) rather than inherit the user's role. No tokenType = no
+ * fallback.
  */
 export const isUserSession = (auth: ClerkAuthLike) =>
-  auth.tokenType === 'session_token' && !!auth.userId?.startsWith('user_');
+  (auth.tokenType === 'session_token' && !!auth.userId?.startsWith('user_')) || auth.session === true;

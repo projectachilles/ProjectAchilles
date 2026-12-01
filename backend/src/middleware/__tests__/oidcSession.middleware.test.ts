@@ -1,0 +1,298 @@
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
+import express from 'express';
+import type { Request, Response } from 'express';
+import request from 'supertest';
+import type Database from 'better-sqlite3';
+import { createTestDatabase } from '../../__tests__/helpers/db.js';
+import { loadAuthConfig, type OidcConfig } from '../../services/auth/authConfig.js';
+import type { AppRole } from '../../types/roles.js';
+
+// The middleware modules read the mode while they load: OIDC mode, and a
+// stray load of the Clerk SDK fails the test.
+vi.hoisted(() => { process.env.AUTH_MODE = 'oidc'; });
+vi.mock('@clerk/express', () => { throw new Error('Clerk was loaded in OIDC mode'); });
+vi.mock('@clerk/backend', () => { throw new Error('Clerk was loaded in OIDC mode'); });
+afterAll(() => { delete process.env.AUTH_MODE; });
+
+let testDb: Database.Database;
+vi.mock('../../services/agent/database.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/agent/database.js')>()),
+  getDatabase: () => testDb,
+}));
+
+const { oidcSessionAuth, sessionCookieName, readCookie, cookieNamesWithPrefix } = await import('../oidcSession.middleware.js');
+const {
+  requireClerkAuth, requirePermission, getUserId, getUserRole, getUserOrgId, getUserDisplayName,
+} = await import('../clerk.middleware.js');
+const { requireUserSession } = await import('../userSession.middleware.js');
+const { callerOrg, scopeResultsToCallerOrg } = await import('../orgScope.js');
+const { errorHandler } = await import('../error.middleware.js');
+const { createSession, revokeSession, csrfTokenFor } = await import('../../services/auth/sessions.js');
+const { upsertSignedInUser } = await import('../../services/auth/authUsers.js');
+const { default: campaignsRoutes } = await import('../../api/campaigns.routes.js');
+
+function configFor(env: Record<string, string>): OidcConfig {
+  return loadAuthConfig({
+    AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
+    OIDC_CLIENT_SECRET: 'sec', ENCRYPTION_SECRET: 'x'.repeat(32), PUBLIC_APP_URL: 'http://localhost:5173',
+    ...env,
+  }) as OidcConfig;
+}
+const config = configFor({});
+const httpsConfig = configFor({ PUBLIC_APP_URL: 'https://achilles.example.org' });
+const life = { idleMinutes: config.sessionIdleMinutes, maxHours: config.sessionMaxHours };
+
+function withRoutes(app: express.Express): express.Express {
+  app.get('/whoami', requireClerkAuth(), (req, res) => {
+    res.json({
+      userId: getUserId(req.auth), role: getUserRole(req.auth),
+      orgId: getUserOrgId(req.auth), name: getUserDisplayName(req.auth),
+    });
+  });
+  app.get('/locals', (_req, res) => { res.json({ session: res.locals.oidcSession ?? null }); });
+  // The principal as a call returns it, and the same fields read off the function.
+  app.get('/auth', (req, res) => {
+    const raw = (req as unknown as { auth?: (() => unknown) & Record<string, unknown> }).auth;
+    res.json({ called: raw ? raw() : null, fields: raw ? { ...raw } : null });
+  });
+  app.post('/session-only', requireClerkAuth(), requireUserSession(), (_req, res) => { res.json({ ok: true }); });
+  app.get('/admin-only', requireClerkAuth(), requirePermission('settings:users:manage'), (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.get('/caller-org', requireClerkAuth(), (req, res) => { res.json({ org: callerOrg(req) }); });
+  app.get('/results', requireClerkAuth(), scopeResultsToCallerOrg(), (req, res) => { res.json({ org: req.query.org }); });
+  app.use('/api/campaigns', campaignsRoutes);
+  app.use(errorHandler);
+  return app;
+}
+
+const appFor = (c: OidcConfig) => withRoutes(express().use(express.json()).use(oidcSessionAuth(c)));
+const appWithOrg = (orgId: string) => appFor(configFor({ OIDC_ORG_ID: orgId }));
+// A principal another middleware already set (a CLI token or an API key), no cookie.
+const appWithAuth = (auth: Record<string, unknown>) => withRoutes(express()
+  .use((req, _res, next) => {
+    (req as unknown as { auth: unknown }).auth = Object.assign(() => auth, auth);
+    next();
+  })
+  .use(oidcSessionAuth(config)));
+
+const ana = { issuer: 'https://login.example.org/t/v2.0', subject: 's-ana', name: 'Ana', email: 'ana@example.org', oid: null, tid: null };
+const bo = { ...ana, subject: 's-bo', name: 'Bo', email: 'bo@example.org' };
+
+function signIn(who: typeof ana, role: AppRole, at: Date = new Date()) {
+  const user = upsertSignedInUser(who, role, at);
+  const s = createSession({ userId: user.id, role, kind: 'oidc' }, life, at);
+  return { user, s, cookie: `achilles_session=${s.cookieValue}` };
+}
+
+let user: ReturnType<typeof upsertSignedInUser>;
+let s: ReturnType<typeof createSession>;
+let cookie: string;
+let analystCookie: string;
+
+beforeEach(() => {
+  testDb = createTestDatabase();
+  ({ user, s, cookie } = signIn(ana, 'admin'));
+  analystCookie = signIn(bo, 'analyst').cookie;
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+const app = () => appFor(config);
+
+function headersFor(kind: string): Record<string, string> {
+  const HOUR = 3_600_000;
+  switch (kind) {
+    case 'none':
+      return {};
+    case 'unknown':
+      return { Cookie: `achilles_session=${'A'.repeat(43)}` };
+    case 'revoked':
+      revokeSession(s.cookieValue);
+      return { Cookie: cookie };
+    case 'idle': {
+      // Last seen three hours ago, past the two-hour idle limit, inside the 12-hour lifetime.
+      const old = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, life, new Date(Date.now() - 3 * HOUR));
+      return { Cookie: `achilles_session=${old.cookieValue}` };
+    }
+    case 'expired': {
+      const old = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, life, new Date(Date.now() - 13 * HOUR));
+      testDb.prepare('UPDATE auth_sessions SET last_seen_at = ?').run(new Date().toISOString());
+      return { Cookie: `achilles_session=${old.cookieValue}` };
+    }
+    case 'twice':
+      return { Cookie: `${cookie}; ${cookie}` };
+    case 'inactive user':
+      testDb.prepare('UPDATE auth_users SET active = 0 WHERE id = ?').run(user.id);
+      return { Cookie: cookie };
+    case 'user row gone':
+      testDb.prepare('DELETE FROM auth_users WHERE id = ?').run(user.id);
+      return { Cookie: cookie };
+    default:
+      throw new Error(`unknown kind ${kind}`);
+  }
+}
+
+describe('readCookie', () => {
+  it.each([
+    [undefined, undefined],
+    ['', undefined],
+    ['achilles_session=abc', 'abc'],
+    ['a=1;achilles_session=abc;b=2', 'abc'],
+    ['a=1 ;  achilles_session=abc  ; b=2', 'abc'],
+    ['achilles_session=ab=c==', 'ab=c=='],
+    ['xachilles_session=abc', undefined],
+    ['achilles_session2=abc', undefined],
+    ['__Host-achilles_session=abc', undefined],
+    ['achilles_session=abc; achilles_session=abc', undefined],
+    ['achilles_session=abc; achilles_session=def', undefined],
+    ['achilles_session; other=1', undefined],
+    ['achilles_session=a%2Fb', 'a%2Fb'],
+  ])('readCookie(%j) is %j', (header, expected) => expect(readCookie(header, 'achilles_session')).toBe(expected));
+});
+
+describe('cookieNamesWithPrefix', () => {
+  it.each([
+    [undefined, []],
+    ['', []],
+    ['   ', []],
+    ['tx_a=1', ['tx_a']],
+    ['a=1; tx_a=2;tx_b=3', ['tx_a', 'tx_b']],
+    ['  tx_a = 1 ;   tx_b=2  ', ['tx_a', 'tx_b']],
+    // A name sent twice is listed once.
+    ['tx_a=1; tx_a=2; tx_b=3', ['tx_a', 'tx_b']],
+    // The prefix is matched exactly, from the start of the name.
+    ['xtx_a=1; TX_a=2; tx=3; tx_=4', ['tx_']],
+    // A part with no "=" names no cookie.
+    ['tx_a; tx_b=1', ['tx_b']],
+  ])('cookieNamesWithPrefix(%j, "tx_") is %j', (header, expected) =>
+    expect(cookieNamesWithPrefix(header, 'tx_')).toEqual(expected));
+});
+
+describe('oidcSessionAuth', () => {
+  it('turns a valid cookie into a principal every existing guard accepts', async () => {
+    const res = await request(app()).get('/whoami').set('Cookie', `achilles_session=${s.cookieValue}`);
+    expect(res.body).toEqual({ userId: user.id, role: 'admin', orgId: undefined, name: 'Ana' });
+    expect((await request(app()).post('/session-only').set('Cookie', cookie)).status).toBe(200);
+    expect((await request(app()).get('/admin-only').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('gives an analyst no admin permission', async () =>
+    expect((await request(app()).get('/admin-only').set('Cookie', analystCookie)).status).toBe(403));
+
+  it('takes the role from the session, not from the user row', async () => {
+    testDb.prepare("UPDATE auth_users SET role = 'admin'").run();
+    const res = await request(app()).get('/whoami').set('Cookie', analystCookie);
+    expect(res.body.role).toBe('analyst');
+    expect((await request(app()).get('/admin-only').set('Cookie', analystCookie)).status).toBe(403);
+  });
+
+  it('carries OIDC_ORG_ID as the organization', async () => {
+    const res = await request(appWithOrg('org_A')).get('/whoami').set('Cookie', cookie);
+    expect(res.body.orgId).toBe('org_A');
+    const principal = {
+      userId: user.id,
+      orgId: 'org_A',
+      sessionClaims: { org_id: 'org_A', metadata: { role: 'admin' }, name: 'Ana', email: 'ana@example.org' },
+      session: true,
+    };
+    expect((await request(appWithOrg('org_A')).get('/auth').set('Cookie', cookie)).body)
+      .toEqual({ called: principal, fields: principal });
+  });
+
+  it.each(['none', 'unknown', 'revoked', 'idle', 'expired', 'twice', 'inactive user', 'user row gone'])(
+    'is 401 for %s', async (kind) => expect((await request(app()).get('/whoami').set(headersFor(kind))).status).toBe(401));
+
+  it('gives no principal for a session that is not an OIDC session, even with a user row', async () => {
+    const glass = createSession({ userId: user.id, role: 'admin', kind: 'break_glass' }, life);
+    const glassCookie = `achilles_session=${glass.cookieValue}`;
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body.session).toBeNull();
+    // The OIDC session of the same user still works.
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(200);
+  });
+
+  it('gives no principal when the user row is from another issuer than OIDC_ISSUER', async () => {
+    // The same sessions, with the issuer changed in the settings.
+    const moved = appFor(configFor({ OIDC_ISSUER: 'https://login.example.org/other/v2.0' }));
+    expect((await request(moved).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    expect((await request(moved).get('/locals').set('Cookie', cookie)).body.session).toBeNull();
+    // And a row whose issuer differs from the configured one by a trailing slash.
+    testDb.prepare('UPDATE auth_users SET issuer = ? WHERE id = ?').run(`${ana.issuer}/`, user.id);
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    expect((await request(app()).get('/whoami').set('Cookie', analystCookie)).status).toBe(200);
+  });
+
+  it('sets res.locals.oidcSession only with a principal', async () => {
+    const res = await request(app()).get('/locals').set('Cookie', cookie);
+    expect(res.body.session).toEqual({
+      cookieValue: s.cookieValue,
+      csrfToken: csrfTokenFor(s.cookieValue),
+      expiresAt: s.expiresAt,
+      user: { id: user.id, name: 'Ana', email: 'ana@example.org' },
+      role: 'admin',
+    });
+    expect((await request(app()).get('/locals')).body.session).toBeNull();
+    revokeSession(s.cookieValue);
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body.session).toBeNull();
+  });
+
+  it('refuses a CLI token and an API key on a session-only route', async () => {
+    for (const auth of [{ userId: 'ou_1' }, { userId: 'apikey:1', apiKeyPermissions: new Set() }]) {
+      expect((await request(appWithAuth(auth)).post('/session-only')).status).toBe(403);
+    }
+  });
+
+  it('uses the __Host- name and ignores the plain one when cookies are Secure', async () => {
+    expect(sessionCookieName(httpsConfig)).toBe('__Host-achilles_session');
+    expect(sessionCookieName(config)).toBe('achilles_session');
+    const httpsApp = appFor(httpsConfig);
+    expect((await request(httpsApp).get('/whoami').set('Cookie', `achilles_session=${s.cookieValue}`)).status).toBe(401);
+    expect((await request(httpsApp).get('/whoami').set('Cookie', `__Host-achilles_session=${s.cookieValue}`)).status)
+      .toBe(200);
+    expect((await request(app()).get('/whoami').set('Cookie', `__Host-achilles_session=${s.cookieValue}`)).status)
+      .toBe(401);
+  });
+
+  it('is 401, logs once and never logs the cookie when the lookup throws', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const value = s.cookieValue;
+    testDb = { prepare: () => { throw new Error(`database unreadable near ${value}`); } } as unknown as Database.Database;
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const logged = errors.mock.calls[0].map(String).join(' ');
+    expect(logged.startsWith('[sessions]')).toBe(true);
+    expect(logged).not.toContain(value);
+  });
+
+  it('calls next once and sets nothing for a request without a cookie', () => {
+    const req = { headers: {} } as Request;
+    const res = { locals: {} } as Response;
+    const next = vi.fn();
+    oidcSessionAuth(config)(req, res, next);
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    expect((req as unknown as { auth?: unknown }).auth).toBeUndefined();
+    expect(res.locals.oidcSession).toBeUndefined();
+  });
+
+  it('scopes lists and result queries to OIDC_ORG_ID, as for a Clerk member of that organization', async () => {
+    const now = new Date().toISOString();
+    const insert = testDb.prepare(
+      `INSERT INTO campaigns (id, org_id, name, description, framework_label, test_uuids, agent_ids, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, NULL, NULL, '[]', '[]', 'u1', ?, ?)`,
+    );
+    insert.run('c-a', 'org_A', 'Plan A', now, now);
+    insert.run('c-b', 'org_B', 'Plan B', now, now);
+    const orgApp = appWithOrg('org_A');
+    const get = (path: string) => request(orgApp).get(path).set('Cookie', cookie);
+    expect((await get('/caller-org')).body).toEqual({ org: 'org_A' });
+    expect((await get('/results')).body).toEqual({ org: 'org_A' });
+    expect((await get('/results?org=org_B')).status).toBe(403);
+    const campaigns = await get('/api/campaigns');
+    expect(campaigns.status).toBe(200);
+    expect(campaigns.body.data.map((c: { org_id: string }) => c.org_id)).toEqual(['org_A']);
+    // Without OIDC_ORG_ID the same user has no organization and sees both, as a single-organization install.
+    const all = await request(app()).get('/api/campaigns').set('Cookie', cookie);
+    expect(all.body.data.map((c: { org_id: string }) => c.org_id).sort()).toEqual(['org_A', 'org_B']);
+  });
+});

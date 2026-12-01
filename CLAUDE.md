@@ -144,6 +144,8 @@ Two more start-up rules in the same file. Every `ALTER TABLE … ADD COLUMN` goe
 | `/api/reports/*` | Clerk | Report payloads: SB-PC-2026-001 JSON export, print-ready execution report (`/executions`) |
 | `/api/settings/identity` | Clerk (writes: signed-in session only) | Console identity (code, name, colour): read by all users, edited by admins |
 | `/api/auth/config` | none | Which sign-in mode the install runs (`{ mode }`, plus the provider name in OIDC mode) |
+| `/api/auth/oidc/login`, `/api/auth/oidc/callback` | none (30 a minute per address) | OIDC mode only: start a sign-in (sealed transaction cookie, redirect to the provider); the provider's callback (session cookie, redirect to `returnTo`, `/no-access` or `/signed-out?reason=`) |
+| `/api/auth/session`, `/api/auth/logout` | OIDC session cookie (logout: plus `X-CSRF-Token`) | OIDC mode only: the signed-in user, role, CSRF token and expiry; sign-out (`logoutUrl` when `OIDC_LOGOUT=provider`) |
 
 ### API Key Scopes
 
@@ -428,6 +430,14 @@ Two browser tools are available for visual verification. **Prefer the Claude Cod
 4. For Analytics setup, read Elasticsearch credentials from `backend/.env`
 
 ## Gotchas
+
+### Sign-in modes
+`AUTH_MODE=clerk|oidc` (unset = Clerk; any other value refuses to start). OIDC sign-in is not announced yet: no changelog or wiki page. `OIDC_CA_CERT_FILE` adds a private CA, beside the public roots, for requests to the identity provider only (`services/auth/providerFetch.ts`, through openid-client's `customFetch`); there is no option to skip certificate verification.
+- **Read before any module loads**: `backend/src/env.ts` is the first import of `server.ts`, because modules decide while they load. Clerk is imported only in Clerk mode, through `await import` in `middleware/clerk.middleware.ts` and `services/identity/directory.ts`; in OIDC mode no `@clerk/*` module is ever loaded. Tests set the mode in `vi.hoisted` (`__tests__/setup.ts` clears it before each file).
+- **OIDC sessions** are rows in `auth_sessions`, keyed by the SHA-256 of an opaque cookie (`services/auth/sessions.ts`); users are rows in `auth_users` (`authUsers.ts`), keyed by issuer + subject. `middleware/oidcSession.middleware.ts` turns the cookie into `req.auth` with `session: true`; `api/auth.routes.ts` holds sign-in, `/session` and sign-out; `services/auth/oidcClient.ts` the protocol (openid-client, loaded on first use); `services/identity/directory.ts` picks the local or Clerk user directory.
+- **CSRF guard** (`middleware/csrf.middleware.ts`) applies to cookie sessions only (bearer tokens pass): exact `Origin`, `Sec-Fetch-Site` same-origin or none, `X-CSRF-Token` on writes. Only `GET` login and callback are exempt.
+- **Cookies**: `__Host-achilles_session` and `__Host-achilles_oidc_tx_<suffix>` when the public URL is https; `achilles_session` / `achilles_oidc_tx_<suffix>` without `Secure` on `http://localhost`. HttpOnly, SameSite=Lax, Path=/, never a Domain. The transaction cookie is one per sign-in: `<suffix>` is the first 16 hex characters of the SHA-256 of its `state`, so two tabs signing in at once keep their own. The callback opens and clears only the cookie its query's `state` names (no such cookie = `expired`); a login clears unreadable, expired and old unsuffixed ones, then the earliest to expire until at most three others remain and all of them with the new one hold at most 4096 bytes (names plus values: nginx answers 400 to a Cookie header over 8 KB, which would lock the browser out of the console). Only `<base>_` plus 16 lower-case hex characters counts as a transaction cookie; other names are left alone. `returnTo` is capped at 512 bytes as stored (its JSON text).
+- **The CLI is off in OIDC mode** (`/api/cli/auth` not mounted, CLI tokens no principal) until its hourly re-check of the user with the provider exists. Only `middleware/authChain.ts` may name the CLI routes file, and `server.ts` mounts what `buildCliRoutes` returns (null in OIDC mode); `serverEnvFirst.test.ts` checks both.
 
 ### SVG Text Stroke Inheritance in Recharts
 When writing custom `content` renderers for Recharts components (Treemap, etc.), always set `stroke="none"` on `<text>` elements. Recharts sets `stroke="var(--background)"` on the parent SVG container for cell borders, and SVG `stroke` is an inherited property — it cascades to all children including text. In dark mode `--background` is near-black, so text renders with a visible dark outline around every glyph. In light mode the stroke is white-on-white (invisible), making the bug theme-specific and easy to miss.

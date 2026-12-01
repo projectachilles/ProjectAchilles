@@ -14,13 +14,15 @@ import { fileURLToPath } from 'url';
 import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
-import { buildSessionAuth, buildCliAuth } from './middleware/authChain.js';
+import { buildSessionAuth, buildCliAuth, buildCliRoutes } from './middleware/authChain.js';
+import { corsOptions } from './middleware/corsOptions.js';
 import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
-import { createAuthRouter } from './api/auth.routes.js';
+import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
+import { createOidcClient } from './services/auth/oidcClient.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -40,6 +42,7 @@ import { processSchedules } from './services/agent/schedules.service.js';
 import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
+import { deleteExpiredSessions } from './services/auth/sessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
 import type { TestSource } from './types/test.js';
@@ -63,7 +66,6 @@ import campaignsRoutes from './api/campaigns.routes.js';
 import { processNotices } from './services/notices/notices.service.js';
 import { processAdvanceDigests } from './services/notices/digest.service.js';
 import reportsRoutes from './api/reports.routes.js';
-import cliAuthRoutes from './api/cli-auth.routes.js';
 import apiKeysRoutes from './api/api-keys.routes.js';
 import consoleIdentityRoutes from './api/consoleIdentity.routes.js';
 import aboutRoutes from './api/about.routes.js';
@@ -158,16 +160,15 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS configuration
-app.use(cors({
-  origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-  credentials: true,
-  // Add for Clerk authentication flows
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  exposedHeaders: ['Authorization', 'Content-Disposition', 'X-Result-Truncated'],
-}));
+// CORS configuration for the sign-in mode: in Clerk mode CORS_ORIGIN with
+// credentials (Clerk authentication flows); in OIDC mode the public address,
+// no credentials, and the CSRF header allowed. See corsOptions.
+app.use(cors(corsOptions(authConfig)));
 
 // Request logging
+// The URL token is the default one (originalUrl, else url) less the query of
+// the OIDC callback, which holds the authorization code.
+morgan.token('url', (req) => logSafeUrl((req as express.Request).originalUrl || req.url || ''));
 app.use(morgan('dev'));
 
 // Elasticsearch time per API request: Server-Timing header + [es-timing] log line.
@@ -480,10 +481,9 @@ async function startServer() {
   app.use('/api/reports', reportsRoutes);
 
   // CLI auth - device flow for headless CLI authentication (Clerk mode only,
-  // see buildCliAuth)
-  if (authConfig.mode === 'clerk') {
-    app.use('/api/cli/auth', cliAuthRoutes);
-  }
+  // see buildCliRoutes)
+  const cliRoutes = buildCliRoutes(authConfig);
+  if (cliRoutes) app.use('/api/cli/auth', cliRoutes);
 
   app.use('/api/api-keys', apiKeysRoutes);
 
@@ -493,8 +493,13 @@ async function startServer() {
   // About dialog: running release, its notes, official agent version
   app.use('/api/about', aboutRoutes);
 
-  // Sign-in: which mode the install runs (public, read before sign-in)
-  app.use('/api/auth', createAuthRouter(authConfig));
+  // Sign-in: which mode the install runs (public, read before sign-in); in
+  // OIDC mode also sign-in, the session and sign-out. The client loads the
+  // openid-client library on first use, so Clerk mode never loads it.
+  app.use('/api/auth', createAuthRouter(
+    authConfig,
+    authConfig.mode === 'oidc' ? { client: createOidcClient(authConfig) } : undefined,
+  ));
 
   // ============ ERROR HANDLING ============
   app.use(notFoundHandler);
@@ -578,6 +583,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       runRetentionTick();
     } catch (err) {
       console.error('[retention] Tick failed:', err);
+    }
+    try {
+      deleteExpiredSessions();
+    } catch (err) {
+      console.error('[sessions] Expired session cleanup failed:', err);
     }
   }, 60 * 60 * 1000);
 

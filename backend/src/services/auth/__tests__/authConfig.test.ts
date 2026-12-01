@@ -1,4 +1,8 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import forge from 'node-forge';
+import { describe, it, expect, afterEach, afterAll, beforeAll } from 'vitest';
 import {
   loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning,
   type OidcConfig,
@@ -165,6 +169,72 @@ describe('loadAuthConfig settings checks', () => {
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('OIDC_ORG_ID');
     expect(problems[0]).toContain('default');
+  });
+});
+
+describe('OIDC_CA_CERT_FILE', () => {
+  let dir: string;
+  let certPem: string;
+  let certFile: string;
+  let notACertFile: string;
+  let withKeyFile: string;
+  let brokenFile: string;
+  const KEY_TEXT = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASC-not-a-real-key';
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'achilles-auth-config-'));
+    const keys = forge.pki.rsa.generateKeyPair(1024);
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = keys.publicKey;
+    cert.serialNumber = '01';
+    cert.validity.notBefore = new Date();
+    cert.validity.notAfter = new Date(Date.now() + 3600_000);
+    cert.setSubject([{ name: 'commonName', value: 'Test CA' }]);
+    cert.setIssuer([{ name: 'commonName', value: 'Test CA' }]);
+    cert.sign(keys.privateKey, forge.md.sha256.create());
+    certPem = forge.pki.certificateToPem(cert);
+    certFile = join(dir, 'ca.pem');
+    writeFileSync(certFile, certPem);
+    notACertFile = join(dir, 'not-a-cert.pem');
+    writeFileSync(notACertFile, 'just some text, SECRET-CONTENT\n');
+    withKeyFile = join(dir, 'with-key.pem');
+    writeFileSync(withKeyFile, `${certPem}-----BEGIN PRIVATE KEY-----\n${KEY_TEXT}\n-----END PRIVATE KEY-----\n`);
+    brokenFile = join(dir, 'broken.pem');
+    writeFileSync(brokenFile, '-----BEGIN CERTIFICATE-----\nU0VDUkVULUNPTlRFTlQ=\n-----END CERTIFICATE-----\n');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const problemsOf = (file: string): string[] => {
+    try {
+      loadAuthConfig({ ...base, OIDC_CA_CERT_FILE: file });
+    } catch (e) {
+      if (e instanceof AuthConfigError) return [...e.problems];
+      throw e;
+    }
+    return [];
+  };
+
+  it('keeps the path of a file that holds a certificate', () =>
+    expect((loadAuthConfig({ ...base, OIDC_CA_CERT_FILE: certFile }) as OidcConfig).caCertFile).toBe(certFile));
+
+  it.each([
+    ['/nonexistent/ca.pem', 'OIDC_CA_CERT_FILE'],
+    ['not a certificate', 'certificate'],
+    ['a private key', 'private key'],
+    ['a block that is not a certificate', 'certificate'],
+  ])('refuses %s', (which, word) => {
+    const file = {
+      'not a certificate': notACertFile,
+      'a private key': withKeyFile,
+      'a block that is not a certificate': brokenFile,
+    }[which] ?? which;
+    const problems = problemsOf(file);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('OIDC_CA_CERT_FILE');
+    expect(problems[0]).toContain(word);
+    // Never the file's content.
+    expect(problems[0]).not.toContain('SECRET-CONTENT');
+    expect(problems[0]).not.toContain('U0VDUkVULUNPTlRFTlQ');
+    expect(problems[0]).not.toContain(KEY_TEXT);
   });
 });
 

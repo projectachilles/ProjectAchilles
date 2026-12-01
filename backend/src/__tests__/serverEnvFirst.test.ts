@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { sourceFilesRelative } from './helpers/sourceFiles.js';
 
 // The mode is read while modules load, so the env file must be loaded by the
 // first import, not in the body of server.ts.
@@ -33,13 +34,22 @@ describe('server.ts CLI wiring', () => {
     expect(src).not.toMatch(/acceptCliAuth/);
   });
 
-  it("mounts '/api/cli/auth' only inside a Clerk-mode block", () => {
-    const mounts = lines.flatMap((l, i) => (l.includes("'/api/cli/auth'") ? [i] : []));
-    expect(mounts).toHaveLength(1);
-    // The nearest line above the mount that opens an if block.
-    let opener = mounts[0] - 1;
-    while (opener >= 0 && !/\bif \(.*\{\s*$/.test(lines[opener])) opener--;
-    expect(opener).toBeGreaterThanOrEqual(0);
-    expect(lines[opener]).toContain("authConfig.mode === 'clerk'");
+  // The CLI device-flow routes are reached only through buildCliRoutes
+  // (authChain.ts), whose behaviour in each mode is tested in
+  // middleware/__tests__/authChain.cli.test.ts. Matched as bare text, so the
+  // quote style of an import cannot hide one.
+  it('loads the CLI routes only in authChain.ts', () => {
+    const files = sourceFilesRelative();
+    // A wrong SRC would scan nothing and pass; prove the scan saw the tree.
+    expect(files.length).toBeGreaterThan(100);
+    const importers = files.filter((f) => readFileSync(join(SRC, f), 'utf8').includes('cli-auth.routes'));
+    expect(importers).toEqual(['middleware/authChain.ts']);
+  });
+
+  it('server.ts does not load or mount the CLI router itself', () => {
+    expect(src).not.toContain('cli-auth.routes');
+    expect(src).not.toContain('cliAuthRoutes');
+    expect(src).not.toContain('acceptCliAuth');
+    expect(src).toContain('buildCliRoutes(authConfig)');
   });
 });

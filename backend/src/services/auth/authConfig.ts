@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { authMode } from './authMode.js';
+import { caCertProblem } from './providerFetch.js';
 import { parseRoleMap } from './roleMapping.js';
 import type { AppRole } from '../../types/roles.js';
 
@@ -173,6 +175,22 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
   if (logoutRaw === 'local' || logoutRaw === 'provider') logout = logoutRaw;
   else problems.push('OIDC_LOGOUT must be "local" or "provider"');
 
+  // Read now so a wrong file stops the start; the sign-in reads it again when
+  // it first contacts the provider. Problems name the variable, never the
+  // file's content.
+  const caCertFile = read(env, 'OIDC_CA_CERT_FILE');
+  if (caCertFile !== undefined) {
+    let text: string | null = null;
+    try {
+      text = readFileSync(caCertFile, 'utf8');
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      problems.push(`OIDC_CA_CERT_FILE cannot be read${code ? ` (${code})` : ''}: ${caCertFile}`);
+    }
+    const problem = text === null ? null : caCertProblem(text);
+    if (problem) problems.push(`OIDC_CA_CERT_FILE ${problem}`);
+  }
+
   if (problems.length > 0) throw new AuthConfigError(problems);
 
   return {
@@ -185,7 +203,7 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
     roleMap,
     providerName: read(env, 'OIDC_PROVIDER_NAME') ?? 'your organization',
     orgId,
-    caCertFile: read(env, 'OIDC_CA_CERT_FILE'),
+    caCertFile,
     sessionIdleMinutes,
     sessionMaxHours,
     revalidateMinutes,
