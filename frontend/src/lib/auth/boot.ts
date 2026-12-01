@@ -3,8 +3,9 @@
 // that needs authentication until this has succeeded (components/auth/AuthGate).
 //
 // It never guesses: an answer it cannot read is an error the user can retry,
-// never Clerk. The one exception is a 404, which is a backend that predates
-// the endpoint (backend-serverless, older releases), and those only run Clerk.
+// never Clerk. The one exception is the backend's own 404, which is a backend
+// that predates the endpoint (backend-serverless, older releases), and those
+// only run Clerk.
 import { isChunkReloadPending } from '@/lib/chunkReload';
 import { setAuthImplementation } from './implementation';
 import type { AuthConfigInfo, AuthImplementation } from './types';
@@ -12,10 +13,16 @@ import type { AuthConfigInfo, AuthImplementation } from './types';
 /** The API's base address, read the same way as the API client reads it. */
 export const apiBaseUrl: string = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
 
-export class AuthBootError extends Error {
-  readonly kind: 'unreachable' | 'split_origin';
+/**
+ * unreachable: no usable answer from the backend. split_origin: OIDC mode with
+ * the API on another origin. chunk: the sign-in code itself did not load.
+ */
+export type AuthBootErrorKind = 'unreachable' | 'split_origin' | 'chunk';
 
-  constructor(kind: 'unreachable' | 'split_origin', message: string) {
+export class AuthBootError extends Error {
+  readonly kind: AuthBootErrorKind;
+
+  constructor(kind: AuthBootErrorKind, message: string) {
     super(message);
     this.name = 'AuthBootError';
     this.kind = kind;
@@ -23,6 +30,7 @@ export class AuthBootError extends Error {
 }
 
 const CONFIG_TIMEOUT_MS = 10_000;
+const IMPORT_TIMEOUT_MS = 15_000;
 // The provider's name is shown on screens; a longer one is cut.
 const PROVIDER_NAME_MAX = 80;
 
@@ -47,6 +55,21 @@ function parseConfig(body: unknown): AuthConfigInfo | null {
   return config;
 }
 
+/**
+ * True for the 404 of a backend that has no such route: both backends'
+ * not-found handler answers JSON with `error: 'Not Found'`. A 404 from a proxy,
+ * a static host or the end of a redirect is not that, and is not read as Clerk.
+ */
+async function isBackendNotFound(res: Response): Promise<boolean> {
+  if (res.redirected || !/\bapplication\/json\b/i.test(res.headers.get('content-type') ?? '')) return false;
+  try {
+    const body: unknown = await res.json();
+    return typeof body === 'object' && body !== null && (body as { error?: unknown }).error === 'Not Found';
+  } catch {
+    return false;
+  }
+}
+
 /** True when the API base names the page's own origin (an empty or relative base does). */
 function sameOrigin(apiBase: string): boolean {
   try {
@@ -63,9 +86,15 @@ async function fetchConfig(fetchImpl: typeof fetch, apiBase: string): Promise<Au
     const res = await fetchImpl(`${apiBase}/api/auth/config`, {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      // The answer may be cached for minutes; after an install switches mode
+      // the browser must not keep the old one.
+      cache: 'no-store',
       signal: controller.signal,
     });
-    if (res.status === 404) return { mode: 'clerk' };
+    if (res.status === 404) {
+      if (await isBackendNotFound(res)) return { mode: 'clerk' };
+      throw new AuthBootError('unreachable', 'The sign-in mode request got a 404 that is not the server\'s own');
+    }
     if (!res.ok) throw new AuthBootError('unreachable', `The sign-in mode request failed with ${res.status}`);
     const config = parseConfig(await res.json());
     if (!config) throw new AuthBootError('unreachable', 'The server did not name a sign-in mode this console knows');
@@ -79,17 +108,32 @@ async function fetchConfig(fetchImpl: typeof fetch, apiBase: string): Promise<Au
   }
 }
 
+/** Loads the Clerk implementation, or throws when it does not arrive in time. */
+async function importClerk(): Promise<AuthImplementation> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('The sign-in code took too long to load')), IMPORT_TIMEOUT_MS);
+  });
+  try {
+    // Undefined when lib/chunkReload cancelled a failed load to reload the page.
+    const mod = await Promise.race([import('./clerk'), timeout]);
+    return mod.clerkAuth;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function load(fetchImpl: typeof fetch, apiBase: string): Promise<AuthImplementation> {
   const config = await fetchConfig(fetchImpl, apiBase);
   let impl: AuthImplementation;
   if (config.mode === 'clerk') {
     try {
-      impl = (await import('./clerk')).clerkAuth;
+      impl = await importClerk();
     } catch {
       // A chunk a newer deploy replaced: lib/chunkReload is already reloading the
-      // page, so stay on the empty loading view rather than show the retry screen.
+      // page, so stay on the loading view rather than show an error screen.
       if (isChunkReloadPending()) await new Promise<never>(() => {});
-      throw new AuthBootError('unreachable', 'The sign-in code could not be loaded');
+      throw new AuthBootError('chunk', 'The sign-in code could not be loaded');
     }
   } else {
     // OIDC keeps its session in a cookie of the API's origin, so the console

@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { StrictMode } from 'react';
 import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { setAuthImplementation, type AuthImplementation } from '@/lib/auth';
@@ -9,14 +10,42 @@ vi.mock('@/lib/auth/boot', () => ({ loadAuthImplementation: vi.fn() }));
 import { loadAuthImplementation } from '@/lib/auth/boot';
 import { AuthGate } from '../AuthGate';
 
+const unreachable = () => Object.assign(new Error('The sign-in mode request failed with 502'), { kind: 'unreachable' });
+const loadsClerk = async () => { setAuthImplementation(clerkAuth); return clerkAuth; };
+
+let warn: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
 afterEach(() => {
   setAuthImplementation(clerkAuth);
   vi.mocked(loadAuthImplementation).mockReset();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  // An own property set by a test shadows jsdom's getter; removing it restores 'visible'.
+  delete (document as { visibilityState?: unknown }).visibilityState;
 });
+
+function setVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+  document.dispatchEvent(new Event('visibilitychange'));
+}
 
 describe('AuthGate', () => {
   it('renders its children at once when an implementation is already registered', () => {
     render(<AuthGate><p>app</p></AuthGate>);                 // setup.ts registered Clerk
+    expect(screen.getByText('app')).toBeInTheDocument();
+    expect(loadAuthImplementation).not.toHaveBeenCalled();
+  });
+
+  it('renders its children when an implementation is registered between its render and its effect', () => {
+    setAuthImplementation(null);
+    // Renders after the gate in the same pass, before any effect runs.
+    function RegistersWhileRendering() {
+      setAuthImplementation(clerkAuth);
+      return null;
+    }
+    render(<><AuthGate><p>app</p></AuthGate><RegistersWhileRendering /></>);
     expect(screen.getByText('app')).toBeInTheDocument();
     expect(loadAuthImplementation).not.toHaveBeenCalled();
   });
@@ -27,7 +56,7 @@ describe('AuthGate', () => {
     vi.mocked(loadAuthImplementation).mockReturnValue(new Promise((r) => { done = r; }));
     const { container } = render(<AuthGate><p>app</p></AuthGate>);
     expect(screen.queryByText('app')).not.toBeInTheDocument();
-    // An empty, busy container: no spinner or text that would flash on every load.
+    // A busy container with no text; its indicator fades in only after 1.5 s (CSS).
     expect(container.querySelector('[aria-busy="true"]')).toBeInTheDocument();
     expect(container.textContent).toBe('');
     await act(async () => { setAuthImplementation(clerkAuth); done(clerkAuth); });
@@ -35,18 +64,44 @@ describe('AuthGate', () => {
     expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
   });
 
+  it('shows the loading indicator only after a CSS delay of 1.5 seconds', () => {
+    setAuthImplementation(null);
+    vi.mocked(loadAuthImplementation).mockReturnValue(new Promise(() => {}));
+    render(<AuthGate><p>app</p></AuthGate>);
+    const indicator = screen.getByRole('status', { name: 'Loading' });
+    expect(indicator.className).toMatch(/\bdelay-1500\b/);
+    expect(indicator.className).toMatch(/\bfade-in\b/);
+    expect(indicator.className).toMatch(/\bfill-mode-both\b/);
+  });
+
+  it('starts exactly one load under StrictMode', async () => {
+    setAuthImplementation(null);
+    vi.mocked(loadAuthImplementation).mockImplementation(loadsClerk);
+    render(<StrictMode><AuthGate><p>app</p></AuthGate></StrictMode>);
+    expect(await screen.findByText('app')).toBeInTheDocument();
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
+  });
+
   it('shows a retry screen when the backend cannot be reached, and starts the app after a retry that works', async () => {
     setAuthImplementation(null);
     vi.mocked(loadAuthImplementation)
-      .mockRejectedValueOnce(Object.assign(new Error('x'), { kind: 'unreachable' }))
-      .mockImplementationOnce(async () => { setAuthImplementation(clerkAuth); return clerkAuth; });
+      .mockRejectedValueOnce(unreachable())
+      .mockImplementationOnce(loadsClerk);
     render(<AuthGate><p>app</p></AuthGate>);
     expect(await screen.findByRole('heading', { name: 'The console cannot reach its server' })).toBeInTheDocument();
-    expect(screen.getByText('Check your connection and try again.')).toBeInTheDocument();
+    expect(screen.getByText('It may still be starting, or your connection may be down. This page keeps trying.')).toBeInTheDocument();
     expect(screen.queryByText('app')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('app')).toBeInTheDocument();
     expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs why the load failed', async () => {
+    setAuthImplementation(null);
+    vi.mocked(loadAuthImplementation).mockRejectedValue(unreachable());
+    render(<AuthGate><p>app</p></AuthGate>);
+    await screen.findByRole('heading', { name: 'The console cannot reach its server' });
+    expect(warn).toHaveBeenCalledWith(expect.any(String), 'The sign-in mode request failed with 502');
   });
 
   it('treats an error without a known kind as unreachable', async () => {
@@ -70,27 +125,93 @@ describe('AuthGate', () => {
     setAuthImplementation(null);
     let done!: (i: AuthImplementation) => void;
     vi.mocked(loadAuthImplementation)
-      .mockRejectedValueOnce(Object.assign(new Error('x'), { kind: 'unreachable' }))
+      .mockRejectedValueOnce(unreachable())
       .mockReturnValueOnce(new Promise((r) => { done = r; }));
     render(<AuthGate><p>app</p></AuthGate>);
     const retry = await screen.findByRole('button', { name: 'Try again' });
-    // Two clicks in one go, before React has drawn the loading state.
+    // Two clicks in one go, before the first try has ended.
     act(() => { retry.click(); retry.click(); });
     expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
     await act(async () => { setAuthImplementation(clerkAuth); done(clerkAuth); });
     expect(screen.getByText('app')).toBeInTheDocument();
   });
 
-  it('ignores a load that ends after it unmounts', async () => {
+  it('tries again every 5 seconds and starts the app without a click once the backend answers', async () => {
+    vi.useFakeTimers();
     setAuthImplementation(null);
-    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    let fail!: (e: unknown) => void;
-    vi.mocked(loadAuthImplementation).mockReturnValue(new Promise((_r, reject) => { fail = reject; }));
-    const { unmount, container } = render(<AuthGate><p>app</p></AuthGate>);
+    vi.mocked(loadAuthImplementation)
+      .mockRejectedValueOnce(unreachable())
+      .mockRejectedValueOnce(unreachable())
+      .mockImplementationOnce(loadsClerk);
+    render(<AuthGate><p>app</p></AuthGate>);
+    await act(async () => {});
+    expect(screen.getByRole('heading', { name: 'The console cannot reach its server' })).toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
+    // The quiet try fails: the screen stays as it is, never the empty loading view.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading', { name: 'The console cannot reach its server' })).toBeInTheDocument();
+    expect(document.querySelector('[aria-busy="true"]')).not.toBeInTheDocument();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('app')).toBeInTheDocument();
+    // Ready: no more tries.
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not try while the page is hidden, and tries at once when it is shown again', async () => {
+    vi.useFakeTimers();
+    setAuthImplementation(null);
+    vi.mocked(loadAuthImplementation)
+      .mockRejectedValueOnce(unreachable())
+      .mockImplementationOnce(loadsClerk);
+    render(<AuthGate><p>app</p></AuthGate>);
+    await act(async () => {});
+    act(() => setVisibility('hidden'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
+    await act(async () => { setVisibility('visible'); });
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('app')).toBeInTheDocument();
+  });
+
+  it('stops trying after it unmounts', async () => {
+    vi.useFakeTimers();
+    setAuthImplementation(null);
+    vi.mocked(loadAuthImplementation).mockRejectedValue(unreachable());
+    const { unmount } = render(<AuthGate><p>app</p></AuthGate>);
+    await act(async () => {});
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     unmount();
-    await act(async () => { fail(Object.assign(new Error('x'), { kind: 'unreachable' })); });
-    expect(container).toBeEmptyDOMElement();
-    expect(error).not.toHaveBeenCalled();
-    error.mockRestore();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a reload, and tries nothing by itself, when the sign-in code did not load', async () => {
+    vi.useFakeTimers();
+    setAuthImplementation(null);
+    const reload = vi.fn();
+    const location = window.location;
+    // jsdom's location.reload cannot be replaced; swap the whole object for the test.
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...location, reload } });
+    try {
+      vi.mocked(loadAuthImplementation).mockRejectedValue(Object.assign(new Error('x'), { kind: 'chunk' }));
+      render(<AuthGate><p>app</p></AuthGate>);
+      await act(async () => {});
+      expect(screen.getByRole('heading', { name: 'The console cannot reach its server' })).toBeInTheDocument();
+      expect(screen.getByText('A newer version of the console may have been installed. Reload the page.')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(loadAuthImplementation).toHaveBeenCalledTimes(1);
+      act(() => screen.getByRole('button', { name: 'Reload' }).click());
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: location });
+    }
   });
 });

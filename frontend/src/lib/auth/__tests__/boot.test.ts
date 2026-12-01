@@ -48,14 +48,36 @@ describe('loadAuthImplementation', () => {
   });
 
   it('loads Clerk when the backend has no such endpoint', async () => {
-    expect((await loadAuthImplementation(answer(404, { error: 'Not Found' }))).config.mode).toBe('clerk');
+    // What both backends' not-found handler answers.
+    const notFound = { success: false, error: 'Not Found', message: 'Cannot GET /api/auth/config' };
+    expect((await loadAuthImplementation(answer(404, notFound))).config.mode).toBe('clerk');
     expect(hasAuthImplementation()).toBe(true);
+  });
+
+  it.each([
+    ['an HTML 404', () => new Response('<html>Not Found</html>', { status: 404, headers: { 'content-type': 'text/html' } })],
+    ['a JSON 404 with another body', () => new Response(JSON.stringify({ error: 'nope' }), { status: 404, headers: { 'content-type': 'application/json' } })],
+    ['a JSON 404 that does not parse', () => new Response('{', { status: 404, headers: { 'content-type': 'application/json' } })],
+    ['a 404 reached through a redirect', () => {
+      const res = new Response(JSON.stringify({ success: false, error: 'Not Found' }), { status: 404, headers: { 'content-type': 'application/json' } });
+      Object.defineProperty(res, 'redirected', { value: true });
+      return res;
+    }],
+  ])('does not read %s as a backend without the endpoint', async (_n, make) => {
+    await expect(loadAuthImplementation(vi.fn().mockResolvedValue(make()))).rejects.toMatchObject({ kind: 'unreachable' });
+    expect(hasAuthImplementation()).toBe(false);
   });
 
   it('asks the configured API address, without credentials in the URL', async () => {
     const f = answer(200, { mode: 'clerk' });
-    await loadAuthImplementation(f);
+    await loadAuthImplementation(f, '');
     expect(f).toHaveBeenCalledWith('/api/auth/config', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('asks past the browser cache, so a switched mode is seen at once', async () => {
+    const f = answer(200, { mode: 'clerk' });
+    await loadAuthImplementation(f, '');
+    expect(f).toHaveBeenCalledWith('/api/auth/config', expect.objectContaining({ cache: 'no-store' }));
   });
 
   it('asks the API base it is given', async () => {
@@ -128,9 +150,21 @@ describe('loadAuthImplementation', () => {
     expect(hasAuthImplementation()).toBe(false);
   });
 
-  it('reports a Clerk chunk that fails to load as unreachable', async () => {
+  it('reports a Clerk chunk that fails to load as a chunk failure', async () => {
     clerkChunkFails();
-    await expect(loadAuthImplementation(answer(200, { mode: 'clerk' }))).rejects.toMatchObject({ kind: 'unreachable' });
+    await expect(loadAuthImplementation(answer(200, { mode: 'clerk' }))).rejects.toMatchObject({ kind: 'chunk' });
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('gives up on the Clerk chunk after 15 seconds', async () => {
+    vi.doMock('@/lib/auth/clerk', () => new Promise(() => {}));
+    vi.useFakeTimers();
+    const p = loadAuthImplementation(answer(200, { mode: 'clerk' }));
+    const outcome = p.then(() => 'loaded', (e: { kind?: string }) => e.kind);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(await Promise.race([outcome, Promise.resolve('pending')])).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBe('chunk');
     expect(hasAuthImplementation()).toBe(false);
   });
 
