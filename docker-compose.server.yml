@@ -80,6 +80,9 @@ services:
     environment:
       - PORT=3000
       - NODE_ENV=production
+      # Two proxies sit in front of the backend: Caddy, then the frontend's nginx.
+      # The count lives here because this file defines both of them.
+      - TRUST_PROXY_HOPS=2
       - AGENT_SOURCE_PATH=/agent-src
       # The checkout's .git, read-only: agent builds record the commit they
       # compiled ("Built from source … at <sha>"), so a build made before a

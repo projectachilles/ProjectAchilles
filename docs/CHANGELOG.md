@@ -11,6 +11,9 @@ This project uses two version streams:
 
 ## [Unreleased]
 
+### Fixed
+- Server installs: rate limits that are counted per client address were counted for all clients together, because the backend saw the reverse proxy's address.
+
 ## [2.12.0] - 2026-11-27
 
 **See Where You Are Exposed, at a Glance.** **Analytics → All Executions** opens on a matrix of the latest result of every test on every host, and can be turned to one row per host. All Executions and the Tasks page each get an activity strip that shows when runs happened, and a click narrows the page to that hour, day or week. A new Dashboard card says why the Defense Score moved. Every result records which version of the test produced it, and the Test Library says which tests have a newer version published. The agent can be deployed with Intune or another management tool. Microsoft Defender evidence now counts only for the run it came from. And a security round: 14 fixes, listed under Security. No agent release: agent 0.7.6 is current. Read the upgrade notes: the first start runs one-time jobs, and Defender labels can change once. Blog post: [Achilles 2.12: See Where You Are Exposed, at a Glance](https://blog.projectachilles.io/posts/2026-11-27-achilles-2-12-see-where-you-are-exposed). User guides: [Execution Table](https://docs.projectachilles.io/docs/user-guide/analytics/execution-table), [Defense Score](https://docs.projectachilles.io/docs/user-guide/analytics/defense-score), [Task Execution](https://docs.projectachilles.io/docs/user-guide/agent-management/task-execution), [Test Versions](https://docs.projectachilles.io/docs/user-guide/test-browser/test-versions).
