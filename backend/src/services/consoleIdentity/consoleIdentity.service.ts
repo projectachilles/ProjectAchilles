@@ -28,7 +28,9 @@ function normalizeName(raw: string | null): string | null {
 export class ConsoleIdentityService {
   private readonly filePath: string;
   // Resolved on first get(), not in the constructor: the routes module builds the
-  // service at import time, before server.ts runs dotenv.config().
+  // service at import time. env.ts, the first import of server.ts, has loaded
+  // the env file by then, but reading it on first use keeps the service
+  // independent of the order in which modules load.
   private envIdentity: ConsoleIdentity | null = null;
 
   constructor(

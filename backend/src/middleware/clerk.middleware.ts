@@ -8,6 +8,9 @@ import { AppError } from './error.middleware.js';
 
 // Every route imports this module, so the Clerk SDK is loaded here only in
 // Clerk mode. In OIDC mode no module under @clerk/* is ever loaded.
+// This module and directory.ts read the mode from the environment while they
+// load; authChain.ts goes by the configuration object. They cannot differ
+// outside tests, because the configuration is derived from the same variable.
 const clerk = authMode() === 'clerk' ? await import('@clerk/express') : null;
 
 const clerkSessionAuth = clerk

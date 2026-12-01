@@ -59,13 +59,16 @@ export function findOrgKeyedData(db: Database.Database, integrationsFile?: strin
   const totals = new Map<string, number>();
   for (const table of tableNames) {
     const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as { name: string }[];
-    if (!columns.some((c) => c.name === 'org_id')) continue;
+    // SQLite column names are not case-sensitive, so ORG_ID is the same column.
+    const column = columns.find((c) => c.name.toLowerCase() === 'org_id')?.name;
+    if (column === undefined) continue;
     // Never skipped: a table left out would read as "no data". The name goes into SQL text.
     if (!IDENTIFIER.test(table)) throw new Error(`table name not supported: ${JSON.stringify(table)}`);
     tables.push(table);
+    const col = quoteIdentifier(column);
     const counts = db.prepare(
-      `SELECT CAST("org_id" AS TEXT) AS id, COUNT(*) AS n FROM ${quoteIdentifier(table)} ` +
-      `WHERE "org_id" IS NOT NULL AND CAST("org_id" AS TEXT) <> 'default' GROUP BY CAST("org_id" AS TEXT)`,
+      `SELECT CAST(${col} AS TEXT) AS id, COUNT(*) AS n FROM ${quoteIdentifier(table)} ` +
+      `WHERE ${col} IS NOT NULL AND CAST(${col} AS TEXT) <> 'default' GROUP BY CAST(${col} AS TEXT)`,
     ).all() as { id: string; n: number }[];
     for (const { id, n } of counts) totals.set(id, (totals.get(id) ?? 0) + n);
   }

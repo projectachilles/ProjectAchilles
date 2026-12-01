@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
-  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, type OidcConfig,
+  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning,
+  type OidcConfig,
 } from '../authConfig.js';
 
 const base = {
@@ -87,6 +88,100 @@ describe('loadAuthConfig', () => {
 
   it('throws for an unknown AUTH_MODE', () =>
     expect(() => loadAuthConfig({ AUTH_MODE: 'saml' })).toThrow('AUTH_MODE'));
+});
+
+describe('loadAuthConfig settings checks', () => {
+  const problemsOf = (change: NodeJS.ProcessEnv): string[] => {
+    try {
+      loadAuthConfig({ ...base, ...change });
+    } catch (e) {
+      if (e instanceof AuthConfigError) return [...e.problems];
+      throw e;
+    }
+    return [];
+  };
+
+  it.each([
+    'https://user:pass@login.example.org/t/v2.0',
+    'https://user@login.example.org/t/v2.0',
+    'https://login.example.org/t/v2.0?tenant=x',
+    'https://login.example.org/t/v2.0?',
+    'https://login.example.org/t/v2.0#frag',
+  ])('refuses OIDC_ISSUER %s', (issuer) => {
+    const problems = problemsOf({ OIDC_ISSUER: issuer });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('OIDC_ISSUER');
+  });
+
+  it('names CORS_ORIGIN when that is the variable read', () => {
+    const problems = problemsOf({ CORS_ORIGIN: 'http://achilles.example.org' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('CORS_ORIGIN');
+    expect(problems[0]).not.toContain('PUBLIC_APP_URL');
+  });
+
+  it('names PUBLIC_APP_URL when it is set, even with CORS_ORIGIN set', () => {
+    const problems = problemsOf({ PUBLIC_APP_URL: 'not a url' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('PUBLIC_APP_URL');
+    expect(problems[0]).not.toContain('CORS_ORIGIN');
+  });
+
+  it('names PUBLIC_APP_URL when neither is set', () => {
+    const problems = problemsOf({ CORS_ORIGIN: undefined });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('PUBLIC_APP_URL');
+  });
+
+  it('refuses a public URL list and asks for the one address in PUBLIC_APP_URL', () => {
+    const problems = problemsOf({ CORS_ORIGIN: 'https://a.example.org,https://b.example.org' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('CORS_ORIGIN');
+    expect(problems[0]).toContain('Set PUBLIC_APP_URL to the one address people open');
+  });
+
+  it('refuses a comma in PUBLIC_APP_URL too', () => {
+    const problems = problemsOf({ PUBLIC_APP_URL: 'https://a.example.org,https://b.example.org' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('PUBLIC_APP_URL');
+  });
+
+  it.each([
+    ['OIDC_SESSION_MAX_HOURS', '721', '720'],
+    ['OIDC_SESSION_IDLE_MINUTES', '43201', '43200'],
+    ['OIDC_REVALIDATE_MINUTES', '1441', '1440'],
+  ])('refuses %s above its bound and accepts the bound', (name, above, bound) => {
+    // The idle time may not exceed the session, so test it with the longest session.
+    const room = name === 'OIDC_SESSION_IDLE_MINUTES' ? { OIDC_SESSION_MAX_HOURS: '720' } : {};
+    const problems = problemsOf({ ...room, [name]: above });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(name);
+    expect(problems[0]).toContain(bound);
+    expect(problemsOf({ ...room, [name]: bound })).toEqual([]);
+  });
+
+  it('refuses OIDC_ORG_ID=default, which means no organization', () => {
+    const problems = problemsOf({ OIDC_ORG_ID: 'default' });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('OIDC_ORG_ID');
+    expect(problems[0]).toContain('default');
+  });
+});
+
+describe('ignoredOidcSettingsWarning', () => {
+  const warning = 'OIDC settings are present but AUTH_MODE is not "oidc": this install signs in with Clerk.';
+  it('warns in Clerk mode when OIDC_ISSUER is set', () => {
+    expect(ignoredOidcSettingsWarning({ OIDC_ISSUER: 'https://login.example.org' })).toBe(warning);
+    expect(ignoredOidcSettingsWarning({ AUTH_MODE: 'clerk', OIDC_ISSUER: 'https://login.example.org' })).toBe(warning);
+  });
+  it('is silent when OIDC_ISSUER is unset or empty', () => {
+    expect(ignoredOidcSettingsWarning({})).toBeNull();
+    expect(ignoredOidcSettingsWarning({ OIDC_ISSUER: '' })).toBeNull();
+    expect(ignoredOidcSettingsWarning({ OIDC_ISSUER: '  ' })).toBeNull();
+    expect(ignoredOidcSettingsWarning({ OIDC_CLIENT_ID: 'cid' })).toBeNull();
+  });
+  it('is silent in OIDC mode', () =>
+    expect(ignoredOidcSettingsWarning({ AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org' })).toBeNull());
 });
 
 describe('getAuthConfig', () => {

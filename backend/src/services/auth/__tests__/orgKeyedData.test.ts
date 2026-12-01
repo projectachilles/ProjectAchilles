@@ -77,6 +77,13 @@ describe('findOrgKeyedData', () => {
     expect([...findOrgKeyedData(db, missingFile).rows]).toEqual([['42', 3]]);
   });
 
+  it('finds an org_id column whatever its case, and counts its rows', () => {
+    db.exec("CREATE TABLE upper_case (ORG_ID TEXT); INSERT INTO upper_case VALUES ('org_U'), ('default'), (NULL)");
+    const found = findOrgKeyedData(db, missingFile);
+    expect(found.tables).toContain('upper_case');
+    expect([...found.rows]).toEqual([['org_U', 1]]);
+  });
+
   it('finds no data in a missing settings file', () => {
     expect(findOrgKeyedData(db, missingFile).settingsOrgIds).toEqual([]);
   });

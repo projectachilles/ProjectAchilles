@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseRoleMap, roleFromClaims } from '../roleMapping.js';
+import { parseRoleMap, roleFromClaims, describeRoleMap } from '../roleMapping.js';
 
 const map = parseRoleMap('admin=Achilles.Admin,operator=Achilles.Operator,analyst=analyst,explorer=explorer');
 
@@ -13,6 +13,25 @@ describe('parseRoleMap', () => {
     ['', 'empty'],
   ])('refuses %j', (spec, word) => expect(() => parseRoleMap(spec)).toThrow(word));
   it('splits on the first = only', () => expect(parseRoleMap('admin=a=b').get('a=b')).toBe('admin'));
+  it('maps several provider values to one role', () => {
+    const m = parseRoleMap('admin=A,admin=B');
+    expect(m.get('A')).toBe('admin');
+    expect(m.get('B')).toBe('admin');
+    expect(m.size).toBe(2);
+  });
+  it('still refuses one provider value for two roles', () =>
+    expect(() => parseRoleMap('admin=A,operator=A')).toThrow('mapped to two roles'));
+  it('accepts an identical entry repeated', () =>
+    expect([...parseRoleMap('admin=A,admin=A')]).toEqual([['A', 'admin']]));
+});
+
+describe('describeRoleMap', () => {
+  it('lists each role in rank order with its provider values', () =>
+    expect(describeRoleMap(parseRoleMap('operator=Achilles.Operator,admin=Achilles.Admin,admin=Sec-Leads,analyst=analyst,explorer=explorer')))
+      .toBe('admin = Achilles.Admin, Sec-Leads; operator = Achilles.Operator; analyst = analyst; explorer = explorer'));
+  it('shows (none) for a role with no provider value', () =>
+    expect(describeRoleMap(parseRoleMap('admin=A')))
+      .toBe('admin = A; operator = (none); analyst = (none); explorer = (none)'));
 });
 
 describe('roleFromClaims', () => {

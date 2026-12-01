@@ -56,7 +56,7 @@ function parseUrl(value: string): URL | null {
 }
 
 function whole(
-  env: NodeJS.ProcessEnv, name: string, fallback: number, problems: string[],
+  env: NodeJS.ProcessEnv, name: string, fallback: number, max: number, problems: string[],
 ): number {
   const raw = read(env, name);
   if (raw === undefined) return fallback;
@@ -64,7 +64,18 @@ function whole(
     problems.push(`${name} must be a whole number of at least 1`);
     return fallback;
   }
+  if (Number(raw) > max) {
+    problems.push(`${name} must be at most ${max}`);
+    return fallback;
+  }
   return Number(raw);
+}
+
+// User info, a query string or a fragment has no place in an issuer, and the
+// provider's discovery address is built from it. "?" and "#" can appear in a
+// parsed URL only as those delimiters, so the raw text is searched.
+function issuerHasExtras(raw: string, url: URL): boolean {
+  return url.username !== '' || url.password !== '' || /[?#]/.test(raw) || /^[^/]*\/\/[^/]*@/.test(raw);
 }
 
 export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
@@ -82,6 +93,8 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
       problems.push('OIDC_ISSUER must be a URL');
     } else if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) {
       problems.push('OIDC_ISSUER must use https (http is allowed only on localhost)');
+    } else if (issuerHasExtras(issuerRaw, url)) {
+      problems.push('OIDC_ISSUER must not contain user info, a query string or a fragment');
     } else {
       issuer = issuerRaw;
       const first = url.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
@@ -103,16 +116,24 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
   if (!secret) problems.push('ENCRYPTION_SECRET is required');
   else if (secret.length < 32) problems.push('ENCRYPTION_SECRET must be at least 32 characters');
 
+  // Problems name the variable that was read: CORS_ORIGIN stands in when
+  // PUBLIC_APP_URL is unset.
   let publicUrl = '';
-  const publicRaw = read(env, 'PUBLIC_APP_URL') ?? read(env, 'CORS_ORIGIN');
+  const publicVar = read(env, 'PUBLIC_APP_URL') !== undefined || read(env, 'CORS_ORIGIN') === undefined
+    ? 'PUBLIC_APP_URL'
+    : 'CORS_ORIGIN';
+  const publicRaw = read(env, publicVar);
   if (!publicRaw) {
     problems.push('PUBLIC_APP_URL is required (the address users open, such as https://achilles.example.org)');
+  } else if (publicRaw.includes(',')) {
+    // CORS_ORIGIN may hold a list elsewhere in the backend; sign-in needs one address.
+    problems.push(`${publicVar} holds more than one address. Set PUBLIC_APP_URL to the one address people open`);
   } else {
     const url = parseUrl(publicRaw);
     if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
-      problems.push('PUBLIC_APP_URL must be a URL');
+      problems.push(`${publicVar} must be a URL`);
     } else if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) {
-      problems.push('PUBLIC_APP_URL must use https (http is allowed only on localhost)');
+      problems.push(`${publicVar} must use https (http is allowed only on localhost)`);
     } else {
       publicUrl = url.origin;
     }
@@ -134,10 +155,15 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
   if (read(env, 'REQUIRE_ORG_ISOLATION')?.toLowerCase() === 'true' && !orgId) {
     problems.push('OIDC_ORG_ID is required when REQUIRE_ORG_ISOLATION is true');
   }
+  // "default" means no organization everywhere else in the backend.
+  if (orgId === 'default') {
+    problems.push('OIDC_ORG_ID cannot be "default": that id means no organization in Achilles');
+  }
 
-  const sessionIdleMinutes = whole(env, 'OIDC_SESSION_IDLE_MINUTES', 120, problems);
-  const sessionMaxHours = whole(env, 'OIDC_SESSION_MAX_HOURS', 12, problems);
-  const revalidateMinutes = whole(env, 'OIDC_REVALIDATE_MINUTES', 60, problems);
+  // Bounds: 30 days, 30 days, 1 day.
+  const sessionIdleMinutes = whole(env, 'OIDC_SESSION_IDLE_MINUTES', 120, 43200, problems);
+  const sessionMaxHours = whole(env, 'OIDC_SESSION_MAX_HOURS', 12, 720, problems);
+  const revalidateMinutes = whole(env, 'OIDC_REVALIDATE_MINUTES', 60, 1440, problems);
   if (sessionIdleMinutes > sessionMaxHours * 60) {
     problems.push('OIDC_SESSION_IDLE_MINUTES must not exceed OIDC_SESSION_MAX_HOURS');
   }
@@ -168,6 +194,15 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
     redirectUri: `${publicUrl}/api/auth/oidc/callback`,
     secureCookies: publicUrl.startsWith('https:'),
   };
+}
+
+/**
+ * Clerk mode with OIDC_ISSUER set: the operator may believe the install signs
+ * in through OIDC. Returns the warning to print, or null.
+ */
+export function ignoredOidcSettingsWarning(env: NodeJS.ProcessEnv): string | null {
+  if (authMode(env) !== 'clerk' || read(env, 'OIDC_ISSUER') === undefined) return null;
+  return 'OIDC settings are present but AUTH_MODE is not "oidc": this install signs in with Clerk.';
 }
 
 let cached: AuthConfig | null = null;

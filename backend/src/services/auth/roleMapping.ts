@@ -5,10 +5,11 @@ const RANK: readonly AppRole[] = ['admin', 'operator', 'analyst', 'explorer'];
 
 // Parses "admin=<provider value>,operator=<provider value>,..." into a map
 // keyed by the provider's value. Splits each pair on the first "=" only.
+// A role may be listed with several provider values; one provider value may
+// name only one role (an identical entry repeated is harmless).
 export function parseRoleMap(spec: string): ReadonlyMap<string, AppRole> {
   if (spec.trim() === '') throw new Error('The role map is empty');
   const map = new Map<string, AppRole>();
-  const seenRoles = new Set<string>();
   for (const raw of spec.split(',')) {
     const pair = raw.trim();
     const eq = pair.indexOf('=');
@@ -18,12 +19,22 @@ export function parseRoleMap(spec: string): ReadonlyMap<string, AppRole> {
       throw new Error(`"${role}" is not an Achilles role (use admin, operator, analyst or explorer)`);
     }
     if (value === '') throw new Error(`The role ${role} has no provider value`);
-    if (seenRoles.has(role)) throw new Error(`The role ${role} is listed twice`);
-    if (map.has(value)) throw new Error(`The provider value ${value} is mapped to two roles`);
-    seenRoles.add(role);
+    const existing = map.get(value);
+    if (existing !== undefined && existing !== role) {
+      throw new Error(`The provider value ${value} is mapped to two roles`);
+    }
     map.set(value, role as AppRole);
   }
   return map;
+}
+
+// The effective map for the start-up log, role by role in rank order:
+// "admin = A, B; operator = C; analyst = (none); explorer = explorer".
+export function describeRoleMap(map: ReadonlyMap<string, AppRole>): string {
+  return RANK.map((role) => {
+    const values = [...map].filter(([, r]) => r === role).map(([v]) => v);
+    return `${role} = ${values.length > 0 ? values.join(', ') : '(none)'}`;
+  }).join('; ');
 }
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {

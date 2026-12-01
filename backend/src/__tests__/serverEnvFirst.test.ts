@@ -18,3 +18,28 @@ describe('server.ts environment loading', () => {
     expect(src).not.toMatch(/dotenv/);
   });
 });
+
+// server.ts cannot be imported in a test (it starts the server), so the rule
+// that the CLI is off in OIDC mode is checked in its text.
+describe('server.ts CLI wiring', () => {
+  const lines = src.split('\n');
+
+  it('read the real file', () => {
+    expect(lines.length).toBeGreaterThan(100);
+    expect(src).toContain('buildCliAuth(authConfig)');
+  });
+
+  it('mounts CLI token auth only through buildCliAuth', () => {
+    expect(src).not.toMatch(/acceptCliAuth/);
+  });
+
+  it("mounts '/api/cli/auth' only inside a Clerk-mode block", () => {
+    const mounts = lines.flatMap((l, i) => (l.includes("'/api/cli/auth'") ? [i] : []));
+    expect(mounts).toHaveLength(1);
+    // The nearest line above the mount that opens an if block.
+    let opener = mounts[0] - 1;
+    while (opener >= 0 && !/\bif \(.*\{\s*$/.test(lines[opener])) opener--;
+    expect(opener).toBeGreaterThanOrEqual(0);
+    expect(lines[opener]).toContain("authConfig.mode === 'clerk'");
+  });
+});

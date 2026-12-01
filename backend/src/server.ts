@@ -14,8 +14,9 @@ import { fileURLToPath } from 'url';
 import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
-import { buildSessionAuth } from './middleware/authChain.js';
-import { getAuthConfig, AuthConfigError } from './services/auth/authConfig.js';
+import { buildSessionAuth, buildCliAuth } from './middleware/authChain.js';
+import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
+import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
@@ -63,12 +64,10 @@ import { processNotices } from './services/notices/notices.service.js';
 import { processAdvanceDigests } from './services/notices/digest.service.js';
 import reportsRoutes from './api/reports.routes.js';
 import cliAuthRoutes from './api/cli-auth.routes.js';
-import { acceptCliAuth } from './middleware/cliAuth.middleware.js';
 import apiKeysRoutes from './api/api-keys.routes.js';
 import consoleIdentityRoutes from './api/consoleIdentity.routes.js';
 import aboutRoutes from './api/about.routes.js';
 import { acceptApiKey } from './middleware/apiKeyAuth.middleware.js';
-import { cliBearerLimiterSkip } from './middleware/cliBearerLimiterSkip.js';
 import { uiLimiterKey, uiLimiterSkip } from './middleware/rateLimitKeys.js';
 
 // Get __dirname equivalent in ES modules
@@ -97,6 +96,12 @@ if (authConfig.mode === 'clerk' && (!process.env.CLERK_PUBLISHABLE_KEY || !proce
 // Printed once per start: by the lone process, or by the cluster primary.
 if (!cluster.isWorker) {
   console.log(authConfig.mode === 'oidc' ? `Sign-in: OIDC (${authConfig.issuer})` : 'Sign-in: Clerk');
+  if (authConfig.mode === 'oidc') {
+    console.log(`Roles: ${describeRoleMap(authConfig.roleMap)}`);
+  } else {
+    const ignored = ignoredOidcSettingsWarning(process.env);
+    if (ignored) console.warn(`⚠ ${ignored}`);
+  }
 }
 
 /**
@@ -181,28 +186,10 @@ app.use(express.urlencoded({ extended: true }));
 const sessionAuth = await buildSessionAuth(authConfig);
 if (sessionAuth.length > 0) app.use(sessionAuth);
 
-// Rate-limit unverified Bearer tokens before acceptCliAuth runs jwt.verify
-// on them. HMAC is fast and not crackable in band, but defense-in-depth
-// against an attacker hammering the CLI JWT verifier (e.g. probing for
-// a weak CLI_AUTH_SECRET). Skip predicate filters out everything that
-// isn't a CLI-token candidate — see cliBearerLimiterSkip for the rules.
-// The CLI is off in OIDC mode: its tokens need an hourly re-check of the user
-// with the provider, which that mode does not have yet.
-if (authConfig.mode === 'clerk') {
-  const cliBearerAuthLimiter = rateLimit({
-    windowMs: 60 * 1000,
-    max: 60,
-    standardHeaders: true,
-    legacyHeaders: false,
-    message: { success: false, error: 'Too many authentication attempts' },
-    skip: cliBearerLimiterSkip,
-  });
-  app.use(cliBearerAuthLimiter);
-
-  // CLI token auth — if a valid CLI JWT is present and Clerk didn't parse anything,
-  // inject a Clerk-compatible req.auth so downstream requireClerkAuth() works.
-  app.use(acceptCliAuth());
-}
+// CLI token auth (Clerk mode only): a limiter for unverified Bearer tokens,
+// then the CLI JWT check. See buildCliAuth.
+const cliAuth = buildCliAuth(authConfig);
+if (cliAuth.length > 0) app.use(cliAuth);
 
 // Rate-limit pa_-prefixed bearer authentication attempts. The acceptApiKey
 // middleware below performs a SHA-256 hash + indexed DB lookup on every
@@ -226,7 +213,7 @@ const apiKeyAuthLimiter = rateLimit({
 app.use(apiKeyAuthLimiter);
 
 // API key auth — accepts `Authorization: Bearer pa_…` and synthesises req.auth.
-// Runs after acceptCliAuth (Clerk mode) so Clerk/CLI tokens take precedence.
+// Runs after the CLI token auth (Clerk mode) so Clerk/CLI tokens take precedence.
 app.use(acceptApiKey());
 
 // Global API rate limiter (dashboard/UI traffic only).
@@ -493,8 +480,10 @@ async function startServer() {
   app.use('/api/reports', reportsRoutes);
 
   // CLI auth - device flow for headless CLI authentication (Clerk mode only,
-  // see the CLI token middleware above)
-  if (authConfig.mode === 'clerk') app.use('/api/cli/auth', cliAuthRoutes);
+  // see buildCliAuth)
+  if (authConfig.mode === 'clerk') {
+    app.use('/api/cli/auth', cliAuthRoutes);
+  }
 
   app.use('/api/api-keys', apiKeysRoutes);
 

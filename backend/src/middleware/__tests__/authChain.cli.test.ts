@@ -1,0 +1,67 @@
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
+import express from 'express';
+import request from 'supertest';
+import jwt from 'jsonwebtoken';
+import type Database from 'better-sqlite3';
+import { createTestDatabase } from '../../__tests__/helpers/db.js';
+import { loadAuthConfig } from '../../services/auth/authConfig.js';
+
+// The revocation lookup of a CLI token reads the database.
+let testDb: Database.Database;
+vi.mock('../../services/agent/database.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../services/agent/database.js')>();
+  return { ...actual, getDatabase: () => testDb };
+});
+
+const { buildCliAuth } = await import('../authChain.js');
+const { cliTokenAudience } = await import('../cliAuth.middleware.js');
+const { safeClerkAuth } = await import('../clerkAuthHelpers.js');
+
+const SECRET = 'authchain-cli-test-secret';
+const previousSecret = process.env.CLI_AUTH_SECRET;
+process.env.CLI_AUTH_SECRET = SECRET;
+afterAll(() => {
+  if (previousSecret === undefined) delete process.env.CLI_AUTH_SECRET;
+  else process.env.CLI_AUTH_SECRET = previousSecret;
+});
+
+beforeEach(() => {
+  testDb = createTestDatabase();
+});
+
+const token = () => jwt.sign(
+  { sub: 'user_x', org_id: 'default', role: 'admin', type: 'cli' },
+  SECRET,
+  { algorithm: 'HS256', issuer: 'projectachilles', audience: cliTokenAudience() },
+);
+
+const oidcConfig = loadAuthConfig({
+  AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
+  OIDC_CLIENT_SECRET: 'sec', CORS_ORIGIN: 'https://achilles.example.org',
+  ENCRYPTION_SECRET: 'x'.repeat(32),
+});
+
+function appWith(chain: express.RequestHandler[]) {
+  const app = express();
+  if (chain.length > 0) app.use(chain);
+  app.get('/who', (req, res) => res.json({ userId: safeClerkAuth(req)?.userId ?? null }));
+  return app;
+}
+
+describe('buildCliAuth', () => {
+  it('accepts a CLI token in Clerk mode', async () => {
+    const chain = buildCliAuth({ mode: 'clerk' });
+    expect(chain).toHaveLength(2);
+    const res = await request(appWith(chain)).get('/who').set('Authorization', `Bearer ${token()}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ userId: 'user_x' });
+  });
+
+  it('is empty in OIDC mode, so the same token is no principal', async () => {
+    const chain = buildCliAuth(oidcConfig);
+    expect(chain).toEqual([]);
+    const res = await request(appWith(chain)).get('/who').set('Authorization', `Bearer ${token()}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ userId: null });
+  });
+});
