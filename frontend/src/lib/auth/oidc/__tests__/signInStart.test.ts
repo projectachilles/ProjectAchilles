@@ -9,6 +9,7 @@ import {
   SIGN_IN_START_KEY,
   claimSignInStart,
   clearDeliberateSignOut,
+  deliberateSignOutAt,
   hasDeliberateSignOut,
   markDeliberateSignOut,
   noteSignInClick,
@@ -193,5 +194,17 @@ describe('the deliberate sign-out marker', () => {
     expect(() => markDeliberateSignOut(1000)).not.toThrow();
     expect(hasDeliberateSignOut()).toBe(false);
     expect(() => clearDeliberateSignOut()).not.toThrow();
+  });
+
+  it('gives the time of the sign-out, or null when none is recorded, the value is not a number or storage cannot be read', () => {
+    expect(deliberateSignOutAt()).toBeNull();
+    markDeliberateSignOut(1234.7);
+    expect(deliberateSignOutAt()).toBe(1234);
+    localStorage.setItem(SIGNED_OUT_KEY, 'soon');
+    expect(deliberateSignOutAt()).toBeNull();
+    localStorage.setItem(SIGNED_OUT_KEY, '');
+    expect(deliberateSignOutAt()).toBeNull();
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('SecurityError'); });
+    expect(deliberateSignOutAt()).toBeNull();
   });
 });

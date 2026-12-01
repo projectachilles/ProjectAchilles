@@ -7,7 +7,7 @@ import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import type { AuthUser } from '../types';
 import { APP_ROLES } from '@/types/roles';
 import type { AppRole } from '@/types/roles';
-import { clearDeliberateSignOut, markDeliberateSignOut } from './signInStart';
+import { clearDeliberateSignOut, deliberateSignOutAt, markDeliberateSignOut } from './signInStart';
 
 /**
  * loading: no answer yet. signedIn: a session, with its CSRF token.
@@ -45,9 +45,16 @@ const UNKNOWN: SessionSnapshot = { status: 'unknown', session: null };
 let snapshot: SessionSnapshot = LOADING;
 const listeners = new Set<() => void>();
 let inFlight: Promise<SessionReadResult> | null = null;
+// The read that starts once the one in flight has settled, shared by the
+// callers that asked for a fresh read meanwhile.
+let freshAfter: Promise<SessionReadResult> | null = null;
 // The sign-out in progress, shared by every caller while it runs. Kept once
 // confirmed, so a second click gets the same answer and sends nothing.
 let leaving: Promise<SignOutResult> | null = null;
+// True once the backend confirmed this document's sign-out. The browser may
+// keep the page in its back/forward cache and show it again; it then needs a
+// fresh document (see AuthProvider).
+let confirmedSignOut = false;
 // Moves on whenever the session is ended, a sign-out starts or the store is
 // reset, so the answer of a request started before that is dropped instead of
 // signing the user back in.
@@ -162,6 +169,7 @@ async function readAnswer(): Promise<OidcSession | 'none' | null> {
 
 async function load(): Promise<SessionReadResult> {
   const started = generation;
+  const sentAt = Date.now();
   const answer = await readAnswer();
   // Dropped: the session was ended, a sign-out started or the store was reset meanwhile.
   if (started !== generation) return 'unknown';
@@ -170,8 +178,11 @@ async function load(): Promise<SessionReadResult> {
     return 'signedOut';
   }
   if (answer) {
-    // A session is back: an earlier deliberate sign-out no longer holds.
-    clearDeliberateSignOut();
+    // A session is back: an earlier deliberate sign-out no longer holds. A
+    // marker written after this read was sent stays: the backend may have
+    // made this answer before that sign-out ended the session.
+    const markedAt = deliberateSignOutAt();
+    if (markedAt === null || markedAt < sentAt) clearDeliberateSignOut();
     setSnapshot({ status: 'signedIn', session: answer });
     return 'signedIn';
   }
@@ -184,11 +195,27 @@ async function load(): Promise<SessionReadResult> {
 
 /**
  * Asks the backend for the session and resolves to what that read proved.
- * Callers while a request runs share it. While leaving it sends nothing and
- * resolves 'unknown': nothing may change the store until the document is gone.
+ * Callers while a request runs share it. With `fresh`, the read must start
+ * after this call: when one is in flight it waits for it to settle and then
+ * asks again (fresh callers in the meantime share that second read). While
+ * leaving it sends nothing and resolves 'unknown': nothing may change the
+ * store until the document is gone.
  */
-export function loadSession(): Promise<SessionReadResult> {
+export function loadSession({ fresh = false }: { fresh?: boolean } = {}): Promise<SessionReadResult> {
   if (snapshot.status === 'leaving') return Promise.resolve('unknown');
+  if (fresh && inFlight) {
+    if (!freshAfter) {
+      const settled = inFlight.then(() => undefined, () => undefined);
+      const next: Promise<SessionReadResult> = settled.then(() => {
+        // The store was reset meanwhile: this read belongs to no one.
+        if (freshAfter !== next) return 'unknown';
+        freshAfter = null;
+        return loadSession();
+      });
+      freshAfter = next;
+    }
+    return freshAfter;
+  }
   if (!inFlight) {
     const attempt: Promise<SessionReadResult> = load().finally(() => {
       if (inFlight === attempt) inFlight = null;
@@ -278,6 +305,7 @@ async function runSignOut(): Promise<SignOutResult> {
 
   if (answer.kind === 'confirmed') {
     // The store stays leaving: the caller now moves the browser away.
+    confirmedSignOut = true;
     markDeliberateSignOut();
     return { ok: true, logoutUrl: answer.logoutUrl };
   }
@@ -309,10 +337,17 @@ export function signOut(): Promise<SignOutResult> {
   return leaving;
 }
 
+/** True once the backend confirmed a sign-out in this document. */
+export function signOutConfirmed(): boolean {
+  return confirmedSignOut;
+}
+
 /** Back to the first state, with no request in flight. Does not notify subscribers. Tests only. */
 export function resetSessionForTests(): void {
   generation += 1;
   inFlight = null;
+  freshAfter = null;
   leaving = null;
+  confirmedSignOut = false;
   snapshot = LOADING;
 }

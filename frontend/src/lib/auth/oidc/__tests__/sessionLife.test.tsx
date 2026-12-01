@@ -223,6 +223,58 @@ describe('signing out', () => {
   });
 });
 
+describe('signing out, the less common paths', () => {
+  const csrfRefusal: Handler = async () => json(403, { success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
+
+  it('a second sign-out after one that was not confirmed navigates once, after the second', async () => {
+    logoutQueue = [async () => json(502, { success: false, error: 'Bad gateway' })];
+    app('/tasks');
+    await settle();
+    await clickSignOut();
+    await expect(lastSignOut).rejects.toThrow(NOT_CONFIRMED);
+    expect(navigations()).toEqual([]);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+
+    await clickSignOut();
+    await settle(60_000);
+    expect(callsTo('/api/auth/logout')).toHaveLength(2);
+    expect(navigations()).toEqual(['/signed-out']);
+    await expect(lastSignOut).resolves.toBeUndefined();
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toMatch(/^\d+$/);
+  });
+
+  it('after a csrf_token refusal, a session read that finds no session ends in a confirmed sign-out', async () => {
+    sessionQueue = [hasSession('tok'), noSession];
+    logoutQueue = [csrfRefusal, noSession];
+    app('/tasks');
+    await settle();
+    await clickSignOut();
+    await settle(60_000);
+
+    const posts = callsTo('/api/auth/logout');
+    expect(posts).toHaveLength(2);
+    expect((posts[1][1]?.headers as Record<string, string>)['X-CSRF-Token']).toBeUndefined();
+    expect(navigations()).toEqual(['/signed-out']);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toMatch(/^\d+$/);
+    expect(visited.some((v) => v.startsWith('/sign-in'))).toBe(false);
+  });
+
+  it('a confirmed sign-out navigates even when the marker cannot be written', async () => {
+    app('/tasks');
+    await settle();
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    try {
+      await clickSignOut();
+      await settle(60_000);
+      expect(setItem).toHaveBeenCalledWith(SIGNED_OUT_KEY, expect.any(String));
+    } finally {
+      setItem.mockRestore();
+    }
+    await expect(lastSignOut).resolves.toBeUndefined();
+    expect(navigations()).toEqual(['/signed-out']);
+  });
+});
+
 describe('a 401 from an API route', () => {
   it('only asks the session route again: with a session, the page stays and nothing navigates', async () => {
     app('/tasks');
@@ -326,6 +378,37 @@ describe('after a deliberate sign-out', () => {
     await settle();
 
     expect(callsTo('/api/auth/session')).toHaveLength(2);
+    expect(screen.getByTestId('location')).toHaveTextContent(`/sign-in?returnTo=${encodeURIComponent('/tasks')}`);
+    expect(screen.getByText('You are signed out.')).toBeInTheDocument();
+    await settle(31_000);
+    expect(navigations()).toEqual([]);
+  });
+});
+
+describe('another tab\'s sign-out while a read runs', () => {
+  it('reads again after the read in flight, keeps the marker, and with the backend\'s 401 waits for a click', async () => {
+    app('/tasks');
+    await settle();
+    expect(callsTo('/api/auth/session')).toHaveLength(1);
+
+    // A read is in flight; the backend made its answer before the other tab's sign-out.
+    let answer: (() => void) | undefined;
+    sessionQueue = [() => new Promise<Response>((resolve) => { answer = () => resolve(json(200, sessionBody())); })];
+    sessionDefault = noSession;
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(callsTo('/api/auth/session')).toHaveLength(2);
+    await settle(50);
+
+    // The other tab's sign-out is confirmed: the marker is written.
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_KEY })); });
+    // Not answered by the read in flight: it started before the sign-out.
+    expect(callsTo('/api/auth/session')).toHaveLength(2);
+
+    await act(async () => { answer?.(); });
+    await settle();
+    expect(callsTo('/api/auth/session')).toHaveLength(3);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toMatch(/^\d+$/);
     expect(screen.getByTestId('location')).toHaveTextContent(`/sign-in?returnTo=${encodeURIComponent('/tasks')}`);
     expect(screen.getByText('You are signed out.')).toBeInTheDocument();
     await settle(31_000);

@@ -59,7 +59,7 @@ describe('OIDC seam hooks', () => {
     expect(hook.result.current.cur).toEqual(expect.objectContaining({ isLoaded: true, user: null, role: undefined }));
   });
 
-  it('while a sign-out runs, shows the session held when it began, but sends no CSRF header', async () => {
+  it('while a sign-out runs, shows the session held when it began, and sends its CSRF header', async () => {
     await signIn();
     const hook = renderHook(() => ({ state: useAuthState(), cur: useCurrentUser(), headers: useAuthHeaders() }));
     const before = hook.result.current;
@@ -67,7 +67,9 @@ describe('OIDC seam hooks', () => {
     act(() => { void signOut(); });
     expect(hook.result.current.state).toBe(before.state);
     expect(hook.result.current.cur).toBe(before.cur);
-    expect(await hook.result.current.headers()).toEqual({});
+    // The session is still live until the backend confirms: a write sent now
+    // must not be refused for a missing token.
+    expect(await hook.result.current.headers()).toEqual({ 'X-CSRF-Token': 'tok' });
   });
 
   it('gives the CSRF header only while signed in', async () => {
@@ -148,6 +150,23 @@ describe('OIDC seam hooks', () => {
     await act(async () => { await result.current().catch((e: unknown) => { error = e; }); });
     expect(error).toEqual(new Error('Sign-out could not be confirmed. Your session may still be open. Try again.'));
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('after a confirmed sign-out, a later call goes to /signed-out again and sends nothing', async () => {
+    await signIn();
+    const { result } = renderHook(() => useSignOut());
+    fetchMock.mockResolvedValueOnce(json(200, { success: true, logoutUrl: 'https://idp.example/logout' }));
+    await act(async () => { await result.current(); });
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenLastCalledWith('https://idp.example/logout');
+    const requests = fetchMock.mock.calls.length;
+
+    // The browser did not leave (the provider's page could not be reached),
+    // and the person clicks again.
+    await act(async () => { await result.current(); });
+    expect(assign).toHaveBeenCalledTimes(2);
+    expect(assign).toHaveBeenLastCalledWith('/signed-out');
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
   });
 
   it('two calls during one sign-out navigate once', async () => {

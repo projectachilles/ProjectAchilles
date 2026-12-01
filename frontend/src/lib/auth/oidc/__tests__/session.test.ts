@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: '' }));
 
 import {
-  getSnapshot, loadSession, markSignedOut, resetSessionForTests, signOut, subscribe,
+  getSnapshot, loadSession, markSignedOut, resetSessionForTests, signOut, signOutConfirmed, subscribe,
 } from '@/lib/auth/oidc/session';
 import { SIGNED_OUT_KEY } from '@/lib/auth/oidc/signInStart';
 import { APP_ROLES } from '@/types/roles';
@@ -145,7 +145,7 @@ describe('OIDC session store', () => {
   });
 
   it('shares one request between callers', async () => {
-    fetchMock.mockResolvedValue(json(200, body));
+    fetchMock.mockImplementation(async () => json(200, body));
     await Promise.all([loadSession(), loadSession(), loadSession()]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await loadSession();
@@ -158,7 +158,7 @@ describe('OIDC session store', () => {
     const loading = getSnapshot();
     expect(getSnapshot()).toBe(loading);
 
-    fetchMock.mockResolvedValue(json(200, body));
+    fetchMock.mockImplementation(async () => json(200, body));
     await loadSession();
     expect(listener).toHaveBeenCalledTimes(1);
     const signedIn = getSnapshot();
@@ -168,7 +168,7 @@ describe('OIDC session store', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(getSnapshot()).toBe(signedIn);
 
-    fetchMock.mockResolvedValue(json(200, { ...body, csrfToken: 'tok2' }));
+    fetchMock.mockImplementation(async () => json(200, { ...body, csrfToken: 'tok2' }));
     await loadSession(); // a new token is a change
     expect(listener).toHaveBeenCalledTimes(2);
     expect(getSnapshot()).not.toBe(signedIn);
@@ -181,7 +181,7 @@ describe('OIDC session store', () => {
     expect(getSnapshot()).toBe(signedOut);
 
     unsubscribe();
-    fetchMock.mockResolvedValue(json(200, body));
+    fetchMock.mockImplementation(async () => json(200, body));
     await loadSession();
     expect(listener).toHaveBeenCalledTimes(3);
   });
@@ -383,6 +383,95 @@ describe('OIDC session store', () => {
     answer(json(200, body));
     expect(await pending).toBe('unknown');
     expect(getSnapshot().status).toBe('leaving');
+  });
+
+  it('a read that started before the marker was written leaves it, even when it answers with a session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_000_000);
+    let answer!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const pending = loadSession();
+    // Another tab's sign-out is confirmed while this read runs; the backend
+    // made this read's answer before that.
+    vi.setSystemTime(1_000_500);
+    localStorage.setItem(SIGNED_OUT_KEY, '1000500');
+    answer(json(200, body));
+    expect(await pending).toBe('signedIn');
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBe('1000500');
+  });
+
+  it('a read that started after the marker was written clears it when it answers with a session', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(2_000_000);
+    localStorage.setItem(SIGNED_OUT_KEY, '1999999');
+    fetchMock.mockImplementationOnce(async () => json(200, body));
+    expect(await loadSession()).toBe('signedIn');
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+  });
+
+  it('a fresh read waits for the read in flight, then asks again; fresh callers share that read', async () => {
+    let first!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { first = resolve; }));
+    const shared = loadSession();
+    const freshA = loadSession({ fresh: true });
+    const freshB = loadSession({ fresh: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockImplementationOnce(async () => json(401, { success: false, error: 'Not signed in' }));
+    first(json(200, body));
+    expect(await shared).toBe('signedIn');
+    expect(await freshA).toBe('signedOut');
+    expect(await freshB).toBe('signedOut');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(getSnapshot().status).toBe('signedOut');
+  });
+
+  it('a fresh read with none in flight is one ordinary read, shared with the others', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    const results = await Promise.all([loadSession({ fresh: true }), loadSession()]);
+    expect(results).toEqual(['signedIn', 'signedIn']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('a fresh read still waiting when the store is reset sends nothing', async () => {
+    let first!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { first = resolve; }));
+    void loadSession();
+    const fresh = loadSession({ fresh: true });
+    resetSessionForTests();
+    fetchMock.mockImplementation(async () => json(200, body));
+    first(json(200, body));
+    expect(await fresh).toBe('unknown');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(getSnapshot().status).toBe('loading');
+  });
+
+  it('signOutConfirmed is true only once the backend confirmed a sign-out, and a reset forgets it', async () => {
+    fetchMock.mockImplementationOnce(async () => json(200, body));
+    await loadSession();
+    expect(signOutConfirmed()).toBe(false);
+    fetchMock.mockImplementationOnce(async () => json(502, { success: false, error: 'Bad gateway' }));
+    expect(await signOut()).toEqual({ ok: false });
+    expect(signOutConfirmed()).toBe(false);
+    fetchMock.mockImplementationOnce(async () => json(200, { success: true, logoutUrl: null }));
+    expect(await signOut()).toEqual({ ok: true, logoutUrl: null });
+    expect(signOutConfirmed()).toBe(true);
+    resetSessionForTests();
+    expect(signOutConfirmed()).toBe(false);
+  });
+
+  it('a confirmed sign-out still resolves ok when the marker cannot be written', async () => {
+    fetchMock.mockImplementationOnce(async () => json(200, body));
+    await loadSession();
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    try {
+      fetchMock.mockImplementationOnce(async () => json(200, { success: true, logoutUrl: null }));
+      expect(await signOut()).toEqual({ ok: true, logoutUrl: null });
+      expect(setItem).toHaveBeenCalledWith(SIGNED_OUT_KEY, expect.any(String));
+      expect(signOutConfirmed()).toBe(true);
+      expect(getSnapshot().status).toBe('leaving');
+    } finally {
+      setItem.mockRestore();
+    }
   });
 
   it('keeps nothing in localStorage or sessionStorage', async () => {

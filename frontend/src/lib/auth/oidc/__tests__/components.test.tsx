@@ -22,7 +22,7 @@ import {
 import type { AuthConfigInfo } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { oidcAuth } from '@/lib/auth/oidc';
-import { getSnapshot, markSignedOut, resetSessionForTests } from '@/lib/auth/oidc/session';
+import { getSnapshot, markSignedOut, resetSessionForTests, signOut } from '@/lib/auth/oidc/session';
 import { SIGNED_OUT_KEY, SIGN_IN_START_KEY, resetSignInClickForTests } from '@/lib/auth/oidc/signInStart';
 
 const fetchMock = vi.fn();
@@ -37,6 +37,7 @@ const contoso: AuthConfigInfo = { mode: 'oidc', providerName: 'Contoso' };
 // /sign-in), sign-out leaves with assign.
 const assign = vi.fn();
 const replace = vi.fn();
+const reload = vi.fn();
 const realLocation = window.location;
 
 function Where() {
@@ -78,7 +79,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   assign.mockReset();
   replace.mockReset();
-  Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign, replace } });
+  reload.mockReset();
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign, replace, reload } });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -400,7 +402,7 @@ describe('OIDC screens', () => {
   });
 
   it('reloads the session when the window gains focus or the tab is shown', async () => {
-    fetchMock.mockResolvedValue(json(200, body));
+    fetchMock.mockImplementation(async () => json(200, body));
     render(at('/tests'));
     expect(await screen.findByText('page')).toBeInTheDocument();
     expect(sessionCalls()).toBe(1);
@@ -412,7 +414,7 @@ describe('OIDC screens', () => {
     expect(sessionCalls()).toBe(3);
 
     // The session ended elsewhere: the next focus finds out and leads to sign-in.
-    fetchMock.mockResolvedValue(noSession());
+    fetchMock.mockImplementation(async () => noSession());
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Ftests'));
   });
@@ -465,6 +467,75 @@ describe('OIDC screens', () => {
   });
 });
 
+describe('a page restored from the back/forward cache', () => {
+  const pageShow = (persisted: boolean) =>
+    act(async () => { window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted })); });
+
+  it('after a confirmed sign-out, loads again once and reads nothing itself', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    render(at('/tests'));
+    expect(await screen.findByText('page')).toBeInTheDocument();
+    fetchMock.mockImplementation(async () => json(200, { success: true, logoutUrl: null }));
+    await act(async () => { expect(await signOut()).toEqual({ ok: true, logoutUrl: null }); });
+    const requests = fetchMock.mock.calls.length;
+
+    await pageShow(false);
+    expect(reload).not.toHaveBeenCalled();
+    await pageShow(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(requests);
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('while signed in, reads the session once and does not load again', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    render(at('/tests'));
+    expect(await screen.findByText('page')).toBeInTheDocument();
+    expect(sessionCalls()).toBe(1);
+
+    await pageShow(false);
+    expect(sessionCalls()).toBe(1);
+    await pageShow(true);
+    expect(sessionCalls()).toBe(2);
+    expect(reload).not.toHaveBeenCalled();
+
+    // The session ended while the page was in the cache: it finds out at once.
+    fetchMock.mockImplementation(async () => noSession());
+    await pageShow(true);
+    await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Ftests'));
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('under StrictMode, reads once or loads again once', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    render(<StrictMode>{at('/tests')}</StrictMode>);
+    expect(await screen.findByText('page')).toBeInTheDocument();
+    const before = sessionCalls();
+    await pageShow(true);
+    expect(sessionCalls()).toBe(before + 1);
+
+    fetchMock.mockImplementation(async () => json(200, { success: true, logoutUrl: null }));
+    await act(async () => { await signOut(); });
+    await pageShow(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops listening when it unmounts', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    const { unmount } = render(at('/tests'));
+    expect(await screen.findByText('page')).toBeInTheDocument();
+    unmount();
+    const before = sessionCalls();
+    await pageShow(true);
+    expect(sessionCalls()).toBe(before);
+    fetchMock.mockImplementation(async () => json(200, { success: true, logoutUrl: null }));
+    await signOut();
+    await pageShow(true);
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
 describe('oidcAuth', () => {
   it('carries the config it is given', () => {
     expect(oidcAuth(contoso).config).toBe(contoso);
@@ -472,7 +543,7 @@ describe('oidcAuth', () => {
 
   it('on a 401 asks the session route again, once for several, and never navigates', async () => {
     const impl = oidcAuth(contoso);
-    fetchMock.mockResolvedValue(json(200, body));
+    fetchMock.mockImplementation(async () => json(200, body));
     setAuthImplementation(impl);
     await refreshCsrf();
     fetchMock.mockClear();
@@ -486,7 +557,7 @@ describe('oidcAuth', () => {
     expect(assign).not.toHaveBeenCalled();
     expect(replace).not.toHaveBeenCalled();
 
-    fetchMock.mockResolvedValue(noSession());
+    fetchMock.mockImplementation(async () => noSession());
     impl.onUnauthorized?.();
     await vi.waitFor(() => expect(getSnapshot().status).toBe('signedOut'));
     expect(sessionCalls()).toBe(2);

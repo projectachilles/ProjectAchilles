@@ -1772,7 +1772,7 @@ elif [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
     if [[ "$oidc_public_url" =~ ^([A-Za-z]+)://[^/:?#]+(:([0-9]+))? ]]; then
         if [ -n "${BASH_REMATCH[3]}" ]; then
             oidc_expected_port="${BASH_REMATCH[3]}"
-        elif [ "${BASH_REMATCH[1],,}" = "https" ]; then
+        elif [[ "${BASH_REMATCH[1]}" == [Hh][Tt][Tt][Pp][Ss] ]]; then
             oidc_expected_port=443
         else
             oidc_expected_port=80

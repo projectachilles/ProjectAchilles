@@ -10,7 +10,7 @@ import { Card } from '@/components/shared/ui/Card';
 import { Loading } from '@/components/shared/ui/Spinner';
 import { ROLE_LABELS } from '@/types/roles';
 import { SIGN_OUT_NOT_CONFIRMED, useSession, useSignOut } from './hooks';
-import { loadSession } from './session';
+import { loadSession, signOutConfirmed } from './session';
 import {
   SIGNED_OUT_KEY,
   SIGN_IN_START_KEY,
@@ -46,21 +46,33 @@ function reloadWhenVisible(): void {
 
 /**
  * Reads the session at start, and again whenever the person comes back to the
- * tab, and when another tab records a deliberate sign-out.
+ * tab, and when another tab records a deliberate sign-out. A page the browser
+ * shows again from its back/forward cache reads it again too, or, when this
+ * document's sign-out was confirmed, loads afresh: that page still shows the
+ * console of a session that is gone, and nothing in it would change that.
  */
 export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === SIGNED_OUT_KEY) reloadSession();
+      // A read that started before the other tab's sign-out may carry an
+      // answer made before it, so this one must start after the event.
+      if (event.key === SIGNED_OUT_KEY) void loadSession({ fresh: true });
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      if (signOutConfirmed()) window.location.reload();
+      else reloadSession();
     };
     reloadSession();
     window.addEventListener('focus', reloadSession);
     document.addEventListener('visibilitychange', reloadWhenVisible);
     window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       window.removeEventListener('focus', reloadSession);
       document.removeEventListener('visibilitychange', reloadWhenVisible);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, []);
   return <>{children}</>;

@@ -93,7 +93,25 @@ export function markDeliberateSignOut(now: number = Date.now()): void {
   try {
     localStorage.setItem(SIGNED_OUT_KEY, String(Math.floor(now)));
   } catch {
-    // Storage is off or full: the other tabs learn of the sign-out on their next read.
+    // Storage is off or full: the other tabs hear nothing now. They learn
+    // that the session ended on their next read, and may then start sign-in
+    // by themselves, as after any session that ended.
+  }
+}
+
+/**
+ * When the recorded deliberate sign-out happened, or null when none is
+ * recorded. A value that is not a number, or storage that cannot be read,
+ * counts as none.
+ */
+export function deliberateSignOutAt(): number | null {
+  try {
+    const value = localStorage.getItem(SIGNED_OUT_KEY);
+    if (value === null || value.trim() === '') return null;
+    const at = Number(value);
+    return Number.isFinite(at) ? at : null;
+  } catch {
+    return null;
   }
 }
 

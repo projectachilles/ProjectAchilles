@@ -4,6 +4,17 @@ import { MemoryRouter } from 'react-router-dom';
 import { setAuthImplementation } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 
+// The setup file's Clerk mock, with one sign-out function the test can see.
+const clerk = vi.hoisted(() => ({ signOut: vi.fn() }));
+vi.mock('@clerk/clerk-react', () => ({
+  useAuth: () => ({ isSignedIn: true, isLoaded: true, userId: 'test-user-001', getToken: vi.fn().mockResolvedValue('test-jwt-token') }),
+  useUser: () => ({ user: { id: 'test-user-001', firstName: 'Test', lastName: 'User' }, isLoaded: true, isSignedIn: true }),
+  useClerk: () => ({ signOut: clerk.signOut }),
+  ClerkProvider: ({ children }: { children: React.ReactNode }) => children,
+  SignedIn: ({ children }: { children: React.ReactNode }) => children,
+  SignedOut: () => null,
+  RedirectToSignIn: () => null,
+}));
 vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ about: false }) }));
 vi.mock('@/hooks/useAnalyticsAuth', () => ({ useAnalyticsAuth: () => ({ configured: true }) }));
 vi.mock('@/hooks/useAppRole', () => ({
@@ -43,8 +54,10 @@ describe('AppShell log out', () => {
   });
 
   it('in Clerk mode, signs out through Clerk and shows nothing', async () => {
+    clerk.signOut.mockClear();
     shell();
     await act(async () => { logOut().click(); });
+    expect(clerk.signOut).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

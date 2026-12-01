@@ -18,8 +18,10 @@ export function authImplementation(): AuthImplementation {
 }
 
 /**
- * Tells the sign-in mode that the backend answered 401: the session ended.
- * Does nothing before a mode is loaded, or when the mode has no such method.
+ * Tells the sign-in mode that the backend answered 401. That proves nothing
+ * about the session by itself (a route may forward another service's 401), so
+ * the mode only checks its session again. Does nothing before a mode is
+ * loaded, or when the mode has no such method.
  */
 export function notifyUnauthorized(): void {
   current?.onUnauthorized?.();
