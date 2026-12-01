@@ -45,7 +45,7 @@ router.post('/', requirePermission('analytics:risk:write'), validate(AcceptRiskS
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // Resolve display name from Clerk user profile
+  // The display name comes from the identity directory
   const user = await getIdentityDirectory().getUser(userId);
   const displayName = user.name || user.email || userId;
 
@@ -80,7 +80,7 @@ router.post('/:id/revoke', requirePermission('analytics:risk:write'), validate(R
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // Resolve display name from Clerk user profile
+  // The display name comes from the identity directory
   const user = await getIdentityDirectory().getUser(userId);
   const displayName = user.name || user.email || userId;
 

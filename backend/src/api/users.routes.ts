@@ -46,7 +46,7 @@ router.get('/', asyncHandler(async (_req, res) => {
  */
 router.post('/invite', validate(InviteUserSchema), asyncHandler(async (req, res) => {
   const admin = requireUserAdmin();
-  const { email, role } = req.body as { email: string; role: string };
+  const { email, role } = req.body as { email: string; role: AppRole };
 
   const redirectUrl = `${process.env.PUBLIC_APP_URL || process.env.CORS_ORIGIN || 'http://localhost:5173'}/sign-up`;
 

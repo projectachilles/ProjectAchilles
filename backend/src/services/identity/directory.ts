@@ -37,7 +37,7 @@ export interface ListedInvitation {
 }
 
 export interface UserAdmin {
-  invite(email: string, role: string, redirectUrl: string): Promise<ListedInvitation>;
+  invite(email: string, role: AppRole, redirectUrl: string): Promise<ListedInvitation>;
   listInvitations(): Promise<ListedInvitation[]>;
   revokeInvitation(invitationId: string): Promise<void>;
   setRole(userId: string, role: AppRole | null): Promise<void>;
@@ -47,6 +47,18 @@ export interface UserAdmin {
 export interface IdentityDirectory {
   /** Rejects when the lookup fails or the user does not exist. */
   getUser(userId: string): Promise<DirectoryUser>;
+  /**
+   * The user behind a CLI session as they are now, checked before every token
+   * the CLI flow issues. Resolves with their current role, email and display
+   * name. Failures are thrown as AppError.
+   *
+   * Ends the user's CLI sessions (`revokeCliSessions`) and throws 401 when the
+   * user is deleted, banned, or no longer a member of the stored organization
+   * (`null` and `'default'` mean no organization, so no membership check).
+   * A locked user gets 401 and keeps their sessions, since the lock is
+   * temporary. When the provider cannot be reached the answer is 503 and
+   * nothing is ended, so the CLI can try again.
+   */
   loadActiveCliUser(userId: string, organizationId: string | null): Promise<ActiveCliUser>;
   listUsers(): Promise<ListedUser[]>;
   /** null when users are managed outside Achilles. */
