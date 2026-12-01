@@ -1,14 +1,27 @@
 // The console's view of its OIDC session: an external store for
 // useSyncExternalStore, fed by GET /api/auth/session. The session itself is an
 // HttpOnly cookie the browser sends on its own; the only secret this module
-// holds is the CSRF token, and it holds it in memory only. Nothing here is
-// written to localStorage, sessionStorage, a cookie or the page.
-import { apiBaseUrl } from '../boot';
+// holds is the CSRF token, and it holds it in memory only. The one thing it
+// writes to storage is the deliberate sign-out marker, a timestamp.
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import type { AuthUser } from '../types';
 import { APP_ROLES } from '@/types/roles';
 import type { AppRole } from '@/types/roles';
+import { clearDeliberateSignOut, markDeliberateSignOut } from './signInStart';
 
-export type SessionStatus = 'loading' | 'signedIn' | 'signedOut';
+/**
+ * loading: no answer yet. signedIn: a session, with its CSRF token.
+ * signedOut: the backend said there is no session. unknown: the read proved
+ * nothing and no session was held. leaving: a sign-out is in progress in this
+ * tab; it lasts until the document is gone, or until the sign-out fails.
+ */
+export type SessionStatus = 'loading' | 'signedIn' | 'signedOut' | 'unknown' | 'leaving';
+
+/** What one read of the session proved. */
+export type SessionReadResult = 'signedIn' | 'signedOut' | 'unknown';
+
+/** A sign-out the backend confirmed, with where to go next, or one it did not. */
+export type SignOutResult = { ok: true; logoutUrl: string | null } | { ok: false };
 
 export interface OidcSession {
   user: AuthUser;
@@ -19,6 +32,7 @@ export interface OidcSession {
 
 export interface SessionSnapshot {
   status: SessionStatus;
+  /** The session for signedIn; for leaving, the one held when the sign-out began. Null otherwise. */
   session: OidcSession | null;
 }
 
@@ -26,12 +40,17 @@ const REQUEST_TIMEOUT_MS = 10_000;
 
 const LOADING: SessionSnapshot = { status: 'loading', session: null };
 const SIGNED_OUT: SessionSnapshot = { status: 'signedOut', session: null };
+const UNKNOWN: SessionSnapshot = { status: 'unknown', session: null };
 
 let snapshot: SessionSnapshot = LOADING;
 const listeners = new Set<() => void>();
-let inFlight: Promise<SessionSnapshot> | null = null;
-// Moves on whenever the session is ended or the store reset, so the answer of
-// a request started before that is dropped instead of signing the user back in.
+let inFlight: Promise<SessionReadResult> | null = null;
+// The sign-out in progress, shared by every caller while it runs. Kept once
+// confirmed, so a second click gets the same answer and sends nothing.
+let leaving: Promise<SignOutResult> | null = null;
+// Moves on whenever the session is ended, a sign-out starts or the store is
+// reset, so the answer of a request started before that is dropped instead of
+// signing the user back in.
 let generation = 0;
 
 /** The current state. The same object until something changes. */
@@ -113,11 +132,15 @@ async function request<T>(
   }
 }
 
+/** True for an object body whose `success` is the given value. */
+function successIs(body: unknown, value: boolean): boolean {
+  return typeof body === 'object' && body !== null && (body as { success?: unknown }).success === value;
+}
+
 /** True for the backend's own 401: JSON whose body is an object with `success: false`. */
 async function isBackendSignedOut(res: Response): Promise<boolean> {
   if (!/\bapplication\/json\b/i.test(res.headers.get('content-type') ?? '')) return false;
-  const body: unknown = await res.json();
-  return typeof body === 'object' && body !== null && (body as { success?: unknown }).success === false;
+  return successIs(await res.json(), false);
 }
 
 /**
@@ -137,27 +160,37 @@ async function readAnswer(): Promise<OidcSession | 'none' | null> {
   }
 }
 
-async function load(): Promise<SessionSnapshot> {
+async function load(): Promise<SessionReadResult> {
   const started = generation;
   const answer = await readAnswer();
-  if (started !== generation) return snapshot;
+  // Dropped: the session was ended, a sign-out started or the store was reset meanwhile.
+  if (started !== generation) return 'unknown';
   if (answer === 'none') {
     setSnapshot(SIGNED_OUT);
-  } else if (answer) {
-    setSnapshot({ status: 'signedIn', session: answer });
-  } else if (snapshot.status === 'loading') {
-    // Nothing to keep: without a session the console cannot go on loading.
-    setSnapshot(SIGNED_OUT);
+    return 'signedOut';
   }
-  // An answer that proves nothing leaves an existing session as it is: a
-  // passing network fault must not sign the user out.
-  return snapshot;
+  if (answer) {
+    // A session is back: an earlier deliberate sign-out no longer holds.
+    clearDeliberateSignOut();
+    setSnapshot({ status: 'signedIn', session: answer });
+    return 'signedIn';
+  }
+  // An answer that proves nothing leaves a held session as it is (a passing
+  // network fault must not sign the user out), and leaves the backend's last
+  // "no session" as it is. Only a first read that proved nothing is unknown.
+  if (snapshot.status === 'loading') setSnapshot(UNKNOWN);
+  return 'unknown';
 }
 
-/** Asks the backend for the session. Callers while a request runs share it. */
-export function loadSession(): Promise<SessionSnapshot> {
+/**
+ * Asks the backend for the session and resolves to what that read proved.
+ * Callers while a request runs share it. While leaving it sends nothing and
+ * resolves 'unknown': nothing may change the store until the document is gone.
+ */
+export function loadSession(): Promise<SessionReadResult> {
+  if (snapshot.status === 'leaving') return Promise.resolve('unknown');
   if (!inFlight) {
-    const attempt: Promise<SessionSnapshot> = load().finally(() => {
+    const attempt: Promise<SessionReadResult> = load().finally(() => {
       if (inFlight === attempt) inFlight = null;
     });
     inFlight = attempt;
@@ -165,8 +198,13 @@ export function loadSession(): Promise<SessionSnapshot> {
   return inFlight;
 }
 
-/** Ends the session in this tab: no user, no token. A load in flight is dropped. */
+/**
+ * Ends the session in this tab: no user, no token. A load in flight is
+ * dropped. Does nothing while leaving. Only the store itself and tests call
+ * it: an API route's 401 proves nothing about the session (see oidcAuth).
+ */
 export function markSignedOut(): void {
+  if (snapshot.status === 'leaving') return;
   generation += 1;
   inFlight = null;
   setSnapshot(SIGNED_OUT);
@@ -189,39 +227,92 @@ function safeLogoutUrl(value: unknown): string | null {
   return null;
 }
 
+type LogoutAnswer = { kind: 'confirmed'; logoutUrl: string | null } | { kind: 'csrf' } | { kind: 'failed' };
+
 /**
- * Signs out on the backend. Whatever the answer, the store ends signed out.
- * Resolves to the provider's sign-out address when the backend names a safe one.
+ * One POST /api/auth/logout, judged: confirmed by the backend's 200 or by its
+ * own 401 (there was no session to end), a refused CSRF token, or anything
+ * else, which proves nothing.
  */
-export async function signOut(): Promise<string | null> {
-  const token = snapshot.session?.csrfToken;
-  // A load that started before sign-out must not put the session back.
-  generation += 1;
-  inFlight = null;
-  let logoutUrl: string | null = null;
+async function postLogout(token: string | undefined): Promise<LogoutAnswer> {
   try {
-    logoutUrl = await request(
+    return await request<LogoutAnswer>(
       '/api/auth/logout',
       { method: 'POST', headers: token ? { 'X-CSRF-Token': token } : {} },
       async (res) => {
-        if (res.status !== 200) return null;
+        if (res.status === 401) return (await isBackendSignedOut(res)) ? { kind: 'confirmed', logoutUrl: null } : { kind: 'failed' };
+        if (res.status === 403) {
+          const body: unknown = await res.json();
+          const csrf = typeof body === 'object' && body !== null && (body as { code?: unknown }).code === 'csrf_token';
+          return csrf ? { kind: 'csrf' } : { kind: 'failed' };
+        }
+        if (res.status !== 200) return { kind: 'failed' };
         const body: unknown = await res.json();
-        if (typeof body !== 'object' || body === null) return null;
-        return safeLogoutUrl((body as { logoutUrl?: unknown }).logoutUrl);
+        if (!successIs(body, true)) return { kind: 'failed' };
+        return { kind: 'confirmed', logoutUrl: safeLogoutUrl((body as { logoutUrl?: unknown }).logoutUrl) };
       },
     );
   } catch {
-    // A network error, the timeout or a body that is not JSON: this tab
-    // forgets the session all the same, and there is no address to go to.
-  } finally {
-    markSignedOut();
+    // A network error, the timeout or a body that is not JSON.
+    return { kind: 'failed' };
   }
-  return logoutUrl;
+}
+
+async function runSignOut(): Promise<SignOutResult> {
+  const before = snapshot;
+  const token = before.session?.csrfToken;
+  // A load that started before sign-out must not put the session back, and
+  // none may start until this one ends.
+  generation += 1;
+  inFlight = null;
+  const started = generation;
+  setSnapshot({ status: 'leaving', session: before.session });
+
+  let answer = await postLogout(token);
+  if (answer.kind === 'csrf') {
+    // The token went stale. Read the session once, directly (loadSession
+    // sends nothing while leaving), and repeat with what it holds.
+    const fresh = await readAnswer();
+    answer = fresh === null ? { kind: 'failed' } : await postLogout(fresh === 'none' ? undefined : fresh.csrfToken);
+  }
+
+  if (answer.kind === 'confirmed') {
+    // The store stays leaving: the caller now moves the browser away.
+    markDeliberateSignOut();
+    return { ok: true, logoutUrl: answer.logoutUrl };
+  }
+  // Not confirmed, so the person may still be signed in: back to how it was,
+  // unless the store was reset meanwhile.
+  if (started === generation) {
+    setSnapshot(before);
+    // The read this sign-out dropped was the first: ask again.
+    if (before.status === 'loading') void loadSession();
+  }
+  return { ok: false };
+}
+
+/**
+ * Signs out on the backend. While the request runs the store is leaving.
+ * When the backend confirms, the store stays leaving and this resolves with
+ * the provider's sign-out address when the backend names a safe one. When it
+ * does not, the store goes back to what it held before and this resolves
+ * `{ ok: false }`. Callers during a sign-out share it.
+ */
+export function signOut(): Promise<SignOutResult> {
+  if (!leaving) {
+    const attempt = runSignOut().then((result) => {
+      if (!result.ok && leaving === attempt) leaving = null;
+      return result;
+    });
+    leaving = attempt;
+  }
+  return leaving;
 }
 
 /** Back to the first state, with no request in flight. Does not notify subscribers. Tests only. */
 export function resetSessionForTests(): void {
   generation += 1;
   inFlight = null;
+  leaving = null;
   snapshot = LOADING;
 }

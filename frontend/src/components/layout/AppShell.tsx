@@ -122,6 +122,15 @@ function SidebarBody({
   onNavigate?: () => void;
 }) {
   const signOut = useSignOut();
+  // A sign-out that fails (OIDC: the backend did not confirm it) leaves the
+  // person signed in; say so next to the button instead of dropping it.
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const leave = () => {
+    setSignOutError(null);
+    signOut().catch((err: unknown) => {
+      setSignOutError(err instanceof Error && err.message ? err.message : 'Sign-out failed. Try again.');
+    });
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -161,11 +170,14 @@ function SidebarBody({
           variant="ghost"
           size="sm"
           className="w-full justify-start"
-          onClick={() => void signOut()}
+          onClick={leave}
         >
           <LogOut />
           log out
         </Button>
+        {signOutError && (
+          <p role="alert" className="px-3 text-xs text-destructive">{signOutError}</p>
+        )}
         <p className="px-3 font-mono text-[10px] text-faint">{CONSOLE_CAPTION}</p>
       </div>
     </div>

@@ -2,11 +2,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // The API base comes from the environment; pin it so a local VITE_API_URL
 // cannot change the addresses these tests expect.
-vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
+vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: '' }));
 
 import {
+  SIGNED_OUT_KEY,
   SIGN_IN_START_KEY,
   claimSignInStart,
+  clearDeliberateSignOut,
+  hasDeliberateSignOut,
+  markDeliberateSignOut,
   noteSignInClick,
   recordSignInStart,
   resetSignInClickForTests,
@@ -158,5 +162,36 @@ describe('the sign-in click flag', () => {
     noteSignInClick();
     resetSignInClickForTests();
     expect(takeSignInClick()).toBe(false);
+  });
+});
+
+describe('the deliberate sign-out marker', () => {
+  it('holds a timestamp only, under its own key', () => {
+    expect(SIGNED_OUT_KEY).toBe('achilles-signed-out');
+    expect(hasDeliberateSignOut()).toBe(false);
+    markDeliberateSignOut(1234.7);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBe('1234');
+    expect(hasDeliberateSignOut()).toBe(true);
+    clearDeliberateSignOut();
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+    expect(hasDeliberateSignOut()).toBe(false);
+  });
+
+  it('clearing removes the key only when it is there, so other tabs hear of real changes only', () => {
+    const remove = vi.spyOn(Storage.prototype, 'removeItem');
+    clearDeliberateSignOut();
+    expect(remove).not.toHaveBeenCalled();
+    markDeliberateSignOut(1000);
+    clearDeliberateSignOut();
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  it('storage that cannot be read counts as not set, and no helper throws', () => {
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('SecurityError'); });
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+    vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('SecurityError'); });
+    expect(() => markDeliberateSignOut(1000)).not.toThrow();
+    expect(hasDeliberateSignOut()).toBe(false);
+    expect(() => clearDeliberateSignOut()).not.toThrow();
   });
 });

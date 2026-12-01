@@ -3,9 +3,9 @@ import { act, renderHook } from '@testing-library/react';
 
 // The API base comes from the environment; pin it so a local VITE_API_URL
 // cannot change the addresses these tests expect.
-vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
+vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: '' }));
 
-import { loadSession, markSignedOut, resetSessionForTests } from '@/lib/auth/oidc/session';
+import { loadSession, markSignedOut, resetSessionForTests, signOut } from '@/lib/auth/oidc/session';
 import { useAuthHeaders, useAuthState, useCurrentUser, useSignOut } from '@/lib/auth/oidc/hooks';
 
 const fetchMock = vi.fn();
@@ -49,6 +49,25 @@ describe('OIDC seam hooks', () => {
     act(() => markSignedOut());
     expect(hook.result.current.state).toEqual({ isLoaded: true, isSignedIn: false, userId: null });
     expect(hook.result.current.cur).toEqual(expect.objectContaining({ isLoaded: true, user: null, role: undefined }));
+  });
+
+  it('a first read that proves nothing is loaded, not signed in, with no user', async () => {
+    const hook = renderHook(() => ({ state: useAuthState(), cur: useCurrentUser() }));
+    fetchMock.mockResolvedValueOnce(json(500, {}));
+    await act(async () => { await loadSession(); });
+    expect(hook.result.current.state).toEqual({ isLoaded: true, isSignedIn: false, userId: null });
+    expect(hook.result.current.cur).toEqual(expect.objectContaining({ isLoaded: true, user: null, role: undefined }));
+  });
+
+  it('while a sign-out runs, shows the session held when it began, but sends no CSRF header', async () => {
+    await signIn();
+    const hook = renderHook(() => ({ state: useAuthState(), cur: useCurrentUser(), headers: useAuthHeaders() }));
+    const before = hook.result.current;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
+    act(() => { void signOut(); });
+    expect(hook.result.current.state).toBe(before.state);
+    expect(hook.result.current.cur).toBe(before.cur);
+    expect(await hook.result.current.headers()).toEqual({});
   });
 
   it('gives the CSRF header only while signed in', async () => {
@@ -109,17 +128,34 @@ describe('OIDC seam hooks', () => {
     fetchMock.mockResolvedValueOnce(json(200, { success: true, logoutUrl: null }));
     await act(async () => { await result.current(); });
     expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/logout', expect.objectContaining({ method: 'POST' }));
+    expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenLastCalledWith('/signed-out');
 
+    // A new document: the store starts again.
+    resetSessionForTests();
     await signIn();
     fetchMock.mockResolvedValueOnce(json(200, { success: true, logoutUrl: 'https://idp.example/logout' }));
     await act(async () => { await result.current(); });
+    expect(assign).toHaveBeenCalledTimes(2);
     expect(assign).toHaveBeenLastCalledWith('https://idp.example/logout');
+  });
 
+  it('a sign-out the backend does not confirm rejects with a fixed sentence and navigates nowhere', async () => {
     await signIn();
+    const { result } = renderHook(() => useSignOut());
     fetchMock.mockRejectedValueOnce(new TypeError('offline'));
-    await act(async () => { await result.current(); });
-    expect(assign).toHaveBeenLastCalledWith('/signed-out');
-    expect(assign).toHaveBeenCalledTimes(3);
+    let error: unknown;
+    await act(async () => { await result.current().catch((e: unknown) => { error = e; }); });
+    expect(error).toEqual(new Error('Sign-out could not be confirmed. Your session may still be open. Try again.'));
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it('two calls during one sign-out navigate once', async () => {
+    await signIn();
+    const { result } = renderHook(() => useSignOut());
+    fetchMock.mockResolvedValueOnce(json(200, { success: true, logoutUrl: null }));
+    await act(async () => { await Promise.all([result.current(), result.current()]); });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(assign).toHaveBeenCalledTimes(1);
   });
 });

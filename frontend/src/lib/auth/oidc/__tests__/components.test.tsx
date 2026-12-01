@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, type InitialEntry } from 'rea
 
 // The API base comes from the environment; pin it so a local VITE_API_URL
 // cannot change the addresses these tests expect.
-vi.mock('@/lib/auth/boot', () => ({ apiBaseUrl: '' }));
+vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: '' }));
 
 import {
   AuthProvider,
@@ -23,7 +23,7 @@ import type { AuthConfigInfo } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { oidcAuth } from '@/lib/auth/oidc';
 import { getSnapshot, markSignedOut, resetSessionForTests } from '@/lib/auth/oidc/session';
-import { SIGN_IN_START_KEY, resetSignInClickForTests } from '@/lib/auth/oidc/signInStart';
+import { SIGNED_OUT_KEY, SIGN_IN_START_KEY, resetSignInClickForTests } from '@/lib/auth/oidc/signInStart';
 
 const fetchMock = vi.fn();
 const json = (status: number, payload: unknown) =>
@@ -33,7 +33,10 @@ const noSession = () => json(401, { success: false, error: 'Not signed in' });
 const body = { user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'operator', csrfToken: 'tok', expiresAt: '2026-12-02T10:00:00.000Z' };
 const contoso: AuthConfigInfo = { mode: 'oidc', providerName: 'Contoso' };
 
+// Sign-in starts with replace (so Back never lands on an auto-starting
+// /sign-in), sign-out leaves with assign.
 const assign = vi.fn();
+const replace = vi.fn();
 const realLocation = window.location;
 
 function Where() {
@@ -70,10 +73,12 @@ beforeEach(() => {
   resetSignInClickForTests();
   localStorage.clear();
   fetchMock.mockReset();
-  fetchMock.mockResolvedValue(noSession());
+  // A fresh answer per request: a Response body can be read only once.
+  fetchMock.mockImplementation(async () => noSession());
   vi.stubGlobal('fetch', fetchMock);
   assign.mockReset();
-  Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign } });
+  replace.mockReset();
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign, replace } });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -100,59 +105,61 @@ describe('OIDC screens', () => {
     render(at('/agents?tag=x'));
     await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Fagents%3Ftag%3Dx'));
     expect(screen.queryByText('page')).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fagents%3Ftag%3Dx'));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fagents%3Ftag%3Dx'));
   });
 
-  it('a lost session (401 on an API call) leads to sign-in from the page the user was on', async () => {
+  it('a lost session (401 on an API call, then on the session route) leads to sign-in from the page the user was on', async () => {
     fetchMock.mockResolvedValue(json(200, body));
     render(at('/tasks'));
     expect(await screen.findByText('page')).toBeInTheDocument();
-    // The API client reports each refused request; several at once lead to one sign-in.
-    act(() => { notifyUnauthorized(); notifyUnauthorized(); notifyUnauthorized(); });
-    expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Ftasks');
+    // The API client reports each refused request; the session route decides, once for all three.
+    fetchMock.mockResolvedValue(noSession());
+    await act(async () => { notifyUnauthorized(); notifyUnauthorized(); notifyUnauthorized(); });
+    await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Ftasks'));
     expect(screen.queryByText('page')).not.toBeInTheDocument();
     expect(getSnapshot().status).toBe('signedOut');
+    expect(sessionCalls()).toBe(2);
   });
 
   it('starts sign-in by itself on /sign-in', async () => {
     render(at('/sign-in?returnTo=%2Ftests'));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
-    expect(assign).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
+    expect(replace).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(SIGN_IN_START_KEY)).toMatch(/^\d+$/);
     expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   });
 
   it('starts sign-in once under StrictMode', async () => {
     render(<StrictMode>{at('/sign-in?returnTo=%2Ftests')}</StrictMode>);
-    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    await vi.waitFor(() => expect(replace).toHaveBeenCalled());
     await act(async () => {});
-    expect(assign).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign-in was started a moment ago. Waiting for it to finish.')).not.toBeInTheDocument();
   });
 
   it('sends an unsafe return address to the dashboard instead', async () => {
     render(at('/sign-in?returnTo=%2F%2Fevil.example'));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard'));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard'));
   });
 
   it('one tab at a time: waits when another tab has just started, and goes on when the session appears', async () => {
     localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
     render(at('/sign-in?returnTo=%2Ftests'));
-    expect(await screen.findByText('Sign-in is in progress in another tab.')).toBeInTheDocument();
-    expect(assign).not.toHaveBeenCalled();
+    expect(await screen.findByText('Sign-in was started a moment ago. Waiting for it to finish.')).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
     fetchMock.mockResolvedValue(json(200, body));
     window.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/tests$/));
     expect(await screen.findByText('page')).toBeInTheDocument();
-    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
-  it('while waiting, re-checks every 2 seconds for 30 seconds, then shows the button only', async () => {
+  it('while waiting, re-checks every 2 seconds for 30 seconds, then says it did not finish', async () => {
     vi.useFakeTimers();
     localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
     render(at('/sign-in?returnTo=%2Ftests'));
     await act(async () => {});
-    expect(screen.getByText('Sign-in is in progress in another tab.')).toBeInTheDocument();
+    expect(screen.getByText('Sign-in was started a moment ago. Waiting for it to finish.')).toBeInTheDocument();
     expect(sessionCalls()).toBe(1);
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1_999); });
@@ -165,12 +172,13 @@ describe('OIDC screens', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(26_000); });
     const atLimit = sessionCalls();
     expect(atLimit).toBeGreaterThanOrEqual(15);
-    expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Sign-in was started a moment ago. Waiting for it to finish.')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Sign-in did not finish. Use the button to try again.');
     expect(screen.getByRole('button', { name: 'Sign in with Contoso' })).toBeInTheDocument();
 
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(sessionCalls()).toBe(atLimit);
-    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('while waiting, re-checks when the other tab records a start, when the tab is shown, and on focus', async () => {
@@ -190,7 +198,7 @@ describe('OIDC screens', () => {
     expect(sessionCalls()).toBe(3);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(sessionCalls()).toBe(4);
-    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('stops every timer and listener when it unmounts', async () => {
@@ -198,24 +206,103 @@ describe('OIDC screens', () => {
     localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
     const { unmount } = render(at('/sign-in?returnTo=%2Ftests'));
     await act(async () => {});
-    expect(screen.getByText('Sign-in is in progress in another tab.')).toBeInTheDocument();
+    expect(screen.getByText('Sign-in was started a moment ago. Waiting for it to finish.')).toBeInTheDocument();
     const before = sessionCalls();
     unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     window.dispatchEvent(new Event('focus'));
     window.dispatchEvent(new StorageEvent('storage', { key: SIGN_IN_START_KEY }));
+    window.dispatchEvent(new StorageEvent('storage', { key: SIGNED_OUT_KEY }));
     setVisibility('visible');
     expect(sessionCalls()).toBe(before);
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('the check card stops its re-reads when it unmounts', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => json(503, {}));
+    const { unmount } = render(at('/tasks'));
+    await act(async () => {});
+    expect(screen.getByText('The console could not check your sign-in. It keeps trying.')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(sessionCalls()).toBe(2);
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(sessionCalls()).toBe(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the check card re-reads only while the page can be seen, and its button reads Trying… while a read runs', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => json(503, {}));
+    render(at('/tasks'));
+    await act(async () => {});
+    await act(async () => { setVisibility('hidden'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(sessionCalls()).toBe(1);
+
+    let answer!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    await act(async () => { screen.getByRole('button', { name: 'Try again' }).click(); });
+    expect(screen.getByRole('button', { name: 'Trying…' })).toBeDisabled();
+    await act(async () => { answer(json(503, {})); });
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('on /sign-in, a first read that proves nothing starts nothing: it says so and offers both buttons', async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => json(429, { success: false, error: 'Too many requests' }));
+    render(at('/sign-in?returnTo=%2Ftests'));
+    await act(async () => {});
+    expect(screen.getByRole('status')).toHaveTextContent('The console could not check your sign-in. It keeps trying.');
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+    expect(sessionCalls()).toBeGreaterThanOrEqual(7); // every 5 seconds
+    expect(replace).not.toHaveBeenCalled();
+    expect(localStorage.getItem(SIGN_IN_START_KEY)).toBeNull();
+
+    // Once the backend answers that there is no session, it starts as usual.
+    fetchMock.mockImplementation(async () => noSession());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests');
+  });
+
+  it('a click noted on another page starts at once after a deliberate sign-out, and clears the marker', async () => {
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+    setAuthImplementation(oidcAuth(contoso));
+    noteSignInClick();
+    render(at('/sign-in?returnTo=%2Ftests'));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(SIGNED_OUT_KEY)).toBeNull();
+  });
+
+  it('the spinners have a name for screen readers', async () => {
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+    const page = render(at('/tests'));
+    expect(screen.getByRole('status', { name: 'Checking your sign-in' })).toBeInTheDocument();
+    page.unmount();
+    resetSessionForTests();
+    render(at('/sign-in'));
+    expect(screen.getByRole('status', { name: 'Checking your sign-in' })).toBeInTheDocument();
+  });
+
+  it('the sign-in button takes focus', async () => {
+    localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
+    render(at('/sign-in'));
+    const button = await screen.findByRole('button', { name: 'Sign in with Contoso' });
+    expect(button).toHaveFocus();
+  });
+
   it('the button always starts sign-in', async () => {
     localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
     render(at('/sign-in?returnTo=%2Ftests'));
-    await screen.findByText('Sign-in is in progress in another tab.');
+    await screen.findByText('Sign-in was started a moment ago. Waiting for it to finish.');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in with Contoso' }));
-    expect(assign).toHaveBeenCalledTimes(1);
-    expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests');
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests');
   });
 
   // The reason for the click flag: this tab's own start a moment ago (the
@@ -227,9 +314,9 @@ describe('OIDC screens', () => {
     setAuthImplementation(oidcAuth(contoso));
     noteSignInClick();
     render(at('/sign-in'));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard'));
-    expect(assign).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard'));
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign-in was started a moment ago. Waiting for it to finish.')).not.toBeInTheDocument();
   });
 
   it('a click inside another tab\'s hold starts at once and records its own start, extending the hold', async () => {
@@ -238,7 +325,7 @@ describe('OIDC screens', () => {
     setAuthImplementation(oidcAuth(contoso));
     noteSignInClick();
     render(at('/sign-in?returnTo=%2Ftests'));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Ftests'));
     expect(Number(localStorage.getItem(SIGN_IN_START_KEY))).toBeGreaterThan(earlier);
   });
 
@@ -246,17 +333,17 @@ describe('OIDC screens', () => {
     setAuthImplementation(oidcAuth(contoso));
     noteSignInClick();
     const first = render(at('/sign-in?returnTo=%2Ftests'));
-    await vi.waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(replace).toHaveBeenCalledTimes(1));
     first.unmount();
 
     // A fresh document: new module memory, the same history entry, the hold
     // from that click still active.
     resetSignInClickForTests();
     resetSessionForTests();
-    assign.mockReset();
+    replace.mockReset();
     render(at('/sign-in?returnTo=%2Ftests'));
-    expect(await screen.findByText('Sign-in is in progress in another tab.')).toBeInTheDocument();
-    expect(assign).not.toHaveBeenCalled();
+    expect(await screen.findByText('Sign-in was started a moment ago. Waiting for it to finish.')).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('the click path starts once under StrictMode', async () => {
@@ -264,31 +351,36 @@ describe('OIDC screens', () => {
     setAuthImplementation(oidcAuth(contoso));
     noteSignInClick();
     render(<StrictMode>{at('/sign-in?returnTo=%2Ftests')}</StrictMode>);
-    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    await vi.waitFor(() => expect(replace).toHaveBeenCalled());
     await act(async () => {});
-    expect(assign).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Sign-in is in progress in another tab.')).not.toBeInTheDocument();
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Sign-in was started a moment ago. Waiting for it to finish.')).not.toBeInTheDocument();
   });
 
   it('the screen\'s own button records its start even inside another tab\'s hold', async () => {
     const earlier = Date.now() - 10_000;
     localStorage.setItem(SIGN_IN_START_KEY, String(earlier));
     render(at('/sign-in?returnTo=%2Ftests'));
-    await screen.findByText('Sign-in is in progress in another tab.');
+    await screen.findByText('Sign-in was started a moment ago. Waiting for it to finish.');
     await userEvent.click(screen.getByRole('button', { name: 'Sign in with Contoso' }));
-    expect(assign).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1);
     expect(Number(localStorage.getItem(SIGN_IN_START_KEY))).toBeGreaterThan(earlier);
   });
 
-  it('names the provider on the button, or "your organization"', async () => {
+  it('names the provider on the button, or "your identity provider" when it has no name or an empty one', async () => {
     localStorage.setItem(SIGN_IN_START_KEY, String(Date.now()));
     const first = render(at('/sign-in'));
     expect(await screen.findByRole('button', { name: 'Sign in with Contoso' })).toBeInTheDocument();
     first.unmount();
 
     resetSessionForTests();
-    render(at('/sign-in', { mode: 'oidc' }));
-    expect(await screen.findByRole('button', { name: 'Sign in with your organization' })).toBeInTheDocument();
+    const second = render(at('/sign-in', { mode: 'oidc' }));
+    expect(await screen.findByRole('button', { name: 'Sign in with your identity provider' })).toBeInTheDocument();
+    second.unmount();
+
+    resetSessionForTests();
+    render(at('/sign-in', { mode: 'oidc', providerName: '' }));
+    expect(await screen.findByRole('button', { name: 'Sign in with your identity provider' })).toBeInTheDocument();
   });
 
   it('shows a provider name with markup as plain text', async () => {
@@ -303,7 +395,7 @@ describe('OIDC screens', () => {
     render(at('/sign-in?returnTo=%2Ftests%3Fx%3D1'));
     expect(await screen.findByText('page')).toBeInTheDocument();
     expect(screen.getByTestId('location')).toHaveTextContent('/tests?x=1');
-    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
     expect(localStorage.getItem(SIGN_IN_START_KEY)).toBeNull();
   });
 
@@ -336,7 +428,7 @@ describe('OIDC screens', () => {
     expect(await screen.findByText('Ana')).toBeInTheDocument();
     expect(screen.getByText('a@example.org')).toBeInTheDocument();
     expect(screen.getByText('Operator')).toBeInTheDocument();
-    expect(screen.getByText(`Signed in until ${new Date(body.expiresAt).toLocaleString()}`)).toBeInTheDocument();
+    expect(screen.getByText(`Signed in until ${new Date(body.expiresAt).toLocaleString()} at the latest.`)).toBeInTheDocument();
     expect(screen.getByText('Your account is managed in Contoso.')).toBeInTheDocument();
 
     fetchMock.mockResolvedValue(json(200, { success: true, logoutUrl: null }));
@@ -347,10 +439,29 @@ describe('OIDC screens', () => {
     }));
   });
 
-  it('names "your organization" on the profile when the provider has no name', async () => {
+  it('tells the person when the sign-out was not confirmed, and the button is disabled while it runs', async () => {
+    fetchMock.mockImplementation(async () => json(200, body));
+    render(at('/user-profile'));
+    expect(await screen.findByText('Ana')).toBeInTheDocument();
+    let answer!: (r: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    await userEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    expect(screen.getByRole('button', { name: 'Signing out…' })).toBeDisabled();
+    // The profile stays on screen while the backend is asked.
+    expect(screen.getByText('Ana')).toBeInTheDocument();
+    await act(async () => { answer(json(502, { success: false, error: 'Bad gateway' })); });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Sign-out could not be confirmed. Your session may still be open. Try again.',
+    );
+    expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('names "your identity provider" on the profile when the provider has no name', async () => {
     fetchMock.mockResolvedValue(json(200, body));
     render(at('/user-profile', { mode: 'oidc' }));
-    expect(await screen.findByText('Your account is managed in your organization.')).toBeInTheDocument();
+    expect(await screen.findByText('Your account is managed in your identity provider.')).toBeInTheDocument();
   });
 });
 
@@ -359,7 +470,7 @@ describe('oidcAuth', () => {
     expect(oidcAuth(contoso).config).toBe(contoso);
   });
 
-  it('on a 401 marks the session ended and nothing else: no request, no navigation', async () => {
+  it('on a 401 asks the session route again, once for several, and never navigates', async () => {
     const impl = oidcAuth(contoso);
     fetchMock.mockResolvedValue(json(200, body));
     setAuthImplementation(impl);
@@ -367,9 +478,20 @@ describe('oidcAuth', () => {
     fetchMock.mockClear();
     impl.onUnauthorized?.();
     impl.onUnauthorized?.();
-    expect(getSnapshot().status).toBe('signedOut');
-    expect(fetchMock).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(sessionCalls()).toBe(1));
+    // Let that read finish before the next one.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sessionCalls()).toBe(1);
+    expect(getSnapshot().status).toBe('signedIn');
     expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValue(noSession());
+    impl.onUnauthorized?.();
+    await vi.waitFor(() => expect(getSnapshot().status).toBe('signedOut'));
+    expect(sessionCalls()).toBe(2);
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it('refreshes the CSRF token by reading the session again, and says whether the request is worth repeating', async () => {
@@ -383,6 +505,14 @@ describe('oidcAuth', () => {
     act(() => markSignedOut());
     fetchMock.mockResolvedValue(noSession());
     await expect(impl.refreshCsrf?.()).resolves.toBe(false);
+
+    // Only a read that proved a session counts: one that proved nothing says
+    // no, even while a session is held.
+    fetchMock.mockResolvedValue(json(200, body));
+    await expect(impl.refreshCsrf?.()).resolves.toBe(true);
+    fetchMock.mockResolvedValue(json(503, {}));
+    await expect(impl.refreshCsrf?.()).resolves.toBe(false);
+    expect(getSnapshot().status).toBe('signedIn');
   });
 
   it('several refused writes share one session request', async () => {

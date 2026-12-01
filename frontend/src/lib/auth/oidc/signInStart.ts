@@ -2,10 +2,13 @@
 // time starts it by itself. Each start makes the backend set a transaction
 // cookie, and those cookies share a 4 KB budget, so a browser that reopens ten
 // tabs of the console must not send ten sign-ins at once.
-import { apiBaseUrl } from '../boot';
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 
 /** localStorage key of the last start by any tab of this console. Holds a timestamp only. */
 export const SIGN_IN_START_KEY = 'achilles-sign-in-started';
+
+/** localStorage key set by a confirmed sign-out in any tab of this console. Holds a timestamp only. */
+export const SIGNED_OUT_KEY = 'achilles-signed-out';
 
 // How long a recorded start holds back the other tabs.
 const HOLD_MS = 15_000;
@@ -78,6 +81,41 @@ export function recordSignInStart(now: number = Date.now()): void {
     localStorage.setItem(SIGN_IN_START_KEY, String(Math.floor(now)));
   } catch {
     // Storage is off or full: nothing to hold the other tabs back with.
+  }
+}
+
+/**
+ * Records that the person signed out on purpose. Until a sign-in is started
+ * by a click, or a session is seen again, no tab starts sign-in by itself.
+ * Storage errors are ignored.
+ */
+export function markDeliberateSignOut(now: number = Date.now()): void {
+  try {
+    localStorage.setItem(SIGNED_OUT_KEY, String(Math.floor(now)));
+  } catch {
+    // Storage is off or full: the other tabs learn of the sign-out on their next read.
+  }
+}
+
+/** True while a deliberate sign-out is recorded. Storage that cannot be read counts as not recorded. */
+export function hasDeliberateSignOut(): boolean {
+  try {
+    return localStorage.getItem(SIGNED_OUT_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Forgets a deliberate sign-out. Removes the key only when it is there, so
+ * that other tabs get a storage event only for a real change. Storage errors
+ * are ignored.
+ */
+export function clearDeliberateSignOut(): void {
+  try {
+    if (localStorage.getItem(SIGNED_OUT_KEY) !== null) localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Storage is off: there is nothing to forget.
   }
 }
 
