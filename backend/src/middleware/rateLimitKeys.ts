@@ -22,6 +22,14 @@ function normalizedIp(req: Request): string {
   return req.ip ? ipKeyGenerator(req.ip) : 'unknown';
 }
 
+/**
+ * The normalized address alone, for limiters that guard requests made before
+ * anyone is signed in (the OIDC sign-in routes).
+ */
+export function ipLimiterKey(req: Request): string {
+  return normalizedIp(req);
+}
+
 function firstHeader(value: unknown): string | undefined {
   if (Array.isArray(value)) return value[0] as string | undefined;
   return value as string | undefined;

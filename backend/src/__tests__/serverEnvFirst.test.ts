@@ -42,4 +42,60 @@ describe('server.ts CLI wiring', () => {
     expect(opener).toBeGreaterThanOrEqual(0);
     expect(lines[opener]).toContain("authConfig.mode === 'clerk'");
   });
+
+  it("mounts '/api/cli/auth' in the block that an exact Clerk-mode test opens", () => {
+    expect(cliMountsOnlyInClerkBlock(src)).toBe(true);
+  });
+
+  it('the strict check refuses a mount outside that block or under a wider condition', () => {
+    const mount = "  app.use('/api/cli/auth', cliAuthRoutes);";
+    const accepted = ["if (authConfig.mode === 'clerk') {", mount, '}'];
+    expect(cliMountsOnlyInClerkBlock(accepted.join('\n'))).toBe(true);
+    const refused = [
+      // After a closed Clerk block.
+      ["if (authConfig.mode === 'clerk') {", '  other();', '}', mount],
+      // In its else.
+      ["if (authConfig.mode === 'clerk') {", '  other();', '} else {', mount, '}'],
+      // Under a condition that is not the mode test alone.
+      ["if (authConfig.mode === 'clerk' || true) {", mount, '}'],
+      ["if (authConfig.mode === 'clerk' && x) {", mount, '}'],
+      ["if (authConfig.mode !== 'clerk') {", mount, '}'],
+      // In a nested block of its own, or a block another statement opens.
+      ["if (authConfig.mode === 'clerk') {", '  if (x) {', mount, '  }', '}'],
+      ["if (authConfig.mode === 'clerk') {", '}', 'for (const x of y) {', mount, '}'],
+      // At the top level, and mounted twice.
+      [mount],
+      ["if (authConfig.mode === 'clerk') {", mount, mount, '}'],
+    ];
+    for (const layout of refused) expect(cliMountsOnlyInClerkBlock(layout.join('\n'))).toBe(false);
+  });
 });
+
+/**
+ * True when the source mounts '/api/cli/auth' exactly once, and the innermost
+ * block holding that line is opened by a line that is exactly
+ * `if (authConfig.mode === 'clerk') {`. Walks back from the mount counting
+ * braces, so a block closed before the mount (and any else after it) is
+ * skipped rather than taken for the enclosing one.
+ */
+function cliMountsOnlyInClerkBlock(text: string): boolean {
+  const lines = text.split('\n');
+  const mounts = lines.flatMap((l, i) => (l.includes("'/api/cli/auth'") ? [i] : []));
+  if (mounts.length !== 1) return false;
+  let depth = 0;
+  for (let i = mounts[0] - 1; i >= 0; i--) {
+    const line = lines[i];
+    for (let c = line.length - 1; c >= 0; c--) {
+      if (line[c] === '}') depth++;
+      else if (line[c] === '{') {
+        if (depth > 0) {
+          depth--;
+          continue;
+        }
+        // The brace that opens the block holding the mount.
+        return c === line.trimEnd().length - 1 && /^\s*if \(authConfig\.mode === 'clerk'\) \{\s*$/.test(line);
+      }
+    }
+  }
+  return false;
+}

@@ -21,7 +21,8 @@ import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
-import { createAuthRouter } from './api/auth.routes.js';
+import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
+import { createOidcClient } from './services/auth/oidcClient.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -166,6 +167,9 @@ app.use(helmet({
 app.use(cors(corsOptions(authConfig)));
 
 // Request logging
+// The URL token is the default one (originalUrl, else url) less the query of
+// the OIDC callback, which holds the authorization code.
+morgan.token('url', (req) => logSafeUrl((req as express.Request).originalUrl || req.url || ''));
 app.use(morgan('dev'));
 
 // Elasticsearch time per API request: Server-Timing header + [es-timing] log line.
@@ -491,8 +495,13 @@ async function startServer() {
   // About dialog: running release, its notes, official agent version
   app.use('/api/about', aboutRoutes);
 
-  // Sign-in: which mode the install runs (public, read before sign-in)
-  app.use('/api/auth', createAuthRouter(authConfig));
+  // Sign-in: which mode the install runs (public, read before sign-in); in
+  // OIDC mode also sign-in, the session and sign-out. The client loads the
+  // openid-client library on first use, so Clerk mode never loads it.
+  app.use('/api/auth', createAuthRouter(
+    authConfig,
+    authConfig.mode === 'oidc' ? { client: createOidcClient(authConfig) } : undefined,
+  ));
 
   // ============ ERROR HANDLING ============
   app.use(notFoundHandler);
