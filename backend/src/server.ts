@@ -14,8 +14,8 @@ import { fileURLToPath } from 'url';
 import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
-import { clerkAuth } from './middleware/clerk.middleware.js';
-import { hydrateClaimsFromClerk } from './middleware/clerkClaimsFallback.middleware.js';
+import { buildSessionAuth } from './middleware/authChain.js';
+import { getAuthConfig } from './services/auth/authConfig.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -129,13 +129,14 @@ app.use('/api', esTimingMiddleware());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-// Clerk authentication middleware (parses JWT, populates req.auth — does NOT reject)
-app.use(clerkAuth);
-
-// Role/org from Clerk when the session token lacks the metadata claim (a new
-// Clerk instance has no session token customisation). Runs before CLI and API
-// key auth, so it only ever sees Clerk-verified users.
-app.use(hydrateClaimsFromClerk());
+// Session auth for the sign-in mode. In Clerk mode: Clerk authentication
+// (parses JWT, populates req.auth, does NOT reject), then role/org from Clerk
+// when the session token lacks the metadata claim (a new Clerk instance has no
+// session token customisation). Runs before CLI and API key auth, so the
+// claims fallback only ever sees Clerk-verified users. app.use() with no
+// handler throws, so an empty chain mounts nothing.
+const sessionAuth = await buildSessionAuth(getAuthConfig());
+if (sessionAuth.length > 0) app.use(sessionAuth);
 
 // Rate-limit unverified Bearer tokens before acceptCliAuth runs jwt.verify
 // on them. HMAC is fast and not crackable in band, but defense-in-depth

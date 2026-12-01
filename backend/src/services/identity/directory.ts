@@ -2,14 +2,13 @@
 // Achilles manages them, user administration. Callers use this interface and
 // never the identity provider's SDK.
 
+import { AppError } from '../../middleware/error.middleware.js';
+import { authMode } from '../auth/authMode.js';
 import type { AppRole } from '../../types/roles.js';
-import { clerkDirectory } from './clerkDirectory.js';
+import type { DirectoryUser } from './directoryUser.js';
 
-export interface DirectoryUser {
-  id: string;
-  name: string;
-  email: string; // '' when unknown
-}
+export { toDirectoryUser } from './directoryUser.js';
+export type { DirectoryUser } from './directoryUser.js';
 
 export interface ActiveCliUser {
   role: AppRole | null;
@@ -65,31 +64,32 @@ export interface IdentityDirectory {
   readonly userAdmin: UserAdmin | null;
 }
 
-/** Name and email of a Clerk-shaped user: first + last name, else username; primary address, else the first. */
-export function toDirectoryUser(
-  id: string,
-  u: {
-    firstName?: string | null;
-    lastName?: string | null;
-    username?: string | null;
-    primaryEmailAddressId?: string | null;
-    emailAddresses?: Array<{ id: string; emailAddress: string }>;
+// Stands in for the OIDC directory until it exists. It knows no user, lists
+// none, manages none, and never touches the database.
+const oidcPlaceholderDirectory: IdentityDirectory = {
+  async getUser() {
+    throw new Error('User lookup is not available in this sign-in mode');
   },
-): DirectoryUser {
-  const name = [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || '';
-  const email =
-    u.emailAddresses?.find((e) => e.id === u.primaryEmailAddressId)?.emailAddress ??
-    u.emailAddresses?.[0]?.emailAddress ??
-    '';
-  return { id, name, email };
-}
+  async loadActiveCliUser() {
+    throw new AppError('CLI sign-in is not available in this sign-in mode', 503);
+  },
+  async listUsers() {
+    return [];
+  },
+  userAdmin: null,
+};
+
+// Chosen once, while the module loads. The Clerk directory is loaded only in
+// Clerk mode, so OIDC mode never loads the Clerk SDK. clerkDirectory.ts takes
+// only types from this module, so it can finish loading while this one waits.
+const defaultDirectory: IdentityDirectory = authMode() === 'oidc'
+  ? oidcPlaceholderDirectory
+  : (await import('./clerkDirectory.js')).clerkDirectory;
 
 let override: IdentityDirectory | null = null;
 
-// clerkDirectory imports toDirectoryUser from this module, so it is read only
-// here, at call time, never while the module loads.
 export function getIdentityDirectory(): IdentityDirectory {
-  return override ?? clerkDirectory;
+  return override ?? defaultDirectory;
 }
 
 /** Tests only. null restores the default. */

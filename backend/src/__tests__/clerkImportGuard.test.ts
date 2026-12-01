@@ -17,13 +17,26 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('Clerk import boundary (backend)', () => {
+  const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
+
   it('only the Clerk modules import @clerk/*', () => {
-    const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
     // A wrong SRC would scan nothing and pass; prove the scan saw the tree.
     expect(files.length).toBeGreaterThan(100);
     const matching = files.filter((f) => IMPORTS_CLERK.test(readFileSync(join(SRC, f), 'utf8')));
     expect(matching).toContain('middleware/clerk.middleware.ts');
     const offenders = matching.filter((f) => !ALLOWED.some((a) => a.test(f))).sort();
     expect(offenders).toEqual([]);
+  });
+
+  it('the always-loaded Clerk middleware imports Clerk only by mode', () => {
+    const text = readFileSync(join(SRC, 'middleware/clerk.middleware.ts'), 'utf8');
+    expect(text).not.toMatch(/^import\s+(?!type\b)[^;]*['"]@clerk\//m);
+    expect(text).toContain("await import('@clerk/express')");
+  });
+
+  it('the Clerk-only modules are reached only through their loaders', () => {
+    const importers = (specifier: RegExp) => files.filter((f) => specifier.test(readFileSync(join(SRC, f), 'utf8')));
+    expect(importers(/['"`][^'"`]*clerkDirectory\.js['"`]/)).toEqual(['services/identity/directory.ts']);
+    expect(importers(/['"`][^'"`]*clerkClaimsFallback\.middleware\.js['"`]/)).toEqual(['middleware/authChain.ts']);
   });
 });

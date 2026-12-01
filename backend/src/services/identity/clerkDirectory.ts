@@ -6,7 +6,7 @@ import { clerkClient } from '@clerk/express';
 import { AppError } from '../../middleware/error.middleware.js';
 import { parseAppRole } from '../../types/roles.js';
 import { revokeCliSessions } from '../cliSessions.js';
-import { toDirectoryUser } from './directory.js';
+import { toDirectoryUser } from './directoryUser.js';
 import type { ActiveCliUser, IdentityDirectory, ListedInvitation, ListedUser, UserAdmin } from './directory.js';
 import type { AppRole } from '../../types/roles.js';
 
