@@ -120,6 +120,17 @@ describe('GET /api/auth/settings', () => {
     expect(res.status).toBe(403);
   });
 
+  it.each([
+    ['an Origin of another site', { Origin: 'https://evil.example' }],
+    ['Sec-Fetch-Site: cross-site', { 'Sec-Fetch-Site': 'cross-site' }],
+  ])('refuses a signed-in read with %s: 403 cross_site', async (_name, headers) => {
+    const { agent } = await signedIn(await buildApp(config));
+    const res = await agent.get('/api/auth/settings').set(headers);
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
+    expect(JSON.stringify(res.body)).not.toContain(config.clientId);
+  });
+
   it('does not exist in Clerk mode', async () => {
     const a = express();
     a.use('/api/auth', createAuthRouter({ mode: 'clerk' }));
