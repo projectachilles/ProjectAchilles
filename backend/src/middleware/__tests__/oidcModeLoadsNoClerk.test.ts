@@ -32,7 +32,7 @@ describe('OIDC mode', () => {
     const dir = await import('../../services/identity/directory.js');
     const { buildSessionAuth } = await import('../authChain.js');
     const chain = await buildSessionAuth(oidcConfig);
-    expect(chain).toHaveLength(1);
+    expect(chain).toHaveLength(2);
     // The session middleware: a request with no cookie goes on with no principal.
     expect(typeof chain[0]).toBe('function');
     const req = { headers: {} } as express.Request;
@@ -43,6 +43,17 @@ describe('OIDC mode', () => {
     expect(next).toHaveBeenCalledWith();
     expect((req as unknown as { auth?: unknown }).auth).toBeUndefined();
     expect(res.locals.oidcSession).toBeUndefined();
+    // The CSRF guard: a request with no session goes on and gets no answer from it.
+    const status = vi.fn();
+    const json = vi.fn();
+    const guardRes = { locals: {}, status, json } as unknown as express.Response;
+    const guardReq = { method: 'POST', originalUrl: '/x', headers: {} } as express.Request;
+    const guardNext = vi.fn();
+    chain[1](guardReq, guardRes, guardNext);
+    expect(guardNext).toHaveBeenCalledOnce();
+    expect(guardNext).toHaveBeenCalledWith();
+    expect(status).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
     expect(dir.getIdentityDirectory().userAdmin).toBeNull();
     await expect(dir.getIdentityDirectory().listUsers()).resolves.toEqual([]);
     await expect(dir.getIdentityDirectory().getUser('user_1')).rejects.toThrow(Error);

@@ -15,6 +15,7 @@ import { getBuildInfo } from './lib/buildInfo.js';
 import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/releaseCheck.js';
 
 import { buildSessionAuth, buildCliAuth } from './middleware/authChain.js';
+import { corsOptions } from './middleware/corsOptions.js';
 import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
@@ -159,14 +160,10 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS configuration
-app.use(cors({
-  origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
-  credentials: true,
-  // Add for Clerk authentication flows
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  exposedHeaders: ['Authorization', 'Content-Disposition', 'X-Result-Truncated'],
-}));
+// CORS configuration for the sign-in mode: in Clerk mode CORS_ORIGIN with
+// credentials (Clerk authentication flows); in OIDC mode the public address,
+// no credentials, and the CSRF header allowed. See corsOptions.
+app.use(cors(corsOptions(authConfig)));
 
 // Request logging
 app.use(morgan('dev'));
