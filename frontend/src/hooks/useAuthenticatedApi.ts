@@ -70,8 +70,15 @@ export function useAuthenticatedApi() {
   // which completes before any child useEffect fires.
   headerGetter = getHeaders;
 
-  // Clear on unmount so a stale headers getter isn't called after sign-out.
+  // Register again in the effect's set-up: React StrictMode runs effects as
+  // set-up, clean-up, set-up, and the clean-up below would otherwise leave the
+  // getter empty after mount. The clean-up clears the getter only while it is
+  // still this effect's own, so a newer render's getter is never removed, and
+  // a stale one is not called after unmount.
   useEffect(() => {
-    return () => { headerGetter = null; };
-  }, []);
+    headerGetter = getHeaders;
+    return () => {
+      if (headerGetter === getHeaders) headerGetter = null;
+    };
+  }, [getHeaders]);
 }
