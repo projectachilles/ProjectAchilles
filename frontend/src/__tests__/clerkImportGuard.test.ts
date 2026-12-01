@@ -7,16 +7,6 @@ const ALLOWED = [/^lib\/auth\/clerk\//];
 // Any quoted @clerk/ specifier: static, side-effect, dynamic and require forms alike.
 const IMPORTS_CLERK = /['"`]@clerk\//;
 
-// Files that still import Clerk directly; the tasks that move them onto
-// `@/lib/auth` empty this list.
-const KNOWN = [
-  'App.tsx',
-  'components/auth/RequireAuth.tsx',
-  'pages/auth/SignInPage.tsx',
-  'pages/auth/SignUpPage.tsx',
-  'pages/auth/UserProfilePage.tsx',
-];
-
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     if (e.name === '__tests__' || e.name === 'node_modules') return [];
@@ -27,13 +17,14 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('Clerk import boundary (frontend)', () => {
-  it('only the Clerk seam and the known files import @clerk/*', () => {
+  it('only the Clerk seam imports @clerk/*', () => {
     const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
     // A wrong SRC would scan nothing and pass; prove the scan saw the tree.
     expect(files.length).toBeGreaterThan(100);
     const matching = files.filter((f) => IMPORTS_CLERK.test(readFileSync(join(SRC, f), 'utf8')));
-    expect(matching).toContain('App.tsx');
+    // The scan must see a file that does import Clerk, or a broken regex would pass.
+    expect(matching).toContain('lib/auth/clerk/hooks.ts');
     const offenders = matching.filter((f) => !ALLOWED.some((a) => a.test(f))).sort();
-    expect(offenders).toEqual(KNOWN);
+    expect(offenders).toEqual([]);
   });
 });

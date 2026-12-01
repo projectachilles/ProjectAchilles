@@ -78,7 +78,8 @@ Key directories:
 - `pages/` - Module pages (browser/, analytics/, endpoints/, auth/)
 - `components/shared/ui/` - Base UI primitives (Button, Card, Input)
 - `services/api/` - API client modules
-- `hooks/` - Custom hooks (`useAuthenticatedApi` injects JWT automatically)
+- `hooks/` - Custom hooks (`useAuthenticatedApi` attaches the headers `useAuthHeaders()` returns; with Clerk, the bearer JWT)
+- `lib/auth/` - The auth seam. Components and hooks import from `@/lib/auth`. Only `lib/auth/clerk/` imports `@clerk/clerk-react`, held by `src/__tests__/clerkImportGuard.test.ts` (test files are exempt). Each seam hook calls exactly one Clerk hook, because existing tests mock `@clerk/clerk-react` with a single hook
 - `store/` - Redux slices; use typed hooks `useAppDispatch`/`useAppSelector` (not raw `useDispatch`/`useSelector`)
 
 ### Backend (`backend/src/`)
@@ -261,7 +262,7 @@ Analytics endpoints take `basis=latest|executions` (default `executions`; invali
 
 ### Authentication
 **Three-tier model:**
-1. **Clerk (global)**: All routes use `<RequireAuth>` wrapper; JWT injected via `useAuthenticatedApi` hook. Roles live in Clerk `publicMetadata.role`; the backend reads `sessionClaims.metadata`, and when the token has no `metadata` claim (no session-token customisation, which Clerk can't set by API) `hydrateClaimsFromClerk()` fills it from the Clerk API (60s cache, both backends)
+1. **Clerk (global)**: All routes use `<RequireAuth>` wrapper; `useAuthenticatedApi` attaches the headers `useAuthHeaders()` returns (with Clerk, the bearer JWT). Roles live in Clerk `publicMetadata.role`; the backend reads `sessionClaims.metadata`, and when the token has no `metadata` claim (no session-token customisation, which Clerk can't set by API) `hydrateClaimsFromClerk()` fills it from the Clerk API (60s cache, both backends)
 2. **Analytics**: `AnalyticsAuthProvider` context → redirects to `/analytics/setup` if unconfigured
 3. **Agent admin**: Clerk JWT required; device endpoints use agent API key (hashed in DB)
 
