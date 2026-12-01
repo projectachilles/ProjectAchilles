@@ -32,7 +32,7 @@
     "node-forge": "^1.4.3",
     "nodemailer": "^10.4.0",
     "simple-git": "^4.0.2",
-    "ws": "^8.22.2",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "overrides": {
