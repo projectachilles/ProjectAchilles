@@ -1,0 +1,108 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import type Database from 'better-sqlite3';
+
+export interface OrgKeyedData {
+  /** Organization id to number of rows that carry it (NULL and "default" left out). */
+  rows: ReadonlyMap<string, number>;
+  /** Ids that have a non-empty section under `orgs` in integrations.json. */
+  settingsOrgIds: readonly string[];
+  /** Tables the database says have an org_id column. */
+  tables: readonly string[];
+}
+
+const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function quoteIdentifier(name: string): string {
+  return `"${name}"`;
+}
+
+function defaultIntegrationsFile(): string {
+  return path.join(os.homedir(), '.projectachilles', 'integrations.json');
+}
+
+/** Ids of the non-empty sections under `orgs`. The file is only inspected for those keys. */
+function readSettingsOrgIds(file: string): string[] {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw new Error('integrations.json could not be read');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('integrations.json could not be parsed');
+  }
+  const orgs = (parsed as { orgs?: unknown } | null)?.orgs;
+  if (!orgs || typeof orgs !== 'object' || Array.isArray(orgs)) return [];
+  return Object.entries(orgs as Record<string, unknown>)
+    .filter(([, section]) =>
+      section !== null && typeof section === 'object' && Object.keys(section as object).length > 0)
+    .map(([id]) => id)
+    .sort();
+}
+
+/** Throws when integrations.json exists and cannot be parsed. */
+export function findOrgKeyedData(db: Database.Database, integrationsFile?: string): OrgKeyedData {
+  const tableNames = (db.prepare(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+  ).all() as { name: string }[])
+    .map((r) => r.name)
+    .filter((n) => IDENTIFIER.test(n))
+    .sort();
+
+  const tables: string[] = [];
+  const totals = new Map<string, number>();
+  for (const table of tableNames) {
+    const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as { name: string }[];
+    if (!columns.some((c) => c.name === 'org_id')) continue;
+    tables.push(table);
+    const counts = db.prepare(
+      `SELECT "org_id" AS id, COUNT(*) AS n FROM ${quoteIdentifier(table)} ` +
+      `WHERE "org_id" IS NOT NULL AND "org_id" <> 'default' GROUP BY "org_id"`,
+    ).all() as { id: string; n: number }[];
+    for (const { id, n } of counts) totals.set(id, (totals.get(id) ?? 0) + n);
+  }
+
+  const rows = new Map([...totals].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  const settingsOrgIds = readSettingsOrgIds(integrationsFile ?? defaultIntegrationsFile());
+  return { rows, settingsOrgIds, tables };
+}
+
+function describeIds(data: OrgKeyedData, skip?: string): string[] {
+  const out: string[] = [];
+  for (const [id, n] of data.rows) {
+    if (id !== skip) out.push(`${id} (${n} ${n === 1 ? 'row' : 'rows'})`);
+  }
+  for (const id of data.settingsOrgIds) {
+    if (id !== skip && !data.rows.has(id)) out.push(`${id} (settings)`);
+  }
+  return out;
+}
+
+/** Decides whether OIDC start-up must refuse, or warn, given what the install already stores. */
+export function oidcOrgVerdict(
+  data: OrgKeyedData,
+  oidcOrgId: string | undefined,
+): { refuse: string | null; warn: string | null } {
+  if (!oidcOrgId) {
+    const ids = describeIds(data);
+    if (ids.length === 0) return { refuse: null, warn: null };
+    return {
+      refuse:
+        `This install already stores data under organization ids: ${ids.join(', ')}. ` +
+        'OIDC sign-in would hide it. Set OIDC_ORG_ID to the id that should keep it.',
+      warn: null,
+    };
+  }
+  const others = describeIds(data, oidcOrgId);
+  if (others.length === 0) return { refuse: null, warn: null };
+  return {
+    refuse: null,
+    warn: `Data is stored under organization ids other than OIDC_ORG_ID (${oidcOrgId}) and will not be visible: ${others.join(', ')}.`,
+  };
+}
