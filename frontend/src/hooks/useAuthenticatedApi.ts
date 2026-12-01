@@ -1,6 +1,7 @@
-import { useAuth } from '@clerk/clerk-react';
 import { useEffect } from 'react';
 import axios from 'axios';
+import { useAuthHeaders } from '@/lib/auth';
+import type { AuthHeaders } from '@/lib/auth';
 
 // Resolve API base URL: runtime env (Docker/PaaS entrypoint) → build-time env → relative path
 const apiBaseUrl = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
@@ -11,19 +12,19 @@ export const apiClient = axios.create({
   withCredentials: true,
 });
 
-// Module-level token getter reference — updated synchronously during render
+// Module-level auth headers getter reference — updated synchronously during render
 // so it's available before any child useEffect fires (eliminates the race
 // condition where child effects called the API before the parent's useEffect
 // registered the interceptor).
-let tokenGetter: (() => Promise<string | null>) | null = null;
+let headerGetter: AuthHeaders | null = null;
 
 // Register the request interceptor once at module load. It always exists, but
-// only attaches a JWT when tokenGetter has been set by useAuthenticatedApi().
+// only attaches the auth headers when headerGetter has been set by useAuthenticatedApi().
 apiClient.interceptors.request.use(async (config) => {
-  if (tokenGetter) {
-    const token = await tokenGetter();
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+  if (headerGetter) {
+    const headers = await headerGetter();
+    for (const [name, value] of Object.entries(headers)) {
+      config.headers.set(name, value);
     }
   }
   return config;
@@ -63,14 +64,14 @@ apiClient.interceptors.response.use((response) => {
 });
 
 export function useAuthenticatedApi() {
-  const { getToken } = useAuth();
+  const getHeaders = useAuthHeaders();
 
   // Set synchronously during render — runs in AppContent's render pass,
   // which completes before any child useEffect fires.
-  tokenGetter = getToken;
+  headerGetter = getHeaders;
 
-  // Clear on unmount so stale getToken refs aren't called after sign-out.
+  // Clear on unmount so a stale headers getter isn't called after sign-out.
   useEffect(() => {
-    return () => { tokenGetter = null; };
+    return () => { headerGetter = null; };
   }, []);
 }

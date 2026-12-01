@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { Provider } from 'react-redux';
-import { ClerkProvider } from '@clerk/clerk-react';
+import { AuthProvider } from './lib/auth';
 import { ThemeProvider } from './hooks/useTheme';
 import { AnalyticsAuthProvider } from './hooks/useAnalyticsAuth';
 import { ConsoleIdentityProvider } from './hooks/useConsoleIdentity';
@@ -42,13 +42,10 @@ export default function App() {
   }
 
   return (
-    <ClerkProvider
-      publishableKey={window.__env__?.VITE_CLERK_PUBLISHABLE_KEY || import.meta.env.VITE_CLERK_PUBLISHABLE_KEY}
-      afterSignOutUrl="/"
-    >
+    <AuthProvider>
       <Provider store={store}>
         <AppContent />
       </Provider>
-    </ClerkProvider>
+    </AuthProvider>
   );
 }

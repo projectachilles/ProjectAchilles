@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuthState } from '@/lib/auth';
 import { useCapabilities } from '@/hooks/useCapabilities';
 import { useLocation } from 'react-router-dom';
 import { consoleIdentityApi } from '@/services/api/consoleIdentity';
@@ -25,7 +25,7 @@ const INERT: ConsoleIdentityContextType = {
 const ConsoleIdentityContext = createContext<ConsoleIdentityContextType>(INERT);
 
 export function ConsoleIdentityProvider({ children }: { children: ReactNode }) {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn } = useAuthState();
   const { pathname } = useLocation();
   const { loaded, consoleIdentity } = useCapabilities();
   // Backend-only feature: until capabilities load, or where the backend lacks it, never fetch.

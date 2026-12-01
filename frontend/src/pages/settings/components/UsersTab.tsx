@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useCurrentUser } from '@/lib/auth';
 import { usersApi, type UserInfo, type InvitationInfo } from '@/services/api/users';
 import {
   VALID_ROLES, ROLE_LABELS, ROLE_COLORS, ROLE_PERMISSIONS,
@@ -26,7 +26,7 @@ function timeAgo(epoch: number): string {
 }
 
 export function UsersTab() {
-  const { user: currentUser } = useUser();
+  const { user: currentUser, reload: reloadCurrentUser } = useCurrentUser();
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -90,7 +90,7 @@ export function UsersTab() {
       // If the admin changed their own role, reload the Clerk session
       // so the header badge and permission checks update immediately.
       if (userId === currentUser?.id) {
-        await currentUser.reload();
+        await reloadCurrentUser();
       }
     } catch (err) {
       setToast({

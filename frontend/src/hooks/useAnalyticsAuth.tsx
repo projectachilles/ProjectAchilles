@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuthState } from '@/lib/auth';
 import { analyticsApi } from '../services/api/analytics';
 
 interface AnalyticsSettings {
@@ -28,7 +28,7 @@ interface AnalyticsAuthProviderProps {
 }
 
 export function AnalyticsAuthProvider({ children }: AnalyticsAuthProviderProps) {
-  const { isLoaded, isSignedIn } = useAuth();
+  const { isLoaded, isSignedIn } = useAuthState();
   const [configured, setConfigured] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);

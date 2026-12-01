@@ -1,17 +1,10 @@
-import { SignedIn, SignedOut, RedirectToSignIn } from '@clerk/clerk-react';
 import type { ReactNode } from 'react';
+import { SignedInOnly } from '@/lib/auth';
 
 interface RequireAuthProps {
   children: ReactNode;
 }
 
 export function RequireAuth({ children }: RequireAuthProps) {
-  return (
-    <>
-      <SignedIn>{children}</SignedIn>
-      <SignedOut>
-        <RedirectToSignIn />
-      </SignedOut>
-    </>
-  );
+  return <SignedInOnly>{children}</SignedInOnly>;
 }

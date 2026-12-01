@@ -7,7 +7,7 @@
  */
 
 import { useState } from 'react';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuthHeaders } from '@/lib/auth';
 import { useConsoleIdentity } from '@/hooks/useConsoleIdentity';
 import { IdentityChipFromContext } from '@/components/layout/ConsoleIdentity';
 
@@ -15,7 +15,7 @@ export default function CliAuthPage() {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
-  const { getToken } = useAuth();
+  const authHeaders = useAuthHeaders();
   const { identity } = useConsoleIdentity();
 
   async function verify(userCode: string) {
@@ -25,8 +25,8 @@ export default function CliAuthPage() {
     setErrorMessage('');
 
     try {
-      const token = await getToken();
-      if (!token) {
+      const headers = await authHeaders();
+      if (Object.keys(headers).length === 0) {
         setStatus('error');
         setErrorMessage('Not authenticated. Please sign in first.');
         return;
@@ -36,7 +36,7 @@ export default function CliAuthPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          ...headers,
         },
         body: JSON.stringify({ user_code: userCode.trim().toUpperCase() }),
       });

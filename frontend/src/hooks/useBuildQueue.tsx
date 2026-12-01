@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuthState } from '@/lib/auth';
 import { testsApi } from '@/services/api/tests';
 import {
   runBuildQueue,
@@ -61,11 +61,11 @@ export function BuildQueueProvider({ children, deps = defaultDeps }: { children:
   // A run belongs to the session that started it. When the signed-in user
   // changes or signs out, end the run (aborting the build in flight) and drop
   // its results, so the next user of this tab neither inherits nor sees them.
-  const { isLoaded, userId } = useAuth();
+  const { isLoaded, userId } = useAuthState();
   const sessionUserRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
     if (!isLoaded) return;
-    const user = userId ?? null;
+    const user = userId;
     const previous = sessionUserRef.current;
     sessionUserRef.current = user;
     if (previous === undefined || previous === user) return;
