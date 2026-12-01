@@ -33,7 +33,7 @@
     "nodemailer": "^10.4.0",
     "openid-client": "^6.9.1",
     "simple-git": "^4.0.2",
-    "ws": "^8.22.2",
+    "ws": "^8.23.0",
     "zod": "^4.6.7"
   },
   "overrides": {
