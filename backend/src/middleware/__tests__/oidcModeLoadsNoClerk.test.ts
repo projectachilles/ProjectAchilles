@@ -1,6 +1,8 @@
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import type Database from 'better-sqlite3';
+import { createTestDatabase } from '../../__tests__/helpers/db.js';
 import { loadAuthConfig, type OidcConfig } from '../../services/auth/authConfig.js';
 
 // The mode is set before any module under test loads: they read it while
@@ -10,6 +12,13 @@ vi.mock('@clerk/express', () => { loads.n++; throw new Error('Clerk was loaded i
 vi.mock('@clerk/backend', () => { loads.n++; throw new Error('Clerk was loaded in OIDC mode'); });
 afterAll(() => { delete process.env.AUTH_MODE; });
 
+// The directory reads the users table: an in-memory database stands in for it.
+let testDb: Database.Database;
+vi.mock('../../services/agent/database.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/agent/database.js')>()),
+  getDatabase: () => testDb,
+}));
+
 const oidcConfig = loadAuthConfig({
   AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
   OIDC_CLIENT_SECRET: 'sec', CORS_ORIGIN: 'https://achilles.example.org',
@@ -18,6 +27,7 @@ const oidcConfig = loadAuthConfig({
 
 describe('OIDC mode', () => {
   it('loads the middleware, the directory and the auth chain without Clerk', async () => {
+    testDb = createTestDatabase();
     const mw = await import('../clerk.middleware.js');
     const dir = await import('../../services/identity/directory.js');
     const { buildSessionAuth } = await import('../authChain.js');
