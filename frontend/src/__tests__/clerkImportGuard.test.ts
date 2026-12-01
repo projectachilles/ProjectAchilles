@@ -42,11 +42,18 @@ describe('Clerk import boundary (frontend)', () => {
       .filter((f) => reaches(f, readFileSync(join(SRC, f), 'utf8')))
       .sort();
     expect(offenders).toEqual([]);
-    // Positive control: the seam's own index must be seen importing from ./clerk/.
-    const index = readFileSync(join(SRC, 'lib/auth/index.ts'), 'utf8');
-    expect(index).toMatch(/from '\.\/clerk\//);
     expect(relativeClerk.test("from '../lib/auth/clerk/x'")).toBe(true);
     expect(relativeClerk.test("from './clerk'")).toBe(true);
     expect(deep.test("from '@/lib/auth/clerk/hooks'")).toBe(true);
+  });
+
+  it('the seam reaches the Clerk folder through one dynamic import only', () => {
+    const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
+    const inAuth = files.filter((f) => f.startsWith('lib/auth/') && !f.startsWith('lib/auth/clerk/'));
+    const naming = inAuth.filter((f) => /['"`]\.\/clerk(\/[^'"`]*)?['"`]/.test(readFileSync(join(SRC, f), 'utf8')));
+    expect(naming).toEqual(['lib/auth/boot.ts']);
+    const boot = readFileSync(join(SRC, 'lib/auth/boot.ts'), 'utf8');
+    expect(boot).toMatch(/import\(\s*['"]\.\/clerk['"]\s*\)/);
+    expect(boot).not.toMatch(/^import\s+(?!type\b)[^;]*['"]\.\/clerk/m);
   });
 });

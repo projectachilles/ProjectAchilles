@@ -1,0 +1,110 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { hasAuthImplementation, setAuthImplementation } from '@/lib/auth';
+import { clerkAuth } from '@/lib/auth/clerk';
+import { loadAuthImplementation, resetAuthBootForTests } from '@/lib/auth/boot';
+
+const answer = (status: number, body?: unknown) =>
+  vi.fn().mockResolvedValue(new Response(body === undefined ? null : JSON.stringify(body),
+    { status, headers: { 'content-type': 'application/json' } }));
+
+// Each test starts with no mode loaded and no remembered load; the Clerk
+// registration that setup.ts made is put back afterwards for the next file.
+beforeEach(() => {
+  resetAuthBootForTests();
+  setAuthImplementation(null);
+});
+afterEach(() => {
+  resetAuthBootForTests();
+  setAuthImplementation(clerkAuth);
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe('loadAuthImplementation', () => {
+  it('loads Clerk when the backend says clerk', async () => {
+    const impl = await loadAuthImplementation(answer(200, { mode: 'clerk' }));
+    expect(impl.config).toEqual({ mode: 'clerk' });
+    expect(hasAuthImplementation()).toBe(true);
+  });
+
+  it('loads Clerk when the backend has no such endpoint', async () => {
+    expect((await loadAuthImplementation(answer(404, { error: 'Not Found' }))).config.mode).toBe('clerk');
+    expect(hasAuthImplementation()).toBe(true);
+  });
+
+  it('asks the configured API address, without credentials in the URL', async () => {
+    const f = answer(200, { mode: 'clerk' });
+    await loadAuthImplementation(f);
+    expect(f).toHaveBeenCalledWith('/api/auth/config', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it('asks the API base it is given', async () => {
+    const f = answer(200, { mode: 'clerk' });
+    await loadAuthImplementation(f, 'https://api.example.org');
+    expect(f).toHaveBeenCalledWith('https://api.example.org/api/auth/config', expect.objectContaining({ method: 'GET' }));
+  });
+
+  it.each([
+    ['a network error', vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))],
+    ['a 500', answer(500, { error: 'x' })],
+    ['a 502 with HTML', vi.fn().mockResolvedValue(new Response('<html>', { status: 502 }))],
+    ['a 200 that is not JSON', vi.fn().mockResolvedValue(new Response('<html>', { status: 200 }))],
+    ['an unknown mode', answer(200, { mode: 'saml' })],
+    ['a 200 with no mode', answer(200, {})],
+    ['a 200 with a list', answer(200, ['clerk'])],
+    ['a 200 with null', answer(200, null)],
+  ])('refuses to guess on %s', async (_n, f) => {
+    await expect(loadAuthImplementation(f)).rejects.toMatchObject({ kind: 'unreachable' });
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('gives up after 10 seconds without an answer', async () => {
+    vi.useFakeTimers();
+    let signal: AbortSignal | undefined;
+    const f = vi.fn((_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    });
+    const result = expect(loadAuthImplementation(f as unknown as typeof fetch)).rejects.toMatchObject({ kind: 'unreachable' });
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    await result;
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('fetches once when called twice while loading, and not again after success', async () => {
+    const f = answer(200, { mode: 'clerk' });
+    await Promise.all([loadAuthImplementation(f), loadAuthImplementation(f)]);
+    await loadAuthImplementation(f);
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again after a failure', async () => {
+    await expect(loadAuthImplementation(answer(500))).rejects.toBeDefined();
+    await expect(loadAuthImplementation(answer(200, { mode: 'clerk' }))).resolves.toBeDefined();
+    expect(hasAuthImplementation()).toBe(true);
+  });
+
+  it('refuses OIDC mode when the API is on another origin', async () => {
+    // jsdom serves the page from http://localhost:3000, so the other origin is another host.
+    expect(window.location.origin).not.toBe('https://api.example.org');
+    await expect(loadAuthImplementation(answer(200, { mode: 'oidc', providerName: 'Contoso' }), 'https://api.example.org'))
+      .rejects.toMatchObject({ kind: 'split_origin' });
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('does not offer OIDC mode yet when the API shares the origin', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(loadAuthImplementation(answer(200, { mode: 'oidc', providerName: 'Contoso' }), ''))
+      .rejects.toMatchObject({ kind: 'unreachable' });
+    await expect(loadAuthImplementation(answer(200, { mode: 'oidc' }), window.location.origin))
+      .rejects.toMatchObject({ kind: 'unreachable' });
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[0][0]).toMatch(/OIDC/);
+    expect(hasAuthImplementation()).toBe(false);
+  });
+});

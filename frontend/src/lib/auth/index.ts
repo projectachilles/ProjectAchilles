@@ -1,6 +1,7 @@
 // The only door to authentication for the rest of the frontend. Everything
-// provider-specific lives in one implementation object (./clerk for Clerk),
-// registered with setAuthImplementation.
+// provider-specific lives in one implementation object (the clerk folder for
+// Clerk), which boot.ts loads and registers with setAuthImplementation before
+// the app's first render.
 //
 // Each hook below calls authImplementation() and then that implementation's
 // hook. That is a legal hook call only because the implementation is set
@@ -11,8 +12,7 @@
 // component as an element, so React never sees a new component type and never
 // remounts the subtree. This file is .ts, so they use createElement.
 import { createElement, type ReactNode } from 'react';
-import { authImplementation, setAuthImplementation } from './implementation';
-import { clerkAuth } from './clerk/index';
+import { authImplementation } from './implementation';
 import type { AuthConfigInfo, AuthHeaders, AuthState, CurrentUser } from './types';
 
 export function useAuthState(): AuthState {
@@ -65,6 +65,3 @@ export type {
   AuthConfigInfo,
   AuthImplementation,
 } from './types';
-
-// Clerk is the only mode the app loads for now, registered when this module loads.
-setAuthImplementation(clerkAuth);

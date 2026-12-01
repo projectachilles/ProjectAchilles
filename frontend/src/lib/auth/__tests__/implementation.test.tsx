@@ -74,6 +74,10 @@ describe('auth seam implementation', () => {
   it('has the Clerk implementation registered for tests, in Clerk mode', () => {
     expect(hasAuthImplementation()).toBe(true);
     expect(renderHook(() => useAuthConfig()).result.current).toEqual({ mode: 'clerk' });
+    const { result, rerender } = renderHook(() => useAuthConfig());
+    const first = result.current;
+    rerender();
+    expect(result.current).toBe(first);
     expect(renderHook(() => useAuthState()).result.current.userId).toBe('test-user-001');   // through the global Clerk mock
   });
 });
