@@ -52,16 +52,24 @@ async function makeApp() {
   return app;
 }
 
+const LISTED = [{
+  id: 'user_9', firstName: 'Jane', lastName: 'Doe', email: 'jane@x.io', imageUrl: '',
+  role: 'analyst' as const, lastActiveAt: null, createdAt: 1,
+}];
 const MANAGED = { success: false, error: 'Users are managed in your identity provider' };
 
 beforeEach(() => {
   testDb = createTestDatabase();
   clerkCall.mockReset();
+  testDb.prepare(`
+    INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
+    VALUES ('hash-a', 'user_1', 'default', 'admin', ?)
+  `).run(new Date(Date.now() + 30 * 60 * 1000).toISOString());
   vi.spyOn(console, 'error').mockImplementation(() => {});
   setIdentityDirectoryForTests({
     getUser: async () => { throw new Error('unused'); },
     loadActiveCliUser: async () => { throw new Error('unused'); },
-    listUsers: async () => [],
+    listUsers: async () => LISTED,
     userAdmin: null,
   });
 });
@@ -79,10 +87,19 @@ describe('users managed in an identity provider (no user administration)', () =>
     ['DELETE /:userId', (app: express.Express) => request(app).delete('/api/users/user_1')],
     ['DELETE /:userId of the caller', (app: express.Express) => request(app).delete('/api/users/user_admin_1')],
     ['POST /invitations/:id/revoke', (app: express.Express) => request(app).post('/api/users/invitations/inv_1/revoke')],
-  ])('%s answers 409 and changes nothing', async (_name, call) => {
+  ])('%s answers 409, does not call the provider and keeps the CLI sessions', async (_name, call) => {
     const res = await call(await makeApp());
     expect(res.status).toBe(409);
     expect(res.body).toEqual(MANAGED);
+    expect(clerkCall).not.toHaveBeenCalled();
+    const n = (testDb.prepare('SELECT COUNT(*) AS n FROM cli_refresh_tokens WHERE user_id = ?').get('user_1') as { n: number }).n;
+    expect(n).toBe(1);
+  });
+
+  it('GET / answers the directory\'s user list', async () => {
+    const res = await request(await makeApp()).get('/api/users');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, data: LISTED });
     expect(clerkCall).not.toHaveBeenCalled();
   });
 

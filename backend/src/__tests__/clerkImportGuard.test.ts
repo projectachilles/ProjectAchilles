@@ -5,9 +5,8 @@ import { join, relative } from 'node:path';
 
 const SRC = fileURLToPath(new URL('..', import.meta.url));
 const ALLOWED = [/^middleware\/clerk[^/]*\.ts$/, /^services\/identity\/clerk[^/]*\.ts$/];
-const IMPORTS_CLERK = /(from\s+['"]@clerk\/|import\(\s*['"]@clerk\/)/;
-/** Files still to be moved behind the seam. Tasks 3-5 empty this list; it never grows. */
-const KNOWN: string[] = [];
+// Any quoted @clerk/ specifier: static, side-effect, dynamic and require forms alike.
+const IMPORTS_CLERK = /['"`]@clerk\//;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
@@ -19,11 +18,12 @@ function sourceFiles(dir: string): string[] {
 
 describe('Clerk import boundary (backend)', () => {
   it('only the Clerk modules import @clerk/*', () => {
-    const offenders = sourceFiles(SRC)
-      .map((f) => relative(SRC, f).split('\\').join('/'))
-      .filter((f) => !ALLOWED.some((a) => a.test(f)))
-      .filter((f) => IMPORTS_CLERK.test(readFileSync(join(SRC, f), 'utf8')))
-      .sort();
-    expect(offenders).toEqual(KNOWN);
+    const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
+    // A wrong SRC would scan nothing and pass; prove the scan saw the tree.
+    expect(files.length).toBeGreaterThan(100);
+    const matching = files.filter((f) => IMPORTS_CLERK.test(readFileSync(join(SRC, f), 'utf8')));
+    expect(matching).toContain('middleware/clerk.middleware.ts');
+    const offenders = matching.filter((f) => !ALLOWED.some((a) => a.test(f))).sort();
+    expect(offenders).toEqual([]);
   });
 });

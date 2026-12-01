@@ -28,7 +28,8 @@ describe('clerkDirectory.loadActiveCliUser', () => {
   });
   it('a banned user: 401 and sessions ended; a locked user: 401 and sessions kept', async () => {
     users.getUser.mockResolvedValue(user({ banned: true }));
-    await expect(clerkDirectory.loadActiveCliUser('user_1', null)).rejects.toMatchObject({ statusCode: 401 });
+    await expect(clerkDirectory.loadActiveCliUser('user_1', null))
+      .rejects.toMatchObject({ statusCode: 401, message: 'This account can no longer sign in' });
     expect(revokeCliSessions).toHaveBeenCalledTimes(1);
     users.getUser.mockResolvedValue(user({ locked: true }));
     await expect(clerkDirectory.loadActiveCliUser('user_1', null))
