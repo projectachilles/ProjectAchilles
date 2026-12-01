@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plug, FlaskConical, Bot, Users, KeyRound, FingerprintPattern } from 'lucide-react';
+import { Plug, FlaskConical, Bot, Users, KeyRound, FingerprintPattern, LogIn } from 'lucide-react';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { pillClass } from '@/components/shared/ui/pillStyles';
 import { useHasPermission } from '@/hooks/useAppRole';
+import { useAuthConfig } from '@/lib/auth';
 import { useCapabilities } from '@/hooks/useCapabilities';
 import { GeneralTab } from './components/GeneralTab';
 import { IntegrationsTab } from './components/IntegrationsTab';
@@ -11,8 +12,9 @@ import { TestsTab } from './components/TestsTab';
 import { AgentTab } from './components/AgentTab';
 import { UsersTab } from './components/UsersTab';
 import { ApiKeysTab } from './components/ApiKeysTab';
+import { SignInTab } from './components/SignInTab';
 
-type SettingsTab = 'general' | 'integrations' | 'tests' | 'agent' | 'users' | 'apikeys';
+type SettingsTab = 'general' | 'integrations' | 'tests' | 'agent' | 'users' | 'apikeys' | 'signin';
 
 const ALL_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Plug }> = [
   { id: 'general', label: 'General', icon: FingerprintPattern },
@@ -21,15 +23,19 @@ const ALL_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Plug }> = [
   { id: 'agent', label: 'Agent', icon: Bot },
   { id: 'users', label: 'Users', icon: Users },
   { id: 'apikeys', label: 'API keys', icon: KeyRound },
+  { id: 'signin', label: 'Sign-in', icon: LogIn },
 ];
 
 export default function SettingsPage() {
   const canManageUsers = useHasPermission('settings:users:manage');
   const canEditPlatform = useHasPermission('settings:platform:write');
+  const canReadPlatform = useHasPermission('settings:platform:read');
+  const { mode } = useAuthConfig();
   const { consoleIdentity } = useCapabilities();
 
   const tabs = ALL_TABS.filter((tab) => {
     if (tab.id === 'general') return canEditPlatform && consoleIdentity;
+    if (tab.id === 'signin') return mode === 'oidc' && canReadPlatform;
     if (tab.id === 'users' || tab.id === 'apikeys') return canManageUsers;
     return true;
   });
@@ -60,6 +66,8 @@ export default function SettingsPage() {
         return <UsersTab />;
       case 'apikeys':
         return <ApiKeysTab />;
+      case 'signin':
+        return <SignInTab />;
       default:
         return <IntegrationsTab />;
     }

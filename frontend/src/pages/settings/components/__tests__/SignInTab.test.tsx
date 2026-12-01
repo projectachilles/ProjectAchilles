@@ -1,0 +1,159 @@
+import { StrictMode } from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, within, act } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { setAuthImplementation } from '@/lib/auth';
+import { clerkAuth } from '@/lib/auth/clerk';
+import type { SignInSettings } from '@/services/api/authSettings';
+
+const getSettings = vi.fn();
+vi.mock('@/services/api/authSettings', () => ({
+  authSettingsApi: { get: (...a: unknown[]) => getSettings(...a) },
+}));
+
+const { SignInTab } = await import('../SignInTab');
+
+function settings(over: Partial<SignInSettings> = {}): SignInSettings {
+  return {
+    providerName: 'Contoso',
+    issuer: 'https://login.example.org/tenant-1/v2.0',
+    clientId: '6f1c0d2e-aaaa-bbbb-cccc-123456789012',
+    redirectUri: 'https://console.example.org/api/auth/oidc/callback',
+    scopes: 'openid profile email offline_access',
+    roleClaim: 'groups',
+    roleMap: { admin: ['Achilles.Admin', 'Sec-Leads'], operator: ['Achilles.Operator'], analyst: [], explorer: [] },
+    sessionIdleMinutes: 120,
+    sessionMaxHours: 12,
+    logout: 'local',
+    privateCa: false,
+    organizationId: null,
+    ...over,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+beforeEach(() => {
+  getSettings.mockReset();
+  setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
+});
+afterEach(() => setAuthImplementation(clerkAuth));
+
+describe('SignInTab', () => {
+  it('shows every value and the read-only notice', async () => {
+    getSettings.mockResolvedValue(settings());
+    render(<SignInTab />);
+    expect(await screen.findByText('https://login.example.org/tenant-1/v2.0')).toBeInTheDocument();
+    expect(screen.getByText('read-only · changed on the server')).toBeInTheDocument();
+    expect(screen.getByText('Contoso')).toBeInTheDocument();
+    expect(screen.getByText('6f1c0d2e-aaaa-bbbb-cccc-123456789012')).toBeInTheDocument();
+    expect(screen.getByText('https://console.example.org/api/auth/oidc/callback')).toBeInTheDocument();
+    expect(screen.getByText('groups')).toBeInTheDocument();
+    expect(screen.getByText('openid profile email offline_access')).toBeInTheDocument();
+    expect(screen.getByText('12 h at most · 2 h idle')).toBeInTheDocument();
+    expect(screen.getByText('ends the console session only')).toBeInTheDocument();
+    expect(screen.getByText('no')).toBeInTheDocument();
+    expect(screen.getByText('(none)')).toBeInTheDocument();
+    expect(screen.getByText(
+      'These settings decide who can become an administrator, so they can only be changed on the server that runs the console, not from this page.',
+    )).toBeInTheDocument();
+  });
+
+  it('lists each role with its provider values, in order, and (none) for an empty one', async () => {
+    getSettings.mockResolvedValue(settings());
+    render(<SignInTab />);
+    await screen.findByTestId('role-map');
+    const roles = screen.getByTestId('role-map');
+    const items = within(roles).getAllByRole('listitem').map((li) => li.textContent);
+    expect(items).toEqual([
+      'Administrator = Achilles.Admin, Sec-Leads',
+      'Operator = Achilles.Operator',
+      'Analyst = (none)',
+      'Explorer = (none)',
+    ]);
+  });
+
+  it('formats the idle time in minutes when it is not a whole number of hours', async () => {
+    getSettings.mockResolvedValue(settings({ sessionIdleMinutes: 90, sessionMaxHours: 8 }));
+    render(<SignInTab />);
+    expect(await screen.findByText('8 h at most · 90 min idle')).toBeInTheDocument();
+  });
+
+  it('names the provider when sign-out also signs out there', async () => {
+    getSettings.mockResolvedValue(settings({ logout: 'provider' }));
+    render(<SignInTab />);
+    expect(await screen.findByText('also signs out of Contoso')).toBeInTheDocument();
+  });
+
+  it('shows the private CA and the organization when set', async () => {
+    getSettings.mockResolvedValue(settings({ privateCa: true, organizationId: 'org_42' }));
+    render(<SignInTab />);
+    expect(await screen.findByText('yes')).toBeInTheDocument();
+    expect(screen.getByText('org_42')).toBeInTheDocument();
+  });
+
+  it('renders values as plain text: no link, no HTML, one refresh button only', async () => {
+    getSettings.mockResolvedValue(settings({ issuer: 'https://x.example.org/<b>bold</b>' }));
+    const { container } = render(<SignInTab />);
+    expect(await screen.findByText('https://x.example.org/<b>bold</b>')).toBeInTheDocument();
+    expect(container.querySelector('a')).toBeNull();
+    expect(container.querySelector('b')).toBeNull();
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
+    const buttons = screen.getAllByRole('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAccessibleName(/refresh/i);
+  });
+
+  it('shows the error text and a retry when the load fails', async () => {
+    getSettings.mockRejectedValueOnce(new Error('Not allowed'));
+    render(<SignInTab />);
+    expect(await screen.findByText('Not allowed')).toBeInTheDocument();
+    expect(screen.queryByText('Contoso')).not.toBeInTheDocument();
+    getSettings.mockResolvedValueOnce(settings());
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Contoso')).toBeInTheDocument();
+    expect(screen.queryByText('Not allowed')).not.toBeInTheDocument();
+  });
+
+  it('refresh reloads and is disabled while loading', async () => {
+    getSettings.mockResolvedValueOnce(settings());
+    render(<SignInTab />);
+    await screen.findByText('Contoso');
+    const d = deferred<SignInSettings>();
+    getSettings.mockReturnValueOnce(d.promise);
+    await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
+    expect(getSettings).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('button', { name: /refresh/i })).toBeDisabled();
+    await act(async () => d.resolve(settings({ roleClaim: 'wids' })));
+    expect(await screen.findByText('wids')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /refresh/i })).toBeEnabled();
+  });
+
+  it('ignores an older answer that arrives after a newer one', async () => {
+    const first = deferred<SignInSettings>();
+    const second = deferred<SignInSettings>();
+    getSettings.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<StrictMode><SignInTab /></StrictMode>);
+    expect(getSettings).toHaveBeenCalledTimes(2);
+    await act(async () => second.resolve(settings({ roleClaim: 'new-claim' })));
+    await act(async () => first.resolve(settings({ roleClaim: 'old-claim' })));
+    expect(await screen.findByText('new-claim')).toBeInTheDocument();
+    expect(screen.queryByText('old-claim')).not.toBeInTheDocument();
+  });
+
+  it('sets no state when the answer arrives after unmount', async () => {
+    const d = deferred<SignInSettings>();
+    getSettings.mockReturnValueOnce(d.promise);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { unmount } = render(<SignInTab />);
+    unmount();
+    await act(async () => d.resolve(settings()));
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+});
