@@ -45,4 +45,25 @@ describe('auth seam over Clerk', () => {
     await renderHook(() => useSignOut()).result.current();
     expect(clerk.signOut).toHaveBeenCalled();
   });
+  it('trims the username, as the account row does, when the full name is blank', () => {
+    clerk.user = { id: 'user_3', fullName: '   ', username: ' ada ', reload: vi.fn() };
+    expect(renderHook(() => useCurrentUser()).result.current.user)
+      .toEqual({ id: 'user_3', name: 'ada', email: '' });
+  });
+  it('keeps the same user and state objects across renders, and changes them when the data changes', () => {
+    clerk.user = { id: 'user_1', fullName: 'Ada', reload: vi.fn() };
+    const hook = renderHook(() => ({ cur: useCurrentUser(), state: useAuthState() }));
+    const first = hook.result.current;
+    hook.rerender();
+    expect(hook.result.current.cur.user).toBe(first.cur.user);
+    expect(hook.result.current.cur).toBe(first.cur);
+    expect(hook.result.current.state).toBe(first.state);
+    clerk.user = { id: 'user_1', fullName: 'Ada Byron', reload: vi.fn() };
+    hook.rerender();
+    expect(hook.result.current.cur.user).not.toBe(first.cur.user);
+    expect(hook.result.current.cur.user?.name).toBe('Ada Byron');
+    clerk.auth.userId = 'user_9';
+    hook.rerender();
+    expect(hook.result.current.state).not.toBe(first.state);
+  });
 });

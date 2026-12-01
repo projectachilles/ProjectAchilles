@@ -1,11 +1,13 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useAuth, useClerk, useUser } from '@clerk/clerk-react';
 import type { AppRole } from '@/types/roles';
-import type { AuthHeaders, AuthState, CurrentUser } from '../types';
+import type { AuthHeaders, AuthState, AuthUser, CurrentUser } from '../types';
 
 export function useAuthState(): AuthState {
   const { isLoaded, isSignedIn, userId } = useAuth();
-  return { isLoaded, isSignedIn: !!isSignedIn, userId: userId ?? null };
+  const signedIn = !!isSignedIn;
+  const id = userId ?? null;
+  return useMemo(() => ({ isLoaded, isSignedIn: signedIn, userId: id }), [isLoaded, signedIn, id]);
 }
 
 export function useAuthHeaders(): AuthHeaders {
@@ -27,18 +29,19 @@ export function useCurrentUser(): CurrentUser {
   const reload = useCallback(async () => {
     await user?.reload?.();
   }, [user]);
-  if (!user) return { isLoaded, user: null, role: undefined, reload };
-  const role = validRole((user.publicMetadata as Record<string, unknown> | undefined)?.role);
-  return {
-    isLoaded,
-    user: {
-      id: user.id,
-      name: (user.fullName ?? '').trim() || user.username || '',
-      email: user.primaryEmailAddress?.emailAddress ?? '',
-    },
-    role,
-    reload,
-  };
+  const role = validRole((user?.publicMetadata as Record<string, unknown> | undefined)?.role);
+  const id = user?.id;
+  const name = user ? (user.fullName ?? '').trim() || user.username?.trim() || '' : '';
+  const email = user?.primaryEmailAddress?.emailAddress ?? '';
+  // Stable identity: consumers put `user` in effect dependency lists.
+  const authUser = useMemo<AuthUser | null>(
+    () => (id === undefined ? null : { id, name, email }),
+    [id, name, email],
+  );
+  return useMemo(
+    () => ({ isLoaded, user: authUser, role, reload }),
+    [isLoaded, authUser, role, reload],
+  );
 }
 
 export function useSignOut(): () => Promise<void> {
