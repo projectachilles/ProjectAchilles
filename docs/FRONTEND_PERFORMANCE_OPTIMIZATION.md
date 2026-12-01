@@ -68,9 +68,10 @@ Added `<Suspense>` wrapper with the existing `<Loading>` spinner as fallback.
 Split vendor dependencies into cacheable chunks:
 - `vendor-react` — React, React DOM, React Router
 - `vendor-charts` — Recharts + D3 dependencies
-- `vendor-clerk` — Clerk authentication SDK
 - `vendor-ui` — Radix UI primitives
 - `vendor-code` — react-syntax-highlighter, react-markdown, remark-gfm
+
+Clerk has no manual chunk on purpose. The sign-in mode is chosen at start-up from `GET /api/auth/config`, and the Clerk SDK is reached only through the dynamic `import('./clerk')` in `src/lib/auth/boot.ts`, so it lands in that import's own chunk (`clerk-<hash>.js`) and loads only in Clerk mode. A manual group would also take in its dependencies (React DOM among them), and the entry would then preload Clerk. `src/__tests__/clerkImportGuard.test.ts` fails if `vite.config.ts` names it.
 
 Vendor chunks are cached independently — app code changes no longer invalidate vendor caches.
 
@@ -170,7 +171,7 @@ Wrapped the `modules` array definition in `useMemo` with dependencies on the 4 v
 | `index` (app shell) | 113KB | 34KB | Always (entry point) |
 | `vendor-react` | 220KB | 69KB | Always |
 | `vendor-charts` | 435KB | 112KB | Analytics page |
-| `vendor-clerk` | 94KB | 26KB | Any authenticated page |
+| `clerk` (Clerk SDK + sign-in seam, on demand) | 93KB | 26KB | Clerk mode, after `GET /api/auth/config` answers |
 | `vendor-ui` | 120KB | 31KB | Most pages |
 | `vendor-code` | 773KB | 262KB | TestDetail page only |
 | `AnalyticsDashboardPage` | 167KB | 38KB | Analytics page |

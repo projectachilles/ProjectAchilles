@@ -2,6 +2,7 @@ import { lazy, Suspense } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { Provider } from 'react-redux';
 import { AuthProvider } from './lib/auth';
+import { AuthGate } from './components/auth/AuthGate';
 import { ThemeProvider } from './hooks/useTheme';
 import { AnalyticsAuthProvider } from './hooks/useAnalyticsAuth';
 import { ConsoleIdentityProvider } from './hooks/useConsoleIdentity';
@@ -41,11 +42,15 @@ export default function App() {
     return <Suspense fallback={null}><Landing /></Suspense>;
   }
 
+  // The gate learns the sign-in mode from the backend before anything below
+  // it renders; marketing mode above never asks.
   return (
-    <AuthProvider>
-      <Provider store={store}>
-        <AppContent />
-      </Provider>
-    </AuthProvider>
+    <AuthGate>
+      <AuthProvider>
+        <Provider store={store}>
+          <AppContent />
+        </Provider>
+      </AuthProvider>
+    </AuthGate>
   );
 }
