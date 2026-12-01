@@ -1,9 +1,11 @@
 // A small OpenID Connect provider for tests: a real HTTP server on 127.0.0.1
+// (or an https one, issuer https://localhost:<port>, when given a certificate)
 // with discovery, JWKS, authorize, token and end-session endpoints. It checks
 // what a provider checks (client, redirect URI, single-use code, PKCE), so a
 // test that expects a refusal proves the client's check, not a lenient fake.
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
+import { createServer as createHttpsServer, get as httpsGet } from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { SignJWT, UnsecuredJWT, exportJWK, generateKeyPair } from 'jose';
@@ -47,6 +49,9 @@ export interface FakeProvider {
 export interface FakeProviderOptions {
   // False: the discovery document has no end_session_endpoint.
   endSession?: boolean;
+  // Serve https with this key and certificate (which must name localhost).
+  // `ca` is the certificate that signed it, trusted by authorize() only.
+  tls?: { key: string; cert: string; ca?: string };
 }
 
 interface PendingCode {
@@ -249,7 +254,7 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
     });
   }
 
-  const server = createServer((req, res) => {
+  const handler = (req: IncomingMessage, res: ServerResponse): void => {
     void (async () => {
       const url = new URL(req.url ?? '/', issuer);
       if (isDown) {
@@ -272,10 +277,32 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       if (!res.headersSent) res.writeHead(500);
       res.end();
     });
-  });
+  };
+  const tls = options.tls;
+  const server = tls ? createHttpsServer({ key: tls.key, cert: tls.cert }, handler) : createServer(handler);
 
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const port = (server.address() as AddressInfo).port;
+  issuer = tls ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
+
+  // GET without following the redirect. Over https it trusts only tls.ca.
+  async function getWithoutFollowing(url: string): Promise<{ status: number; location: string | null }> {
+    if (!tls) {
+      const res = await fetch(url, { redirect: 'manual' });
+      await res.arrayBuffer();
+      return { status: res.status, location: res.headers.get('location') };
+    }
+    return new Promise((resolve, reject) => {
+      httpsGet(url, { ca: tls.ca === undefined ? [] : [tls.ca] }, (res) => {
+        res.resume();
+        res.on('end', () => {
+          const location = res.headers.location;
+          resolve({ status: res.statusCode ?? 0, location: typeof location === 'string' ? location : null });
+        });
+        res.on('error', reject);
+      }).on('error', reject);
+    });
+  }
   let closed: Promise<void> | null = null;
 
   return {
@@ -289,10 +316,8 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       pending = { ...pending, ...next };
     },
     async authorize(authorizationUrl) {
-      const res = await fetch(authorizationUrl, { redirect: 'manual' });
-      await res.arrayBuffer();
-      const location = res.headers.get('location');
-      if (res.status !== 302 || !location) throw new Error(`authorize answered ${res.status} without a redirect`);
+      const { status, location } = await getWithoutFollowing(authorizationUrl);
+      if (status !== 302 || !location) throw new Error(`authorize answered ${status} without a redirect`);
       return location;
     },
     down(value) {

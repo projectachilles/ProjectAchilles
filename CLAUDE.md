@@ -432,7 +432,7 @@ Two browser tools are available for visual verification. **Prefer the Claude Cod
 ## Gotchas
 
 ### Sign-in modes
-`AUTH_MODE=clerk|oidc` (unset = Clerk; any other value refuses to start). OIDC sign-in is not announced yet: no changelog or wiki page.
+`AUTH_MODE=clerk|oidc` (unset = Clerk; any other value refuses to start). OIDC sign-in is not announced yet: no changelog or wiki page. `OIDC_CA_CERT_FILE` adds a private CA, beside the public roots, for requests to the identity provider only (`services/auth/providerFetch.ts`, through openid-client's `customFetch`); there is no option to skip certificate verification.
 - **Read before any module loads**: `backend/src/env.ts` is the first import of `server.ts`, because modules decide while they load. Clerk is imported only in Clerk mode, through `await import` in `middleware/clerk.middleware.ts` and `services/identity/directory.ts`; in OIDC mode no `@clerk/*` module is ever loaded. Tests set the mode in `vi.hoisted` (`__tests__/setup.ts` clears it before each file).
 - **OIDC sessions** are rows in `auth_sessions`, keyed by the SHA-256 of an opaque cookie (`services/auth/sessions.ts`); users are rows in `auth_users` (`authUsers.ts`), keyed by issuer + subject. `middleware/oidcSession.middleware.ts` turns the cookie into `req.auth` with `session: true`; `api/auth.routes.ts` holds sign-in, `/session` and sign-out; `services/auth/oidcClient.ts` the protocol (openid-client, loaded on first use); `services/identity/directory.ts` picks the local or Clerk user directory.
 - **CSRF guard** (`middleware/csrf.middleware.ts`) applies to cookie sessions only (bearer tokens pass): exact `Origin`, `Sec-Fetch-Site` same-origin or none, `X-CSRF-Token` on writes. Only `GET` login and callback are exempt.

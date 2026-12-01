@@ -5,8 +5,10 @@
 //
 // The library is loaded on first use, never when the client is created, so an
 // install that signs in with Clerk never loads it.
-import type { ClientAuth, Configuration } from 'openid-client';
+import { readFile } from 'node:fs/promises';
+import type { ClientAuth, Configuration, DiscoveryRequestOptions } from 'openid-client';
 import type { OidcConfig } from './authConfig.js';
+import { caCertProblem, providerFetch } from './providerFetch.js';
 
 export type SignInFailure = 'provider_unreachable' | 'sign_in_failed';
 
@@ -164,16 +166,40 @@ export function createOidcClient(config: OidcConfig): OidcClient {
 
   let cached: { configuration: Configuration; at: number } | null = null;
   let inflight: Promise<Configuration> | null = null;
+  // The fetch that trusts OIDC_CA_CERT_FILE, built from the file the first
+  // time the provider is needed. A failed read is not kept.
+  let caFetch: typeof fetch | undefined;
+
+  async function providerRequests(): Promise<typeof fetch | undefined> {
+    if (config.caCertFile === undefined) return undefined;
+    if (caFetch) return caFetch;
+    let pem: string;
+    try {
+      pem = await readFile(config.caCertFile, 'utf8');
+    } catch (err) {
+      console.warn(`[oidc] reading OIDC_CA_CERT_FILE failed (provider_unreachable): ${describe(err)}`);
+      throw new SignInError('provider_unreachable', { cause: err });
+    }
+    const problem = caCertProblem(pem);
+    if (problem) {
+      console.warn(`[oidc] OIDC_CA_CERT_FILE ${problem} (provider_unreachable)`);
+      throw new SignInError('provider_unreachable');
+    }
+    caFetch = providerFetch(pem);
+    return caFetch;
+  }
 
   async function discover(lib: OpenIdClient): Promise<Configuration> {
     const execute: Array<(c: Configuration) => void> = [lib.enableNonRepudiationChecks];
     // Plain http only for a provider on this machine (development and tests).
     if (allowHttp) execute.push(lib.allowInsecureRequests);
     const auth: ClientAuth = lib.ClientSecretBasic(config.clientSecret);
-    const configuration = await lib.discovery(issuerUrl, config.clientId, undefined, auth, {
-      execute,
-      timeout: REQUEST_TIMEOUT_SECONDS,
-    });
+    const options: DiscoveryRequestOptions = { execute, timeout: REQUEST_TIMEOUT_SECONDS };
+    // Given to discovery, the fetch is kept by the configuration and serves
+    // every later request to the provider (key set, token endpoint).
+    const requests = await providerRequests();
+    if (requests) options[lib.customFetch] = requests;
+    const configuration = await lib.discovery(issuerUrl, config.clientId, undefined, auth, options);
 
     const metadata = configuration.serverMetadata();
     // The library compares issuers as normalized URLs; Achilles requires the
