@@ -13,19 +13,17 @@ import { Button } from '@/components/shared/ui/Button';
 import { AlertTriangle, RefreshCw, Send, X, ChevronDown, Check, Minus, Loader2, Trash2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { fieldControlClass } from '@/components/shared/ui/formStyles';
+import { timeAgo } from './timeAgo';
+import { ManagedUsersList } from './ManagedUsersList';
+import { useAuthConfig } from '@/lib/auth';
 
-function timeAgo(epoch: number): string {
-  const seconds = Math.floor((Date.now() - epoch) / 1000);
-  if (seconds < 60) return 'just now';
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  return `${days}d ago`;
+/** In OIDC mode people and roles live at the identity provider: show them read-only. */
+export function UsersTab() {
+  const { mode } = useAuthConfig();
+  return mode === 'oidc' ? <ManagedUsersList /> : <ClerkUsersTab />;
 }
 
-export function UsersTab() {
+function ClerkUsersTab() {
   const { user: currentUser, reload: reloadCurrentUser } = useCurrentUser();
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [loading, setLoading] = useState(true);
