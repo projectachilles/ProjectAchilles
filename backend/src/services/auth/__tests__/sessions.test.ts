@@ -144,6 +144,33 @@ describe('session store', () => {
     }
   });
 
+  it('logs failed touches at most once a minute per process, and says the rest of that minute is not logged', () => {
+    // A day after the other tests' times, so their lines do not count here.
+    const base = new Date(t0.getTime() + 24 * 3_600_000);
+    const sec = (n: number) => new Date(base.getTime() + n * 1000);
+    const s = createSession({ userId: 'ou_1', role: 'admin', kind: 'oidc' }, life, base);
+    testDb.exec(`CREATE TRIGGER no_touch BEFORE UPDATE OF last_seen_at ON auth_sessions
+      BEGIN SELECT RAISE(ABORT, 'read-only'); END`);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warns = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const lines = () => [...errors.mock.calls, ...warns.mock.calls].map((c) => c.map(String).join(' '));
+    try {
+      // Each lookup is due a touch (last_seen_at stays at base) and each touch fails.
+      for (const n of [60, 80, 100]) expect(findSession(s.cookieValue, life, sec(n))).not.toBeNull();
+      expect(lines()).toHaveLength(1);
+      expect(lines()[0].startsWith('[sessions]')).toBe(true);
+      expect(lines()[0]).toContain('not logged');
+      expect(lines()[0]).not.toContain(s.cookieValue);
+      // A minute after the line, the next failure is logged again.
+      expect(findSession(s.cookieValue, life, sec(119))).not.toBeNull();
+      expect(lines()).toHaveLength(1);
+      expect(findSession(s.cookieValue, life, sec(120))).not.toBeNull();
+      expect(lines()).toHaveLength(2);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it('answers false, without throwing, for a cookie value that is not of the cookie\'s shape', () => {
     const a = make();
     for (const bad of [undefined, null, 7, '', 'short', 'a'.repeat(44), ['x']] as unknown[]) {

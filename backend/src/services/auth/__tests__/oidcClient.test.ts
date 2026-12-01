@@ -325,16 +325,24 @@ describe('safeReturnTo', () => {
     ['/API/x', '/'], ['/Api', '/'], ['/aPi/auth/oidc/login', '/'], ['/apix', '/apix'],
   ])('safeReturnTo(%j) is %j', (input, out) => expect(safeReturnTo(input)).toBe(out));
 
-  it('caps the value at 1024 bytes of UTF-8, not 1024 characters', () => {
-    const at = '/' + 'a'.repeat(1023);
+  it('caps the value at 512 bytes as it is stored: UTF-8 of its JSON text, less the quotes', () => {
+    const at = '/' + 'a'.repeat(511);
     expect(safeReturnTo(at)).toBe(at);
     expect(safeReturnTo(at + 'a')).toBe('/');
-    // 601 characters, 1201 bytes.
-    const wide = '/' + 'é'.repeat(600);
-    expect(wide.length).toBeLessThan(1024);
+    // 301 characters, 601 bytes.
+    const wide = '/' + 'é'.repeat(300);
+    expect(wide.length).toBeLessThan(512);
     expect(safeReturnTo(wide)).toBe('/');
-    // 512 bytes of two-byte characters plus the slash fit.
-    const fits = '/' + 'é'.repeat(511);
+    // 255 two-byte characters plus the slash: 511 bytes.
+    const fits = '/' + 'é'.repeat(255);
     expect(safeReturnTo(fits)).toBe(fits);
+    // A quote is stored as two characters (\"): 305 characters, 605 bytes stored.
+    const quotes = '/x?q=' + '"'.repeat(300);
+    expect(quotes.length).toBeLessThan(512);
+    expect(safeReturnTo(quotes)).toBe('/');
+    // 253 quotes after "/x?q=": 5 + 506 = 511 bytes stored, kept; one more is 513.
+    const fewer = '/x?q=' + '"'.repeat(253);
+    expect(safeReturnTo(fewer)).toBe(fewer);
+    expect(safeReturnTo(fewer + '"')).toBe('/');
   });
 });

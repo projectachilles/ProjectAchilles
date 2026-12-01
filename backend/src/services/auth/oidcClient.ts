@@ -59,7 +59,10 @@ type OpenIdClient = typeof import('openid-client');
 
 /** How long a started sign-in can be completed: the transaction's expiry and its cookie's Max-Age. */
 export const TX_LIFETIME_MS = 10 * 60_000;
-const MAX_RETURN_TO_BYTES = 1024;
+// The return path travels in the sealed transaction cookie as JSON, and every
+// byte of it lands in the browser's Cookie header (see the cookie budget in
+// auth.routes.ts), so it is measured as stored.
+const MAX_RETURN_TO_BYTES = 512;
 const DISCOVERY_TTL_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_SECONDS = 10;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -144,11 +147,13 @@ function refused(step: string, reason: string): SignInError {
 /**
  * The path to return to after sign-in: a same-origin path, else "/".
  * Refuses another origin ("//host", "/\host", "https://..."), control
- * characters, API paths in any letter case and anything over 1024 bytes of
- * UTF-8 (the value travels in a cookie).
+ * characters, API paths in any letter case and anything over 512 bytes as
+ * stored: the UTF-8 length of its JSON text less the two quotes, so a `"`
+ * counts twice.
  */
 export function safeReturnTo(value: unknown): string {
-  if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_RETURN_TO_BYTES) return '/';
+  if (typeof value !== 'string') return '/';
+  if (Buffer.byteLength(JSON.stringify(value), 'utf8') - 2 > MAX_RETURN_TO_BYTES) return '/';
   if (!value.startsWith('/') || value.startsWith('//')) return '/';
   if (value.includes('\\') || /[\u0000-\u001f\u007f]/.test(value)) return '/';
   const base = 'http://return-to.invalid';

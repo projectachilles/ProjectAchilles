@@ -19,9 +19,15 @@ const TX_PURPOSE = 'oidc-tx-v1';
 // The longest state the callback hashes to find its transaction cookie.
 // openid-client's states are 43 characters.
 const MAX_STATE_CHARS = 512;
-// Earlier sign-ins in progress kept beside a new one, so that several tabs can
-// sign in at once while the Cookie header stays bounded.
-const MAX_OTHER_TX_COOKIES = 4;
+// Transaction cookies are kept within a size budget so the browser's Cookie
+// header stays well under a reverse proxy's per-header limit (nginx refuses a
+// header over 8 KB with a 400, which would lock the browser out of the console,
+// sign-in included, until the cookies expire). The session cookie and any other
+// cookies of the site share that header, so the transaction cookies get half.
+/** Most bytes (names plus values) the transaction cookies may hold, the new one included. */
+export const TX_COOKIE_BYTE_BUDGET = 4096;
+/** Most earlier sign-ins in progress kept beside a new one, so several tabs can sign in at once. */
+export const MAX_OTHER_TX_COOKIES = 3;
 
 type Failure = SignInFailure | 'expired';
 
@@ -37,6 +43,27 @@ function txCookieBase(config: Pick<OidcConfig, 'secureCookies'>): string {
 // client still compares it with the callback's.
 function txCookieName(base: string, state: string): string {
   return `${base}_${createHash('sha256').update(state).digest('hex').slice(0, 16)}`;
+}
+
+/**
+ * Which earlier transaction cookies a login clears so that the rest fit: the
+ * earliest to expire go first, until at most MAX_OTHER_TX_COOKIES remain and
+ * their sizes plus `newSize` are at most TX_COOKIE_BYTE_BUDGET. The new cookie
+ * is always set, so when it alone is over the budget every earlier one goes.
+ */
+export function txCookiesToEvict(
+  readable: ReadonlyArray<{ name: string; size: number; expiresAt: number }>,
+  newSize: number,
+): string[] {
+  const kept = [...readable].sort((a, b) => a.expiresAt - b.expiresAt);
+  let total = newSize + kept.reduce((sum, c) => sum + c.size, 0);
+  const evicted: string[] = [];
+  while (kept.length > 0 && (kept.length > MAX_OTHER_TX_COOKIES || total > TX_COOKIE_BYTE_BUDGET)) {
+    const gone = kept.shift()!;
+    total -= gone.size;
+    evicted.push(gone.name);
+  }
+  return evicted;
 }
 
 // Login and callback answer GET only. Without this, Express would run the GET
@@ -131,6 +158,10 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
 
   const client = deps?.client ?? createOidcClient(config);
   const txBase = txCookieBase(config);
+  // The only names a transaction cookie can have. Any other name that starts
+  // like one is not ours and is left alone: it may not even be a valid cookie
+  // name, and clearing it would throw.
+  const txNameShape = new RegExp(`^${txBase}_[0-9a-f]{16}$`);
   const sessionName = sessionCookieName(config);
   const lifetimes = { idleMinutes: config.sessionIdleMinutes, maxHours: config.sessionMaxHours };
   // Host-only (no Domain), whole site, not readable by scripts. Lax, so the
@@ -148,27 +179,25 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     message: { success: false, error: 'Too many sign-in attempts' },
   });
 
-  // The transaction cookies a login clears before it sets its own: the old
-  // unsuffixed name, those that cannot be opened or have expired, and, past
-  // MAX_OTHER_TX_COOKIES readable ones, those that expire first.
-  function staleTxCookies(header: string | undefined, now: number): string[] {
+  // The transaction cookies a login clears before it sets its own, which is
+  // `newSize` bytes: the old unsuffixed name, those that cannot be opened or
+  // have expired, then those txCookiesToEvict picks to stay within the budget.
+  function staleTxCookies(header: string | undefined, now: number, newSize: number): string[] {
     const stale: string[] = [];
-    const readable: Array<{ name: string; expiresAt: number }> = [];
+    const readable: Array<{ name: string; size: number; expiresAt: number }> = [];
     for (const name of cookieNamesWithPrefix(header, txBase)) {
       if (name === txBase) {
         stale.push(name);
         continue;
       }
-      if (!name.startsWith(`${txBase}_`)) continue;
+      if (!txNameShape.test(name)) continue;
       // A name sent twice reads as undefined, so it is cleared.
       const value = readCookie(header, name);
       const tx = value === undefined ? null : openTx(value, now);
-      if (tx) readable.push({ name, expiresAt: tx.expiresAt });
+      if (tx && value !== undefined) readable.push({ name, size: name.length + value.length, expiresAt: tx.expiresAt });
       else stale.push(name);
     }
-    readable.sort((a, b) => a.expiresAt - b.expiresAt);
-    while (readable.length > MAX_OTHER_TX_COOKIES) stale.push(readable.shift()!.name);
-    return stale;
+    return [...stale, ...txCookiesToEvict(readable, newSize)];
   }
 
   router.all(['/oidc/login', '/oidc/callback'], getOnly);
@@ -179,8 +208,12 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   router.get('/oidc/login', noStore, signInLimiter, async (req: Request, res: Response) => {
     try {
       const { url, tx } = await client.beginSignIn(safeReturnTo(req.query.returnTo));
-      for (const name of staleTxCookies(req.headers.cookie, Date.now())) res.clearCookie(name, flags);
-      res.cookie(txCookieName(txBase, tx.state), seal(TX_PURPOSE, JSON.stringify(tx)), { ...flags, maxAge: TX_LIFETIME_MS });
+      const name = txCookieName(txBase, tx.state);
+      const sealed = seal(TX_PURPOSE, JSON.stringify(tx));
+      for (const stale of staleTxCookies(req.headers.cookie, Date.now(), name.length + sealed.length)) {
+        res.clearCookie(stale, flags);
+      }
+      res.cookie(name, sealed, { ...flags, maxAge: TX_LIFETIME_MS });
       res.redirect(302, url);
     } catch (err) {
       if (err instanceof SignInError) {

@@ -19,6 +19,11 @@ const KINDS: readonly string[] = ['oidc', 'break_glass'];
 // on every request, and at least every half idle timeout, so a short timeout
 // (one minute) does not end a session that is in use.
 const MAX_TOUCH_INTERVAL_MS = 60_000;
+// A failed touch leaves last_seen_at as it was, so every later request of the
+// session tries again. While writes keep failing, one line a minute per
+// process says so, instead of one per request.
+const TOUCH_FAILURE_LOG_INTERVAL_MS = 60_000;
+let lastTouchFailureLogMs: number | null = null;
 
 function isCookieValue(value: unknown): value is string {
   return typeof value === 'string' && COOKIE_SHAPE.test(value);
@@ -69,7 +74,7 @@ interface SessionRow {
  * sessions), and before its last request plus the idle timeout. A stored time
  * that does not parse means no session. Touches last_seen_at once a minute,
  * or every half idle timeout when that is shorter; a failed touch is logged
- * and the session is still returned.
+ * (at most once a minute per process) and the session is still returned.
  */
 export function findSession(
   cookieValue: string,
@@ -107,7 +112,15 @@ export function findSession(
     } catch (err) {
       // Best effort: the session was found and is live. The error's name and
       // code only; the statement never holds the cookie value, only its hash.
-      console.error(`[sessions] Could not record the session's last request (${errorKind(err)})`);
+      // A clock that went back also logs, rather than staying quiet until it catches up.
+      if (lastTouchFailureLogMs === null || nowMs < lastTouchFailureLogMs
+        || nowMs - lastTouchFailureLogMs >= TOUCH_FAILURE_LOG_INTERVAL_MS) {
+        lastTouchFailureLogMs = nowMs;
+        console.error(
+          `[sessions] Could not record the session's last request (${errorKind(err)}); `
+          + 'further failures in the next minute are not logged',
+        );
+      }
     }
   }
   return {

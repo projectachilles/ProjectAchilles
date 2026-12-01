@@ -35,7 +35,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
-const { createAuthRouter, logSafeUrl } = await import('../auth.routes.js');
+const { createAuthRouter, logSafeUrl, txCookiesToEvict, TX_COOKIE_BYTE_BUDGET, MAX_OTHER_TX_COOKIES } = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { requireClerkAuth, requirePermission } = await import('../../middleware/clerk.middleware.js');
 const { acceptApiKey } = await import('../../middleware/apiKeyAuth.middleware.js');
@@ -116,6 +116,14 @@ async function jarNames(a: Agent): Promise<string[]> {
   const res = await a.get('/echo-cookie');
   const header = String(res.body.cookie ?? '');
   return header === '' ? [] : header.split(';').map((p) => p.slice(0, p.indexOf('=')).trim());
+}
+// The transaction cookies a jar sends, as name and value.
+async function jarTxCookies(a: Agent): Promise<Array<{ name: string; value: string }>> {
+  const res = await a.get('/echo-cookie');
+  const header = String(res.body.cookie ?? '');
+  if (header === '') return [];
+  return header.split(';').map((p) => ({ name: p.slice(0, p.indexOf('=')).trim(), value: p.slice(p.indexOf('=') + 1).trim() }))
+    .filter((c) => c.name.startsWith(`${TX}_`));
 }
 // A sealed transaction, as the login route makes one.
 const sealTx = (tx: { state: string; expiresAt: number; returnTo?: string }) =>
@@ -421,24 +429,43 @@ describe('sign-in routes (OIDC mode)', () => {
     },
   );
 
-  it('six logins in a row leave at most five transaction cookies in the browser', async () => {
+  it('six logins with a returnTo at the cap leave at most 4 transaction cookies of at most 4096 bytes, and the newest completes', async () => {
+    const returnTo = '/' + 'a'.repeat(511);
     const names: string[] = [];
+    let last: TestResponse | undefined;
+    const bytes = (cs: Array<{ name: string; value: string }>) => cs.reduce((n, c) => n + c.name.length + c.value.length, 0);
     for (let i = 0; i < 6; i++) {
-      const start = await agent.get('/api/auth/oidc/login');
-      expect(start.status).toBe(302);
-      names.push(txCookieOf(start)!.name);
-      const held = (await jarNames(agent)).filter((n) => n.startsWith(`${TX}_`));
-      expect(held.length).toBeLessThanOrEqual(5);
+      last = await agent.get('/api/auth/oidc/login').query({ returnTo });
+      expect(last.status).toBe(302);
+      names.push(txCookieOf(last)!.name);
+      const held = await jarTxCookies(agent);
+      expect(held.length).toBeLessThanOrEqual(4);
+      expect(bytes(held)).toBeLessThanOrEqual(4096);
     }
-    const held = (await jarNames(agent)).filter((n) => n.startsWith(`${TX}_`));
-    expect(held).toHaveLength(5);
-    // All six were distinct, the newest is kept, and every one held was set by these logins.
+    const held = await jarTxCookies(agent);
+    // The newest is kept, every one held was set by these logins, and the earlier ones went.
     expect(new Set(names).size).toBe(6);
-    expect(held).toContain(names[5]);
-    for (const n of held) expect(names).toContain(n);
+    expect(held.map((c) => c.name)).toContain(names[5]);
+    for (const c of held) expect(names).toContain(c.name);
+    expect(held.length).toBeLessThan(6);
+    // The newest sign-in still completes, back at the long returnTo.
+    const cb = new URL(await p.authorize(last!.headers.location));
+    const done = await agent.get(cb.pathname + cb.search);
+    expect(done.headers.location).toBe(returnTo);
+    expect((await agent.get('/api/x')).status).toBe(200);
   });
 
-  it('at login, clears unreadable, expired and old-shape transaction cookies, and keeps the four latest readable ones', async () => {
+  it('ignores a cookie whose name only starts like a transaction cookie, and still signs in', async () => {
+    const odd = ['achilles_oidc_tx_a(b', `${TX}_0123456789ABCDEF`, `${TX}_0123456789abcdef0`, `${TX}_x`];
+    const start = await request(app).get('/api/auth/oidc/login').set('Cookie', odd.map((n) => `${n}=1`).join('; '));
+    expect(start.status).toBe(302);
+    expect(start.headers.location.startsWith(`${p.issuer}/authorize?`)).toBe(true);
+    // None of them is cleared: only the new transaction cookie is set.
+    expect(setCookies(start)).toHaveLength(1);
+    expect(txCookieOf(start)!.name).toBe(txName(stateOf(start.headers.location)));
+  });
+
+  it('at login, clears unreadable, expired and old-shape transaction cookies, and keeps the three latest readable ones', async () => {
     const now = Date.now();
     const readable = [1, 2, 3, 4, 5].map((i) => ({ name: txName(`ok-${i}`), value: sealTx({ state: `ok-${i}`, expiresAt: now + i * 60_000 }) }));
     const expired = { name: txName('old'), value: sealTx({ state: 'old', expiresAt: now - 1 }) };
@@ -453,8 +480,8 @@ describe('sign-in routes (OIDC mode)', () => {
     const clearedNames = setCookies(start)
       .filter((l) => /^[^=]+=;/.test(l) && l.includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT'))
       .map((l) => l.slice(0, l.indexOf('=')));
-    // The earliest readable one (ok-1) goes, so four remain beside the new one.
-    expect(clearedNames.sort()).toEqual([TX, garbage.name, expired.name, readable[0].name].sort());
+    // The two earliest readable ones (ok-1, ok-2) go, so three remain beside the new one.
+    expect(clearedNames.sort()).toEqual([TX, garbage.name, expired.name, readable[0].name, readable[1].name].sort());
     const fresh = txCookieOf(start)!;
     expect(fresh.name).toBe(txName(stateOf(start.headers.location)));
     expect(setCookies(start).filter((l) => !/^[^=]+=;/.test(l))).toHaveLength(1);
@@ -732,6 +759,41 @@ describe('sign-in routes (OIDC mode)', () => {
     for (const s of secrets) expect(s.length).toBeGreaterThan(8);
     const logged = spies.flatMap((s) => s.mock.calls).map((args) => args.map((a) => inspect(a, { depth: 5 })).join(' ')).join('\n');
     for (const s of secrets) expect(logged).not.toContain(s);
+  });
+});
+
+describe('txCookiesToEvict (which earlier transaction cookies a login clears)', () => {
+  const c = (name: string, size: number, expiresAt: number) => ({ name, size, expiresAt });
+
+  it('names the budget and the count', () => {
+    expect(TX_COOKIE_BYTE_BUDGET).toBe(4096);
+    expect(MAX_OTHER_TX_COOKIES).toBe(3);
+  });
+
+  it('keeps everything under both limits', () => {
+    expect(txCookiesToEvict([], 1000)).toEqual([]);
+    expect(txCookiesToEvict([c('a', 1000, 1), c('b', 1000, 2), c('c', 1000, 3)], 1000)).toEqual([]);
+  });
+
+  it('keeps at most three besides the new one, clearing the earliest to expire first, whatever the input order', () => {
+    const five = [c('e', 10, 5), c('a', 10, 1), c('d', 10, 4), c('b', 10, 2), c('c', 10, 3)];
+    expect(txCookiesToEvict(five, 10)).toEqual(['a', 'b']);
+  });
+
+  it('clears the earliest to expire until the total with the new one is within 4096 bytes', () => {
+    // 1500 + 1500 + 1000 + new 1000 = 5000: the earliest (b, 1500) goes, leaving 3500.
+    expect(txCookiesToEvict([c('a', 1500, 3), c('b', 1500, 1), c('c', 1000, 2)], 1000)).toEqual(['b']);
+    // Exactly at the budget is kept.
+    expect(txCookiesToEvict([c('a', 2048, 1)], 2048)).toEqual([]);
+    expect(txCookiesToEvict([c('a', 2049, 1)], 2048)).toEqual(['a']);
+  });
+
+  it('clears a single old cookie when it and the new one already exceed the budget', () => {
+    expect(txCookiesToEvict([c('old', 3500, 1)], 1000)).toEqual(['old']);
+  });
+
+  it('clears every earlier one when the new one alone is over the budget (the new one is still set)', () => {
+    expect(txCookiesToEvict([c('a', 10, 2), c('b', 10, 1)], 5000)).toEqual(['b', 'a']);
   });
 });
 
