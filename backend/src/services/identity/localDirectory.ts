@@ -25,6 +25,7 @@ export const localDirectory: IdentityDirectory = {
       role: u.role,
       lastActiveAt: Date.parse(u.lastSeenAt),
       createdAt: Date.parse(u.firstSeenAt),
+      active: u.active,
     }));
   },
   userAdmin: null,

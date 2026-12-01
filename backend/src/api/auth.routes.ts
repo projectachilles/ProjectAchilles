@@ -14,6 +14,9 @@ import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middlew
 import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
 import { asyncHandler } from '../middleware/error.middleware.js';
+import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
+import { VALID_ROLES } from '../types/roles.js';
+import type { AppRole } from '../types/roles.js';
 
 const TX_PURPOSE = 'oidc-tx-v1';
 // The longest state the callback hashes to find its transaction cookie.
@@ -306,6 +309,31 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       role: s.role,
       csrfToken: s.csrfToken,
       expiresAt: s.expiresAt,
+    });
+  });
+
+  // The sign-in settings, read only: what an administrator checks against the
+  // provider's setup. Built field by field, so the client secret and the CA
+  // file's path can never reach the answer. There is no write route.
+  router.get('/settings', noStore, requireClerkAuth(), requirePermission('settings:platform:read'), (_req: Request, res: Response) => {
+    const roleMap = Object.fromEntries(VALID_ROLES.map((r) => [r, [] as string[]])) as Record<AppRole, string[]>;
+    for (const [providerValue, role] of config.roleMap) roleMap[role].push(providerValue);
+    res.json({
+      success: true,
+      data: {
+        providerName: config.providerName,
+        issuer: config.issuer,
+        clientId: config.clientId,
+        redirectUri: config.redirectUri,
+        scopes: config.scopes,
+        roleClaim: config.roleClaim,
+        roleMap,
+        sessionIdleMinutes: config.sessionIdleMinutes,
+        sessionMaxHours: config.sessionMaxHours,
+        logout: config.logout,
+        privateCa: !!config.caCertFile,
+        organizationId: config.orgId ?? null,
+      },
     });
   });
 

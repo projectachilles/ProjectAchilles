@@ -142,6 +142,7 @@ Two more start-up rules in the same file. Every `ALTER TABLE … ADD COLUMN` goe
 | `/api/integrations/alerts/*` | Clerk | Alert thresholds, Slack/email config |
 | `/api/notices/*` | Clerk | Pre-execution notice settings, status, release |
 | `/api/reports/*` | Clerk | Report payloads: SB-PC-2026-001 JSON export, print-ready execution report (`/executions`) |
+| `/api/auth/settings` | Session or API key with `settings:platform:read`, OIDC mode only | Read-only view of the sign-in settings (never the client secret). There is no write route. |
 | `/api/settings/identity` | Clerk (writes: signed-in session only) | Console identity (code, name, colour): read by all users, edited by admins |
 | `/api/auth/config` | none | Which sign-in mode the install runs (`{ mode }`, plus the provider name in OIDC mode) |
 | `/api/auth/oidc/login`, `/api/auth/oidc/callback` | none (30 a minute per address) | OIDC mode only: start a sign-in (sealed transaction cookie, redirect to the provider); the provider's callback (session cookie, redirect to `returnTo`, `/no-access` or `/signed-out?reason=`) |
