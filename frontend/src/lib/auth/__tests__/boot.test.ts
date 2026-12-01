@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { hasAuthImplementation, setAuthImplementation } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { loadAuthImplementation, resetAuthBootForTests } from '@/lib/auth/boot';
+import { isChunkReloadPending } from '@/lib/chunkReload';
+
+vi.mock('@/lib/chunkReload', () => ({ isChunkReloadPending: vi.fn(() => false) }));
 
 const answer = (status: number, body?: unknown) =>
   vi.fn().mockResolvedValue(new Response(body === undefined ? null : JSON.stringify(body),
@@ -18,7 +21,24 @@ afterEach(() => {
   setAuthImplementation(clerkAuth);
   vi.restoreAllMocks();
   vi.useRealTimers();
+  vi.mocked(isChunkReloadPending).mockReturnValue(false);
+  vi.doUnmock('@/lib/auth/clerk');
 });
+
+// The Clerk chunk fails to load, as a chunk a newer deploy replaced does.
+function clerkChunkFails() {
+  vi.doMock('@/lib/auth/clerk', () => {
+    throw new Error('Failed to fetch dynamically imported module: http://localhost:3000/assets/clerk-old.js');
+  });
+}
+
+/** 'pending' when the promise has not settled after a short wait. */
+async function settles(p: Promise<unknown>): Promise<'settled' | 'pending'> {
+  return Promise.race([
+    p.then(() => 'settled' as const, () => 'settled' as const),
+    new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 20)),
+  ]);
+}
 
 describe('loadAuthImplementation', () => {
   it('loads Clerk when the backend says clerk', async () => {
@@ -105,6 +125,19 @@ describe('loadAuthImplementation', () => {
       .rejects.toMatchObject({ kind: 'unreachable' });
     expect(warn).toHaveBeenCalledTimes(2);
     expect(warn.mock.calls[0][0]).toMatch(/OIDC/);
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('reports a Clerk chunk that fails to load as unreachable', async () => {
+    clerkChunkFails();
+    await expect(loadAuthImplementation(answer(200, { mode: 'clerk' }))).rejects.toMatchObject({ kind: 'unreachable' });
+    expect(hasAuthImplementation()).toBe(false);
+  });
+
+  it('keeps loading, with no retry screen, while the page reloads for a stale Clerk chunk', async () => {
+    clerkChunkFails();
+    vi.mocked(isChunkReloadPending).mockReturnValue(true);
+    expect(await settles(loadAuthImplementation(answer(200, { mode: 'clerk' })))).toBe('pending');
     expect(hasAuthImplementation()).toBe(false);
   });
 });

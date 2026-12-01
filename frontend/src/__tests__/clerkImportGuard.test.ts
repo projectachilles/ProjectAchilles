@@ -56,4 +56,17 @@ describe('Clerk import boundary (frontend)', () => {
     expect(boot).toMatch(/import\(\s*['"]\.\/clerk['"]\s*\)/);
     expect(boot).not.toMatch(/^import\s+(?!type\b)[^;]*['"]\.\/clerk/m);
   });
+
+  // A manual chunk group for Clerk also takes in react-dom, which the entry
+  // needs, so the page would load Clerk up front again. Without a group, Clerk
+  // stays in the chunk of boot.ts's dynamic import.
+  it('the build config gives Clerk no manual chunk', () => {
+    const config = readFileSync(join(SRC, '..', 'vite.config.ts'), 'utf8');
+    // Positive control: this is the build config, with its other chunk groups.
+    expect(config).toMatch(/manualChunks/);
+    for (const group of ['vendor-react', 'vendor-charts', 'vendor-ui', 'vendor-code']) {
+      expect(config).toContain(`'${group}'`);
+    }
+    expect(config).not.toMatch(/@clerk|vendor-clerk/);
+  });
 });

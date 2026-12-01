@@ -24,15 +24,18 @@ export default defineConfig({
   build: {
     rollupOptions: {
       output: {
+        // Clerk has no group on purpose. It is reached only through the dynamic
+        // import in src/lib/auth/boot.ts, so it lands in that import's own chunk
+        // and the page loads it only in Clerk mode. A group would also take in
+        // its dependencies (react-dom among them), and the entry, which needs
+        // react-dom, would then load the Clerk chunk up front.
+        // src/__tests__/clerkImportGuard.test.ts holds this.
         manualChunks(id) {
           if (id.includes('node_modules/react-dom') || id.includes('node_modules/react/') || id.includes('node_modules/react-router')) {
             return 'vendor-react';
           }
           if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
             return 'vendor-charts';
-          }
-          if (id.includes('node_modules/@clerk/')) {
-            return 'vendor-clerk';
           }
           if (id.includes('node_modules/@radix-ui/')) {
             return 'vendor-ui';

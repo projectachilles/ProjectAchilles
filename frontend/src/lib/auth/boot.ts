@@ -5,6 +5,7 @@
 // It never guesses: an answer it cannot read is an error the user can retry,
 // never Clerk. The one exception is a 404, which is a backend that predates
 // the endpoint (backend-serverless, older releases), and those only run Clerk.
+import { isChunkReloadPending } from '@/lib/chunkReload';
 import { setAuthImplementation } from './implementation';
 import type { AuthConfigInfo, AuthImplementation } from './types';
 
@@ -85,6 +86,9 @@ async function load(fetchImpl: typeof fetch, apiBase: string): Promise<AuthImple
     try {
       impl = (await import('./clerk')).clerkAuth;
     } catch {
+      // A chunk a newer deploy replaced: lib/chunkReload is already reloading the
+      // page, so stay on the empty loading view rather than show the retry screen.
+      if (isChunkReloadPending()) await new Promise<never>(() => {});
       throw new AuthBootError('unreachable', 'The sign-in code could not be loaded');
     }
   } else {
