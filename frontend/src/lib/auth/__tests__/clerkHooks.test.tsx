@@ -50,6 +50,11 @@ describe('auth seam over Clerk', () => {
     expect(renderHook(() => useCurrentUser()).result.current.user)
       .toEqual({ id: 'user_3', name: 'ada', email: '' });
   });
+  it('a signed-in user Clerk gives without an id is still a user, with an empty id', () => {
+    clerk.user = { fullName: 'Ada Lovelace' };
+    expect(renderHook(() => useCurrentUser()).result.current.user)
+      .toEqual({ id: '', name: 'Ada Lovelace', email: '' });
+  });
   it('keeps the same user and state objects across renders, and changes them when the data changes', () => {
     clerk.user = { id: 'user_1', fullName: 'Ada', reload: vi.fn() };
     const hook = renderHook(() => ({ cur: useCurrentUser(), state: useAuthState() }));

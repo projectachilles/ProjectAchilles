@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { useUser } from '@clerk/clerk-react';
+import { useCurrentUser } from '@/lib/auth';
 import { useAppRole } from '@/hooks/useAppRole';
 import { ROLE_LABELS } from '@/types/roles';
 
@@ -12,13 +12,13 @@ const NO_ROLE_LABEL = 'No role (read-only)';
  * would be in every screenshot) and is offered in the tooltip.
  */
 export function AccountRow({ onNavigate }: { onNavigate?: () => void }) {
-  const { user, isLoaded } = useUser();
+  const { user, isLoaded } = useCurrentUser();
   const role = useAppRole();
 
   if (!isLoaded || !user) return null;
 
-  const email = user.primaryEmailAddress?.emailAddress ?? '';
-  const name = user.fullName?.trim() || user.username?.trim() || email || 'Signed in';
+  const { email } = user;
+  const name = user.name || email || 'Signed in';
   const title = email && email !== name ? `${name} · ${email}` : name;
 
   return (

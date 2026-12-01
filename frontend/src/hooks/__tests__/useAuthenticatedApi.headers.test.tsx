@@ -1,0 +1,22 @@
+import { describe, it, expect, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import { useEffect } from 'react';
+import { apiClient, useAuthenticatedApi } from '../useAuthenticatedApi';
+
+vi.mock('@/lib/auth', () => ({
+  useAuthHeaders: () => async () => ({ Authorization: 'Bearer t', 'X-Extra': '1' }),
+}));
+
+describe('apiClient auth headers', () => {
+  it("a child's first effect already sends every header the seam returns", async () => {
+    const seen: Record<string, unknown> = {};
+    apiClient.defaults.adapter = async (config) => {
+      Object.assign(seen, { authorization: config.headers.get('Authorization'), extra: config.headers.get('X-Extra') });
+      return { data: {}, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' }, config };
+    };
+    const Child = () => { useEffect(() => { void apiClient.get('/x'); }, []); return null; };
+    const Parent = () => { useAuthenticatedApi(); return <Child />; };
+    render(<Parent />);
+    await vi.waitFor(() => expect(seen).toEqual({ authorization: 'Bearer t', extra: '1' }));
+  });
+});

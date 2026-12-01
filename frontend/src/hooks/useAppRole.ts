@@ -1,19 +1,14 @@
 import { useMemo } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useCurrentUser } from '@/lib/auth';
 import type { AppRole, Permission, AppModule } from '@/types/roles';
 import { getPermissionsForRole, canAccessModule } from '@/types/roles';
 
 /**
- * Returns the current user's role from Clerk publicMetadata.
+ * Returns the current user's role from the auth seam.
  * Returns undefined if no role is set (= explorer read-only access).
  */
 export function useAppRole(): AppRole | undefined {
-  const { user } = useUser();
-  const role = (user?.publicMetadata as Record<string, unknown> | undefined)?.role;
-  if (role === 'admin' || role === 'operator' || role === 'analyst' || role === 'explorer') {
-    return role;
-  }
-  return undefined;
+  return useCurrentUser().role;
 }
 
 /**

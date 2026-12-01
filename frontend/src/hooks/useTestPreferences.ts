@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { useUser } from '@clerk/clerk-react';
+import { useCurrentUser } from '@/lib/auth';
 
 export interface RecentEntry {
   uuid: string;
@@ -33,7 +33,7 @@ function writePrefs(userId: string, prefs: TestPreferences) {
 }
 
 export function useTestPreferences() {
-  const { user } = useUser();
+  const { user } = useCurrentUser();
   const userId = user?.id ?? '';
   const [prefs, setPrefs] = useState<TestPreferences>(() => readPrefs(userId));
 

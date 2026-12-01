@@ -30,13 +30,14 @@ export function useCurrentUser(): CurrentUser {
     await user?.reload?.();
   }, [user]);
   const role = validRole((user?.publicMetadata as Record<string, unknown> | undefined)?.role);
-  const id = user?.id;
+  const present = !!user;
+  const id = user?.id ?? '';
   const name = user ? (user.fullName ?? '').trim() || user.username?.trim() || '' : '';
   const email = user?.primaryEmailAddress?.emailAddress ?? '';
   // Stable identity: consumers put `user` in effect dependency lists.
   const authUser = useMemo<AuthUser | null>(
-    () => (id === undefined ? null : { id, name, email }),
-    [id, name, email],
+    () => (present ? { id, name, email } : null),
+    [present, id, name, email],
   );
   return useMemo(
     () => ({ isLoaded, user: authUser, role, reload }),

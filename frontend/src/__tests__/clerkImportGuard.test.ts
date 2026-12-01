@@ -12,19 +12,9 @@ const IMPORTS_CLERK = /['"`]@clerk\//;
 const KNOWN = [
   'App.tsx',
   'components/auth/RequireAuth.tsx',
-  'components/layout/AccountRow.tsx',
-  'components/layout/AppShell.tsx',
-  'hooks/useAnalyticsAuth.tsx',
-  'hooks/useAppRole.ts',
-  'hooks/useAuthenticatedApi.ts',
-  'hooks/useBuildQueue.tsx',
-  'hooks/useConsoleIdentity.tsx',
-  'hooks/useTestPreferences.ts',
-  'pages/auth/CliAuthPage.tsx',
   'pages/auth/SignInPage.tsx',
   'pages/auth/SignUpPage.tsx',
   'pages/auth/UserProfilePage.tsx',
-  'pages/settings/components/UsersTab.tsx',
 ];
 
 function sourceFiles(dir: string): string[] {

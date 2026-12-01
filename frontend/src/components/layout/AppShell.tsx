@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { useClerk } from '@clerk/clerk-react';
+import { useSignOut } from '@/lib/auth';
 import {
   BarChart3,
   Info,
@@ -121,7 +121,7 @@ function SidebarBody({
   updateDot?: boolean;
   onNavigate?: () => void;
 }) {
-  const { signOut } = useClerk();
+  const signOut = useSignOut();
 
   return (
     <div className="flex h-full flex-col">
