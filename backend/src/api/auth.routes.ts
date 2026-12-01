@@ -15,6 +15,7 @@ import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
 import { asyncHandler } from '../middleware/error.middleware.js';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
+import { requireUserSession } from '../middleware/userSession.middleware.js';
 import { VALID_ROLES } from '../types/roles.js';
 import type { AppRole } from '../types/roles.js';
 
@@ -314,8 +315,9 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
 
   // The sign-in settings, read only: what an administrator checks against the
   // provider's setup. Built field by field, so the client secret and the CA
-  // file's path can never reach the answer. There is no write route.
-  router.get('/settings', noStore, requireClerkAuth(), requirePermission('settings:platform:read'), (_req: Request, res: Response) => {
+  // file's path can never reach the answer. There is no write route. Only an
+  // administrator's browser session reads it: no API key or CLI token does.
+  router.get('/settings', noStore, requireClerkAuth(), requireUserSession(), requirePermission('settings:users:manage'), (_req: Request, res: Response) => {
     const roleMap = Object.fromEntries(VALID_ROLES.map((r) => [r, [] as string[]])) as Record<AppRole, string[]>;
     for (const [providerValue, role] of config.roleMap) roleMap[role].push(providerValue);
     res.json({

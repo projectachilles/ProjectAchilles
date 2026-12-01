@@ -7,6 +7,7 @@ import { createTestDatabase } from '../../__tests__/helpers/db.js';
 import { configFor, startFakeProvider } from '../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider } from '../../__tests__/helpers/fakeOidcProvider.js';
 import type { AppRole } from '../../types/roles.js';
+import { ROLE_PERMISSIONS } from '../../types/roles.js';
 import type { OidcConfig } from '../../services/auth/authConfig.js';
 
 // OIDC mode while the modules load, and a stray load of the Clerk SDK fails.
@@ -48,6 +49,13 @@ async function buildApp(cfg: OidcConfig, principal?: (req: Request, res: Respons
   return a;
 }
 
+// A stand-in API key principal holding exactly the given permissions.
+const keyHolding = (perms: readonly string[]) => (req: Request, _res: Response, next: NextFunction) => {
+  const data = { userId: 'apikey:test', sessionClaims: { metadata: {} }, apiKeyPermissions: new Set<string>(perms) };
+  (req as unknown as Record<string, unknown>).auth = Object.assign(() => data, data);
+  next();
+};
+
 // Signs in through the test provider and returns an agent holding the session
 // and a function that adds its CSRF token.
 async function signedIn(app: express.Express) {
@@ -72,7 +80,7 @@ afterEach(async () => {
 });
 
 describe('GET /api/auth/settings', () => {
-  it('answers the settings to a session that may read platform settings', async () => {
+  it('answers the settings to an administrator\'s session', async () => {
     const { agent } = await signedIn(await buildApp(config));
     const res = await agent.get('/api/auth/settings');
     expect(res.status).toBe(200);
@@ -109,15 +117,34 @@ describe('GET /api/auth/settings', () => {
     expect(res.status).toBe(401);
   });
 
-  it('is 403 for a principal without settings:platform:read', async () => {
-    // Every role holds this permission, so the principal is an API-key shape with none.
-    const bare = (req: Request, _res: Response, next: NextFunction) => {
-      const data = { userId: 'apikey:none', sessionClaims: { metadata: {} }, apiKeyPermissions: new Set<string>() };
-      (req as unknown as Record<string, unknown>).auth = Object.assign(() => data, data);
-      next();
-    };
-    const res = await request(await buildApp(config, bare)).get('/api/auth/settings');
+  it('is 403 for a principal with no permission at all', async () => {
+    const res = await request(await buildApp(config, keyHolding([]))).get('/api/auth/settings');
     expect(res.status).toBe(403);
+  });
+
+  it('is 403 for an API key that holds settings:platform:read', async () => {
+    const res = await request(await buildApp(config, keyHolding(['settings:platform:read']))).get('/api/auth/settings');
+    expect(res.status).toBe(403);
+  });
+
+  it('is 403 for an API key with every permission of the admin scope', async () => {
+    const adminScope = [...ROLE_PERMISSIONS.admin].filter((perm) => perm !== 'settings:users:manage');
+    const res = await request(await buildApp(config, keyHolding(adminScope))).get('/api/auth/settings');
+    expect(res.status).toBe(403);
+  });
+
+  it.each(['operator', 'analyst', 'explorer'] as const)('is 403 for a signed-in %s', async (role) => {
+    p.setUser({ sub: `s-${role}`, name: 'Bo', email: 'bo@example.org', roles: [role] });
+    const cfg = {
+      ...config,
+      roleMap: new Map<string, AppRole>([['admin', 'admin'], ['operator', 'operator'], ['analyst', 'analyst'], ['explorer', 'explorer']]),
+    } as OidcConfig;
+    const { agent } = await signedIn(await buildApp(cfg));
+    const me = await agent.get('/api/auth/session');
+    expect(me.body.role).toBe(role);
+    const res = await agent.get('/api/auth/settings');
+    expect(res.status).toBe(403);
+    expect(JSON.stringify(res.body)).not.toContain(config.clientId);
   });
 
   it.each([

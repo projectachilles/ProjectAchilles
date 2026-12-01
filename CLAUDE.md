@@ -142,7 +142,7 @@ Two more start-up rules in the same file. Every `ALTER TABLE … ADD COLUMN` goe
 | `/api/integrations/alerts/*` | Clerk | Alert thresholds, Slack/email config |
 | `/api/notices/*` | Clerk | Pre-execution notice settings, status, release |
 | `/api/reports/*` | Clerk | Report payloads: SB-PC-2026-001 JSON export, print-ready execution report (`/executions`) |
-| `/api/auth/settings` | Session or API key with `settings:platform:read`, OIDC mode only | Read-only view of the sign-in settings (never the client secret). There is no write route. |
+| `/api/auth/settings` | A signed-in administrator's session (`settings:users:manage`), OIDC mode only | Read-only view of the sign-in settings (never the client secret). There is no write route. |
 | `/api/settings/identity` | Clerk (writes: signed-in session only) | Console identity (code, name, colour): read by all users, edited by admins |
 | `/api/auth/config` | none | Which sign-in mode the install runs (`{ mode }`, plus the provider name in OIDC mode) |
 | `/api/auth/oidc/login`, `/api/auth/oidc/callback` | none (30 a minute per address) | OIDC mode only: start a sign-in (sealed transaction cookie, redirect to the provider); the provider's callback (session cookie, redirect to `returnTo`, `/no-access` or `/signed-out?reason=`) |
@@ -439,7 +439,7 @@ Two browser tools are available for visual verification. **Prefer the Claude Cod
 - **CSRF guard** (`middleware/csrf.middleware.ts`) applies to cookie sessions only (bearer tokens pass): exact `Origin`, `Sec-Fetch-Site` same-origin or none, `X-CSRF-Token` on writes. Only `GET` login and callback are exempt.
 - **Cookies**: `__Host-achilles_session` and `__Host-achilles_oidc_tx_<suffix>` when the public URL is https; `achilles_session` / `achilles_oidc_tx_<suffix>` without `Secure` on `http://localhost`. HttpOnly, SameSite=Lax, Path=/, never a Domain. The transaction cookie is one per sign-in: `<suffix>` is the first 16 hex characters of the SHA-256 of its `state`, so two tabs signing in at once keep their own. The callback opens and clears only the cookie its query's `state` names (no such cookie = `expired`); a login clears unreadable, expired and old unsuffixed ones, then the earliest to expire until at most three others remain and all of them with the new one hold at most 4096 bytes (names plus values: nginx answers 400 to a Cookie header over 8 KB, which would lock the browser out of the console). Only `<base>_` plus 16 lower-case hex characters counts as a transaction cookie; other names are left alone. `returnTo` is capped at 512 bytes as stored (its JSON text).
 - **The CLI is off in OIDC mode** (`/api/cli/auth` not mounted, CLI tokens no principal) until its hourly re-check of the user with the provider exists. Only `middleware/authChain.ts` may name the CLI routes file, and `server.ts` mounts what `buildCliRoutes` returns (null in OIDC mode); `serverEnvFirst.test.ts` checks both.
-- **Settings in OIDC mode**: a read-only Sign-in tab (`pages/settings/components/SignInTab.tsx`, from `GET /api/auth/settings`, shown with `settings:platform:read`) and Users is a read-only list (`ManagedUsersList.tsx`).
+- **Settings in OIDC mode**: a read-only Sign-in tab (`pages/settings/components/SignInTab.tsx`, from `GET /api/auth/settings`, shown with `settings:users:manage`) and Users is a read-only list (`ManagedUsersList.tsx`).
 - **The frontend follows the backend's mode**: it reads `GET /api/auth/config` at start (`frontend/src/lib/auth/boot.ts`) and has no mode setting of its own.
 
 ### SVG Text Stroke Inheritance in Recharts

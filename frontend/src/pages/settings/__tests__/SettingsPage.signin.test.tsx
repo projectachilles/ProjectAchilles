@@ -4,10 +4,15 @@ import { MemoryRouter } from 'react-router-dom';
 import { setAuthImplementation } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 
+let canManageUsers = true;
 let canReadPlatform = true;
 vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ consoleIdentity: true }) }));
 vi.mock('@/hooks/useAppRole', () => ({
-  useHasPermission: (...p: string[]) => (p[0] === 'settings:platform:read' ? canReadPlatform : false),
+  useHasPermission: (...p: string[]) => {
+    if (p[0] === 'settings:users:manage') return canManageUsers;
+    if (p[0] === 'settings:platform:read') return canReadPlatform;
+    return false;
+  },
 }));
 vi.mock('../components/IntegrationsTab', () => ({ IntegrationsTab: () => <div>integrations-body</div> }));
 const getSignInSettings = vi.hoisted(() => vi.fn());
@@ -19,6 +24,7 @@ import SettingsPage from '../SettingsPage';
 const renderAt = (url: string) => render(<MemoryRouter initialEntries={[url]}><SettingsPage /></MemoryRouter>);
 
 beforeEach(() => {
+  canManageUsers = true;
   canReadPlatform = true;
   getSignInSettings.mockReset();
   getSignInSettings.mockReturnValue(new Promise(() => {}));
@@ -26,7 +32,7 @@ beforeEach(() => {
 afterEach(() => setAuthImplementation(clerkAuth));
 
 describe('SettingsPage Sign-in tab', () => {
-  it('shows the tab in OIDC mode for a user who can read platform settings', () => {
+  it('shows the tab in OIDC mode for a user who can manage users', () => {
     setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
     renderAt('/settings?tab=signin');
     expect(screen.getByRole('button', { name: 'Sign-in' })).toBeInTheDocument();
@@ -43,10 +49,20 @@ describe('SettingsPage Sign-in tab', () => {
   });
 
   it('hides the tab in OIDC mode without the permission', () => {
+    canManageUsers = false;
     canReadPlatform = false;
     setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
     renderAt('/settings?tab=signin');
     expect(screen.queryByRole('button', { name: 'Sign-in' })).not.toBeInTheDocument();
     expect(screen.getByText('integrations-body')).toBeInTheDocument();
+  });
+
+  it('hides the tab in OIDC mode for a user who can read platform settings but not manage users', () => {
+    canManageUsers = false;
+    canReadPlatform = true;
+    setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
+    renderAt('/settings?tab=signin');
+    expect(screen.queryByRole('button', { name: 'Sign-in' })).not.toBeInTheDocument();
+    expect(getSignInSettings).not.toHaveBeenCalled();
   });
 });

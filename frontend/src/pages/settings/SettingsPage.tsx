@@ -29,13 +29,12 @@ const ALL_TABS: Array<{ id: SettingsTab; label: string; icon: typeof Plug }> = [
 export default function SettingsPage() {
   const canManageUsers = useHasPermission('settings:users:manage');
   const canEditPlatform = useHasPermission('settings:platform:write');
-  const canReadPlatform = useHasPermission('settings:platform:read');
   const { mode } = useAuthConfig();
   const { consoleIdentity } = useCapabilities();
 
   const tabs = ALL_TABS.filter((tab) => {
     if (tab.id === 'general') return canEditPlatform && consoleIdentity;
-    if (tab.id === 'signin') return mode === 'oidc' && canReadPlatform;
+    if (tab.id === 'signin') return mode === 'oidc' && canManageUsers;
     if (tab.id === 'users' || tab.id === 'apikeys') return canManageUsers;
     return true;
   });
