@@ -1,0 +1,98 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import {
+  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, type OidcConfig,
+} from '../authConfig.js';
+
+const base = {
+  AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
+  OIDC_CLIENT_SECRET: 'sec', CORS_ORIGIN: 'https://achilles.example.org',
+  ENCRYPTION_SECRET: 'x'.repeat(32),
+};
+
+describe('loadAuthConfig', () => {
+  it('is Clerk when AUTH_MODE is unset, and reads no OIDC variable', () =>
+    expect(loadAuthConfig({ OIDC_ISSUER: 'not a url' })).toEqual({ mode: 'clerk' }));
+
+  it('fills the defaults', () => {
+    const c = loadAuthConfig(base) as OidcConfig;
+    expect(c).toMatchObject({
+      scopes: 'openid profile email offline_access', roleClaim: 'roles', providerName: 'your organization',
+      orgId: undefined, caCertFile: undefined, sessionIdleMinutes: 120, sessionMaxHours: 12,
+      revalidateMinutes: 60, logout: 'local', publicUrl: 'https://achilles.example.org',
+      redirectUri: 'https://achilles.example.org/api/auth/oidc/callback', secureCookies: true,
+    });
+    expect([...c.roleMap]).toEqual([['admin', 'admin'], ['operator', 'operator'], ['analyst', 'analyst'], ['explorer', 'explorer']]);
+  });
+
+  it('treats an empty variable as unset', () => {
+    const c = loadAuthConfig({ ...base, OIDC_SCOPES: '', OIDC_LOGOUT: '', OIDC_ORG_ID: '' }) as OidcConfig;
+    expect(c.scopes).toBe('openid profile email offline_access');
+    expect(c.logout).toBe('local');
+    expect(c.orgId).toBeUndefined();
+  });
+
+  it('prefers PUBLIC_APP_URL and keeps only its origin', () =>
+    expect((loadAuthConfig({ ...base, PUBLIC_APP_URL: 'https://a.example.org/x' }) as OidcConfig).publicUrl).toBe('https://a.example.org'));
+
+  it('allows http on localhost, without Secure cookies', () => {
+    const c = loadAuthConfig({ ...base, CORS_ORIGIN: 'http://localhost:5173', OIDC_ISSUER: 'http://127.0.0.1:9000' }) as OidcConfig;
+    expect(c.secureCookies).toBe(false);
+  });
+
+  it.each([
+    [{ OIDC_ISSUER: undefined }, 'OIDC_ISSUER'],
+    [{ OIDC_CLIENT_ID: '' }, 'OIDC_CLIENT_ID'],
+    [{ OIDC_CLIENT_SECRET: undefined }, 'OIDC_CLIENT_SECRET'],
+    [{ OIDC_ISSUER: 'http://login.example.org' }, 'OIDC_ISSUER must use https'],
+    [{ OIDC_ISSUER: 'https://login.microsoftonline.com/common/v2.0' }, 'tenant'],
+    [{ OIDC_ISSUER: 'https://login.microsoftonline.com/organizations/v2.0' }, 'tenant'],
+    [{ OIDC_ISSUER: 'https://login.microsoftonline.com/consumers/v2.0' }, 'tenant'],
+    [{ CORS_ORIGIN: 'http://achilles.example.org' }, 'https'],
+    [{ CORS_ORIGIN: undefined }, 'PUBLIC_APP_URL'],
+    [{ ENCRYPTION_SECRET: undefined }, 'ENCRYPTION_SECRET'],
+    [{ ENCRYPTION_SECRET: 'short' }, 'ENCRYPTION_SECRET'],
+    [{ REQUIRE_ORG_ISOLATION: 'true' }, 'OIDC_ORG_ID'],
+    [{ OIDC_ROLE_MAP: 'admin=A,boss=B' }, 'OIDC_ROLE_MAP'],
+    [{ OIDC_SCOPES: 'profile email' }, 'openid'],
+    [{ OIDC_LOGOUT: 'everywhere' }, 'OIDC_LOGOUT'],
+    [{ OIDC_SESSION_IDLE_MINUTES: '0' }, 'OIDC_SESSION_IDLE_MINUTES'],
+    [{ OIDC_SESSION_MAX_HOURS: '1.5' }, 'OIDC_SESSION_MAX_HOURS'],
+    [{ OIDC_REVALIDATE_MINUTES: 'soon' }, 'OIDC_REVALIDATE_MINUTES'],
+    [{ OIDC_SESSION_IDLE_MINUTES: '1000' }, 'OIDC_SESSION_IDLE_MINUTES'],
+  ])('refuses %j', (change, word) => {
+    expect.assertions(2);
+    expect(() => loadAuthConfig({ ...base, ...change })).toThrow(AuthConfigError);
+    try { loadAuthConfig({ ...base, ...change }); } catch (e) {
+      expect((e as AuthConfigError).problems.join('\n')).toContain(word);
+    }
+  });
+
+  it('reports every problem at once', () => {
+    expect.assertions(1);
+    try { loadAuthConfig({ AUTH_MODE: 'oidc' }); } catch (e) {
+      expect((e as AuthConfigError).problems.length).toBeGreaterThanOrEqual(5);
+    }
+  });
+
+  it('allows REQUIRE_ORG_ISOLATION with OIDC_ORG_ID', () =>
+    expect((loadAuthConfig({ ...base, REQUIRE_ORG_ISOLATION: 'true', OIDC_ORG_ID: 'org_1' }) as OidcConfig).orgId).toBe('org_1'));
+
+  it('never puts the client secret in an error', () => {
+    expect.assertions(2);
+    try { loadAuthConfig({ ...base, OIDC_CLIENT_SECRET: 'TOPSECRET', OIDC_LOGOUT: 'x' }); } catch (e) {
+      expect(e).toBeInstanceOf(AuthConfigError);
+      expect((e as Error).message).not.toContain('TOPSECRET');
+    }
+  });
+
+  it('throws for an unknown AUTH_MODE', () =>
+    expect(() => loadAuthConfig({ AUTH_MODE: 'saml' })).toThrow('AUTH_MODE'));
+});
+
+describe('getAuthConfig', () => {
+  afterEach(() => setAuthConfigForTests(null));
+  it('returns the config set for tests', () => {
+    setAuthConfigForTests({ mode: 'clerk' });
+    expect(getAuthConfig()).toEqual({ mode: 'clerk' });
+  });
+});

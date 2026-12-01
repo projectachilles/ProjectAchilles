@@ -1,0 +1,183 @@
+import { authMode } from './authMode.js';
+import { parseRoleMap } from './roleMapping.js';
+import type { AppRole } from '../../types/roles.js';
+
+export interface OidcConfig {
+  mode: 'oidc';
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  scopes: string;
+  roleClaim: string;
+  // Provider value -> Achilles role.
+  roleMap: ReadonlyMap<string, AppRole>;
+  providerName: string;
+  orgId: string | undefined;
+  caCertFile: string | undefined;
+  sessionIdleMinutes: number;
+  sessionMaxHours: number;
+  revalidateMinutes: number;
+  logout: 'local' | 'provider';
+  // An origin, no trailing slash.
+  publicUrl: string;
+  redirectUri: string;
+  // True when publicUrl is https.
+  secureCookies: boolean;
+}
+
+export type AuthConfig = { mode: 'clerk' } | OidcConfig;
+
+export class AuthConfigError extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(`The OIDC sign-in settings are not valid:\n${problems.map((p) => `- ${p}`).join('\n')}`);
+    this.name = 'AuthConfigError';
+    this.problems = problems;
+  }
+}
+
+const DEFAULT_ROLE_MAP = 'admin=admin,operator=operator,analyst=analyst,explorer=explorer';
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const ENTRA_HOST = 'login.microsoftonline.com';
+const ENTRA_TENANTLESS = new Set(['common', 'organizations', 'consumers']);
+
+// A variable set to an empty string counts as unset, as an env file writes it.
+function read(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const v = env[name]?.trim();
+  return v === undefined || v === '' ? undefined : v;
+}
+
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+function whole(
+  env: NodeJS.ProcessEnv, name: string, fallback: number, problems: string[],
+): number {
+  const raw = read(env, name);
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw) || Number(raw) < 1 || !Number.isSafeInteger(Number(raw))) {
+    problems.push(`${name} must be a whole number of at least 1`);
+    return fallback;
+  }
+  return Number(raw);
+}
+
+export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
+  if (authMode(env) === 'clerk') return { mode: 'clerk' };
+
+  const problems: string[] = [];
+
+  const issuerRaw = read(env, 'OIDC_ISSUER');
+  let issuer = '';
+  if (!issuerRaw) {
+    problems.push('OIDC_ISSUER is required');
+  } else {
+    const url = parseUrl(issuerRaw);
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      problems.push('OIDC_ISSUER must be a URL');
+    } else if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) {
+      problems.push('OIDC_ISSUER must use https (http is allowed only on localhost)');
+    } else {
+      issuer = issuerRaw;
+      const first = url.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
+      if (url.hostname.toLowerCase() === ENTRA_HOST && first !== undefined && ENTRA_TENANTLESS.has(first)) {
+        problems.push(
+          `OIDC_ISSUER must name the tenant: "${first}" accepts accounts from any tenant`,
+        );
+      }
+    }
+  }
+
+  const clientId = read(env, 'OIDC_CLIENT_ID') ?? '';
+  if (!clientId) problems.push('OIDC_CLIENT_ID is required');
+  const clientSecret = read(env, 'OIDC_CLIENT_SECRET') ?? '';
+  if (!clientSecret) problems.push('OIDC_CLIENT_SECRET is required');
+
+  // Same rule as services/shared/encryption.ts.
+  const secret = env.ENCRYPTION_SECRET;
+  if (!secret) problems.push('ENCRYPTION_SECRET is required');
+  else if (secret.length < 32) problems.push('ENCRYPTION_SECRET must be at least 32 characters');
+
+  let publicUrl = '';
+  const publicRaw = read(env, 'PUBLIC_APP_URL') ?? read(env, 'CORS_ORIGIN');
+  if (!publicRaw) {
+    problems.push('PUBLIC_APP_URL is required (the address users open, such as https://achilles.example.org)');
+  } else {
+    const url = parseUrl(publicRaw);
+    if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+      problems.push('PUBLIC_APP_URL must be a URL');
+    } else if (url.protocol === 'http:' && !LOOPBACK_HOSTS.has(url.hostname)) {
+      problems.push('PUBLIC_APP_URL must use https (http is allowed only on localhost)');
+    } else {
+      publicUrl = url.origin;
+    }
+  }
+
+  const scopes = read(env, 'OIDC_SCOPES') ?? 'openid profile email offline_access';
+  if (!scopes.split(/\s+/).includes('openid')) problems.push('OIDC_SCOPES must include openid');
+
+  const roleClaim = read(env, 'OIDC_ROLE_CLAIM') ?? 'roles';
+
+  let roleMap: ReadonlyMap<string, AppRole> = new Map();
+  try {
+    roleMap = parseRoleMap(read(env, 'OIDC_ROLE_MAP') ?? DEFAULT_ROLE_MAP);
+  } catch (e) {
+    problems.push(`OIDC_ROLE_MAP: ${(e as Error).message}`);
+  }
+
+  const orgId = read(env, 'OIDC_ORG_ID');
+  if (read(env, 'REQUIRE_ORG_ISOLATION')?.toLowerCase() === 'true' && !orgId) {
+    problems.push('OIDC_ORG_ID is required when REQUIRE_ORG_ISOLATION is true');
+  }
+
+  const sessionIdleMinutes = whole(env, 'OIDC_SESSION_IDLE_MINUTES', 120, problems);
+  const sessionMaxHours = whole(env, 'OIDC_SESSION_MAX_HOURS', 12, problems);
+  const revalidateMinutes = whole(env, 'OIDC_REVALIDATE_MINUTES', 60, problems);
+  if (sessionIdleMinutes > sessionMaxHours * 60) {
+    problems.push('OIDC_SESSION_IDLE_MINUTES must not exceed OIDC_SESSION_MAX_HOURS');
+  }
+
+  const logoutRaw = read(env, 'OIDC_LOGOUT') ?? 'local';
+  let logout: 'local' | 'provider' = 'local';
+  if (logoutRaw === 'local' || logoutRaw === 'provider') logout = logoutRaw;
+  else problems.push('OIDC_LOGOUT must be "local" or "provider"');
+
+  if (problems.length > 0) throw new AuthConfigError(problems);
+
+  return {
+    mode: 'oidc',
+    issuer,
+    clientId,
+    clientSecret,
+    scopes,
+    roleClaim,
+    roleMap,
+    providerName: read(env, 'OIDC_PROVIDER_NAME') ?? 'your organization',
+    orgId,
+    caCertFile: read(env, 'OIDC_CA_CERT_FILE'),
+    sessionIdleMinutes,
+    sessionMaxHours,
+    revalidateMinutes,
+    logout,
+    publicUrl,
+    redirectUri: `${publicUrl}/api/auth/oidc/callback`,
+    secureCookies: publicUrl.startsWith('https:'),
+  };
+}
+
+let cached: AuthConfig | null = null;
+
+// The install's settings, read once from the environment.
+export function getAuthConfig(): AuthConfig {
+  cached ??= loadAuthConfig(process.env);
+  return cached;
+}
+
+export function setAuthConfigForTests(config: AuthConfig | null): void {
+  cached = config;
+}
