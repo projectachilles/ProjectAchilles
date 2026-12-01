@@ -7,6 +7,20 @@ const ALLOWED = [/^lib\/auth\/clerk\//];
 // Any quoted @clerk/ specifier: static, side-effect, dynamic and require forms alike.
 const IMPORTS_CLERK = /['"`]@clerk\//;
 
+// Quoted specifiers that reach lib/auth/clerk: any naming `lib/auth/clerk`
+// (alias or relative), and any relative one ending in `/clerk` or containing
+// `/clerk/` (`./clerk`, `../clerk/hooks`, ...).
+const DEEP_CLERK = /['"`][^'"`\n]*lib\/auth\/clerk[^'"`\n]*['"`]/;
+const RELATIVE_CLERK = /['"`]\.{1,2}\/(?:[^'"`\n]*\/)?clerk(?:\/[^'"`\n]*)?['"`]/;
+// The one specifier allowed inside lib/auth/, in boot.ts only.
+const SEAM_CLERK_IMPORT = "import('./clerk')";
+
+/** True when a file of lib/auth/ (outside its clerk folder) reaches the Clerk folder. */
+function seamReachesClerk(file: string, text: string): boolean {
+  const rest = file === 'lib/auth/boot.ts' ? text.replace(SEAM_CLERK_IMPORT, '') : text;
+  return DEEP_CLERK.test(rest) || RELATIVE_CLERK.test(rest);
+}
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     if (e.name === '__tests__' || e.name === 'node_modules') return [];
@@ -42,11 +56,49 @@ describe('Clerk import boundary (frontend)', () => {
       .filter((f) => reaches(f, readFileSync(join(SRC, f), 'utf8')))
       .sort();
     expect(offenders).toEqual([]);
-    // Positive control: the seam's own index must be seen importing from ./clerk/.
-    const index = readFileSync(join(SRC, 'lib/auth/index.ts'), 'utf8');
-    expect(index).toMatch(/from '\.\/clerk\//);
     expect(relativeClerk.test("from '../lib/auth/clerk/x'")).toBe(true);
     expect(relativeClerk.test("from './clerk'")).toBe(true);
     expect(deep.test("from '@/lib/auth/clerk/hooks'")).toBe(true);
+  });
+
+  // Inside lib/auth/ (outside its clerk folder) the one way to the Clerk
+  // folder is boot.ts's dynamic import. Any other quoted specifier that names
+  // the folder, by any spelling, would make Clerk statically reachable again.
+  it('the seam reaches the Clerk folder through boot.ts\'s dynamic import only', () => {
+    const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
+    const inAuth = files.filter((f) => f.startsWith('lib/auth/') && !f.startsWith('lib/auth/clerk/'));
+    // Positive control: the scan sees the seam's files.
+    expect(inAuth).toEqual(expect.arrayContaining(['lib/auth/index.ts', 'lib/auth/boot.ts']));
+    const boot = readFileSync(join(SRC, 'lib/auth/boot.ts'), 'utf8');
+    expect(boot.split(SEAM_CLERK_IMPORT).length - 1).toBe(1);
+    const offenders = inAuth.filter((f) => seamReachesClerk(f, readFileSync(join(SRC, f), 'utf8')));
+    expect(offenders).toEqual([]);
+
+    // The rule itself, on text: each way around it is reported...
+    const bootWith = (extra: string) => `const m = await ${SEAM_CLERK_IMPORT};\n${extra}\n`;
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith(''))).toBe(false);
+    expect(seamReachesClerk('lib/auth/index.ts', "import { clerkAuth } from '@/lib/auth/clerk';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/oidc/index.ts', "import { clerkAuth } from '../clerk';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/oidc/x.ts', "import { useAuthState } from '../clerk/hooks';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("export { clerkAuth } from './clerk';"))).toBe(true);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("import { clerkAuth } from './clerk/index';"))).toBe(true);
+    expect(seamReachesClerk('lib/auth/x.ts', SEAM_CLERK_IMPORT)).toBe(true);
+    expect(seamReachesClerk('lib/auth/x.ts', "import x from '../../lib/auth/clerk/hooks';")).toBe(true);
+    // ...and ordinary specifiers are not.
+    expect(seamReachesClerk('lib/auth/index.ts', "import type { X } from './types';")).toBe(false);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("const o = await import('./oidc');"))).toBe(false);
+  });
+
+  // A manual chunk group for Clerk also takes in react-dom, which the entry
+  // needs, so the page would load Clerk up front again. Without a group, Clerk
+  // stays in the chunk of boot.ts's dynamic import.
+  it('the build config gives Clerk no manual chunk', () => {
+    const config = readFileSync(join(SRC, '..', 'vite.config.ts'), 'utf8');
+    // Positive control: this is the build config, with its other chunk groups.
+    expect(config).toMatch(/manualChunks/);
+    for (const group of ['vendor-react', 'vendor-charts', 'vendor-ui', 'vendor-code']) {
+      expect(config).toContain(`'${group}'`);
+    }
+    expect(config).not.toMatch(/@clerk|vendor-clerk/);
   });
 });
