@@ -7,6 +7,20 @@ const ALLOWED = [/^lib\/auth\/clerk\//];
 // Any quoted @clerk/ specifier: static, side-effect, dynamic and require forms alike.
 const IMPORTS_CLERK = /['"`]@clerk\//;
 
+// Quoted specifiers that reach lib/auth/clerk: any naming `lib/auth/clerk`
+// (alias or relative), and any relative one ending in `/clerk` or containing
+// `/clerk/` (`./clerk`, `../clerk/hooks`, ...).
+const DEEP_CLERK = /['"`][^'"`\n]*lib\/auth\/clerk[^'"`\n]*['"`]/;
+const RELATIVE_CLERK = /['"`]\.{1,2}\/(?:[^'"`\n]*\/)?clerk(?:\/[^'"`\n]*)?['"`]/;
+// The one specifier allowed inside lib/auth/, in boot.ts only.
+const SEAM_CLERK_IMPORT = "import('./clerk')";
+
+/** True when a file of lib/auth/ (outside its clerk folder) reaches the Clerk folder. */
+function seamReachesClerk(file: string, text: string): boolean {
+  const rest = file === 'lib/auth/boot.ts' ? text.replace(SEAM_CLERK_IMPORT, '') : text;
+  return DEEP_CLERK.test(rest) || RELATIVE_CLERK.test(rest);
+}
+
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     if (e.name === '__tests__' || e.name === 'node_modules') return [];
@@ -47,14 +61,32 @@ describe('Clerk import boundary (frontend)', () => {
     expect(deep.test("from '@/lib/auth/clerk/hooks'")).toBe(true);
   });
 
-  it('the seam reaches the Clerk folder through one dynamic import only', () => {
+  // Inside lib/auth/ (outside its clerk folder) the one way to the Clerk
+  // folder is boot.ts's dynamic import. Any other quoted specifier that names
+  // the folder, by any spelling, would make Clerk statically reachable again.
+  it('the seam reaches the Clerk folder through boot.ts\'s dynamic import only', () => {
     const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
     const inAuth = files.filter((f) => f.startsWith('lib/auth/') && !f.startsWith('lib/auth/clerk/'));
-    const naming = inAuth.filter((f) => /['"`]\.\/clerk(\/[^'"`]*)?['"`]/.test(readFileSync(join(SRC, f), 'utf8')));
-    expect(naming).toEqual(['lib/auth/boot.ts']);
+    // Positive control: the scan sees the seam's files.
+    expect(inAuth).toEqual(expect.arrayContaining(['lib/auth/index.ts', 'lib/auth/boot.ts']));
     const boot = readFileSync(join(SRC, 'lib/auth/boot.ts'), 'utf8');
-    expect(boot).toMatch(/import\(\s*['"]\.\/clerk['"]\s*\)/);
-    expect(boot).not.toMatch(/^import\s+(?!type\b)[^;]*['"]\.\/clerk/m);
+    expect(boot.split(SEAM_CLERK_IMPORT).length - 1).toBe(1);
+    const offenders = inAuth.filter((f) => seamReachesClerk(f, readFileSync(join(SRC, f), 'utf8')));
+    expect(offenders).toEqual([]);
+
+    // The rule itself, on text: each way around it is reported...
+    const bootWith = (extra: string) => `const m = await ${SEAM_CLERK_IMPORT};\n${extra}\n`;
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith(''))).toBe(false);
+    expect(seamReachesClerk('lib/auth/index.ts', "import { clerkAuth } from '@/lib/auth/clerk';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/oidc/index.ts', "import { clerkAuth } from '../clerk';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/oidc/x.ts', "import { useAuthState } from '../clerk/hooks';")).toBe(true);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("export { clerkAuth } from './clerk';"))).toBe(true);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("import { clerkAuth } from './clerk/index';"))).toBe(true);
+    expect(seamReachesClerk('lib/auth/x.ts', SEAM_CLERK_IMPORT)).toBe(true);
+    expect(seamReachesClerk('lib/auth/x.ts', "import x from '../../lib/auth/clerk/hooks';")).toBe(true);
+    // ...and ordinary specifiers are not.
+    expect(seamReachesClerk('lib/auth/index.ts', "import type { X } from './types';")).toBe(false);
+    expect(seamReachesClerk('lib/auth/boot.ts', bootWith("const o = await import('./oidc');"))).toBe(false);
   });
 
   // A manual chunk group for Clerk also takes in react-dom, which the entry
