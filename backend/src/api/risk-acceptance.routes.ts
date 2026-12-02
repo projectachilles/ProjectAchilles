@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { getIdentityDirectory } from '../services/identity/directory.js';
-import { requireClerkAuth, requirePermission, getUserId } from '../middleware/clerk.middleware.js';
+import { requireClerkAuth, requirePermission, getUserId, getUserDisplayName } from '../middleware/clerk.middleware.js';
+import { resolveRequesterLabel } from '../services/agent/requesterLabel.js';
 // callerOrg, not the raw org claim: with REQUIRE_ORG_ISOLATION=true a caller
 // without an organization is refused (403) instead of reading and writing
 // install-wide risk acceptances that apply to every organization's score.
@@ -33,6 +33,15 @@ function getRiskService(): RiskAcceptanceService {
   return riskService;
 }
 
+// The name stored with an acceptance: the one the principal carries (a
+// session's name, the break-glass label), else the requester label (a user
+// from the directory, `API key · <name>`), else the id. A principal that is
+// not a user (an API key, a break-glass session) is never looked up as one,
+// and a directory that cannot answer never fails the request.
+async function callerLabel(auth: unknown, userId: string): Promise<string> {
+  return getUserDisplayName(auth) ?? (await resolveRequesterLabel(userId)) ?? userId;
+}
+
 // Exported so analytics routes can wire up cache invalidation
 export function getRiskAcceptanceService(): RiskAcceptanceService | null {
   return riskService;
@@ -45,9 +54,7 @@ router.post('/', requirePermission('analytics:risk:write'), validate(AcceptRiskS
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // The display name comes from the identity directory
-  const user = await getIdentityDirectory().getUser(userId);
-  const displayName = user.name || user.email || userId;
+  const displayName = await callerLabel(req.auth, userId);
 
   const orgId = callerOrg(req);
 
@@ -80,9 +87,7 @@ router.post('/:id/revoke', requirePermission('analytics:risk:write'), validate(R
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // The display name comes from the identity directory
-  const user = await getIdentityDirectory().getUser(userId);
-  const displayName = user.name || user.email || userId;
+  const displayName = await callerLabel(req.auth, userId);
 
   const orgId = callerOrg(req);
 

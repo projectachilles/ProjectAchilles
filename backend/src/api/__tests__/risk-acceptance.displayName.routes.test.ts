@@ -17,6 +17,8 @@ vi.mock('../../middleware/clerk.middleware.js', () => ({
     next();
   },
   getUserId: (auth: { userId?: string }) => auth?.userId,
+  // The session claims carry no name here, so the directory is asked.
+  getUserDisplayName: () => undefined,
   getUserOrgId: () => 'org-001',
   requirePermission: () => (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
@@ -44,6 +46,7 @@ vi.mock('../../services/risk-acceptance/index-management.js', () => ({
 
 const { default: riskRoutes } = await import('../risk-acceptance.routes.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
+const { resetUserLabelCache } = await import('../../services/notices/userLabel.js');
 
 function createApp() {
   const app = express();
@@ -57,6 +60,9 @@ const acceptBody = { test_name: 'T1059-powershell', justification: 'Compensating
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Labels are cached per user id for an hour; every test here uses one id.
+  resetUserLabelCache();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
   mockAcceptRisk.mockResolvedValue({ acceptance_id: 'acc-1' });
   mockRevokeRisk.mockResolvedValue({ acceptance_id: 'acc-1' });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -88,12 +94,11 @@ describe('risk acceptance display name (name, else email, else user id)', () => 
     expect(mockAcceptRisk).toHaveBeenCalledWith(expect.objectContaining({ accepted_by_name: 'user_42' }));
   });
 
-  it('answers an error and records nothing when the lookup rejects', async () => {
+  it('records the user id as the name when the lookup rejects', async () => {
     getUser.mockRejectedValue(new Error('clerk down'));
     const res = await request(createApp()).post('/api/risk-acceptances').send(acceptBody);
-    expect(res.status).toBeGreaterThanOrEqual(400);
-    expect(res.body.success).toBe(false);
-    expect(mockAcceptRisk).not.toHaveBeenCalled();
+    expect(res.status).toBe(201);
+    expect(mockAcceptRisk).toHaveBeenCalledWith(expect.objectContaining({ accepted_by: 'user_42', accepted_by_name: 'user_42' }));
   });
 
   it('revoke uses the username when the user has only a username', async () => {
