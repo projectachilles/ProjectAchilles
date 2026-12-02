@@ -308,11 +308,24 @@ ca_cert_problem() {
   fi
 }
 
-# The AUTH_MODE an earlier run wrote to backend/.env (quotes dropped), or
-# nothing. Read, never sourced.
-existing_auth_mode() {
-  [ -f "${REPO_ROOT}/backend/.env" ] || return 0
-  sed -n 's/^AUTH_MODE=//p' "${REPO_ROOT}/backend/.env" | tail -n1 | tr -d "\"' \t\r"
+# A backend/.env line that sets AUTH_MODE, and one that sets it to oidc, as
+# Compose's env-file parser and dotenv read them: an optional "export",
+# leading spaces, "=" with spaces around it (or ": "), the value bare or in
+# single or double quotes, an optional "# comment", a CRLF ending. The backend
+# trims the value and accepts exactly "oidc", in lower case. Commented-out
+# lines do not match. scripts/start.sh holds the same two lines (a test
+# compares them).
+AUTH_MODE_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])'
+AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
+
+# existing_is_oidc: succeeds when backend/.env, as an earlier run (or a hand)
+# left it, signs in with OIDC: its LAST AUTH_MODE line says oidc, as the last
+# one wins for Compose. Read, never sourced.
+existing_is_oidc() {
+  local last
+  [ -f "${REPO_ROOT}/backend/.env" ] || return 1
+  last="$(grep -E "$AUTH_MODE_LINE" "${REPO_ROOT}/backend/.env" | tail -n 1)" || true
+  printf '%s\n' "$last" | grep -qE "$AUTH_MODE_OIDC_LINE"
 }
 
 # sign_in_error_lines: reads the backend's log on stdin and prints its last
@@ -391,9 +404,12 @@ esac
 # backend/.env is rewritten from the config on every run, so a config that
 # lost AUTH_MODE (an old copy, a hand-made one) would quietly switch an OIDC
 # install to Clerk.
-if [ "$AUTH_MODE" != oidc ] && [ "$(existing_auth_mode)" = oidc ] \
+# PREV_OIDC also decides whether a failed start shows the way back to Clerk.
+PREV_OIDC=0
+if existing_is_oidc; then PREV_OIDC=1; fi
+if [ "$AUTH_MODE" != oidc ] && [ "$PREV_OIDC" = 1 ] \
   && ! flag_on "${ACHILLES_SWITCH_AUTH_MODE:-}"; then
-  die "This install signs in with OIDC (backend/.env), but ${CONFIG_FILE} does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk."
+  die "This install signs in with OIDC (backend/.env), but ${CONFIG_FILE} does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk. To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
 fi
 prompt_var ACHILLES_DOMAIN "Public domain (e.g. achilles.example.com)"
 OIDC_CA_SRC=""
@@ -538,6 +554,12 @@ CLI_AUTH_SECRET="${CLI_AUTH_SECRET:-$(existing_secret CLI_AUTH_SECRET)}"
 SESSION_SECRET="${SESSION_SECRET:-$(gen_secret)}"
 ENCRYPTION_SECRET="${ENCRYPTION_SECRET:-$(gen_secret)}"
 CLI_AUTH_SECRET="${CLI_AUTH_SECRET:-$(gen_secret)}"
+# OIDC sign-in needs 32 characters (the backend refuses to start otherwise).
+# A new secret cannot open what the old one sealed: the backend has no
+# fallback to a previous secret.
+if [ "$AUTH_MODE" = oidc ] && [ "${#ENCRYPTION_SECRET}" -lt 32 ]; then
+  die "ENCRYPTION_SECRET must be at least 32 characters for OIDC sign-in (the existing one is shorter). Set a longer one in ${CONFIG_FILE}; settings saved under the old one must then be entered again."
+fi
 
 # Compose names containers and volumes <project>_<name>, and left alone takes
 # the project from the checkout's directory name, so a dev clone and
@@ -1013,6 +1035,9 @@ start_stack() {
     printf 'The backend did not come up after docker compose up: it %s.\n' "$BACKEND_DOWN" >&2
   fi
   show_backend_refusal
+  if [ "$PREV_OIDC" = 0 ]; then
+    printf 'To go back to Clerk sign-in: remove AUTH_MODE=oidc from %s and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n' "$CONFIG_FILE" >&2
+  fi
   return "$rc"
 }
 

@@ -805,17 +805,25 @@ BACKEND_ENV_EXAMPLE="$PROJECT_ROOT/backend/.env.example"
 FRONTEND_ENV="$PROJECT_ROOT/frontend/.env"
 FRONTEND_ENV_EXAMPLE="$PROJECT_ROOT/frontend/.env.example"
 
-# A backend/.env line that puts the backend in OIDC mode, as dotenv reads it:
-# an optional "export", "=" (or ": "), the value bare or in single or double
-# quotes, and an optional "# comment". The backend trims the value and accepts
-# exactly "oidc", in lower case. Commented-out lines do not match.
+# A backend/.env line that sets AUTH_MODE, and one that sets it to oidc, as
+# dotenv and Compose's env-file parser read them: an optional "export",
+# leading spaces, "=" with spaces around it (or ": "), the value bare or in
+# single or double quotes, an optional "# comment", a CRLF ending. The backend
+# trims the value and accepts exactly "oidc", in lower case. Commented-out
+# lines do not match. scripts/deploy-server.sh holds the same two lines (a
+# test compares them).
+AUTH_MODE_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])'
 AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
 
 # True when this run's backend signs in through OIDC: AUTH_MODE in the
-# environment (dotenv does not override it) or in backend/.env.
+# environment (dotenv does not override it), or the LAST AUTH_MODE line of
+# backend/.env (dotenv keeps the last one).
 backend_is_oidc() {
-    [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
-        || { [ -f "$BACKEND_ENV" ] && grep -qE "$AUTH_MODE_OIDC_LINE" "$BACKEND_ENV"; }
+    local last
+    [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] && return 0
+    [ -f "$BACKEND_ENV" ] || return 1
+    last="$(grep -E "$AUTH_MODE_LINE" "$BACKEND_ENV" | tail -n 1)" || true
+    printf '%s\n' "$last" | grep -qE "$AUTH_MODE_OIDC_LINE"
 }
 
 # Read a value from a .env file (returns empty if not found or commented)

@@ -1587,14 +1587,21 @@ func TestEngineOIDCCACertFile(t *testing.T) {
 // An install that signs in with OIDC is never switched back to Clerk by a
 // config that forgot AUTH_MODE, unless the caller says so.
 func TestEngineOIDCGuard(t *testing.T) {
-	for _, form := range []string{"AUTH_MODE='oidc'", "AUTH_MODE=oidc", `AUTH_MODE="oidc"`} {
+	// Every form Compose's env-file parser reads as AUTH_MODE=oidc; the last
+	// AUTH_MODE line wins.
+	for _, form := range []string{
+		"AUTH_MODE='oidc'", "AUTH_MODE=oidc", `AUTH_MODE="oidc"`,
+		"export AUTH_MODE=oidc", "  AUTH_MODE=oidc", "AUTH_MODE = oidc", "AUTH_MODE=oidc # sign-in",
+		"AUTH_MODE='oidc'\r", "AUTH_MODE=clerk\nAUTH_MODE=oidc", "# AUTH_MODE=clerk\nAUTH_MODE=oidc",
+	} {
 		t.Run(form, func(t *testing.T) {
 			s := newSandbox(t, "acme-http", "")
-			existing := "NODE_ENV=production\n" + form + "\nOIDC_ISSUER='https://login.example.com/realms/achilles'\n"
+			existing := "NODE_ENV=production\r\n" + form + "\nOIDC_ISSUER='https://login.example.com/realms/achilles'\n"
 			writeFile(t, s.path("backend", ".env"), existing, 0o600)
 			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
 			want := "This install signs in with OIDC (backend/.env), but " + s.cfg +
-				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk."
+				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk." +
+				" To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
 			e, ok := failEvent(t, r)
 			if r.code == 0 || !ok || e.id != "validate" || e.text != want {
 				t.Fatalf("want ::fail validate %s\n%s", want, r)
@@ -1614,11 +1621,15 @@ func TestEngineOIDCGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("an install on Clerk re-runs", func(t *testing.T) {
-		s := newSandbox(t, "acme-http", "")
-		writeFile(t, s.path("backend", ".env"), "AUTH_MODE=clerk\n", 0o600)
-		s.mustRun(t, nil)
-	})
+	for _, existing := range []string{
+		"AUTH_MODE=clerk\n", "AUTH_MODE=oidc\nAUTH_MODE=clerk\n", "# AUTH_MODE=oidc\n", "AUTH_MODE_X=oidc\n", "AUTH_MODE=oidcx\n",
+	} {
+		t.Run("an install on Clerk re-runs: "+existing, func(t *testing.T) {
+			s := newSandbox(t, "acme-http", "")
+			writeFile(t, s.path("backend", ".env"), existing, 0o600)
+			s.mustRun(t, nil)
+		})
+	}
 
 	t.Run("an OIDC install re-runs in OIDC mode", func(t *testing.T) {
 		s := newOIDCSandbox(t, "oidc-minimal", "")

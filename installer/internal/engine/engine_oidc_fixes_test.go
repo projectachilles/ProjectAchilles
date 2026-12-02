@@ -658,3 +658,119 @@ func TestEngineFullRunOIDCRestartsStaleCaddy(t *testing.T) {
 		}
 	})
 }
+
+// ---------------------------------------------------------------------------
+// D. The guard and a failed switch show the way back
+// ---------------------------------------------------------------------------
+
+// The guard reads backend/.env with the same rule as scripts/start.sh.
+func TestAuthModeRuleSharedWithStartSh(t *testing.T) {
+	deploy := readFile(t, filepath.Join(repoRoot(t), "scripts", "deploy-server.sh"))
+	start := readFile(t, filepath.Join(repoRoot(t), "scripts", "start.sh"))
+	for _, name := range []string{"AUTH_MODE_LINE", "AUTH_MODE_OIDC_LINE"} {
+		re := regexp.MustCompile(`(?m)^` + name + `=.*$`)
+		d, st := re.FindString(deploy), re.FindString(start)
+		if d == "" || d != st {
+			t.Errorf("%s differs\ndeploy-server.sh: %s\nstart.sh:         %s", name, d, st)
+		}
+	}
+}
+
+func TestEngineFullRunOIDCWayBackToClerk(t *testing.T) {
+	const wayBack = "To go back to Clerk sign-in: remove AUTH_MODE=oidc from "
+	failed := map[string]string{"STUB_BACKEND_STATES": "restarting starting 1"}
+	cases := []struct {
+		name, existing string
+		want           bool
+	}{
+		{"fresh install", "", true},
+		{"switching from Clerk", "AUTH_MODE=clerk\nENCRYPTION_SECRET=golden-oidc-encryption-secret-0123456789\n", true},
+		{"already on OIDC", "AUTH_MODE='oidc'\n", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", "")
+			addFullRunStubs(t, s)
+			if c.existing != "" {
+				writeFile(t, s.path("backend", ".env"), c.existing, 0o600)
+			}
+			ov := map[string]string{"ACHILLES_RENDER_ONLY": "", "ACHILLES_PROGRESS": "1"}
+			for k, v := range failed {
+				ov[k] = v
+			}
+			r := s.run(t, ov, s.cfg)
+			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
+				t.Fatalf("want ::fail up\n%s", r)
+			}
+			line := wayBack + s.cfg + " and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n"
+			if got := strings.Contains(r.stderr, line); got != c.want {
+				t.Errorf("way-back line shown = %v, want %v\n%s", got, c.want, r)
+			}
+		})
+	}
+
+	t.Run("after a failed up too", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "")
+		addFullRunStubs(t, s)
+		if err := os.Rename(filepath.Join(s.stubs, "docker"), filepath.Join(s.stubs, "docker-stub")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(s.stubs, "docker"), `#!/bin/sh
+case "$*" in
+  *" up -d"*) echo "docker $*" >> "$STUB_LOG"; exit 1 ;;
+esac
+exec "$(dirname "$0")/docker-stub" "$@"
+`, 0o755)
+		r := s.run(t, map[string]string{"ACHILLES_RENDER_ONLY": "", "ACHILLES_PROGRESS": "1"}, s.cfg)
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
+			t.Fatalf("want ::fail up\n%s", r)
+		}
+		if !strings.Contains(r.stderr, wayBack+s.cfg+" and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n") {
+			t.Errorf("no way-back line\n%s", r)
+		}
+	})
+}
+
+// OIDC sign-in seals values with ENCRYPTION_SECRET and the backend refuses to
+// start with one shorter than 32 characters.
+func TestEngineOIDCShortEncryptionSecret(t *testing.T) {
+	want := func(s *sandbox) string {
+		return "ENCRYPTION_SECRET must be at least 32 characters for OIDC sign-in (the existing one is shorter). Set a longer one in " +
+			s.cfg + "; settings saved under the old one must then be entered again."
+	}
+	t.Run("from the config", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "ENCRYPTION_SECRET=only-31-characters-long-secret!\n")
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "validate" || e.text != want(s) {
+			t.Fatalf("want ::fail validate %s\n%s", want(s), r)
+		}
+		assertNoSecretInOutput(t, r, "only-31-characters-long-secret!")
+	})
+	t.Run("read back from backend/.env", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "ENCRYPTION_SECRET=\n")
+		existing := "AUTH_MODE=clerk\nENCRYPTION_SECRET=golden-encryption-secret\n"
+		writeFile(t, s.path("backend", ".env"), existing, 0o600)
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "validate" || e.text != want(s) {
+			t.Fatalf("want ::fail validate %s\n%s", want(s), r)
+		}
+		if got := readFile(t, s.path("backend", ".env")); got != existing {
+			t.Errorf("backend/.env changed despite the refusal")
+		}
+	})
+	t.Run("exactly 32 characters", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "ENCRYPTION_SECRET=exactly-32-characters-long-value\n")
+		s.mustRun(t, nil)
+	})
+	t.Run("generated", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "ENCRYPTION_SECRET=\n")
+		s.mustRun(t, nil)
+		if v, _ := envValue(readFile(t, s.path("backend", ".env")), "ENCRYPTION_SECRET"); len(v) < 32 {
+			t.Errorf("generated ENCRYPTION_SECRET has %d characters", len(v))
+		}
+	})
+	t.Run("Clerk mode is not checked", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "") // common.env's secret is 24 characters
+		s.mustRun(t, nil)
+	})
+}
