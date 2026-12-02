@@ -71,6 +71,10 @@ func (RealSystem) HTTPReachable(ctx context.Context, url string) error {
 	return nil // any HTTP response, including 401, means reachable
 }
 
+func (RealSystem) FetchJSON(ctx context.Context, url string, caFile string) ([]byte, error) {
+	return fetchJSON(ctx, url, caFile, fetchTimeout)
+}
+
 func (RealSystem) DockerVersion() (string, error) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return "", ErrNotInstalled

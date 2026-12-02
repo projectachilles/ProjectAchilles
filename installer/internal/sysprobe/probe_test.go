@@ -18,6 +18,8 @@ type fakeSys struct {
 	osID, osVr string
 	dockerDir  bool
 	diskPath   string
+	// fetch answers FetchJSON; nil = an error.
+	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
 }
 
 func good() *fakeSys {
@@ -28,10 +30,16 @@ func (f *fakeSys) DiskFreeBytes(p string) (uint64, error)          { f.diskPath 
 func (f *fakeSys) DirExists(string) bool                           { return f.dockerDir }
 func (f *fakeSys) PortFree(p int) bool                             { return !f.busy[p] }
 func (f *fakeSys) HTTPReachable(_ context.Context, u string) error { return f.httpErr[u] }
-func (f *fakeSys) DockerVersion() (string, error)                  { return "27.1", f.dockerErr }
-func (f *fakeSys) TimeSynced() (bool, error)                       { return f.synced, f.syncErr }
-func (f *fakeSys) IsRoot() bool                                    { return f.root }
-func (f *fakeSys) OSRelease() (string, string, error)              { return f.osID, f.osVr, nil }
+func (f *fakeSys) FetchJSON(ctx context.Context, u, caFile string) ([]byte, error) {
+	if f.fetch == nil {
+		return nil, errors.New("fakeSys: FetchJSON not set")
+	}
+	return f.fetch(ctx, u, caFile)
+}
+func (f *fakeSys) DockerVersion() (string, error)     { return "27.1", f.dockerErr }
+func (f *fakeSys) TimeSynced() (bool, error)          { return f.synced, f.syncErr }
+func (f *fakeSys) IsRoot() bool                       { return f.root }
+func (f *fakeSys) OSRelease() (string, string, error) { return f.osID, f.osVr, nil }
 
 func find(t *testing.T, cs []Check, id string) Check {
 	t.Helper()

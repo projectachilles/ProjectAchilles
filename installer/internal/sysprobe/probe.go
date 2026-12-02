@@ -46,6 +46,11 @@ type System interface {
 	DiskFreeBytes(path string) (uint64, error)
 	PortFree(port int) bool
 	HTTPReachable(ctx context.Context, url string) error
+	// FetchJSON GETs url and returns its body (see fetchJSON for the rules:
+	// 10 s, 1 MiB, no redirects, https only but for loopback). A non-empty
+	// caFile adds that PEM file's certificates to the system roots for this
+	// request. Certificate verification is never turned off.
+	FetchJSON(ctx context.Context, url string, caFile string) ([]byte, error)
 	DockerVersion() (string, error)
 	TimeSynced() (bool, error)
 	IsRoot() bool

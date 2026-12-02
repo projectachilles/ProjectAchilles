@@ -59,6 +59,8 @@ type fakeSys struct {
 	busyPorts   map[int]bool
 	mem         uint64          // 0 = 8 GiB
 	unreachable map[string]bool // URLs whose HTTPReachable fails
+	// fetch answers FetchJSON; nil = an error.
+	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
 }
 
 func (f fakeSys) MemTotalBytes() (uint64, error) {
@@ -74,6 +76,12 @@ func (f fakeSys) HTTPReachable(_ context.Context, url string) error {
 		return errors.New("dial tcp: i/o timeout")
 	}
 	return nil
+}
+func (f fakeSys) FetchJSON(ctx context.Context, url, caFile string) ([]byte, error) {
+	if f.fetch == nil {
+		return nil, errors.New("fakeSys: FetchJSON not set")
+	}
+	return f.fetch(ctx, url, caFile)
 }
 func (fakeSys) DockerVersion() (string, error)     { return "27.3.1", nil }
 func (fakeSys) TimeSynced() (bool, error)          { return true, nil }
