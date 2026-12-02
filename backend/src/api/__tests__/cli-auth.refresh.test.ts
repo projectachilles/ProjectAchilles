@@ -497,6 +497,21 @@ describe('a CLI sign-in lasts 7 days, and each refresh token is used once', () =
   });
 
   it('a row written before this change ends 7 days after it was created', async () => {
+    // created_at has no zone and is UTC. Read as local time it would be off by
+    // the machine's offset, which a UTC machine (CI) would not show: run this
+    // test in a zone that is not UTC.
+    const savedTz = process.env.TZ;
+    process.env.TZ = 'America/Santo_Domingo';
+    try {
+      expect(new Date('2026-01-01 00:00:00').getTimezoneOffset()).not.toBe(0);
+      await oldRowEndsSevenDaysAfterCreation();
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTz;
+    }
+  });
+
+  async function oldRowEndsSevenDaysAfterCreation() {
     // Written by the previous release: no session_expires_at, a one-hour
     // expires_at, and created_at in SQLite's own form (UTC, no zone).
     const insertOld = (token: string, createdAt: string) => testDb.prepare(`
@@ -519,5 +534,70 @@ describe('a CLI sign-in lasts 7 days, and each refresh token is used once', () =
     const late = await refresh('older-token');
     expect(late.status).toBe(401);
     expect(rowsFor('user_1')).toHaveLength(0);
+  }
+
+  it('the last access token of a sign-in ends with the sign-in', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const end = T0 + 7 * DAY;
+    vi.setSystemTime(end - 30 * 60 * 1000);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(200);
+    const payload = jwt.verify(res.body.data.access_token, SECRET) as { exp: number };
+    expect(payload.exp * 1000).toBe(end);
+    expect(res.body.data.expires_at).toBe(res.body.data.session_expires_at);
+    expect(res.body.data.expires_at).toBe(new Date(end).toISOString());
+  });
+
+  it('a refresh two hours before the end still gets a full one-hour token', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const now = T0 + 7 * DAY - 2 * 60 * 60 * 1000;
+    vi.setSystemTime(now);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(200);
+    const payload = jwt.verify(res.body.data.access_token, SECRET) as { exp: number; iat: number };
+    expect(payload.exp - payload.iat).toBe(60 * 60);
+    expect(payload.exp * 1000).toBe(now + 60 * 60 * 1000);
+    expect(res.body.data.expires_at).toBe(new Date(now + 60 * 60 * 1000).toISOString());
+  });
+
+  it('refuses a refresh that would leave a token of less than a second, and removes the row', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    getUser.mockClear();
+    vi.setSystemTime(T0 + 7 * DAY - 500);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  describe('a stored time that cannot be read ends the sign-in', () => {
+    const insertRow = (token: string, cols: { expires_at: string; session_expires_at: string | null; created_at: string }) =>
+      testDb.prepare(`
+        INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at, created_at)
+        VALUES (?, 'user_1', 'default', 'admin', ?, ?, ?)
+      `).run(sha256(token), cols.expires_at, cols.session_expires_at, cols.created_at);
+    const later = () => new Date(T0 + DAY).toISOString();
+
+    it('an unreadable session_expires_at', async () => {
+      insertRow('t', { expires_at: later(), session_expires_at: 'not a time', created_at: '2026-12-01 11:00:00' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
+
+    it('no session_expires_at and an unreadable created_at', async () => {
+      insertRow('t', { expires_at: later(), session_expires_at: null, created_at: 'not a time' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
+
+    it('an unreadable expires_at', async () => {
+      insertRow('t', { expires_at: 'not a time', session_expires_at: later(), created_at: '2026-12-01 11:00:00' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
   });
 });

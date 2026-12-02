@@ -68,8 +68,17 @@ export const CLI_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
  * `created_at` (SQLite's datetime('now'): UTC, no zone).
  */
 function sessionEndMs(row: { session_expires_at: string | null; created_at: string }): number {
-  if (row.session_expires_at) return Date.parse(row.session_expires_at);
+  if (row.session_expires_at != null) return Date.parse(row.session_expires_at);
   return parseSqliteUtc(row.created_at) + CLI_SESSION_TTL_SECONDS * 1000;
+}
+
+/**
+ * Seconds an access token issued now may live: one hour, but never past the
+ * end of the sign-in. Below 1 (or NaN, for an unreadable end) the sign-in has
+ * ended.
+ */
+function accessTokenTtlSeconds(sessionEnd: number, now: number): number {
+  return Math.min(CLI_TOKEN_TTL_SECONDS, Math.floor((sessionEnd - now) / 1000));
 }
 
 function getCliSecret(): string {
@@ -216,9 +225,12 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
   const secret = getCliSecret();
   const refreshToken = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
-  const expiresAt = new Date(now + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  const sessionEnd = now + CLI_SESSION_TTL_SECONDS * 1000;
   // The refresh token is good until the sign-in ends.
-  const sessionExpiresAt = new Date(now + CLI_SESSION_TTL_SECONDS * 1000).toISOString();
+  const sessionExpiresAt = new Date(sessionEnd).toISOString();
+  // Capped like a refresh's, though a new sign-in always has an hour left.
+  const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
+  const expiresAt = new Date(now + ttlSeconds * 1000).toISOString();
 
   // A device code is good for one sign-in. The check above waits on Clerk, so
   // by now another poll of this code may have used it, or the user's CLI
@@ -259,7 +271,7 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     },
     secret,
     {
-      expiresIn: CLI_TOKEN_TTL_SECONDS,
+      expiresIn: ttlSeconds,
       issuer: CLI_TOKEN_ISSUER,
       audience: cliTokenAudience(),
     },
@@ -306,22 +318,32 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     throw new AppError('Invalid or expired refresh token', 401);
   }
 
-  // expires_at is a JS ISO string, never datetime('now'). A row whose expiry or
-  // sign-in has passed (an unreadable time counts as passed) is of no more use.
-  const now = Date.now();
+  // expires_at is a JS ISO string, never datetime('now'). A row whose expiry
+  // has passed, or whose sign-in has less than a second left for a token (an
+  // unreadable time counts as passed), is of no more use.
   const sessionEnd = sessionEndMs(stored);
-  if (!(Date.parse(stored.expires_at) > now) || !(sessionEnd > now)) {
+  const ended = (at: number) =>
+    !(Date.parse(stored.expires_at) > at) || !(accessTokenTtlSeconds(sessionEnd, at) >= 1);
+  const refuseEnded = (): never => {
     db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
     throw new AppError('Invalid or expired refresh token', 401);
-  }
+  };
+  if (ended(Date.now())) refuseEnded();
   // Carried over unchanged: no refresh moves the end of the sign-in.
-  const sessionExpiresAt = stored.session_expires_at ?? new Date(sessionEnd).toISOString();
+  const sessionExpiresAt = stored.session_expires_at != null
+    ? stored.session_expires_at
+    : new Date(sessionEnd).toISOString();
 
   // Before extending the session, confirm the user still exists, still belongs
   // to the stored organization, and may sign in; take their role as it is now.
   const { role } = await getIdentityDirectory().loadActiveCliUser(stored.user_id, stored.org_id);
 
   const secret = getCliSecret();
+  // The check above waits on the directory: the sign-in may have ended since.
+  const now = Date.now();
+  if (ended(now)) refuseEnded();
+  // The last token of a sign-in ends with it.
+  const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
 
   // A refresh token is good for one refresh. The check above waits on the
   // identity directory, so by now another refresh of this token may have used
@@ -351,7 +373,7 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   }
 
   // Issue new access token
-  const newExpiresAt = new Date(Date.now() + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  const newExpiresAt = new Date(now + ttlSeconds * 1000).toISOString();
   const accessToken = jwt.sign(
     {
       sub: stored.user_id,
@@ -361,7 +383,7 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     },
     secret,
     {
-      expiresIn: CLI_TOKEN_TTL_SECONDS,
+      expiresIn: ttlSeconds,
       issuer: CLI_TOKEN_ISSUER,
       audience: cliTokenAudience(),
     },
