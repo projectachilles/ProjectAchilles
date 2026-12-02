@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
@@ -593,7 +594,7 @@ func authSetCmd(dio day2IO) Handler {
 			if err != nil {
 				return orgReportRefusal(ctx, bin, err)
 			}
-			id, lines, err := chooseOrg(dio.stderr, rep, given["org"], *vals["org"])
+			id, lines, err := chooseOrg(dio.stderr, rep, given["org"], *vals["org"], old.OIDCOrgID, cfgPath)
 			if err != nil {
 				return err
 			}
@@ -943,16 +944,25 @@ func orgReportRefusal(ctx context.Context, bin string, err error) error {
 }
 
 // orgUsable reports whether the console can take id as OIDC_ORG_ID: not
-// empty, not "default", and a value the deploy script can write.
+// empty, not "default", a value the deploy script can write, and one the
+// backend reads as written (it trims OIDC_ORG_ID, so an id with spaces
+// around it, or a control character, would match nothing).
 func orgUsable(id string) bool {
-	return id != "" && config.OIDCFieldProblem("OIDC_ORG_ID", id) == ""
+	return id != "" && id == strings.TrimSpace(id) && !strings.ContainsFunc(id, unicode.IsControl) &&
+		config.OIDCFieldProblem("OIDC_ORG_ID", id) == ""
 }
 
 // chooseOrg decides OIDC_ORG_ID from the organization report and --org, and
-// returns the summary's extra lines. A refusal lists the organizations on w
-// first when it asks for a choice.
-func chooseOrg(w io.Writer, rep day2.OrgReport, orgGiven bool, org string) (string, []string, error) {
+// returns the summary's extra lines. Rows that belong to no organization are
+// seen today by people signed in to Clerk without an active organization;
+// after the switch every person signs in to one organization, so nobody
+// would see them (and schedules among them keep running): with one
+// organization and such rows, the switch waits for --org. stored is the
+// OIDC_ORG_ID the file names (from an earlier switch). A refusal that asks
+// for a choice lists the organizations on w first.
+func chooseOrg(w io.Writer, rep day2.OrgReport, orgGiven bool, org, stored, cfgPath string) (string, []string, error) {
 	orgs := rep.Organizations
+	n := rep.UnscopedRows
 	cannotUse := func(id string) error {
 		return exitWith(1, fmt.Errorf("This install holds data under an organization id the console cannot use (\"%s\"). Nothing was changed.", tui.ShownValue(id)))
 	}
@@ -965,7 +975,7 @@ func chooseOrg(w io.Writer, rep day2.OrgReport, orgGiven bool, org string) (stri
 		return "", nil, nil
 	case orgGiven:
 		if !slices.ContainsFunc(orgs, func(o day2.OrgEntry) bool { return o.ID == org }) {
-			listOrgs(w, orgs)
+			listOrgs(w, orgs, n)
 			return "", nil, stopUnchanged(unknownOrg)
 		}
 		if !orgUsable(org) {
@@ -973,23 +983,42 @@ func chooseOrg(w io.Writer, rep day2.OrgReport, orgGiven bool, org string) (stri
 		}
 		chosen = org
 	case len(orgs) == 1:
-		if !orgUsable(orgs[0].ID) {
-			return "", nil, cannotUse(orgs[0].ID)
+		o := orgs[0]
+		if !orgUsable(o.ID) {
+			return "", nil, cannotUse(o.ID)
 		}
-		chosen = orgs[0].ID
+		if n > 0 {
+			id := tui.ShownValue(o.ID)
+			settings := ""
+			if o.Settings {
+				settings = ", settings"
+			}
+			return "", nil, exitWith(1, fmt.Errorf("This install holds data for one organization and data that belongs to no organization:\n"+
+				"  %s  %d rows%s\n  (no organization)  %d rows\n"+
+				"People who sign in to Clerk without an active organization see the rows of no organization today. "+
+				"After the switch every person signs in to %s, so nobody will see those rows in the console, and schedules among them keep running.\n"+
+				"To go ahead, add --org %s. Nothing was changed.", id, o.Rows, settings, n, id, id))
+		}
+		chosen = o.ID
 		lines = append(lines, "organization: "+tui.ShownValue(chosen)+" (the one this install holds data for)")
 	default:
-		listOrgs(w, orgs)
-		return "", nil, exitWith(1, errors.New(severalOrgs))
+		listOrgs(w, orgs, n)
+		msg := severalOrgs
+		if orgUsable(stored) && slices.ContainsFunc(orgs, func(o day2.OrgEntry) bool { return o.ID == stored }) {
+			id := tui.ShownValue(stored)
+			msg += fmt.Sprintf("\n%s names %s from an earlier switch: add --org %s to keep it.", cfgPath, id, id)
+		}
+		return "", nil, exitWith(1, errors.New(msg))
 	}
-	if rep.UnscopedRows > 0 {
-		lines = append(lines, fmt.Sprintf("%d rows written without an organization stay hidden, as they are today for the organization's members.", rep.UnscopedRows))
+	if n > 0 {
+		lines = append(lines, fmt.Sprintf("%d rows belong to no organization. After the switch nobody will see them in the console (every person signs in to %s), and schedules among them keep running.", n, tui.ShownValue(chosen)))
 	}
 	return chosen, lines, nil
 }
 
-// listOrgs writes the reported organizations, one per line, ids escaped.
-func listOrgs(w io.Writer, orgs []day2.OrgEntry) {
+// listOrgs writes the reported organizations, one per line, ids escaped,
+// then the rows that belong to none.
+func listOrgs(w io.Writer, orgs []day2.OrgEntry, unscoped int64) {
 	for _, o := range orgs {
 		id := `""`
 		if o.ID != "" {
@@ -1004,6 +1033,9 @@ func listOrgs(w io.Writer, orgs []day2.OrgEntry) {
 			line += "   (the console cannot use this id)"
 		}
 		fmt.Fprintln(w, line)
+	}
+	if unscoped > 0 {
+		fmt.Fprintf(w, "  (no organization)  %d rows\n", unscoped)
 	}
 }
 

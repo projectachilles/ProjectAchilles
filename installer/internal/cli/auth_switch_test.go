@@ -93,29 +93,68 @@ func TestAuthSwitchToOIDCNoOrganizations(t *testing.T) {
 }
 
 func TestAuthSwitchToOIDCOneOrganization(t *testing.T) {
+	// No rows without an organization: chosen, and said so.
 	repo := authRepo(t, "clerk", clerkCfg)
-	rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":true}],"unscopedRows":3}`
+	rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":false}],"unscopedRows":0}`
 	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
 	switched(t, repo, clerkCfg, res)
 	if got := cfgOf(t, repo).OIDCOrgID; got != "org_2abc" {
 		t.Fatalf("OIDC_ORG_ID = %q", got)
 	}
-	for _, want := range []string{
-		"  OIDC_ORG_ID: (not set) → org_2abc\n",
-		"  organization: org_2abc (the one this install holds data for)\n",
-		"  3 rows written without an organization stay hidden, as they are today for the organization's members.\n",
-	} {
+	for _, want := range []string{"  OIDC_ORG_ID: (not set) → org_2abc\n", "  organization: org_2abc (the one this install holds data for)\n"} {
 		if !strings.Contains(res.out, want) {
 			t.Errorf("summary lacks %q:\n%s", want, res.out)
 		}
 	}
-	// No rows without an organization: no such line.
-	repo = authRepo(t, "clerk", clerkCfg)
-	rep = `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":false}],"unscopedRows":0}`
-	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
-	switched(t, repo, clerkCfg, res)
-	if strings.Contains(res.out, "stay hidden") {
+	if strings.Contains(res.out, "no organization") {
 		t.Errorf("output:\n%s", res.out)
+	}
+}
+
+// One organization beside rows that belong to none: the switch would take
+// those rows out of everybody's view, so it is refused, --yes or not, until
+// --org says so.
+func TestAuthSwitchToOIDCOneOrganizationAndUnownedRows(t *testing.T) {
+	for _, tc := range []struct{ settings, line string }{
+		{"true", "  org_2abc  12 rows, settings\n"},
+		{"false", "  org_2abc  12 rows\n"},
+	} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":` + tc.settings + `}],"unscopedRows":3}`
+		res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
+		want := "achilles-installer auth set: This install holds data for one organization and data that belongs to no organization:\n" +
+			tc.line + "  (no organization)  3 rows\n" +
+			"People who sign in to Clerk without an active organization see the rows of no organization today. " +
+			"After the switch every person signs in to org_2abc, so nobody will see those rows in the console, and schedules among them keep running.\n" +
+			"To go ahead, add --org org_2abc. Nothing was changed.\n"
+		if res.code != 1 || !strings.HasSuffix(res.err, want) {
+			t.Fatalf("exit %d, stderr does not end with\n%s\ngot:\n%s", res.code, want, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
+	}
+	// With --org: chosen, and the summary says what happens to those rows.
+	repo := authRepo(t, "clerk", clerkCfg)
+	rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":true}],"unscopedRows":3}`
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "org_2abc")...)
+	switched(t, repo, clerkCfg, res)
+	if cfgOf(t, repo).OIDCOrgID != "org_2abc" ||
+		!strings.Contains(res.out, "  3 rows belong to no organization. After the switch nobody will see them in the console (every person signs in to org_2abc), and schedules among them keep running.\n") ||
+		strings.Contains(res.out, "stay hidden") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+}
+
+// The ids the backend would read otherwise than written (it trims
+// OIDC_ORG_ID) or that hold a control character cannot be chosen.
+func TestAuthSwitchToOIDCUntrimmedOrganizationIDs(t *testing.T) {
+	for _, id := range []string{"org_a ", " org_a", "org\ta", "org_a\t"} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		rep := `{"ok":true,"organizations":[{"id":"` + strings.ReplaceAll(id, "\t", `\t`) + `","rows":3,"settings":true}],"unscopedRows":0}`
+		res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", id)...)
+		if res.code != 1 || !strings.Contains(res.err, "organization id the console cannot use") || strings.Contains(res.all(), "\t") {
+			t.Errorf("%q: exit %d: %s", id, res.code, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
 	}
 }
 
@@ -123,7 +162,7 @@ func TestAuthSwitchToOIDCSeveralOrganizations(t *testing.T) {
 	rep := `{"ok":true,"organizations":[{"id":"org_a","rows":12,"settings":true},{"id":"org_b","rows":0,"settings":false},{"id":"x\u001b[31m","rows":4,"settings":false}],"unscopedRows":7}`
 	repo := authRepo(t, "clerk", clerkCfg)
 	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
-	want := "  org_a   12 rows, settings\n  org_b   0 rows, no settings\n  x\\x1b[31m   4 rows, no settings\n" +
+	want := "  org_a   12 rows, settings\n  org_b   0 rows, no settings\n  x\\x1b[31m   4 rows, no settings   (the console cannot use this id)\n  (no organization)  7 rows\n" +
 		"achilles-installer auth set: This install holds data for more than one organization. Choose the one people will sign in to with --org <id>. The others' data stays in place and out of reach.\n"
 	if res.code != 1 || !strings.HasSuffix(res.err, want) {
 		t.Fatalf("exit %d, stderr does not end with\n%s\ngot:\n%s", res.code, want, res.all())
@@ -142,7 +181,7 @@ func TestAuthSwitchToOIDCSeveralOrganizations(t *testing.T) {
 	if got := cfgOf(t, repo).OIDCOrgID; got != "org_b" {
 		t.Fatalf("OIDC_ORG_ID = %q", got)
 	}
-	if !strings.Contains(res.out, "  7 rows written without an organization stay hidden, as they are today for the organization's members.\n") ||
+	if !strings.Contains(res.out, "  7 rows belong to no organization. After the switch nobody will see them in the console (every person signs in to org_b), and schedules among them keep running.\n") ||
 		strings.Contains(res.out, "(the one this install holds data for)") {
 		t.Errorf("summary:\n%s", res.out)
 	}
@@ -549,5 +588,26 @@ func TestAuthSwitchToOIDCAsksForTheSecretLast(t *testing.T) {
 		"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles")
 	if res.code != 0 || asked != 2 {
 		t.Fatalf("exit %d, asked %d: %s", res.code, asked, res.all())
+	}
+}
+
+// Several organizations and a file that names one from an earlier switch:
+// the refusal says how to keep it. Not for an id the install does not hold.
+func TestAuthSwitchToOIDCSeveralOrganizationsNamesTheStoredOne(t *testing.T) {
+	rep := `{"ok":true,"organizations":[{"id":"org_a","rows":12,"settings":true},{"id":"org_b","rows":2,"settings":false}],"unscopedRows":0}`
+	stored := clerkCfg + "AUTH_MODE='clerk'\nOIDC_ISSUER='" + goodIssuer + "'\nOIDC_CLIENT_ID='achilles'\nOIDC_CLIENT_SECRET='" + testSecret + "'\nOIDC_ORG_ID='org_b'\n"
+	repo := authRepo(t, "clerk", stored)
+	res := runAuth(t, repo, authOpts{report: &rep}, "auth", "set", "--mode", "oidc", "--yes")
+	want := "The others' data stays in place and out of reach.\n" + cfgIn(repo) + " names org_b from an earlier switch: add --org org_b to keep it.\n"
+	if res.code != 1 || !strings.HasSuffix(res.err, want) || strings.Contains(res.err, "(no organization)") {
+		t.Fatalf("exit %d, stderr does not end with\n%s\ngot:\n%s", res.code, want, res.all())
+	}
+	unchanged(t, repo, stored, res)
+
+	other := strings.Replace(stored, "OIDC_ORG_ID='org_b'", "OIDC_ORG_ID='org_z'", 1)
+	repo = authRepo(t, "clerk", other)
+	res = runAuth(t, repo, authOpts{report: &rep}, "auth", "set", "--mode", "oidc", "--yes")
+	if res.code != 1 || strings.Contains(res.err, "from an earlier switch") {
+		t.Fatalf("unreported stored id: exit %d: %s", res.code, res.all())
 	}
 }
