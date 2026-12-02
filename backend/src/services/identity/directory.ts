@@ -8,6 +8,7 @@ import type { DirectoryUser } from './directoryUser.js';
 import { localDirectory } from './localDirectory.js';
 
 export { toDirectoryUser } from './directoryUser.js';
+export { UserNotFoundError } from './userNotFound.js';
 export type { DirectoryUser } from './directoryUser.js';
 
 export interface ActiveCliUser {
@@ -45,6 +46,14 @@ export interface UserAdmin {
   deleteUser(userId: string): Promise<void>;
 }
 
+export interface SessionAdmin {
+  /**
+   * Ends every console session and CLI sign-in of the user and returns how many
+   * console sessions it ended. Rejects with UserNotFoundError for an id with no user.
+   */
+  signOutEverywhere(userId: string): Promise<{ sessions: number }>;
+}
+
 export interface IdentityDirectory {
   /** Rejects when the lookup fails or the user does not exist. */
   getUser(userId: string): Promise<DirectoryUser>;
@@ -64,6 +73,8 @@ export interface IdentityDirectory {
   listUsers(): Promise<ListedUser[]>;
   /** null when users are managed outside Achilles. */
   readonly userAdmin: UserAdmin | null;
+  /** null when sessions are kept outside Achilles (Clerk). */
+  readonly sessionAdmin: SessionAdmin | null;
 }
 
 // Chosen once, while the module loads. The Clerk directory is loaded only in

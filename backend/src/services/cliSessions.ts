@@ -11,7 +11,8 @@
  * in Clerk mode the Users routes do too, and in OIDC mode the re-check with
  * the provider (a changed role, a deactivated user, a sign-in that can no
  * longer be confirmed) and a console sign-in that changes the person's role
- * or finds them without one. Revoking does three things:
+ * or finds them without one, and the administrator's "Sign out everywhere"
+ * (`POST /api/users/:userId/sign-out`, OIDC mode). Revoking does three things:
  *
  *   - deletes the user's refresh tokens, so the session can't be extended;
  *   - deletes the device codes the user approved, so a sign-in in progress
