@@ -180,7 +180,7 @@ async function breakGlass(): Promise<Signed> {
   const res = await request(app).post('/api/auth/break-glass').type('form')
     .set('Origin', config.publicUrl).send(`t=${token}`);
   expect(res.status).toBe(303);
-  expect(res.headers.location).toBe('/');
+  expect(res.headers.location).toBe('/dashboard');
   const line = setCookies(res).find((l) => l.startsWith('achilles_session='));
   if (!line) throw new Error('no session cookie');
   const cookie = line.split(';')[0];

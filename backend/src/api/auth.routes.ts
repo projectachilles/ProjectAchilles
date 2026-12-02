@@ -458,7 +458,9 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     if (carried !== undefined) revokeSession(carried);
     res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: BREAK_GLASS_SESSION_MINUTES * 60_000 });
     console.warn(`[auth] Break-glass session opened (link made ${result.createdAt}) from ${from}`);
-    res.redirect(303, '/');
+    // The dashboard: `/` is the console's public landing page, whose sign-in
+    // button would send the person to the provider.
+    res.redirect(303, '/dashboard');
   }));
 
   // The signed-in user, role, CSRF token and kind of session (`oidc`, or

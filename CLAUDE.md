@@ -147,7 +147,7 @@ Two more start-up rules in the same file. Every `ALTER TABLE … ADD COLUMN` goe
 | `/api/auth/config` | none | Which sign-in mode the install runs (`{ mode }`, plus the provider name in OIDC mode) |
 | `/api/auth/oidc/login`, `/api/auth/oidc/callback` | none (30 a minute per address) | OIDC mode only: start a sign-in (sealed transaction cookie, redirect to the provider); the provider's callback (session cookie, redirect to `returnTo`, `/no-access` or `/signed-out?reason=`) |
 | `/api/auth/session`, `/api/auth/logout` | OIDC session cookie (logout: plus `X-CSRF-Token`) | OIDC mode only: the signed-in user, role, CSRF token and expiry; sign-out (`logoutUrl` when `OIDC_LOGOUT=provider`) |
-| `/api/auth/break-glass` | none: a one-time token in `t` (30 a minute per address, with login and callback); the POST must come from the console's origin | OIDC mode only: `GET ?t=` shows a page whose button POSTs the token and spends nothing; `POST` (form body `t`) opens a break-glass session (cookie, 303 to `/`), a refused link 303s to `/signed-out?reason=break-glass` |
+| `/api/auth/break-glass` | none: a one-time token in `t` (30 a minute per address, with login and callback); the POST must come from the console's origin | OIDC mode only: `GET ?t=` shows a page whose button POSTs the token and spends nothing; `POST` (form body `t`) opens a break-glass session (cookie, 303 to `/dashboard`), a refused link 303s to `/signed-out?reason=break-glass` |
 
 ### API Key Scopes
 

@@ -166,7 +166,7 @@ describe('GET /api/auth/break-glass: a page with a button, nothing spent', () =>
     expect(rows()).toHaveLength(0);
     // Opened twice (a scanner, then the person): the link still works.
     await request(app).get(link(t));
-    expect((await open(t)).headers.location).toBe('/');
+    expect((await open(t)).headers.location).toBe('/dashboard');
   });
 
   // By the Fetch standard a form POST (a non-CORS request) sends `Origin: null`
@@ -262,7 +262,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
   it('a fresh link opens a 60-minute session', async () => {
     const res = await open(fresh());
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/dashboard');
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['referrer-policy']).toBe('no-referrer');
     const cookies = setCookies(res);
@@ -318,7 +318,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
   it('runs two requests in turn with one token: the conditional UPDATE lets one through', async () => {
     const t = fresh();
     const [a, b] = await Promise.all([open(t), open(t)]);
-    expect([a.headers.location, b.headers.location].sort()).toEqual(['/', REFUSED].sort());
+    expect([a.headers.location, b.headers.location].sort()).toEqual(['/dashboard', REFUSED].sort());
     expect(rows()).toHaveLength(1);
   });
 
@@ -329,7 +329,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 8 });
     const res = await open(fresh(), { cookie: `${SESSION}=${carried.cookieValue}` });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/dashboard');
     expect(findSession(carried.cookieValue, { idleMinutes: 120, maxHours: 8 })).toBeNull();
     expect(rows()).toHaveLength(1);
   });
@@ -355,7 +355,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     const before = p.requestUrls().length;
     const res = await open(fresh(), { cookie: `${SESSION}=${carried.cookieValue}`, site: 'same-origin' });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/dashboard');
     expect(p.requestUrls().length).toBe(before);
   });
 
@@ -366,7 +366,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 8 });
     const res = await open(fresh(), { cookie: `${SESSION}=${carried.cookieValue}`, site: 'same-origin' });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/dashboard');
     expect(setCookies(res)[0]).toMatch(/^achilles_session=/);
     expect(rows()).toHaveLength(1);
   });
@@ -398,7 +398,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     expect(findSession(carried.cookieValue, { idleMinutes: 120, maxHours: 8 })).not.toBeNull();
     expect(allLogs()).not.toContain(t);
     // The same token from the console's own page still works.
-    expect((await open(t)).headers.location).toBe('/');
+    expect((await open(t)).headers.location).toBe('/dashboard');
   });
 
   it('only this route\'s POST skips the CSRF token: sign-out still needs it', async () => {
@@ -438,7 +438,7 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     expect(findSession(carried.cookieValue, { idleMinutes: 120, maxHours: 8 })).not.toBeNull();
     redeem.fails = false;
     // The token was not spent.
-    expect((await open(t)).headers.location).toBe('/');
+    expect((await open(t)).headers.location).toBe('/dashboard');
   });
 
   it('it shares the sign-in rate limit with the page', async () => {
@@ -521,7 +521,7 @@ describe('the break-glass path, however its slashes and case are written', () =>
     const before = p.requestUrls().length;
     const res = await open(fresh(), { path, cookie: `${SESSION}=${carried.cookieValue}`, site: 'same-origin' });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/');
+    expect(res.headers.location).toBe('/dashboard');
     expect(p.requestUrls().length).toBe(before);
   });
 
