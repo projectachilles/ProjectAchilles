@@ -3,14 +3,18 @@
  * Tokens are stored as plain JSON (file permissions 0600 restrict access).
  */
 
-import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
-import { CONFIG_DIR, TOKEN_REFRESH_MARGIN_MS } from '../config/constants.js';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync, readdirSync, statSync } from 'fs';
+import { dirname, join } from 'path';
+import { randomBytes } from 'crypto';
+import { CONFIG_DIR, TOKEN_REFRESH_MARGIN_MS, LAST_TOKEN_MARGIN_MS, LAST_TOKEN_SLACK_MS } from '../config/constants.js';
 import { getAuthFilePath } from '../config/store.js';
 
 export interface StoredTokens {
   access_token: string;
   refresh_token?: string;
   expires_at: string;
+  /** When the sign-in itself ends (refreshing cannot extend it). Absent from older servers. */
+  session_expires_at?: string;
   user_id: string;
   org_id: string;
   role?: string;
@@ -25,8 +29,11 @@ function ensureDir(): void {
   }
 }
 
-export function loadTokens(): StoredTokens | null {
-  const authFile = getAuthFilePath();
+/**
+ * The stored sign-in, or null when there is no file or it cannot be read or
+ * parsed. `authFile` defaults to the active profile's file.
+ */
+export function loadTokens(authFile: string = getAuthFilePath()): StoredTokens | null {
   if (!existsSync(authFile)) return null;
   try {
     const raw = readFileSync(authFile, 'utf-8');
@@ -36,22 +43,103 @@ export function loadTokens(): StoredTokens | null {
   }
 }
 
-export function saveTokens(tokens: StoredTokens): void {
-  ensureDir();
-  const authFile = getAuthFilePath();
-  writeFileSync(authFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+/** Rename errors a Windows on-access scanner causes while it holds the new file. */
+const RENAME_BUSY = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const RENAME_RETRIES = 5;
+const RENAME_RETRY_PAUSE_MS = 40;
+
+/** A synchronous pause that works under both Bun and Node. */
+function pauseSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
+
+function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (attempt >= RENAME_RETRIES || !code || !RENAME_BUSY.has(code)) throw err;
+      pauseSync(RENAME_RETRY_PAUSE_MS);
+    }
+  }
+}
+
+export function saveTokens(tokens: StoredTokens, authFile: string = getAuthFilePath()): void {
+  ensureDir();
+  const data = JSON.stringify(tokens, null, 2);
+  // The file holds the only copy of a rotating refresh token: write a whole
+  // new file beside it and rename it over, so a crash never leaves half a file.
+  const tmp = join(dirname(authFile), `.auth-${process.pid}-${randomBytes(8).toString('hex')}.tmp`);
+  const removeTmp = () => { try { unlinkSync(tmp); } catch { /* never created, or renamed */ } };
+  try {
+    writeFileSync(tmp, data, { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+  } catch (err) {
+    removeTmp();
+    throw err;
+  }
+  try {
+    renameWithRetry(tmp, authFile);
+    return;
+  } catch {
+    // Losing these tokens would lose the sign-in (the old refresh token is
+    // spent): write the real file in place rather than give up.
+  }
+  try {
+    writeFileSync(authFile, data, { mode: 0o600 });
+    chmodSync(authFile, 0o600);
+  } finally {
+    removeTmp();
+  }
+}
+
+/**
+ * A temporary file younger than this may be another terminal's save in
+ * progress; a crash leftover is old by definition.
+ */
+const STALE_TMP_MS = 60_000;
 
 export function clearTokens(): void {
   const authFile = getAuthFilePath();
   if (existsSync(authFile)) {
     unlinkSync(authFile);
   }
+  // A crash between a save's write and its rename can leave a temporary file
+  // holding a live token pair.
+  const folder = dirname(authFile);
+  let names: string[] = [];
+  try { names = readdirSync(folder); } catch { /* no folder, nothing left over */ }
+  for (const name of names) {
+    if (!/^\.auth-.*\.tmp$/.test(name)) continue;
+    const path = join(folder, name);
+    try {
+      if (Date.now() - statSync(path).mtimeMs <= STALE_TMP_MS) continue;
+    } catch { continue; /* cannot be read: leave it alone */ }
+    try { unlinkSync(path); } catch { /* already gone */ }
+  }
+}
+
+/** The last access token of the sign-in: it ends with the sign-in. */
+function isLastToken(tokens: StoredTokens): boolean {
+  if (!tokens.session_expires_at) return false;
+  return Date.parse(tokens.session_expires_at) - Date.parse(tokens.expires_at) <= LAST_TOKEN_SLACK_MS;
 }
 
 export function isTokenExpired(tokens: StoredTokens): boolean {
   const expiresAt = new Date(tokens.expires_at).getTime();
-  return Date.now() >= expiresAt - TOKEN_REFRESH_MARGIN_MS;
+  const margin = isLastToken(tokens) ? LAST_TOKEN_MARGIN_MS : TOKEN_REFRESH_MARGIN_MS;
+  return Date.now() >= expiresAt - margin;
+}
+
+/**
+ * The sign-in has ended, or is so close to its end that no access token the
+ * server could still issue would be usable. False when the end is unknown.
+ */
+export function isSignInEnded(tokens: StoredTokens): boolean {
+  if (!tokens.session_expires_at) return false;
+  return Date.parse(tokens.session_expires_at) - LAST_TOKEN_MARGIN_MS <= Date.now();
 }
 
 export function getAccessToken(): string | null {

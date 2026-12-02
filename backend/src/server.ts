@@ -43,6 +43,7 @@ import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
 import { deleteExpiredSessions } from './services/auth/sessions.js';
+import { deleteExpiredCliRows } from './services/cliSessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
 import type { TestSource } from './types/test.js';
@@ -591,6 +592,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       deleteExpiredSessions();
     } catch (err) {
       console.error('[sessions] Expired session cleanup failed:', err);
+    }
+    try {
+      deleteExpiredCliRows();
+    } catch (err) {
+      console.error('[cli-auth] Expired CLI row cleanup failed:', err);
     }
   }, 60 * 60 * 1000);
 
