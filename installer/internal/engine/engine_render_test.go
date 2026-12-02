@@ -1294,3 +1294,525 @@ exit 0
 		t.Fatalf("unknown argument: want exit 2\n%s", r)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// OIDC sign-in mode (AUTH_MODE=oidc)
+// ---------------------------------------------------------------------------
+
+// testProviderCA stands in for an identity provider's private CA: a real
+// certificate, generated once per test binary (the engine parses every
+// certificate block, as the backend does).
+var testProviderCA = testCertPEM("Test Provider CA")
+
+// newOIDCSandbox writes the config acme-http.env (which holds no Clerk key) +
+// configs/<name>.env + extra.
+func newOIDCSandbox(t *testing.T, name, extra string) *sandbox {
+	t.Helper()
+	s := newSandbox(t, "acme-http", "")
+	s.setConfig(t, readFile(t, testdata(t, "configs", "acme-http.env"))+readFile(t, testdata(t, "configs", name+".env"))+extra)
+	return s
+}
+
+type envKV struct{ key, value string }
+
+// envLines parses a written env file into its KEY=VALUE lines, in order, each
+// value exactly as written (quotes included). Comment lines are skipped.
+func envLines(t *testing.T, content string) []envKV {
+	t.Helper()
+	var out []envKV
+	for _, l := range strings.Split(strings.TrimSuffix(content, "\n"), "\n") {
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			t.Fatalf("not a KEY=VALUE line: %q", l)
+		}
+		out = append(out, envKV{k, v})
+	}
+	return out
+}
+
+func assertEnvLines(t *testing.T, name, content string, want []envKV) {
+	t.Helper()
+	got := envLines(t, content)
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("%s lines differ\n--- got ---\n%v\n--- want ---\n%v\n--- file ---\n%s", name, got, want, content)
+	}
+}
+
+// oidcBackendLines is backend/.env for acme-http.env + oidc-minimal.env:
+// today's lines without the two Clerk keys, then the sign-in lines.
+func oidcBackendLines(rest ...envKV) []envKV {
+	return append([]envKV{
+		{"NODE_ENV", "production"},
+		{"PORT", "3000"},
+		{"SESSION_SECRET", "golden-session-secret"},
+		{"ENCRYPTION_SECRET", "golden-oidc-encryption-secret-0123456789"},
+		{"CLI_AUTH_SECRET", "golden-cli-auth-secret"},
+		{"CORS_ORIGIN", "https://achilles.example.com"},
+		{"AGENT_SERVER_URL", "https://achilles.example.com"},
+		{"ORGANIZATION_NAME", "Acme Corp"},
+		{"ELASTICSEARCH_NODE", "http://elasticsearch:9200"},
+		{"ELASTICSEARCH_INDEX_PATTERN", "achilles-results-*"},
+		{"TESTS_REPO_URL", "https://github.com/ubercylon8/f0_library.git"},
+		{"TESTS_REPO_BRANCH", "main"},
+		{"AGENT_REPO_URL", "https://github.com/projectachilles/ProjectAchilles.git"},
+		{"AGENT_REPO_BRANCH", "main"},
+		{"AUTH_MODE", "'oidc'"},
+		{"PUBLIC_APP_URL", "'https://achilles.example.com'"},
+		{"OIDC_ISSUER", "'https://login.example.com/realms/achilles'"},
+		{"OIDC_CLIENT_ID", "'achilles-console'"},
+	}, rest...)
+}
+
+// oidcRootLines is the root .env in OIDC mode: acme-http's without the two
+// Clerk publishable-key lines.
+var oidcRootLines = []envKV{
+	{"ACHILLES_DOMAIN", "achilles.example.com"},
+	{"ACME_EMAIL", "admin@example.com"},
+	{"CADDY_IMAGE", "caddy:2.10.0-alpine"},
+	{"CADDY_DNS_PROVIDER", ""},
+	{"CADDY_DNS_TOKEN", ""},
+	{"SEED_ES", "false"},
+	{"COMPOSE_PROFILES", "elasticsearch"},
+	{"CADDY_BIND_IP", ""},
+	{"COMPOSE_PROJECT_NAME", "achilles-server"},
+}
+
+func assertNoSecretInOutput(t *testing.T, r result, secrets ...string) {
+	t.Helper()
+	for _, sec := range secrets {
+		if strings.Contains(r.stdout+r.stderr, sec) {
+			t.Errorf("output shows the secret %q\n%s", sec, r)
+		}
+	}
+}
+
+func TestEngineOIDCMinimal(t *testing.T) {
+	s := newOIDCSandbox(t, "oidc-minimal", "")
+	r := s.mustRun(t, map[string]string{"ACHILLES_PROGRESS": "1"})
+
+	backend := readFile(t, s.path("backend", ".env"))
+	assertEnvLines(t, "backend/.env", backend, oidcBackendLines(
+		envKV{"OIDC_CLIENT_SECRET", "'golden-oidc-client-secret'"},
+	))
+	root := readFile(t, s.path(".env"))
+	assertEnvLines(t, ".env", root, oidcRootLines)
+	for name, content := range map[string]string{"backend/.env": backend, ".env": root} {
+		if strings.Contains(content, "CLERK_") {
+			t.Errorf("%s has a Clerk line:\n%s", name, content)
+		}
+	}
+	for _, f := range []string{".env", filepath.Join("backend", ".env")} {
+		fi, err := os.Stat(s.path(f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %o, want 600", f, fi.Mode().Perm())
+		}
+	}
+	if _, err := os.Stat(s.path("deploy", "oidc", "ca.pem")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("deploy/oidc/ca.pem written without OIDC_CA_CERT_FILE (err=%v)", err)
+	}
+	want := []string{"config", "validate", "caddy-render", "backend-env", "root-env"}
+	if got := phaseIDs(t, r); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("phases = %v, want %v", got, want)
+	}
+	if b, err := os.ReadFile(s.stubLog); err == nil && len(b) > 0 {
+		t.Errorf("render-only ran docker:\n%s", b)
+	}
+	assertNoSecretInOutput(t, r, "golden-oidc-client-secret")
+}
+
+func TestEngineOIDCFull(t *testing.T) {
+	s := newOIDCSandbox(t, "oidc-full", "")
+	writeFile(t, s.path("certs", "provider-ca.pem"), testProviderCA, 0o600)
+	r := s.mustRun(t, nil)
+
+	assertEnvLines(t, "backend/.env", readFile(t, s.path("backend", ".env")), oidcBackendLines(
+		envKV{"OIDC_CLIENT_SECRET", `'a$b#c "d" \e'`},
+		envKV{"OIDC_PROVIDER_NAME", "'Contoso ID'"},
+		envKV{"OIDC_SCOPES", "'openid profile email offline_access groups'"},
+		envKV{"OIDC_ROLE_CLAIM", "'groups'"},
+		envKV{"OIDC_ROLE_MAP", "'admin=/Security Team,operator=ops'"},
+		envKV{"OIDC_ORG_ID", `'org\\a\"b\nc'`},
+		envKV{"OIDC_SESSION_IDLE_MINUTES", "'60'"},
+		envKV{"OIDC_SESSION_MAX_HOURS", "'8'"},
+		envKV{"OIDC_REVALIDATE_MINUTES", "'30'"},
+		envKV{"OIDC_LOGOUT", "'provider'"},
+		envKV{"OIDC_TOKEN_AUTH_METHOD", "'post'"},
+		envKV{"OIDC_CA_CERT_FILE", "'/etc/achilles/oidc/ca.pem'"},
+	))
+	assertEnvLines(t, ".env", readFile(t, s.path(".env")), oidcRootLines)
+	if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != testProviderCA {
+		t.Errorf("deploy/oidc/ca.pem = %q, want the provider CA", got)
+	}
+	if fi, err := os.Stat(s.path("deploy", "oidc", "ca.pem")); err != nil {
+		t.Fatal(err)
+	} else if fi.Mode().Perm() != 0o644 {
+		t.Errorf("deploy/oidc/ca.pem mode = %o, want 644", fi.Mode().Perm())
+	}
+	assertNoSecretInOutput(t, r, `a$b#c "d" \e`)
+}
+
+// The issuer may be plain http only on this machine.
+func TestEngineOIDCLoopbackIssuer(t *testing.T) {
+	for _, issuer := range []string{"http://localhost:8080/realms/achilles", "http://localhost", "http://127.0.0.1:9000"} {
+		t.Run(issuer, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", "OIDC_ISSUER="+issuer+"\n")
+			s.mustRun(t, nil)
+			if v, _ := envValue(readFile(t, s.path("backend", ".env")), "OIDC_ISSUER"); v != "'"+issuer+"'" {
+				t.Errorf("OIDC_ISSUER = %s, want '%s'", v, issuer)
+			}
+		})
+	}
+}
+
+func TestEngineOIDCRefusals(t *testing.T) {
+	cases := []struct {
+		name, extra string
+		files       map[string]string // written into the sandbox first
+		msg         string            // the ::fail validate text contains it
+		hidden      []string          // never in the output
+	}{
+		{name: "AUTH_MODE is neither clerk nor oidc", extra: "AUTH_MODE=saml\n", msg: `AUTH_MODE must be "clerk" or "oidc"`},
+		{name: "no issuer", extra: "OIDC_ISSUER=\n", msg: "OIDC_ISSUER"},
+		{name: "no client id", extra: "OIDC_CLIENT_ID=\n", msg: "OIDC_CLIENT_ID"},
+		{name: "no client secret", extra: "OIDC_CLIENT_SECRET=\n", msg: "OIDC_CLIENT_SECRET"},
+		{name: "secret with a single quote", extra: `OIDC_CLIENT_SECRET="it's"` + "\n", msg: "OIDC_CLIENT_SECRET", hidden: []string{"it's"}},
+		{name: "value with a line break", extra: "OIDC_PROVIDER_NAME=$'Contoso\\nID'\n", msg: "OIDC_PROVIDER_NAME", hidden: []string{"Contoso"}},
+		// Compose's env-file parser reads \' as an escaped quote, so a value
+		// ending in an odd number of backslashes never closes its quote (and
+		// its error prints the next line's value). Every trailing backslash
+		// is refused, even counts too: one simple rule.
+		{name: "secret ending in a backslash", extra: `OIDC_CLIENT_SECRET='TopFakeValue\'` + "\n", msg: "OIDC_CLIENT_SECRET", hidden: []string{"TopFakeValue"}},
+		{name: "value ending in three backslashes", extra: `OIDC_CLIENT_ID='console\\\'` + "\n", msg: "OIDC_CLIENT_ID"},
+		{name: "value ending in two backslashes", extra: `OIDC_ROLE_CLAIM='groups\\'` + "\n", msg: "OIDC_ROLE_CLAIM"},
+		{name: "value that is one backslash", extra: `OIDC_PROVIDER_NAME='\'` + "\n", msg: "OIDC_PROVIDER_NAME"},
+		{name: "domain ending in a backslash", extra: `ACHILLES_DOMAIN='achilles.example.com\'` + "\n", msg: "ACHILLES_DOMAIN"},
+		{name: "plain http issuer", extra: "OIDC_ISSUER=http://login.example.com\n", msg: "OIDC_ISSUER"},
+		{name: "http issuer on a localhost lookalike", extra: "OIDC_ISSUER=http://localhost.example.com\n", msg: "OIDC_ISSUER"},
+		{name: "unknown OIDC_LOGOUT", extra: "OIDC_LOGOUT=everywhere\n", msg: "OIDC_LOGOUT"},
+		{name: "unknown OIDC_TOKEN_AUTH_METHOD", extra: "OIDC_TOKEN_AUTH_METHOD=private_key_jwt\n", msg: "OIDC_TOKEN_AUTH_METHOD"},
+		{name: "missing CA file", extra: "OIDC_CA_CERT_FILE=certs/missing.pem\n", msg: "OIDC_CA_CERT_FILE"},
+		{name: "CA file without a certificate", extra: "OIDC_CA_CERT_FILE=certs/notes.pem\n",
+			files: map[string]string{"certs/notes.pem": "not a certificate\n"}, msg: "OIDC_CA_CERT_FILE"},
+		{name: "CA path is a folder", extra: "OIDC_CA_CERT_FILE=certs\n",
+			files: map[string]string{"certs/provider-ca.pem": testProviderCA}, msg: "OIDC_CA_CERT_FILE (<root>/certs) is not a readable file."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", c.extra)
+			for p, data := range c.files {
+				writeFile(t, s.path(p), data, 0o644)
+			}
+			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+			e, ok := failEvent(t, r)
+			// The config path holds the test's name, which may name the key.
+			text := strings.ReplaceAll(strings.ReplaceAll(e.text, s.cfg, "<config>"), s.root, "<root>")
+			if r.code == 0 || !ok || e.id != "validate" || !strings.Contains(text, c.msg) {
+				t.Fatalf("want ::fail validate mentioning %q\n%s", c.msg, r)
+			}
+			assertNoSecretInOutput(t, r, append(c.hidden, "golden-oidc-client-secret")...)
+			if _, err := os.Stat(s.path("backend", ".env")); !errors.Is(err, os.ErrNotExist) {
+				t.Error("backend/.env written despite the failure")
+			}
+		})
+	}
+}
+
+// OIDC_CA_CERT_FILE is a path on the server, absolute or relative to the
+// repository root; the engine copies it to deploy/oidc/ca.pem, which compose
+// mounts on the backend at /etc/achilles/oidc.
+func TestEngineOIDCCACertFile(t *testing.T) {
+	const line = "'/etc/achilles/oidc/ca.pem'"
+	assertCopied := func(t *testing.T, s *sandbox) {
+		t.Helper()
+		if v, _ := envValue(readFile(t, s.path("backend", ".env")), "OIDC_CA_CERT_FILE"); v != line {
+			t.Errorf("OIDC_CA_CERT_FILE = %s, want %s", v, line)
+		}
+		if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != testProviderCA {
+			t.Errorf("deploy/oidc/ca.pem = %q", got)
+		}
+	}
+
+	t.Run("absolute path", func(t *testing.T) {
+		src := filepath.Join(t.TempDir(), "provider-ca.pem")
+		writeFile(t, src, testProviderCA, 0o600)
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE="+src+"\n")
+		s.mustRun(t, nil)
+		assertCopied(t, s)
+		if fi, err := os.Stat(s.path("deploy", "oidc", "ca.pem")); err != nil || fi.Mode().Perm() != 0o644 {
+			t.Errorf("deploy/oidc/ca.pem: want mode 644 (%v, %v)", fi, err)
+		}
+	})
+
+	t.Run("relative to the repository, run from another directory", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/provider-ca.pem\n")
+		writeFile(t, s.path("certs", "provider-ca.pem"), testProviderCA, 0o644)
+		elsewhere := t.TempDir()
+		r := s.exec(t, nil, []string{"bash", "-c", `cd "$1" && exec bash "$2" "$3"`, "_", elsewhere, s.path("scripts", "deploy-server.sh"), s.cfg})
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		assertCopied(t, s)
+	})
+
+	t.Run("already the copy", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=deploy/oidc/ca.pem\n")
+		writeFile(t, s.path("deploy", "oidc", "ca.pem"), testProviderCA, 0o644)
+		s.mustRun(t, nil)
+		assertCopied(t, s)
+	})
+
+	t.Run("re-run with the key removed", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/provider-ca.pem\n")
+		writeFile(t, s.path("certs", "provider-ca.pem"), testProviderCA, 0o644)
+		s.mustRun(t, nil)
+		assertCopied(t, s)
+		s.setConfig(t, readFile(t, testdata(t, "configs", "acme-http.env"))+readFile(t, testdata(t, "configs", "oidc-minimal.env")))
+		s.mustRun(t, nil)
+		if _, ok := envValue(readFile(t, s.path("backend", ".env")), "OIDC_CA_CERT_FILE"); ok {
+			t.Error("OIDC_CA_CERT_FILE still written after the key was removed")
+		}
+		// Never deleted: an operator's configured path may be that very file.
+		if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != testProviderCA {
+			t.Errorf("deploy/oidc/ca.pem changed or removed: %q", got)
+		}
+	})
+}
+
+// An install that signs in with OIDC is never switched back to Clerk by a
+// config that forgot AUTH_MODE, unless the caller says so.
+func TestEngineOIDCGuard(t *testing.T) {
+	// Every form Compose's env-file parser reads as AUTH_MODE=oidc; the last
+	// AUTH_MODE line wins.
+	for _, form := range []string{
+		"AUTH_MODE='oidc'", "AUTH_MODE=oidc", `AUTH_MODE="oidc"`,
+		"export AUTH_MODE=oidc", "  AUTH_MODE=oidc", "AUTH_MODE = oidc", "AUTH_MODE=oidc # sign-in",
+		"AUTH_MODE='oidc'\r", "AUTH_MODE=clerk\nAUTH_MODE=oidc", "# AUTH_MODE=clerk\nAUTH_MODE=oidc",
+	} {
+		t.Run(form, func(t *testing.T) {
+			s := newSandbox(t, "acme-http", "")
+			existing := "NODE_ENV=production\r\n" + form + "\nOIDC_ISSUER='https://login.example.com/realms/achilles'\n"
+			writeFile(t, s.path("backend", ".env"), existing, 0o600)
+			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+			want := "This install signs in with OIDC (backend/.env), but " + s.cfg +
+				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk." +
+				" To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
+			e, ok := failEvent(t, r)
+			if r.code == 0 || !ok || e.id != "validate" || e.text != want {
+				t.Fatalf("want ::fail validate %s\n%s", want, r)
+			}
+			if got := readFile(t, s.path("backend", ".env")); got != existing {
+				t.Errorf("backend/.env changed despite the refusal:\n%s", got)
+			}
+		})
+	}
+
+	t.Run("ACHILLES_SWITCH_AUTH_MODE=1 switches to Clerk", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "")
+		writeFile(t, s.path("backend", ".env"), "AUTH_MODE='oidc'\n", 0o600)
+		s.mustRun(t, map[string]string{"ACHILLES_SWITCH_AUTH_MODE": "1"})
+		if got, want := stripGenerated(readFile(t, s.path("backend", ".env"))), readFile(t, testdata(t, "golden", "acme-http.backend.env")); got != want {
+			t.Errorf("backend/.env is not the Clerk install's\n--- got ---\n%s--- want ---\n%s", got, want)
+		}
+	})
+
+	for _, existing := range []string{
+		"AUTH_MODE=clerk\n", "AUTH_MODE=oidc\nAUTH_MODE=clerk\n", "# AUTH_MODE=oidc\n", "AUTH_MODE_X=oidc\n", "AUTH_MODE=oidcx\n",
+	} {
+		t.Run("an install on Clerk re-runs: "+existing, func(t *testing.T) {
+			s := newSandbox(t, "acme-http", "")
+			writeFile(t, s.path("backend", ".env"), existing, 0o600)
+			s.mustRun(t, nil)
+		})
+	}
+
+	t.Run("an OIDC install re-runs in OIDC mode", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "")
+		writeFile(t, s.path("backend", ".env"), "AUTH_MODE='oidc'\n", 0o600)
+		s.mustRun(t, nil)
+	})
+}
+
+func TestEngineOIDCRerunIdempotent(t *testing.T) {
+	s := newOIDCSandbox(t, "oidc-full", "")
+	writeFile(t, s.path("certs", "provider-ca.pem"), testProviderCA, 0o644)
+	s.mustRun(t, nil)
+	files := []string{
+		".env", "backend/.env", "deploy/oidc/ca.pem",
+		"deploy/caddy/rendered/tls.caddy", "deploy/caddy/rendered/global.caddy", "deploy/caddy/rendered/sites-extra.caddy",
+	}
+	snap := func() map[string]string {
+		m := map[string]string{}
+		for _, f := range files {
+			m[f] = stripGenerated(readFile(t, s.path(f)))
+		}
+		return m
+	}
+	first := snap()
+	s.mustRun(t, nil)
+	second := snap()
+	for _, f := range files {
+		if first[f] != second[f] {
+			t.Errorf("%s changed on re-run\n--- first ---\n%s--- second ---\n%s", f, first[f], second[f])
+		}
+	}
+}
+
+// The backend mounts deploy/oidc read-only in both modes (an empty folder in
+// Clerk mode), and only the folder's placeholder is tracked.
+func TestEngineOIDCComposeMountAndGitignore(t *testing.T) {
+	compose := readFile(t, filepath.Join(repoRoot(t), "docker-compose.server.yml"))
+	backend, _, _ := strings.Cut(compose[strings.Index(compose, "\n  backend:\n"):], "\n  frontend:\n")
+	if !strings.Contains(backend, "      - ./deploy/oidc:/etc/achilles/oidc:ro\n") {
+		t.Errorf("backend service lacks the ./deploy/oidc:/etc/achilles/oidc:ro mount:\n%s", backend)
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot(t), "deploy", "oidc", ".gitkeep")); err != nil {
+		t.Errorf("deploy/oidc/.gitkeep: %v", err)
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := repoRoot(t)
+	if err := exec.Command("git", "-C", repo, "check-ignore", "-q", "--no-index", "deploy/oidc/ca.pem").Run(); err != nil {
+		t.Errorf("deploy/oidc/ca.pem is not gitignored (%v)", err)
+	}
+	if err := exec.Command("git", "-C", repo, "check-ignore", "-q", "--no-index", "deploy/oidc/.gitkeep").Run(); err == nil {
+		t.Error("deploy/oidc/.gitkeep is gitignored")
+	}
+}
+
+// A full run in OIDC mode ends with the provider's redirect URI and who the
+// first administrator is; a Clerk run prints neither.
+func TestEngineFullRunOIDC(t *testing.T) {
+	full := map[string]string{"ACHILLES_RENDER_ONLY": "", "ACHILLES_PROGRESS": "1", "ACHILLES_SYSTEMD_DIR": ""}
+	s := newOIDCSandbox(t, "oidc-full", "")
+	writeFile(t, s.path("certs", "provider-ca.pem"), testProviderCA, 0o644)
+	addFullRunStubs(t, s)
+	r := s.mustRun(t, full)
+	want := []string{"config", "validate", "docker", "caddy-render", "backend-env", "root-env", "up"}
+	if got := phaseIDs(t, r); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("phases = %v, want %v", got, want)
+	}
+	for _, l := range []string{
+		"Sign-in: OIDC (https://login.example.com/realms/achilles)",
+		"Register this redirect URI at the provider: https://achilles.example.com/api/auth/oidc/callback",
+		"The first administrator is whoever holds the admin role value at the provider.",
+	} {
+		if !strings.Contains(r.stdout, l) {
+			t.Errorf("closing output lacks %q\n%s", l, r.stdout)
+		}
+	}
+	if i, j := strings.Index(r.stdout, "Health:"), strings.Index(r.stdout, "Sign-in: OIDC"); i < 0 || j < i {
+		t.Errorf("sign-in lines must follow the existing closing lines\n%s", r.stdout)
+	}
+	assertNoSecretInOutput(t, r, `a$b#c "d" \e`)
+
+	c := newSandbox(t, "acme-http", "")
+	addFullRunStubs(t, c)
+	r = c.mustRun(t, full)
+	for _, l := range []string{"Sign-in:", "redirect URI", "first administrator"} {
+		if strings.Contains(r.stdout, l) {
+			t.Errorf("Clerk run prints %q\n%s", l, r.stdout)
+		}
+	}
+}
+
+// When `compose up` fails in OIDC mode (the backend refuses to start and never
+// becomes healthy), the engine prints the backend's own sign-in and
+// organization messages from its log, then fails as before.
+func TestEngineFullRunOIDCUpFailureShowsBackendErrors(t *testing.T) {
+	cases := []struct {
+		name, logs string
+		want, not  []string
+	}{
+		{
+			name: "sign-in configuration",
+			logs: "Sign-in: OIDC (https://login.example.com/realms/achilles)\n" +
+				"❌ Sign-in configuration:\n" +
+				"   - an earlier start's problem\n" +
+				"> projectachilles-backend@2.12.0 start\n" +
+				"❌ Sign-in configuration:\n" +
+				"   - ENCRYPTION_SECRET must be set and at least 32 characters\n" +
+				"   - OIDC_ROLE_MAP names an unknown role: boss\n" +
+				"> projectachilles-backend@2.12.0 start\n",
+			want: []string{
+				"❌ Sign-in configuration:\n   - ENCRYPTION_SECRET must be set and at least 32 characters\n   - OIDC_ROLE_MAP names an unknown role: boss\n",
+			},
+			not: []string{"an earlier start's problem", "projectachilles-backend@"},
+		},
+		{
+			name: "organization data",
+			logs: "Sign-in: OIDC (https://login.example.com/realms/achilles)\n" +
+				"❌ This install already stores data under organization ids: org_a (12 rows). OIDC sign-in would hide it. Set OIDC_ORG_ID to the id that should keep it.\n" +
+				"other noise\n",
+			want: []string{"❌ This install already stores data under organization ids: org_a (12 rows)."},
+			not:  []string{"other noise"},
+		},
+		{
+			name: "organization check",
+			logs: "❌ Organization check failed: database is locked\nother noise\n",
+			want: []string{"❌ Organization check failed: database is locked\n"},
+			not:  []string{"other noise"},
+		},
+	}
+	failingDocker := func(t *testing.T, s *sandbox, logs string) {
+		t.Helper()
+		if err := os.Rename(filepath.Join(s.stubs, "docker"), filepath.Join(s.stubs, "docker-stub")); err != nil {
+			t.Fatal(err)
+		}
+		logFile := filepath.Join(s.root, "backend.log")
+		writeFile(t, logFile, logs, 0o644)
+		writeFile(t, filepath.Join(s.stubs, "docker"), `#!/bin/sh
+case "$*" in
+  *" up -d"*) echo "docker $*" >> "$STUB_LOG"; echo "dependency failed to start: container backend is unhealthy" >&2; exit 1 ;;
+  *" logs "*) echo "docker $*" >> "$STUB_LOG"; cat "`+logFile+`"; exit 0 ;;
+esac
+exec "$(dirname "$0")/docker-stub" "$@"
+`, 0o755)
+	}
+	full := map[string]string{"ACHILLES_RENDER_ONLY": "", "ACHILLES_PROGRESS": "1"}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", "")
+			addFullRunStubs(t, s)
+			failingDocker(t, s, c.logs)
+			before := time.Now().UTC().Add(-time.Second)
+			r := s.run(t, full, s.cfg)
+			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
+				t.Fatalf("want exit != 0 and ::fail up\n%s", r)
+			}
+			all := r.stdout + r.stderr
+			for _, w := range c.want {
+				if !strings.Contains(all, w) {
+					t.Errorf("output lacks %q\n%s", w, r)
+				}
+			}
+			for _, n := range c.not {
+				if strings.Contains(all, n) {
+					t.Errorf("output shows %q\n%s", n, r)
+				}
+			}
+			// The last 60 lines since this run's `up` started, so an older
+			// container's refusal is never shown.
+			assertLogsSince(t, s, before)
+		})
+	}
+
+	t.Run("Clerk mode reads no log", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "")
+		addFullRunStubs(t, s)
+		failingDocker(t, s, "❌ Sign-in configuration:\n   - x\n")
+		r := s.run(t, full, s.cfg)
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
+			t.Fatalf("want exit != 0 and ::fail up\n%s", r)
+		}
+		if strings.Contains(strings.Join(stubLines(t, s, "docker"), "\n"), " logs ") || strings.Contains(r.stdout+r.stderr, "Sign-in configuration") {
+			t.Errorf("Clerk mode read the backend log\n%s", r)
+		}
+	})
+}

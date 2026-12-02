@@ -34,6 +34,7 @@ import type { TaskPayload, TaskResult, TaskStatus } from '../../types/agent.js';
 import type { EdrVendorKey } from '../edr/agent-kill-evidence.js';
 import type { PreExecutionNoticeSettings } from '../../types/integrations.js';
 import { noticeEdrContext } from './edrContext.js';
+import { consoleUrl } from '../shared/consoleUrl.js';
 
 export { getNoticeSummaries } from './notices.repo.js';
 
@@ -92,14 +93,9 @@ function serverTimezone(): string {
   return safeTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone);
 }
 
-/** Base UI link (Ruling R3): first CORS_ORIGIN entry, else the Vite dev origin. */
+/** Base UI link: the console's address (see consoleUrl). */
 export function tasksUiUrl(): string {
-  const first = (process.env.CORS_ORIGIN ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .find((s) => s.length > 0);
-  const base = (first ?? 'http://localhost:5173').replace(/\/+$/, '');
-  return `${base}/endpoints/tasks`;
+  return consoleUrl('/endpoints/tasks');
 }
 
 /** Parses ISO strings and SQLite `YYYY-MM-DD HH:MM:SS` (UTC) timestamps. */

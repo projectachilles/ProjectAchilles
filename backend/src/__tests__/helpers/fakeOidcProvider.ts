@@ -52,6 +52,12 @@ export interface FakeProvider {
   down(isDown: boolean): void;
   // Every request to the token endpoint, refresh grants included.
   tokenRequests(): number;
+  // How each token request sent the client secret, in order, refused ones
+  // included: 'basic' (Authorization header) or 'post' (form body). A request
+  // with both or neither is refused and not listed.
+  tokenAuthMethods(): Array<'basic' | 'post'>;
+  // The path and query of every request the provider got, in order.
+  requestUrls(): string[];
   // Requests with grant_type=refresh_token, refused ones included.
   refreshRequests(): number;
   // Every refresh token issued for this subject, in every family, answers
@@ -73,6 +79,11 @@ export interface FakeProviderOptions {
   // refresh_token. Default true: each use spends the token and issues a new one
   // in the same family; presenting a spent token revokes the whole family.
   rotateRefreshTokens?: boolean;
+  // The methods discovery advertises and the token endpoint accepts. Default
+  // both; a request that authenticates another way is refused (invalid_client).
+  tokenAuthMethods?: Array<'basic' | 'post'>;
+  // The client secret this provider knows (default: a fixed one).
+  clientSecret?: string;
 }
 
 interface RefreshEntry {
@@ -92,7 +103,7 @@ interface PendingCode {
 }
 
 const CLIENT_ID = 'achilles-test-client';
-const CLIENT_SECRET = 'fake-client-secret-0123456789abcdef';
+const DEFAULT_CLIENT_SECRET = 'fake-client-secret-0123456789abcdef';
 // The redirect URI configFor() produces.
 const REGISTERED_REDIRECT = 'http://localhost:5173/api/auth/oidc/callback';
 
@@ -125,6 +136,10 @@ function basicCredentials(header: string | undefined): { id: string; secret: str
 }
 
 export async function startFakeProvider(options: FakeProviderOptions = {}): Promise<FakeProvider> {
+  const CLIENT_SECRET = options.clientSecret ?? DEFAULT_CLIENT_SECRET;
+  const acceptedMethods = options.tokenAuthMethods ?? ['basic', 'post'];
+  const authMethodsSeen: Array<'basic' | 'post'> = [];
+  const urlsSeen: string[] = [];
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const kid = b64url(randomBytes(8));
   const publicJwk: JWK = { ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' };
@@ -187,7 +202,7 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       // allows none). Listing them here means the client's own refusal is what
       // the tests exercise, not a refusal derived from this list.
       id_token_signing_alg_values_supported: ['RS256', 'HS256', 'none'],
-      token_endpoint_auth_methods_supported: ['client_secret_basic', 'client_secret_post'],
+      token_endpoint_auth_methods_supported: acceptedMethods.map((m) => (m === 'basic' ? 'client_secret_basic' : 'client_secret_post')),
       code_challenge_methods_supported: ['S256'],
       scopes_supported: ['openid', 'profile', 'email', 'offline_access'],
     });
@@ -302,9 +317,13 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
     tokenCount += 1;
     const form = new URLSearchParams(await readBody(req));
     const basic = basicCredentials(req.headers.authorization);
+    const inBody = form.has('client_secret');
+    // Exactly one way of sending the secret; the recorded method is the one used.
+    const method: 'basic' | 'post' | null = basic && !inBody ? 'basic' : !basic && inBody ? 'post' : null;
+    if (method) authMethodsSeen.push(method);
     const id = basic?.id ?? form.get('client_id');
     const secret = basic?.secret ?? form.get('client_secret');
-    if (id !== CLIENT_ID || secret !== CLIENT_SECRET) {
+    if (method === null || !acceptedMethods.includes(method) || id !== CLIENT_ID || secret !== CLIENT_SECRET) {
       json(res, 401, { error: 'invalid_client' }, { 'www-authenticate': 'Basic realm="fake"' });
       return;
     }
@@ -359,6 +378,7 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
     void (async () => {
       const url = new URL(req.url ?? '/', issuer);
+      urlsSeen.push(url.pathname + url.search);
       if (isDown) {
         res.writeHead(503, { 'content-type': 'text/plain' });
         res.end('unavailable');
@@ -427,6 +447,8 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
     },
     tokenRequests: () => tokenCount,
     refreshRequests: () => refreshCount,
+    tokenAuthMethods: () => [...authMethodsSeen],
+    requestUrls: () => [...urlsSeen],
     revokeRefreshTokens(subject) {
       for (const e of refreshTokens.values()) if (e.subject === subject) e.revoked = true;
     },

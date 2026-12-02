@@ -367,7 +367,7 @@ export function createOidcClient(config: OidcConfig): OidcClient {
     const execute: Array<(c: Configuration) => void> = [lib.enableNonRepudiationChecks];
     // Plain http only for a provider on this machine (development and tests).
     if (allowHttp) execute.push(lib.allowInsecureRequests);
-    const auth: ClientAuth = lib.ClientSecretBasic(config.clientSecret);
+    const auth: ClientAuth = (config.tokenAuthMethod === 'post' ? lib.ClientSecretPost : lib.ClientSecretBasic)(config.clientSecret);
     const options: DiscoveryRequestOptions = { execute, timeout: REQUEST_TIMEOUT_SECONDS };
     // Given to discovery, the fetch is kept by the configuration and serves
     // every later request to the provider (key set, token endpoint).

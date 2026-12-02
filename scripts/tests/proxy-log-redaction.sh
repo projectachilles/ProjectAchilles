@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Checks that the two proxies of a server install keep the OIDC sign-in
+# callback's one-time values out of their access logs.
+#
+# The identity provider sends the browser to
+#   GET /api/auth/oidc/callback?code=…&state=…[&session_state=…&iss=…]
+# Caddy (deploy/caddy/Caddyfile) and the frontend's nginx (frontend/nginx.conf)
+# both log every request, and those logs are what `docker compose logs` shows.
+#
+# What it runs, all in throwaway containers on an internal Docker network of
+# its own (no published port, no way out of the host):
+#   - a stub backend, network alias `backend`, port 3000 (`caddy respond`);
+#   - nginx with the repository's nginx.conf and docker-entrypoint.sh, network
+#     alias `frontend`, in the entrypoint's default mode (the server install's);
+#   - Caddy with the repository's Caddyfile, unchanged, an empty rendered/
+#     folder (its imports are globs, so nothing to import is fine) and
+#     ACHILLES_DOMAIN=http://:8080, so the site is plain HTTP and no
+#     certificate is ever requested;
+#   - nginx again in the entrypoint's two other modes (BACKEND_HOST set;
+#     VITE_API_URL set, which deletes the /api/ and /ws blocks), each checked
+#     with `nginx -t` and asked the same two requests directly.
+# Requests: the callback with test values SECRET1, SECRET2, SECRET3 and an
+# `iss` of idp.example, then an ordinary request, /api/health?probe=VISIBLE.
+# A proxy fails when its log holds any test value or `idp.example`, when the
+# ordinary request's query is missing, or when the callback was not logged.
+#
+# Needs Docker and the images below already on the machine: nothing is pulled.
+# Without them it prints why and exits 77 (skipped), so a caller can tell a
+# skip from a pass. Everything it starts is removed on every exit path.
+#
+# Not run in CI: no workflow has a runner for it. Run it by hand after
+# changing either proxy's config:
+#   scripts/tests/proxy-log-redaction.sh
+set -euo pipefail
+
+SKIP=77
+CADDY_IMAGE="${CADDY_IMAGE:-caddy:2.10.0-alpine}"
+NGINX_IMAGE="${NGINX_IMAGE:-nginx:alpine}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CADDYFILE="${REPO_ROOT}/deploy/caddy/Caddyfile"
+NGINX_CONF="${REPO_ROOT}/frontend/nginx.conf"
+ENTRYPOINT="${REPO_ROOT}/frontend/docker-entrypoint.sh"
+
+CALLBACK='/api/auth/oidc/callback?code=SECRET1&state=SECRET2&session_state=SECRET3&iss=https%3A%2F%2Fidp.example'
+ORDINARY='/api/health?probe=VISIBLE'
+
+skip() { echo "SKIP: $*" >&2; exit "$SKIP"; }
+
+command -v docker >/dev/null 2>&1 || skip "docker is not installed"
+docker info >/dev/null 2>&1 || skip "the Docker daemon is not reachable"
+for image in "$CADDY_IMAGE" "$NGINX_IMAGE"; do
+  docker image inspect "$image" >/dev/null 2>&1 \
+    || skip "image ${image} is not on this machine (this check never pulls)"
+done
+
+RUN_ID="pa-logtest-$$-${RANDOM}"
+NET="${RUN_ID}-net"
+WORK=""
+CONTAINERS=()
+
+cleanup() {
+  # A second Ctrl-C must not cut the clean-up short.
+  trap '' INT TERM HUP
+  if [ "${#CONTAINERS[@]}" -gt 0 ]; then
+    docker rm -f "${CONTAINERS[@]}" >/dev/null 2>&1 || true
+  fi
+  docker network rm "$NET" >/dev/null 2>&1 || true
+  if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+WORK="$(mktemp -d)"
+mkdir -p "${WORK}/rendered"
+chmod 0755 "$WORK" "${WORK}/rendered"
+
+docker network create --internal "$NET" >/dev/null
+
+# start NAME ALIAS IMAGE [docker run options…] -- COMMAND…
+start() {
+  local name="$1" alias="$2" image="$3"
+  shift 3
+  local opts=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do opts+=("$1"); shift; done
+  shift
+  CONTAINERS+=("$name")
+  docker run -d --pull=never --name "$name" --network "$NET" \
+    ${alias:+--network-alias "$alias"} "${opts[@]}" "$image" "$@" >/dev/null
+}
+
+# The frontend image's own steps: the config copied to conf.d/default.conf,
+# then the entrypoint (which edits it with sed) runs the command.
+nginx_cmd='cp /src/nginx.conf /etc/nginx/conf.d/default.conf && exec sh /src/docker-entrypoint.sh nginx -g "daemon off;"'
+start_nginx() {
+  local name="$1" alias="$2"
+  shift 2
+  start "$name" "$alias" "$NGINX_IMAGE" \
+    -v "${NGINX_CONF}:/src/nginx.conf:ro" -v "${ENTRYPOINT}:/src/docker-entrypoint.sh:ro" \
+    --entrypoint sh "$@" -- -c "$nginx_cmd"
+}
+
+# get CONTAINER URL: one request from inside the container, answer discarded.
+get() { docker exec "$1" wget -q -T 5 -O /dev/null "$2" >/dev/null 2>&1 || true; }
+
+wait_ready() {
+  local name="$1" url="$2" _
+  for _ in $(seq 1 50); do
+    if docker exec "$name" wget -q -T 2 -O /dev/null "$url" >/dev/null 2>&1; then return 0; fi
+    if [ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" != true ]; then break; fi
+    sleep 0.2
+  done
+  echo "FAIL: ${name} did not answer ${url}; its log:" >&2
+  docker logs "$name" >&2 2>&1 || true
+  return 1
+}
+
+FAILED=0
+pass() { echo "  PASS $*"; }
+fail() { echo "  FAIL $*"; FAILED=1; }
+
+# check LABEL CONTAINER CALLBACK_PATTERN: the container's whole log, judged.
+check_log() {
+  local label="$1" name="$2" logged_pattern="$3" log
+  # Give the last request's log line time to be written.
+  sleep 0.5
+  log="$(docker logs "$name" 2>&1)"
+  echo "== ${label}: log lines for the two requests"
+  printf '%s\n' "$log" | grep -E 'oidc/callback|probe=' || echo "  (none)"
+  local value
+  for value in SECRET1 SECRET2 SECRET3 idp.example; do
+    if printf '%s\n' "$log" | grep -q -- "$value"; then
+      fail "${label}: the log holds ${value}"
+    else
+      pass "${label}: no ${value}"
+    fi
+  done
+  if printf '%s\n' "$log" | grep -q -- 'probe=VISIBLE'; then
+    pass "${label}: an ordinary request's query is logged"
+  else
+    fail "${label}: an ordinary request's query (probe=VISIBLE) is missing"
+  fi
+  if printf '%s\n' "$log" | grep -qE -- "$logged_pattern"; then
+    pass "${label}: the callback request is logged, redacted"
+  else
+    fail "${label}: no redacted callback line (/${logged_pattern}/)"
+  fi
+}
+
+# check_config LABEL CONTAINER: nginx -t on the config the entrypoint left.
+check_config() {
+  local out
+  if out="$(docker exec "$2" nginx -t 2>&1)"; then
+    pass "$1: nginx -t"
+  else
+    fail "$1: nginx -t"
+    printf '%s\n' "$out"
+  fi
+}
+
+echo "Proxy log redaction check (${CADDY_IMAGE}, ${NGINX_IMAGE})"
+
+start "${RUN_ID}-backend" backend "$CADDY_IMAGE" -- caddy respond --listen :3000 ok
+
+# Server install topology: Caddy -> nginx (frontend:80) -> backend:3000.
+start_nginx "${RUN_ID}-frontend" frontend
+start "${RUN_ID}-caddy" "" "$CADDY_IMAGE" \
+  -e ACHILLES_DOMAIN='http://:8080' \
+  -v "${CADDYFILE}:/etc/caddy/Caddyfile:ro" -v "${WORK}/rendered:/etc/caddy/rendered:ro" \
+  -- caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
+
+# nginx in the entrypoint's other two modes, asked directly.
+start_nginx "${RUN_ID}-nginx-backend-host" "" -e BACKEND_HOST=backend -e BACKEND_PORT=3000
+start_nginx "${RUN_ID}-nginx-direct-cors" "" -e VITE_API_URL=https://api.example.test
+
+wait_ready "${RUN_ID}-caddy" "http://127.0.0.1:8080${ORDINARY%%\?*}?ready=1"
+wait_ready "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80/?ready=1"
+wait_ready "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80/?ready=1"
+
+for path in "$CALLBACK" "$ORDINARY"; do
+  get "${RUN_ID}-caddy" "http://127.0.0.1:8080${path}"
+  get "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${path}"
+  get "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80${path}"
+done
+
+# Caddy keeps the line's format and replaces the four parameters' values.
+check_log "caddy" "${RUN_ID}-caddy" '/api/auth/oidc/callback\?[^ "]*code=REDACTED'
+# nginx drops the callback's whole query.
+NGINX_REDACTED='"GET /api/auth/oidc/callback\?\[redacted\] HTTP/1\.1"'
+check_log "nginx (default mode, behind Caddy)" "${RUN_ID}-frontend" "$NGINX_REDACTED"
+check_config "nginx (default mode)" "${RUN_ID}-frontend"
+check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_REDACTED"
+check_config "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host"
+check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED"
+check_config "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors"
+
+if [ "$FAILED" -ne 0 ]; then
+  echo "FAILED"
+  exit 1
+fi
+echo "PASSED"

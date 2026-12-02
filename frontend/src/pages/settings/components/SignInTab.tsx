@@ -29,6 +29,14 @@ function recheckText(settings: SignInSettings): string | null {
     : `every ${revalidateMinutes} min · ${withToken} of ${users} users have a refresh token`;
 }
 
+/** Where the client secret goes at the token endpoint, or null when the server did not say. */
+function secretText(settings: SignInSettings): string | null {
+  const method = (settings as Partial<SignInSettings>).tokenAuthMethod;
+  if (method === 'basic') return '· secret sent in the header';
+  if (method === 'post') return '· secret sent in the request body';
+  return null;
+}
+
 function Field({ label, children, mono, wide }: { label: string; children: ReactNode; mono?: boolean; wide?: boolean }) {
   return (
     <div className={cn('flex flex-col gap-0.5 min-w-0', wide && 'sm:col-span-2')}>
@@ -103,7 +111,13 @@ export function SignInTab() {
           <dl className="grid gap-x-8 gap-y-4 sm:grid-cols-2 border border-border rounded-lg p-4">
             <Field label="provider">{settings.providerName || 'your identity provider'}</Field>
             <Field label="issuer" mono>{settings.issuer}</Field>
-            <Field label="client id" mono>{settings.clientId}</Field>
+            <Field label="client id" mono>
+              <span>{settings.clientId}</span>
+              {/* A server from before the setting does not send it: nothing is said then. */}
+              {secretText(settings) !== null && (
+                <span className="font-sans text-muted-foreground"> {secretText(settings)}</span>
+              )}
+            </Field>
             <Field label="redirect" mono>{settings.redirectUri}</Field>
             <Field label="role claim">{settings.roleClaim}</Field>
             <Field label="scopes">{settings.scopes || NONE}</Field>

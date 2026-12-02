@@ -103,6 +103,9 @@ services:
       - go-cache:/root/go
       - ./agent:/agent-src:ro
       - ./.git:/agent-src-git:ro
+      # OIDC sign-in: the identity provider's private CA, copied here by
+      # scripts/deploy-server.sh from OIDC_CA_CERT_FILE (empty otherwise).
+      - ./deploy/oidc:/etc/achilles/oidc:ro
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/api/health"]
       interval: 30s

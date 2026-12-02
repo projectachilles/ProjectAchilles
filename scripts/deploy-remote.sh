@@ -20,6 +20,35 @@ c_info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 c_ok()   { printf '\033[1;32m  ✓\033[0m %s\n' "$*"; }
 die()    { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
+# The checkout sync (the remote shell, -e, is added where it runs). --delete
+# makes the server's tree match this checkout, except for:
+#   - the excludes: never sent, and never deleted on the server;
+#   - the protect rule (a receiver-only exclude): deploy/oidc/ is where
+#     deploy-server.sh copies the OIDC provider CA on the server, so its
+#     contents are never deleted there, while a local deploy/oidc/ca.pem is
+#     still sent (an --exclude would stop that). Anchored at the repository
+#     root by the leading /.
+SYNC_RSYNC_OPTS=(
+  -az --delete
+  --exclude '.git'
+  --exclude 'node_modules'
+  --exclude 'dist'
+  --exclude 'build'
+  --exclude 'frontend/node_modules'
+  --exclude 'backend/node_modules'
+  --exclude 'backend-serverless/node_modules'
+  --exclude '*.log'
+  --exclude '.env'
+  --exclude 'backend/.env'
+  --filter 'P /deploy/oidc/*'
+)
+
+# ACHILLES_SOURCE_ONLY=1 lets tests source the definitions above without
+# running (only when sourced: `return` is refused in an executed script).
+if [ "${ACHILLES_SOURCE_ONLY:-0}" = "1" ]; then
+  return 0
+fi
+
 TARGET="${1:-}"
 CONFIG_FILE="${2:-${REPO_ROOT}/deploy.config.env}"
 
@@ -59,18 +88,8 @@ ssh "${SSH_OPTS[@]}" "$SSH_DEST" 'command -v rsync >/dev/null 2>&1 || (sudo apt-
 
 c_info "Syncing repository to remote"
 ssh "${SSH_OPTS[@]}" "$SSH_DEST" "mkdir -p '${REMOTE_DIR}'"
-rsync -az --delete \
+rsync "${SYNC_RSYNC_OPTS[@]}" \
   -e "ssh ${SSH_OPTS[*]}" \
-  --exclude '.git' \
-  --exclude 'node_modules' \
-  --exclude 'dist' \
-  --exclude 'build' \
-  --exclude 'frontend/node_modules' \
-  --exclude 'backend/node_modules' \
-  --exclude 'backend-serverless/node_modules' \
-  --exclude '*.log' \
-  --exclude '.env' \
-  --exclude 'backend/.env' \
   "${REPO_ROOT}/" "${SSH_DEST}:${REMOTE_DIR}/"
 
 # Send the config (with secrets) separately so --delete/.env excludes don't drop it.

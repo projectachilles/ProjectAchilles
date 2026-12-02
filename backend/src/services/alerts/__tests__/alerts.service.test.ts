@@ -195,6 +195,19 @@ describe('AlertsService', () => {
     expect(data.breaches[0].metric).toBe('Defense Score');
   });
 
+  it('links the score alert to the console address (first CORS_ORIGIN entry)', async () => {
+    const saved = process.env.CORS_ORIGIN;
+    process.env.CORS_ORIGIN = 'https://a.example, https://b.example';
+    try {
+      mockIsAlertingConfigured.mockReturnValue(true);
+      mockGetAlertSettings.mockReturnValue(defaultAlertSettings());
+      await service.evaluateAndNotify('test-1', 'agent-1');
+      expect(mockSendSlackAlert.mock.calls[0][1].dashboardUrl).toBe('https://a.example/analytics');
+    } finally {
+      if (saved === undefined) delete process.env.CORS_ORIGIN; else process.env.CORS_ORIGIN = saved;
+    }
+  });
+
   // 4.
   it('sends email alert when defense score breaches', async () => {
     mockIsAlertingConfigured.mockReturnValue(true);
