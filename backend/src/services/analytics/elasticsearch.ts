@@ -6,7 +6,7 @@ import { RiskAcceptanceService } from '../risk-acceptance/risk-acceptance.servic
 import { attackSimulationExclusions } from './attack-simulation-filter.js';
 import { NOT_STAGELESS } from './enrichment-eligibility.js';
 import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags } from '../reports/stageOutcome.js';
-import { AppError } from '../../middleware/error.middleware.js';
+import { AppError, responseStatus } from '../../middleware/error.middleware.js';
 import { activityBuckets, bucketIndexOf } from './activityBuckets.js';
 import {
   MAX_FRESHNESS_DAYS,
@@ -4568,7 +4568,9 @@ export class ElasticsearchService {
     // Surface to server logs with full context — the global handler only logs message.
     console.error(`[Archive] ${operation} failed (status=${status}):`, detail, body ? { esError: body } : '');
 
-    throw new AppError(`Archive ${operation}: ${detail}`, status);
+    // Elasticsearch's own 401/403/407 is not the caller's sign-in being refused: answer 502.
+    // The log line above keeps Elasticsearch's status.
+    throw new AppError(`Archive ${operation}: ${detail}`, responseStatus(err).status);
   }
 
   /** Ensure the archive index exists with the correct mapping. */
