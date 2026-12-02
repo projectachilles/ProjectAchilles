@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/day2"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
 )
 
 // day2IO is the day-2 handlers' view of the process; tests replace it.
@@ -27,14 +29,26 @@ type day2IO struct {
 	newRunner      func(root, cfgPath, caDir string) (engine.Starter, error)
 	tty            func() bool
 	isRoot         func() bool // nil: no check (tests)
+	// system reads the identity provider's discovery document (auth set);
+	// nil means this host cannot.
+	system sysprobe.System
+	// stdinTTY reports whether standard input is a terminal; readPassword
+	// reads one line from it with no echo (auth set's new client secret).
+	stdinTTY     func() bool
+	readPassword func() ([]byte, error)
+	// reportTimeout is the organization report's deadline (0: two minutes).
+	reportTimeout time.Duration
 }
 
 func init() {
 	registerDay2(defaultRegistry, day2IO{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		cmd: day2.ExecCmd{}, newRunner: engineRunner,
-		tty:    func() bool { return term.IsTerminal(os.Stdout.Fd()) },
-		isRoot: func() bool { return os.Geteuid() == 0 },
+		tty:          func() bool { return term.IsTerminal(os.Stdout.Fd()) },
+		isRoot:       func() bool { return os.Geteuid() == 0 },
+		system:       hostSystem(),
+		stdinTTY:     func() bool { return term.IsTerminal(os.Stdin.Fd()) },
+		readPassword: func() ([]byte, error) { return term.ReadPassword(os.Stdin.Fd()) },
 	})
 }
 
@@ -66,15 +80,26 @@ func withSignals(h Handler) Handler {
 // and the Docker socket are root-only, so as another user status reports a
 // healthy install as broken and the other commands fail half-way.
 func asRoot(dio day2IO, name string, h Handler) Handler {
+	return asRootShown(dio, name, func(args []string) error { return rootError(name, args) }, h)
+}
+
+// asRootShown is asRoot with refuse making the "needs root" error, for a
+// command whose arguments may not all be repeated (auth).
+func asRootShown(dio day2IO, name string, refuse func(args []string) error, h Handler) Handler {
 	return func(ctx context.Context, args []string) error {
 		help := slices.ContainsFunc(args, func(a string) bool {
 			return a == "-h" || a == "-help" || a == "--help"
 		})
 		if dio.isRoot != nil && !dio.isRoot() && !help {
-			return fmt.Errorf("needs root: sudo %s %s", os.Args[0], strings.Join(append([]string{name}, args...), " "))
+			return refuse(args)
 		}
 		return h(ctx, args)
 	}
+}
+
+// rootError says how to run the command again as root.
+func rootError(name string, args []string) error {
+	return fmt.Errorf("needs root: sudo %s %s", os.Args[0], strings.Join(append([]string{name}, args...), " "))
 }
 
 func registerDay2(r *Registry, dio day2IO) {
@@ -82,6 +107,7 @@ func registerDay2(r *Registry, dio day2IO) {
 	r.Register("upgrade", asRoot(dio, "upgrade", withSignals(upgradeCmd(r, dio))))
 	r.Register("backup", asRoot(dio, "backup", withSignals(backupCmd(dio))))
 	r.Register("restore", asRoot(dio, "restore", withSignals(restoreCmd(dio))))
+	registerAuth(r, dio)
 }
 
 // day2Deps builds the shared dependencies for the checkout at root. A missing
@@ -90,7 +116,7 @@ func registerDay2(r *Registry, dio day2IO) {
 func day2Deps(dio day2IO, root, caDir string) day2.Deps {
 	d := day2.Deps{
 		Cmd: dio.cmd, RepoDir: root, CADir: caDir, BackupDir: day2.DefaultBackupDir,
-		Out: dio.stdout, In: dio.stdin,
+		Out: dio.stdout, In: dio.stdin, OrgReportTimeout: dio.reportTimeout,
 	}
 	if c, err := config.Load(filepath.Join(root, "deploy.config.env")); err == nil {
 		d.Host, d.TLSMode = c.AchillesDomain, c.TLSMode
@@ -185,8 +211,10 @@ func restoreCmd(dio day2IO) Handler {
 }
 
 // runEngine re-runs the engine on <root>/deploy.config.env the way
-// `install --config … --yes` does, printing its events as plain lines.
-func runEngine(dio day2IO, root, caDir string) func(context.Context) error {
+// `install --config … --yes` does, printing its events as plain lines. env
+// (KEY=VALUE) is added to this run only: auth set passes
+// ACHILLES_SWITCH_AUTH_MODE=1 on a switch, every other caller nothing.
+func runEngine(dio day2IO, root, caDir string, env ...string) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if dio.newRunner == nil {
 			return errors.New("no installer engine configured")
@@ -194,6 +222,13 @@ func runEngine(dio day2IO, root, caDir string) func(context.Context) error {
 		starter, err := dio.newRunner(root, filepath.Join(root, "deploy.config.env"), caDir)
 		if err != nil {
 			return err
+		}
+		if len(env) > 0 {
+			es, ok := starter.(engine.EnvStarter)
+			if !ok {
+				return errors.New("this installer engine cannot be given the sign-in switch")
+			}
+			starter = es.WithEnv(env...)
 		}
 		return driveEngine(ctx, dio.stdout, starter)
 	}

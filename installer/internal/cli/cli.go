@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+
+	"github.com/projectachilles/ProjectAchilles/installer/internal/tui"
 )
 
 // Handler runs a subcommand with the arguments that follow its name.
@@ -15,6 +16,7 @@ type Handler func(ctx context.Context, args []string) error
 // commands is the full subcommand table. Handlers are registered by later tasks.
 var commands = []string{
 	"install", "status", "upgrade", "backup", "restore",
+	"auth", "auth show", "auth set",
 	"ca init", "ca renew", "ca export", "ca bootstrap",
 	"firstboot", "appliance menu", "appliance issue", "version",
 }
@@ -36,6 +38,11 @@ func (r *Registry) Register(name string, h Handler) { r.handlers[name] = h }
 // Run dispatches args and returns the process exit code.
 // No args means "install". Unknown commands exit 2 with usage.
 func (r *Registry) Run(args []string, stdout, stderr io.Writer) int {
+	return r.runCtx(context.Background(), args, stdout, stderr)
+}
+
+// runCtx is Run with the handlers' context (tests cancel it).
+func (r *Registry) runCtx(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		args = []string{"install"}
 	}
@@ -50,7 +57,9 @@ func (r *Registry) Run(args []string, stdout, stderr io.Writer) int {
 
 	name, rest, ok := r.match(args)
 	if !ok {
-		fmt.Fprintf(stderr, "achilles-installer: unknown command %q\n\n", strings.Join(args, " "))
+		// Only the first word, escaped: a later one may be a secret typed
+		// in the wrong place.
+		fmt.Fprintf(stderr, "achilles-installer: unknown command \"%s\"\n\n", tui.ShownValue(args[0]))
 		r.usage(stderr)
 		return 2
 	}
@@ -59,7 +68,7 @@ func (r *Registry) Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "achilles-installer: %q is not implemented yet\n", name)
 		return 1
 	}
-	if err := h(context.Background(), rest); err != nil {
+	if err := h(ctx, rest); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.err != nil {

@@ -49,6 +49,20 @@ func (ExecCmd) Run(ctx context.Context, name string, args ...string) ([]byte, er
 	return out, nil
 }
 
+// StdoutCmd runs an external program and returns its standard output alone.
+// What the program writes on standard error is dropped: it is neither
+// returned nor put in the error.
+type StdoutCmd interface {
+	RunStdout(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+// RunStdout implements StdoutCmd. A non-zero exit is an *exec.ExitError.
+func (ExecCmd) RunStdout(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stderr = io.Discard
+	return cmd.Output()
+}
+
 func lastLines(s string, n int) string {
 	l := strings.Split(s, "\n")
 	if len(l) > n {
@@ -85,6 +99,9 @@ type Deps struct {
 	// InstallerVersion is this binary's version (main.version). Upgrade
 	// uses it to tell the operator how to update the installer itself.
 	InstallerVersion string
+	// OrgReportTimeout is the deadline ReadOrgReport's docker calls share;
+	// 0 means two minutes.
+	OrgReportTimeout time.Duration
 }
 
 func (d Deps) now() time.Time {

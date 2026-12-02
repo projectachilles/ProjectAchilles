@@ -436,7 +436,7 @@ PREV_OIDC=0
 if existing_is_oidc; then PREV_OIDC=1; fi
 if [ "$AUTH_MODE" != oidc ] && [ "$PREV_OIDC" = 1 ] \
   && ! flag_on "${ACHILLES_SWITCH_AUTH_MODE:-}"; then
-  die "This install signs in with OIDC (backend/.env), but ${CONFIG_FILE} does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk. To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
+  die "This install signs in with OIDC (backend/.env), but ${CONFIG_FILE} does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk. To switch on purpose: achilles-installer auth set --mode clerk (without the installer: run again with ACHILLES_SWITCH_AUTH_MODE=1)."
 fi
 prompt_var ACHILLES_DOMAIN "Public domain (e.g. achilles.example.com)"
 OIDC_CA_SRC=""
@@ -1087,7 +1087,7 @@ start_stack() {
   fi
   show_backend_refusal
   if [ "$PREV_OIDC" = 0 ]; then
-    printf 'To go back to Clerk sign-in: remove AUTH_MODE=oidc from %s and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n' "$CONFIG_FILE" >&2
+    printf 'To go back to Clerk sign-in: achilles-installer auth set --mode clerk (without the installer: remove AUTH_MODE=oidc from %s and run this script again with ACHILLES_SWITCH_AUTH_MODE=1).\n' "$CONFIG_FILE" >&2
   fi
   return "$rc"
 }

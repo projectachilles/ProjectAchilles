@@ -78,6 +78,22 @@ export function findOrgKeyedData(db: Database.Database, integrationsFile?: strin
   return { rows, settingsOrgIds, tables };
 }
 
+/** Rows whose org_id is NULL or "default", across the tables `findOrgKeyedData` reported. */
+export function countUnscopedRows(db: Database.Database, tables: readonly string[]): number {
+  let total = 0;
+  for (const table of tables) {
+    const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as { name: string }[];
+    const column = columns.find((c) => c.name.toLowerCase() === 'org_id')?.name;
+    if (column === undefined) continue;
+    const col = quoteIdentifier(column);
+    const row = db.prepare(
+      `SELECT COUNT(*) AS n FROM ${quoteIdentifier(table)} WHERE ${col} IS NULL OR CAST(${col} AS TEXT) = 'default'`,
+    ).get() as { n: number };
+    total += row.n;
+  }
+  return total;
+}
+
 // An empty id is shown as "" so the operator can see it.
 function showId(id: string): string {
   return id === '' ? '""' : id;

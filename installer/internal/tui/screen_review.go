@@ -258,6 +258,9 @@ func breakAfterCommas(prefix, value string, width int) []string {
 	return append(out, cur)
 }
 
+// ShownValue is shownValue for the day-2 commands' output.
+func ShownValue(v string) string { return shownValue(v) }
+
 func shownValue(v string) string {
 	r, cut := []rune(v), false
 	if len(r) > 200 {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,6 +14,9 @@ import (
 // drainGrace is how long output may keep flowing after the script exits
 // before the reader is cut off (a daemonised descendant can hold the pipe).
 const drainGrace = 2 * time.Second
+
+// switchAuthModeVar is the deploy script's switch variable, never inherited.
+const switchAuthModeVar = "ACHILLES_SWITCH_AUTH_MODE"
 
 // PhaseOrder is every phase id deploy-server.sh can emit, in script order.
 // Some are conditional on the install mode; the checklist shows the superset.
@@ -46,7 +50,16 @@ func (r Runner) Phases() []string { return PhaseOrder }
 func (r Runner) Start(ctx context.Context) (<-chan Event, func() error, error) {
 	cmd := exec.CommandContext(ctx, "bash", "scripts/deploy-server.sh", r.ConfigPath)
 	cmd.Dir = r.RepoRoot
-	env := append(os.Environ(), r.Env...)
+	// ACHILLES_SWITCH_AUTH_MODE tells the script a sign-in switch is
+	// deliberate: one exported in the operator's shell must not turn every
+	// run into one. Only a run's own Env (auth set's switch) gives it.
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, switchAuthModeVar+"=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, r.Env...)
 	// Fixed flags last so they win over anything inherited or passed in Env.
 	cmd.Env = append(env,
 		"ACHILLES_PROGRESS=1",
