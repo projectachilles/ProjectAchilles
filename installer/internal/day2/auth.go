@@ -181,6 +181,10 @@ func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
 			return OrgReport{}, e
 		}
 		image := strings.TrimSpace(string(names))
+		// A failing config --images (a broken compose or env file) cannot be
+		// told apart cheaply from an install that never built its image:
+		// both read as "not on this server", and install or upgrade mends
+		// both.
 		if err != nil || image == "" || strings.ContainsAny(image, "\r\n") {
 			return OrgReport{}, ErrBackendImageMissing
 		}

@@ -19,11 +19,16 @@ func stillOldRoute(old string) string {
 
 // nowNewRoute is what a failed switch says when the script got as far as
 // rewriting backend/.env: the install and the config agree on the new mode.
-func nowNewRoute(repo, newName, retry, oldName, oldMode string) string {
+// The retry re-runs the deploy script in both directions; after a switch to
+// OIDC a second line names auth set for a setting that has to change.
+func nowNewRoute(repo, newName, oldName, oldMode string) string {
 	bin := filepath.Join(repo, "achilles-installer")
-	return "The install is now set to " + newName + ", but the console did not start with it. " +
-		"To try again after fixing the cause: " + retry + " " +
-		"To go back to " + oldName + ": sudo " + bin + " auth set --mode " + oldMode
+	s := "The install is now set to " + newName + ", but the console did not start with it. " +
+		"To try again after fixing the cause: sudo " + bin + " install --config " + filepath.Join(repo, "deploy.config.env") + " --yes "
+	if newName == "OIDC" {
+		s += "If a setting has to change first: sudo " + bin + " auth set <flags> "
+	}
+	return s + "To go back to " + oldName + ": sudo " + bin + " auth set --mode " + oldMode
 }
 
 // A switch that does not end well names the one route that works, read
@@ -35,17 +40,12 @@ func TestAuthSwitchFailureNamesTheRouteThatWorks(t *testing.T) {
 		oldName, newName     string
 		oldMode, newMode     string
 		stdin                string
-		retry                func(repo string) string
 	}
 	dirs := []dir{
 		{name: "to OIDC", installed: []string{"clerk"}, cfg: []string{clerkCfg}, args: toOIDC, stdin: newSecret + "\n",
-			oldName: "Clerk", newName: "OIDC", oldMode: "clerk", newMode: "oidc",
-			retry: func(repo string) string { return "sudo " + filepath.Join(repo, "achilles-installer") + " auth set" }},
+			oldName: "Clerk", newName: "OIDC", oldMode: "clerk", newMode: "oidc"},
 		{name: "to Clerk", installed: []string{"oidc"}, cfg: []string{oidcWithClerkCfg}, args: []string{"auth", "set", "--mode", "clerk", "--yes"},
-			oldName: "OIDC", newName: "Clerk", oldMode: "oidc", newMode: "clerk",
-			retry: func(repo string) string {
-				return "sudo " + filepath.Join(repo, "achilles-installer") + " install --config " + filepath.Join(repo, "deploy.config.env") + " --yes"
-			}},
+			oldName: "OIDC", newName: "Clerk", oldMode: "oidc", newMode: "clerk"},
 	}
 	rewrite := func(repo, mode string) {
 		line := "NODE_ENV=production\n"
@@ -84,7 +84,7 @@ func TestAuthSwitchFailureNamesTheRouteThatWorks(t *testing.T) {
 			want := c.lead + stillOldRoute(d.oldName)
 			other := "The install is now set to"
 			if c.rewrote {
-				want = c.lead + nowNewRoute(repo, d.newName, d.retry(repo), d.oldName, d.oldMode)
+				want = c.lead + nowNewRoute(repo, d.newName, d.oldName, d.oldMode)
 				other = "copy deploy.config.env.bak"
 			}
 			if res.code != c.code || !strings.HasSuffix(res.err, "achilles-installer auth set: "+want+"\n") {
@@ -98,17 +98,18 @@ func TestAuthSwitchFailureNamesTheRouteThatWorks(t *testing.T) {
 			if !c.rewrote {
 				continue
 			}
-			// The printed retry is accepted: it gets past the mode checks and
-			// re-runs the deploy script.
+			// The printed retry is accepted in both directions: the
+			// unattended install's own path gets past its mode checks and
+			// reaches the engine.
+			retry := runOIDC(t, filepath.Join(repo, "deploy.config.env"), repo, basicOK())
+			if retry.code != 0 || len(*retry.calls) != 1 {
+				t.Errorf("%s, %s: the retry was refused: exit %d: %s", d.name, c.name, retry.code, retry.all())
+			}
+			// So is the auth set the OIDC direction names for a changed setting.
 			if d.newMode == "oidc" {
-				retry := runAuth(t, repo, authOpts{}, "auth", "set", "--client-id", "achilles-2", "--yes")
-				if retry.code != 0 || retry.engineRuns != 1 {
-					t.Errorf("%s, %s: the retry was refused: exit %d: %s", d.name, c.name, retry.code, retry.all())
-				}
-			} else {
-				retry := runOIDC(t, filepath.Join(repo, "deploy.config.env"), repo, basicOK())
-				if retry.code != 0 || len(*retry.calls) != 1 {
-					t.Errorf("%s, %s: the retry was refused: exit %d: %s", d.name, c.name, retry.code, retry.all())
+				set := runAuth(t, repo, authOpts{}, "auth", "set", "--client-id", "achilles-2", "--yes")
+				if set.code != 0 || set.engineRuns != 1 {
+					t.Errorf("%s, %s: auth set was refused: exit %d: %s", d.name, c.name, set.code, set.all())
 				}
 			}
 			// The printed way back is accepted: it gets past the mode checks

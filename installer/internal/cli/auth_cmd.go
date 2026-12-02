@@ -799,9 +799,9 @@ func modeName(mode string) string {
 // it cannot be read: the caller's generic text). Each sentence names only a
 // route the installer accepts in that state:
 //   - backend/.env says the new mode: the install and deploy.config.env
-//     agree, so auth set takes either way (the .bak must not be copied back:
-//     the install and the file would then disagree, and both install and
-//     auth set refuse that);
+//     agree, so install --config re-runs the script and auth set --mode
+//     goes back (the .bak must not be copied back: the install and the file
+//     would then disagree, and both install and auth set refuse that);
 //   - it says the old mode: only deploy.config.env changed, so undoing is
 //     copying the .bak back, and nothing needs to run.
 func switchRecovery(root, cfgPath, from, to string) string {
@@ -811,14 +811,15 @@ func switchRecovery(root, cfgPath, from, to string) string {
 		return ""
 	case installed == to:
 		bin := filepath.Join(root, "achilles-installer")
-		// A plain auth set changes OIDC settings; a Clerk install has none to
-		// change, so the deploy script is re-run on the file as it is.
-		retry := "sudo " + bin + " auth set"
-		if to == "clerk" {
-			retry = fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
+		// The install and the file agree on the new mode: the unattended
+		// install re-runs the deploy script on the file as it is, in either
+		// direction (a plain auth set with no flag changes nothing and does
+		// not run it).
+		retry := fmt.Sprintf("To try again after fixing the cause: sudo %s install --config %s --yes", bin, cfgPath)
+		if to == "oidc" {
+			retry += fmt.Sprintf(" If a setting has to change first: sudo %s auth set <flags>", bin)
 		}
-		return fmt.Sprintf("The install is now set to %s, but the console did not start with it. "+
-			"To try again after fixing the cause: %s To go back to %s: %s",
+		return fmt.Sprintf("The install is now set to %s, but the console did not start with it. %s To go back to %s: %s",
 			modeName(to), retry, modeName(from), strings.Join(tui.SwitchModeCommand(root, from), " "))
 	default:
 		return "The install still signs in with " + modeName(from) + "; only deploy.config.env was changed. " +
