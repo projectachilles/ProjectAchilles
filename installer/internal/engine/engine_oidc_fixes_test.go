@@ -519,3 +519,142 @@ func assertLogsSince(t *testing.T, s *sandbox, before time.Time) {
 		t.Errorf("the backend's log was not read\n%v", stubLines(t, s, "docker"))
 	}
 }
+
+// ---------------------------------------------------------------------------
+// C. An upgraded OIDC install restarts Caddy for the new log format
+// ---------------------------------------------------------------------------
+
+func caddyRestarts(t *testing.T, s *sandbox) []string {
+	t.Helper()
+	var out []string
+	for _, l := range stubLines(t, s, "docker compose") {
+		if strings.HasSuffix(l, " restart caddy") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func TestEngineFullRunOIDCRestartsStaleCaddy(t *testing.T) {
+	older := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
+	newer := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	const line = "Restarting Caddy: it started before deploy/caddy/Caddyfile last changed"
+
+	t.Run("Caddy older than the Caddyfile", func(t *testing.T) {
+		s, r := fullOIDC(t, "", map[string]string{"STUB_CADDY_CID": "caddycid", "STUB_CADDY_STARTED": older})
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		phaseIDs(t, r)
+		want := "docker compose -f " + s.path("docker-compose.server.yml") + " restart caddy"
+		if l := caddyRestarts(t, s); len(l) != 1 || l[0] != want {
+			t.Errorf("want one %q, got %v", want, l)
+		}
+		if n := strings.Count(r.stdout, line); n != 1 {
+			t.Errorf("%q printed %d times, want once\n%s", line, n, r)
+		}
+	})
+
+	t.Run("Caddy newer than the Caddyfile", func(t *testing.T) {
+		s, r := fullOIDC(t, "", map[string]string{"STUB_CADDY_CID": "caddycid", "STUB_CADDY_STARTED": newer})
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		if l := caddyRestarts(t, s); len(l) != 0 {
+			t.Errorf("restarted a current Caddy: %v", l)
+		}
+		if strings.Contains(r.stdout, line) {
+			t.Errorf("printed %q\n%s", line, r)
+		}
+	})
+
+	t.Run("Caddy not running", func(t *testing.T) {
+		s, r := fullOIDC(t, "", nil)
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		if l := caddyRestarts(t, s); len(l) != 0 {
+			t.Errorf("restarted: %v", l)
+		}
+		for _, e := range events(t, r.stdout) {
+			if e.kind == "warn" {
+				t.Errorf("unexpected warning %q", e.text)
+			}
+		}
+	})
+
+	t.Run("a start time that cannot be read", func(t *testing.T) {
+		s, r := fullOIDC(t, "", map[string]string{"STUB_CADDY_CID": "caddycid", "STUB_CADDY_STARTED": "not a time"})
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		if l := caddyRestarts(t, s); len(l) != 0 {
+			t.Errorf("restarted: %v", l)
+		}
+		want := "::warn Could not compare Caddy's start time with deploy/caddy/Caddyfile. If Caddy ran before this upgrade, restart it: docker compose -f docker-compose.server.yml restart caddy"
+		if !strings.Contains(r.stdout, want+"\n") {
+			t.Errorf("stdout lacks %q\n%s", want, r)
+		}
+	})
+
+	t.Run("Clerk mode never", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "")
+		addFullRunStubs(t, s)
+		s.mustRun(t, map[string]string{"ACHILLES_RENDER_ONLY": "", "STUB_CADDY_CID": "caddycid", "STUB_CADDY_STARTED": older})
+		if l := stubLines(t, s, "docker inspect"); len(l) != 0 {
+			t.Errorf("Clerk mode inspected a container: %v", l)
+		}
+		if l := caddyRestarts(t, s); len(l) != 0 {
+			t.Errorf("Clerk mode restarted Caddy: %v", l)
+		}
+	})
+
+	// achilles-ca has its own restart (ca-renew.sh, after deleting Caddy's
+	// cached leaves). A stale Caddyfile joins it: one restart, never two.
+	t.Run("achilles-ca restarts once", func(t *testing.T) {
+		s := newSandbox(t, "achilles-ca", readFile(t, testdata(t, "configs", "oidc-minimal.env")))
+		state := addFullRunStubs(t, s)
+		systemdDir := filepath.Join(s.root, "systemd")
+		if err := os.MkdirAll(systemdDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ov := map[string]string{
+			"ACHILLES_RENDER_ONLY":      "",
+			"ACHILLES_PROGRESS":         "1",
+			"ACHILLES_SYSTEMD_DIR":      systemdDir,
+			"ACHILLES_LIB_DIR_OVERRIDE": filepath.Join(t.TempDir(), "lib"),
+			"SYSTEMCTL_STATE":           state,
+			"STUB_CADDY_CID":            "caddycid",
+		}
+		run := func(started time.Time) []string {
+			t.Helper()
+			if err := os.Remove(s.stubLog); err != nil {
+				t.Fatal(err)
+			}
+			ov["STUB_CADDY_STARTED"] = started.UTC().Format(time.RFC3339Nano)
+			phaseIDs(t, s.mustRun(t, ov))
+			return caddyRestarts(t, s)
+		}
+		// First install: the CA is new (ca-renew --force) and Caddy predates
+		// the Caddyfile: still one restart.
+		writeFile(t, s.stubLog, "", 0o644)
+		if l := run(time.Now().Add(-time.Hour)); len(l) != 1 {
+			t.Fatalf("first install: want one restart, got %v", l)
+		}
+		// Re-run: the CA is unchanged and older than Caddy, the Caddyfile is
+		// newer than Caddy: one restart, through ca-renew --force.
+		inter := filepath.Join(s.caDir, "caddy", "intermediate.crt")
+		long := time.Now().Add(-3 * time.Hour)
+		if err := os.Chtimes(inter, long, long); err != nil {
+			t.Fatal(err)
+		}
+		l := run(time.Now().Add(-time.Hour))
+		if len(l) != 1 || !strings.Contains(l[0], " --project-directory ") {
+			t.Fatalf("stale Caddyfile: want one restart through ca-renew.sh, got %v", l)
+		}
+		// Nothing stale: no restart.
+		if l := run(time.Now().Add(time.Hour)); len(l) != 0 {
+			t.Fatalf("nothing stale: want no restart, got %v", l)
+		}
+	})
+}

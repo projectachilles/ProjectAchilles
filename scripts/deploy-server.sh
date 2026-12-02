@@ -915,6 +915,21 @@ checkout_release_tag() {
   git -C "$REPO_ROOT" describe --tags --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true
 }
 
+# caddy_predates_caddyfile: 0 = the running Caddy container started before
+# deploy/caddy/Caddyfile was last modified (same second counts: one extra
+# restart, never a missed one), 1 = it did not, or Caddy is not running (it
+# reads the file whenever it next starts), 2 = could not check.
+caddy_predates_caddyfile() {
+  local cid started started_s file_s
+  cid="$($DOCKER compose -f "$COMPOSE_FILE" ps -q caddy 2>/dev/null)" || return 2
+  cid="$(printf '%s\n' "$cid" | head -n1)"
+  [ -n "$cid" ] || return 1
+  started="$($DOCKER inspect -f '{{.State.StartedAt}}' "$cid" 2>/dev/null)" || return 2
+  started_s="$(date -d "$started" +%s 2>/dev/null)" || return 2
+  file_s="$(stat -c %Y "${CADDY_DIR}/Caddyfile" 2>/dev/null)" || return 2
+  [ "$file_s" -ge "$started_s" ] || return 1
+}
+
 # compose_up ARGS...: `docker compose up -d ARGS` in the repo. sudo's env_reset
 # drops exported variables, so through sudo the commit and tag are passed explicitly.
 compose_up() {
@@ -1036,6 +1051,25 @@ if [ "$RENDER_ONLY" = 0 ]; then
     start_stack --build
   fi
   c_ok "Containers started"
+  # OIDC mode: Caddy reads deploy/caddy/Caddyfile only at start (its admin API
+  # is off), and `up` leaves a running Caddy alone when only that bind-mounted
+  # file changed, so an upgraded install would keep logging the sign-in
+  # callback's code and state. Restart it once when it started before the
+  # file last changed (ca-renew.sh's comparison). achilles-ca's own restart
+  # below does it then (--force), so Caddy never restarts twice in one run.
+  CADDY_STALE=0
+  if [ "$AUTH_MODE" = oidc ]; then
+    stale_rc=0
+    caddy_predates_caddyfile || stale_rc=$?
+    case "$stale_rc" in
+      0) CADDY_STALE=1; c_ok "Restarting Caddy: it started before deploy/caddy/Caddyfile last changed" ;;
+      1) : ;;
+      *) warn "Could not compare Caddy's start time with deploy/caddy/Caddyfile. If Caddy ran before this upgrade, restart it: docker compose -f docker-compose.server.yml restart caddy" ;;
+    esac
+    if [ "$CADDY_STALE" = 1 ] && [ "$TLS_MODE" != "achilles-ca" ]; then
+      $DOCKER compose -f "$COMPOSE_FILE" restart caddy || fail up "could not restart Caddy (see the output above)."
+    fi
+  fi
   # `up` leaves a running Caddy alone when only the bind-mounted CA files
   # changed (rotation, `ca init --rotate`, `ca renew`), and Caddy reads them
   # only at start. Restart it, with its cached leaves deleted, when the
@@ -1048,7 +1082,7 @@ if [ "$RENDER_ONLY" = 0 ]; then
   if [ "$TLS_MODE" = "achilles-ca" ]; then
     caddy_ca_check=(env "ACHILLES_CA_DIR=${CA_DIR}" "ACHILLES_REPO_ROOT=${REPO_ROOT}"
       /bin/sh "${SCRIPT_DIR}/ca-renew.sh" --restart-only)
-    [ "$CA_CHANGED" = 0 ] || caddy_ca_check+=(--force)
+    if [ "$CA_CHANGED" = 1 ] || [ "$CADDY_STALE" = 1 ]; then caddy_ca_check+=(--force); fi
     ca_as_root "${caddy_ca_check[@]}" || fail up "could not restart Caddy onto the current CA (see the output above)."
   fi
   ok up
