@@ -179,6 +179,25 @@ describe('csrfGuard', () => {
     }
   });
 
+  it('refuses a cross-site request on a session the provider could not confirm, as on a confirmed one', () => {
+    const guard = csrfGuard(config);
+    const unverified = { cookieValue: s.cookieValue, csrfToken: s.csrfToken, userId };
+    for (const method of ['GET', 'POST']) {
+      const req = {
+        method, originalUrl: method === 'GET' ? '/r' : '/api/auth/logout',
+        headers: { 'sec-fetch-site': 'cross-site', 'x-csrf-token': s.csrfToken },
+      } as unknown as Request;
+      const status = vi.fn();
+      const json = vi.fn();
+      const res = { locals: { authUnavailable: true, oidcUnverified: unverified }, status: status.mockReturnValue({ json }) } as unknown as Response;
+      const next = vi.fn();
+      guard(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(403);
+      expect(json).toHaveBeenCalledWith({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
+    }
+  });
+
   it('does not apply to a request with no cookie session', async () => {
     // API key shape set by a middleware before the guard; POST with no token, cross-site headers
     const res = await request(appWithAuth({ userId: 'apikey:1' })).post('/w')

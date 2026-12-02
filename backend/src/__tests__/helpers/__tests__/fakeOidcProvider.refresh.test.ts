@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { decodeJwt } from 'jose';
+import { compactVerify, decodeJwt, importJWK } from 'jose';
+import type { JWK } from 'jose';
 import { configFor, startFakeProvider } from '../fakeOidcProvider.js';
 import type { FakeProvider, FakeProviderOptions } from '../fakeOidcProvider.js';
 
@@ -202,8 +203,22 @@ describe('fake provider: refresh grant', () => {
       p.tamper({ expiredBySeconds: 3600 });
       const first = (await (await refresh(refreshToken)).json()) as { id_token: string; refresh_token: string };
       expect(decodeJwt(first.id_token).exp).toBeLessThan(Math.floor(Date.now() / 1000));
-      const second = (await (await refresh(first.refresh_token)).json()) as { id_token: string };
+      const second = (await (await refresh(first.refresh_token)).json()) as { id_token: string; refresh_token: string };
       expect(decodeJwt(second.id_token).exp).toBeGreaterThan(Math.floor(Date.now() / 1000));
+
+      // wrongKey: signed with another key under the published kid, so the published key does not verify it.
+      const { keys } = (await (await fetch(`${p.issuer}/jwks`)).json()) as { keys: JWK[] };
+      const published = await importJWK(keys[0], 'RS256');
+      await expect(compactVerify(second.id_token, published)).resolves.toBeDefined();
+      p.tamper({ wrongKey: true });
+      const third = (await (await refresh(second.refresh_token)).json()) as { id_token: string; refresh_token: string };
+      await expect(compactVerify(third.id_token, published)).rejects.toThrow();
+      const fourth = (await (await refresh(third.refresh_token)).json()) as { id_token: string };
+      await expect(compactVerify(fourth.id_token, published)).resolves.toBeDefined();
+
+      // Every token request is the one code grant or a refresh.
+      expect(p.refreshRequests()).toBe(4);
+      expect(p.tokenRequests()).toBe(1 + p.refreshRequests());
     });
 
     it('refresh tamper fields are not consumed by a code-grant answer', async () => {

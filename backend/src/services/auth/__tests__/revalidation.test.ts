@@ -15,6 +15,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 
 const {
   ensureValidated, CLAIM_STALE_MS, RETRY_AFTER_FAILURE_MS, WAIT_POLL_MS, WAIT_MAX_MS, resetRevalidationNoticesForTests,
+  fillUnreachableLoggedForTests,
 } = await import('../revalidation.js');
 const { upsertSignedInUser, getAuthUser, readRefreshToken, deactivateUserByIdentity, resetRefreshTokenNoticesForTests } =
   await import('../authUsers.js');
@@ -121,6 +122,19 @@ function expectWrittenAfter(value: string | null, start: Date, withinMs = 2_000)
 }
 const EPOCH = '1970-01-01T00:00:00.000Z';
 
+// A call that answers without waiting schedules no timer: no sleep while
+// polling for another process, no exchange. Checked by the timers set, not by
+// the wall clock, which a loaded machine can stretch.
+const timersSet = () => vi.spyOn(globalThis, 'setTimeout');
+
+// Waits in real time (setImmediate is not faked) until the condition holds:
+// vi.waitFor would move a fake clock while it polls.
+async function until(cond: () => boolean): Promise<void> {
+  const end = Date.now() + 5_000;
+  while (!cond() && Date.now() < end) await new Promise((r) => setImmediate(r));
+  expect(cond()).toBe(true);
+}
+
 const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((c) => c.map(String).join(' '));
 
 describe('constants', () => {
@@ -177,9 +191,9 @@ describe('the state of the row', () => {
     setColumn(id, 'refresh_failed_at', at(61, -10).toISOString());
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { id } });
     setColumn(id, 'refresh_failed_at', at(120, -29).toISOString());
-    const started = Date.now();
+    const sleeps = timersSet();
     expect(await ensureValidated(id, at(120))).toEqual({ ok: false, reason: 'unavailable' });
-    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(sleeps).not.toHaveBeenCalled();
     expect(p.refreshRequests()).toBe(0);
     expect(raw(id).refresh_claim_at).toBeNull();
   });
@@ -189,9 +203,9 @@ describe('the state of the row', () => {
     const held = `${at(61, -5).toISOString()}#0123456789abcdef`;
     setColumn(id, 'refresh_claim_at', held);
     const before = raw(id);
-    const started = Date.now();
+    const sleeps = timersSet();
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { id, role: 'admin' } });
-    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(sleeps).not.toHaveBeenCalled();
     expect(raw(id)).toEqual(before);
     expect(p.refreshRequests()).toBe(0);
   });
@@ -323,17 +337,18 @@ describe('an exchange with the provider', () => {
   it('logs the unreachable provider for at most 1,000 users per process', async () => {
     const { warn } = quiet();
     const { id } = await signIn();
+    const past = await signIn(['admin'], T0, 'sub-2');
     p.down(true);
-    // 1,000 other users, each with a failed attempt of their own: the set is full.
-    for (let i = 0; i < 1000; i += 1) {
-      const other = upsertSignedInUser(
-        { issuer: p.issuer, subject: `other-${i}`, name: '', email: '', oid: null, tid: null }, 'admin', T0, `rt-other-${i}`,
-      );
-      expect(await ensureValidated(other.id, at(61))).toMatchObject({ ok: true });
-    }
-    expect(lines(warn).filter((l) => l.includes('could not be reached to re-check'))).toHaveLength(1000);
-    await ensureValidated(id, at(61));
-    expect(lines(warn).filter((l) => l.includes('could not be reached to re-check'))).toHaveLength(1000);
+    // 999 users already logged: the next one is the 1,000th.
+    fillUnreachableLoggedForTests(999);
+    const reached = () => lines(warn).filter((l) => l.includes('could not be reached to re-check'));
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true });
+    expect(reached()).toEqual([
+      `[auth] The provider could not be reached to re-check user ${id}; they keep access until ${at(120).toISOString()}, then requests are refused until it answers`,
+    ]);
+    // One past the cap: the same answer, no line.
+    expect(await ensureValidated(past.id, at(61))).toMatchObject({ ok: true });
+    expect(reached()).toHaveLength(1);
   });
 
   it('a new refresh token over 6000 bytes is not stored, which leaves the user without one', async () => {
@@ -486,9 +501,9 @@ describe('ensureValidated', () => {
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(asked).toHaveBeenCalledTimes(1);
     // A call after the failure was recorded does not wait at all.
-    const next = Date.now();
+    const sleeps = timersSet();
     expect(await ensureValidated(id, at(180, 10))).toEqual({ ok: false, reason: 'unavailable' });
-    expect(Date.now() - next).toBeLessThan(WAIT_POLL_MS);
+    expect(sleeps).not.toHaveBeenCalled();
     expect(asked).toHaveBeenCalledTimes(1);
   });
 
@@ -536,7 +551,7 @@ describe('ensureValidated', () => {
     p.tamper({ refreshDelayMs: 30_000 });
     let first: unknown = null;
     const pending = ensureValidated(id, at(61)).then((r) => { first = r; });
-    await vi.waitFor(() => expect(p.refreshRequests()).toBe(1), { timeout: 5_000, interval: 5 });
+    await until(() => p.refreshRequests() === 1);
     await vi.advanceTimersByTimeAsync(24_900);
     expect(first).toBeNull();
     await vi.advanceTimersByTimeAsync(200);
@@ -653,9 +668,9 @@ function afterExchange(after: () => Promise<void>) {
 }
 
 // SQLite triggers that make one kind of write fail, as a busy or broken database would.
-function failWritesOf(column: 'validated_at' | 'refresh_token_enc'): () => void {
+function failWritesOf(column: 'validated_at' | 'refresh_token_enc' | 'refresh_failed_at', message = 'database is locked'): () => void {
   testDb.exec(`CREATE TRIGGER fail_${column} BEFORE UPDATE OF ${column} ON auth_users
-    BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+    BEGIN SELECT RAISE(ABORT, '${message}'); END`);
   return () => testDb.exec(`DROP TRIGGER fail_${column}`);
 }
 
@@ -712,6 +727,27 @@ describe('an attempt that left no record', () => {
     expect(p.refreshRequests()).toBe(2);
     expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, validated_at: EPOCH });
     expect(liveSessions(id)).toEqual([]);
+  });
+
+  it('when recording the failure fails too, the original error is logged by name and code, and the write\'s error propagates', async () => {
+    const { error } = quiet();
+    const { id, token } = await signIn(['admin']);
+    const restoreAnswer = failWritesOf('validated_at', 'the answer could not be written');
+    // Once the provider has answered (the claim's own write is done), recording a failure fails too.
+    let restoreFailure = () => {};
+    afterExchange(async () => { restoreFailure = failWritesOf('refresh_failed_at', 'the failure could not be written'); });
+    await expect(ensureValidated(id, at(61))).rejects.toThrow('the failure could not be written');
+    restoreAnswer();
+    restoreFailure();
+    expect(p.refreshRequests()).toBe(1);
+    const logged = lines(error);
+    expect(logged).toEqual([
+      `[auth] The re-check of user ${id} failed after the provider was asked (SqliteError SQLITE_CONSTRAINT_TRIGGER), and recording that failure failed too`,
+    ]);
+    expect(logged.join('\n')).not.toContain('the answer could not be written');
+    expect(logged.join('\n')).not.toContain(token!);
+    // The claim stays: the process that takes it over once it is stale records the failure.
+    expect(raw(id).refresh_claim_at).toEqual(expect.any(String));
   });
 
   it('an error before the token is presented releases the claim and records no failure', async () => {
@@ -827,9 +863,9 @@ describe('the edges of the rules', () => {
   it('exactly 30 s after a failure the provider is not asked, and past the grace period the answer comes at once', async () => {
     const { id } = await signIn();
     setColumn(id, 'refresh_failed_at', at(180, -30).toISOString());
-    const started = Date.now();
+    const sleeps = timersSet();
     expect(await ensureValidated(id, at(180))).toEqual({ ok: false, reason: 'unavailable' });
-    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(sleeps).not.toHaveBeenCalled();
     expect(p.refreshRequests()).toBe(0);
     expect(raw(id).refresh_claim_at).toBeNull();
   }, 10_000);
@@ -839,9 +875,9 @@ describe('the edges of the rules', () => {
     // state where the claim is refused while nobody holds it.
     const { id } = await signIn();
     setColumn(id, 'refresh_failed_at', 'not-a-time');
-    const started = Date.now();
+    const sleeps = timersSet();
     expect(await ensureValidated(id, at(180))).toEqual({ ok: false, reason: 'unavailable' });
-    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(sleeps).not.toHaveBeenCalled();
     expect(p.refreshRequests()).toBe(0);
   }, 10_000);
 

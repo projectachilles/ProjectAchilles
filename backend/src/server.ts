@@ -16,7 +16,7 @@ import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/relea
 
 import { buildSessionAuth, buildCliAuth, buildCliRoutes } from './middleware/authChain.js';
 import { corsOptions } from './middleware/corsOptions.js';
-import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
+import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning, revalidationNotes } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
@@ -101,6 +101,7 @@ if (!cluster.isWorker) {
   if (authConfig.mode === 'oidc') {
     console.log(`Roles: ${describeRoleMap(authConfig.roleMap)}`);
     console.log(`Revalidation: every ${authConfig.revalidateMinutes} min, ${authConfig.revalidateMinutes} min of grace`);
+    for (const note of revalidationNotes(authConfig)) console.warn(`⚠ ${note}`);
   } else {
     const ignored = ignoredOidcSettingsWarning(process.env);
     if (ignored) console.warn(`⚠ ${ignored}`);

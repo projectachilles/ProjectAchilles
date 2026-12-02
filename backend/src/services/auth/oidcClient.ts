@@ -260,6 +260,17 @@ function describeRefreshFailure(err: unknown): string {
 
 let clientRejectedLogged = false;
 
+/** A failed refresh's warning is written at most once per reason in this long, per process. */
+export const REFRESH_LOG_INTERVAL_MS = 5 * 60_000;
+// When each reason's warning was last written. While the provider is down
+// every user's attempt fails the same way; one line per reason says so.
+const refreshLoggedAt = new Map<string, number>();
+
+/** Lets a test see every reason's first warning again. */
+export function resetRefreshLogForTests(): void {
+  refreshLoggedAt.clear();
+}
+
 type RefreshOk = Extract<RefreshOutcome, { kind: 'ok' }>;
 // An exchange's result before it is logged: only the result that settles
 // refresh() is logged, so a late one leaves no line.
@@ -268,7 +279,15 @@ type RefreshAttempt = RefreshOk | { kind: 'failed'; why: 'refused' | RefreshUnav
 const failed = (why: 'refused' | RefreshUnavailable, detail: string): RefreshAttempt => ({ kind: 'failed', why, detail });
 
 function refreshFailed(why: 'refused' | RefreshUnavailable, detail: string): RefreshOutcome {
-  console.warn(`[oidc] refreshing a sign-in failed (${why})${detail ? `: ${detail}` : ''}`);
+  // The first of each reason is always written; later ones only once the
+  // interval has passed (or the clock went back). A line left out is not
+  // counted or summarised.
+  const now = Date.now();
+  const last = refreshLoggedAt.get(why);
+  if (last === undefined || now - last >= REFRESH_LOG_INTERVAL_MS || now < last) {
+    refreshLoggedAt.set(why, now);
+    console.warn(`[oidc] refreshing a sign-in failed (${why})${detail ? `: ${detail}` : ''}`);
+  }
   if (why === 'client_rejected' && !clientRejectedLogged) {
     clientRejectedLogged = true;
     console.error(

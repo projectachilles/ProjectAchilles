@@ -22,9 +22,11 @@ function recheckText(settings: SignInSettings): string | null {
   if (typeof revalidateMinutes !== 'number' || typeof refreshTokens !== 'object' || refreshTokens === null) return null;
   const { users, withToken } = refreshTokens;
   if (typeof users !== 'number' || typeof withToken !== 'number') return null;
-  return withToken > 0
-    ? `every ${revalidateMinutes} min · ${withToken} of ${users} users have a refresh token`
-    : `every ${revalidateMinutes} min · no refresh token issued, so users are checked only when they sign in`;
+  if (users === 0) return `every ${revalidateMinutes} min · no users have signed in yet`;
+  if (withToken === 0) return `every ${revalidateMinutes} min · no refresh token issued, so users are checked only when they sign in`;
+  return users === 1
+    ? `every ${revalidateMinutes} min · 1 of 1 user has a refresh token`
+    : `every ${revalidateMinutes} min · ${withToken} of ${users} users have a refresh token`;
 }
 
 function Field({ label, children, mono, wide }: { label: string; children: ReactNode; mono?: boolean; wide?: boolean }) {

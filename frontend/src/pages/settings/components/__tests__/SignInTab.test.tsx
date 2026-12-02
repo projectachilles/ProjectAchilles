@@ -128,6 +128,25 @@ describe('SignInTab', () => {
     )).toBeInTheDocument();
   });
 
+  it('says one user in the singular', async () => {
+    getSettings.mockResolvedValue(settings({ refreshTokens: { users: 1, withToken: 1 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 60 min · 1 of 1 user has a refresh token')).toBeInTheDocument();
+  });
+
+  it('keeps the plural for one token among several users', async () => {
+    getSettings.mockResolvedValue(settings({ refreshTokens: { users: 2, withToken: 1 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 60 min · 1 of 2 users have a refresh token')).toBeInTheDocument();
+  });
+
+  it('says nobody has signed in yet on a new install', async () => {
+    getSettings.mockResolvedValue(settings({ revalidateMinutes: 45, refreshTokens: { users: 0, withToken: 0 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 45 min · no users have signed in yet')).toBeInTheDocument();
+    expect(screen.queryByText(/no refresh token issued/)).not.toBeInTheDocument();
+  });
+
   it('leaves the re-check row out when an older server does not send it', async () => {
     const old = settings() as Partial<SignInSettings>;
     delete old.revalidateMinutes;

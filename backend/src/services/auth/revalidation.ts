@@ -50,6 +50,11 @@ const UNAVAILABLE: Validation = { ok: false, reason: 'unavailable' };
 const MAX_UNREACHABLE_LOGGED = 1_000;
 const unreachableLogged = new Set<string>();
 
+/** Test only: marks `count` made-up users as logged, so a test reaches the cap without as many exchanges. */
+export function fillUnreachableLoggedForTests(count: number): void {
+  for (let i = 0; i < count; i += 1) unreachableLogged.add(`test-filler-${i}`);
+}
+
 // Logged once per process: a changed ENCRYPTION_SECRET makes every stored token unopenable.
 let loggedUnopenable = false;
 
@@ -106,6 +111,14 @@ function judge(user: AuthUser | null, config: OidcConfig, now: Date): Validation
 }
 
 const isDue = (v: Validation | Due): v is Due => 'due' in v;
+
+// The name of an error, and its code when it has a string one (SQLITE_BUSY,
+// ...). Never its message: it can quote what was being stored.
+function errorKind(err: unknown): string {
+  const name = err instanceof Error ? err.name : typeof err;
+  const code = typeof err === 'object' && err !== null ? (err as { code?: unknown }).code : undefined;
+  return typeof code === 'string' ? `${name} ${code}` : name;
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
@@ -240,7 +253,15 @@ async function exchange(
       // the claim), so a later refusal ends the check instead of disabling
       // the user. If this write fails too, the claim stays, and the process
       // that takes it over once it is stale records the failure itself.
-      recordRefreshFailure(user.id, claim, writeTime());
+      try {
+        recordRefreshFailure(user.id, claim, writeTime());
+      } catch (writeErr) {
+        // The write's error propagates; the one that caused it would be lost,
+        // so it is logged first, by name and code only.
+        console.error(`[auth] The re-check of user ${user.id} failed after the provider was asked (${errorKind(err)}), `
+          + 'and recording that failure failed too');
+        throw writeErr;
+      }
     } else {
       // Nothing was presented: let the next attempt come at once.
       try {

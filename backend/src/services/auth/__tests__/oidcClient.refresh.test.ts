@@ -6,12 +6,13 @@ import { ResponseBodyError } from 'openid-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider, Tamper } from '../../../__tests__/helpers/fakeOidcProvider.js';
-import { createOidcClient, REFRESH_DEADLINE_MS } from '../oidcClient.js';
+import { createOidcClient, REFRESH_DEADLINE_MS, REFRESH_LOG_INTERVAL_MS, resetRefreshLogForTests } from '../oidcClient.js';
 import type { OidcClient, RefreshOutcome } from '../oidcClient.js';
 
 let p: FakeProvider;
 let client: OidcClient;
 beforeEach(async () => {
+  resetRefreshLogForTests();
   p = await startFakeProvider();
   client = createOidcClient(configFor(p));
 });
@@ -246,8 +247,9 @@ describe('refresh: unavailable, and never refused', () => {
     const pending = client.refresh(rt, 'abc');
     let settled = false;
     void pending.then(() => { settled = true; });
-    // Wait for the request to reach the provider before moving the clock.
-    await vi.waitFor(() => expect(p.refreshRequests()).toBe(1), { timeout: 5_000, interval: 5 });
+    // Wait for the request to reach the provider before moving the clock (in
+    // real time: vi.waitFor would move the fake clock while it polls).
+    await until(() => p.refreshRequests() === 1);
     await vi.advanceTimersByTimeAsync(9_900);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
@@ -324,10 +326,24 @@ describe('refresh: unavailable, and never refused', () => {
   });
 
   it('network: a 200 answer cut short mid-body (the token was spent at the provider)', async () => {
-    quiet();
+    const { warn } = quiet();
     const rt = await signedIn('abc');
     p.tamper({ refreshCutBody: true });
     expect(await client.refresh(rt, 'abc')).toEqual(unavailable('network'));
+    // Read as a lost answer (a failed parse of the body), not as a plain network failure.
+    const line = warn.mock.calls.map((c) => String(c[0])).find((l) => l.includes('refreshing a sign-in failed'));
+    expect(line).toContain('(network)');
+    expect(line).toContain('"OAUTH_PARSE_ERROR"');
+  });
+
+  it('bad_token: a complete 200 answer whose ID token has a garbled segment', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    tokenEndpointAnswers(() => new Response(JSON.stringify({
+      access_token: 'a', token_type: 'Bearer', expires_in: 300, refresh_token: 'r',
+      id_token: 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.%%%not-base64url%%%.c2lnbmF0dXJl',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('bad_token'));
   });
 
   it('timeout: a 200 answer whose body stops at the time limit', async () => {
@@ -475,6 +491,61 @@ describe('refresh: logging', () => {
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain('(refused)');
     expect(String(warn.mock.calls[0][0])).toContain('invalid_grant');
+  });
+
+  it('writes the warning at most once per reason per 5 minutes; the first of each reason always', async () => {
+    const { warn } = quiet();
+    const rt = await signedIn('abc');
+    warn.mockClear();
+    const refreshLines = () => warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('refreshing a sign-in failed'));
+    // Only Date is faked: sockets and the client's own limits run on real timers.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const start = Date.now();
+    p.down(true);
+    for (let i = 0; i < 3; i += 1) expect(await client.refresh(rt, 'abc')).toEqual(unavailable('server'));
+    expect(refreshLines()).toHaveLength(1);
+    expect(refreshLines()[0]).toContain('(server)');
+    // Another reason is written the first time it comes.
+    p.down(false);
+    p.tamper({ refreshError: { status: 400, error: 'invalid_scope' } });
+    await client.refresh(rt, 'abc');
+    expect(refreshLines()).toHaveLength(2);
+    expect(refreshLines()[1]).toContain('(other)');
+    // Just short of 5 minutes after the first: still not written, and nothing counts it.
+    p.down(true);
+    vi.setSystemTime(start + REFRESH_LOG_INTERVAL_MS - 1);
+    await client.refresh(rt, 'abc');
+    expect(refreshLines()).toHaveLength(2);
+    vi.setSystemTime(start + REFRESH_LOG_INTERVAL_MS);
+    await client.refresh(rt, 'abc');
+    expect(refreshLines()).toHaveLength(3);
+    expect(refreshLines()[2]).toBe(refreshLines()[0]);
+    await client.refresh(rt, 'abc');
+    expect(refreshLines()).toHaveLength(3);
+  });
+
+  it('is 5 minutes', () => {
+    expect(REFRESH_LOG_INTERVAL_MS).toBe(5 * 60_000);
+  });
+
+  it('a rejected client keeps its own error line even when its warning is not written', async () => {
+    quiet();
+    vi.resetModules();
+    const fresh = await import('../oidcClient.js');
+    const c = fresh.createOidcClient(configFor(p));
+    const rt = await signedIn('abc', c);
+    const warn = vi.mocked(console.warn);
+    const error = vi.mocked(console.error);
+    warn.mockClear();
+    error.mockClear();
+    // The second client_rejected warning within 5 minutes is not written; the error line is its own.
+    p.tamper({ refreshError: { status: 401, error: 'invalid_client' } });
+    expect(await c.refresh(rt, 'abc')).toEqual(unavailable('client_rejected'));
+    p.tamper({ refreshError: { status: 401, error: 'invalid_client' } });
+    expect(await c.refresh(rt, 'abc')).toEqual(unavailable('client_rejected'));
+    const lines = warn.mock.calls.map((x) => String(x[0])).filter((l) => l.includes('(client_rejected)'));
+    expect(lines).toHaveLength(1);
+    expect(error).toHaveBeenCalledTimes(1);
   });
 
   it('logs nothing for a refresh that succeeds', async () => {
