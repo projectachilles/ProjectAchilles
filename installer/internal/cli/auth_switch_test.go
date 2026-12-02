@@ -519,3 +519,35 @@ func TestAuthSwitchToOIDCReportStops(t *testing.T) {
 func timeoutSentence(string) string {
 	return "The install did not answer in time when asked which organizations it holds data for. Nothing was changed."
 }
+
+// Every problem that does not concern the secret refuses before the secret
+// is asked for: nobody types it twice to be told the issuer is missing.
+func TestAuthSwitchToOIDCAsksForTheSecretLast(t *testing.T) {
+	for _, args := range [][]string{
+		{"auth", "set", "--mode", "oidc", "--client-id", "achilles"},
+		{"auth", "set", "--mode", "oidc", "--issuer", goodIssuer},
+		{"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles", "--role-map", "boss=x"},
+	} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		asked := 0
+		res := runAuth(t, repo, authOpts{stdinTTY: true, stdin: "y\n", passwords: []string{newSecret, newSecret}, onPassword: func() { asked++ }}, args...)
+		if res.code != 1 || asked != 0 || !strings.Contains(res.err, "Nothing was changed") {
+			t.Errorf("%v: exit %d, secret asked %d times: %s", args, res.code, asked, res.all())
+		}
+		if strings.Contains(res.err, "OIDC_CLIENT_SECRET") {
+			t.Errorf("%v: the missing secret is reported:\n%s", args, res.err)
+		}
+		unchanged(t, repo, clerkCfg, res)
+		if res.fetches != 0 || len(res.calls) != 0 {
+			t.Errorf("%v: fetches %d, calls %q", args, res.fetches, res.calls)
+		}
+	}
+	// Nothing else is wrong: asked, then the switch goes on.
+	repo := authRepo(t, "clerk", clerkCfg)
+	asked := 0
+	res := runAuth(t, repo, authOpts{stdinTTY: true, stdin: "y\n", passwords: []string{newSecret, newSecret}, onPassword: func() { asked++ }},
+		"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles")
+	if res.code != 0 || asked != 2 {
+		t.Fatalf("exit %d, asked %d: %s", res.code, asked, res.all())
+	}
+}

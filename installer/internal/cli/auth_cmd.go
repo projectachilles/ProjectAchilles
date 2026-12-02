@@ -493,6 +493,20 @@ func authSetCmd(dio day2IO) Handler {
 			nw.AuthMode = "oidc"
 			nw.OIDCOrgID = "" // the organization report decides it (step 4)
 		}
+		if switching {
+			// Every other problem first: the secret is asked for last.
+			probe := nw
+			probe.OIDCClientSecret = "placeholder-not-a-secret"
+			var ps []config.Problem
+			for _, p := range probe.Validate() {
+				if p.Key != "OIDC_CLIENT_SECRET" {
+					ps = append(ps, p)
+				}
+			}
+			if err := settingProblems(dio, ps); err != nil {
+				return err
+			}
+		}
 		typed := *rotate
 		if switching && !*rotate && !*fromStdin && nw.OIDCClientSecret == "" {
 			// No secret in the file: asked for, never taken from a flag.
@@ -521,11 +535,8 @@ func authSetCmd(dio day2IO) Handler {
 		}
 
 		// 2. The same rules as the deploy script and the backend.
-		if ps := nw.Validate(); len(ps) > 0 {
-			for _, p := range ps {
-				fmt.Fprintf(dio.stderr, "%s: %s\n", p.Key, p.Message)
-			}
-			return exitWith(1, fmt.Errorf("%d setting(s) need fixing. Nothing was changed", len(ps)))
+		if err := settingProblems(dio, nw.Validate()); err != nil {
+			return err
 		}
 
 		// 3. The provider.
@@ -640,6 +651,17 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 	}
 	fmt.Fprintln(dio.stdout, clerkAgain)
 	return nil
+}
+
+// settingProblems prints ps, one per line, and refuses when there are any.
+func settingProblems(dio day2IO, ps []config.Problem) error {
+	if len(ps) == 0 {
+		return nil
+	}
+	for _, p := range ps {
+		fmt.Fprintf(dio.stderr, "%s: %s\n", p.Key, p.Message)
+	}
+	return exitWith(1, fmt.Errorf("%d setting(s) need fixing. Nothing was changed", len(ps)))
 }
 
 // authProviderCheck reads the provider's discovery document for nw (or,
