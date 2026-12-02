@@ -71,6 +71,7 @@ beforeEach(() => {
     loadActiveCliUser: async () => { throw new Error('unused'); },
     listUsers: async () => LISTED,
     userAdmin: null,
+    sessionAdmin: null,
   });
 });
 
