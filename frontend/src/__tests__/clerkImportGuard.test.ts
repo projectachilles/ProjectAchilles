@@ -89,6 +89,39 @@ describe('Clerk import boundary (frontend)', () => {
     expect(seamReachesClerk('lib/auth/boot.ts', bootWith("const o = await import('./oidc');"))).toBe(false);
   });
 
+  // The OIDC implementation is reached the same way as Clerk's: through
+  // boot.ts's dynamic import only. A page that imported lib/auth/oidc would
+  // bypass the seam and load the OIDC chunk in Clerk mode.
+  it('nothing outside lib/auth/ imports from lib/auth/oidc', () => {
+    const files = sourceFiles(SRC).map((f) => relative(SRC, f).split('\\').join('/'));
+    const deepOidc = /['"`][^'"`\n]*lib\/auth\/oidc[^'"`\n]*['"`]/;
+    const relativeOidc = /['"`]\.{1,2}\/(?:[^'"`\n]*\/)?oidc(?:\/[^'"`\n]*)?['"`]/;
+    const reaches = (text: string) => deepOidc.test(text) || relativeOidc.test(text);
+    const offenders = files
+      .filter((f) => !f.startsWith('lib/auth/'))
+      .filter((f) => reaches(readFileSync(join(SRC, f), 'utf8')))
+      .sort();
+    expect(offenders).toEqual([]);
+
+    // Positive control: in the seam, outside the oidc folder, the scan finds
+    // the one reference there is, boot.ts's dynamic import.
+    const seamRefs = files
+      .filter((f) => f.startsWith('lib/auth/') && !f.startsWith('lib/auth/oidc/'))
+      .filter((f) => reaches(readFileSync(join(SRC, f), 'utf8')));
+    expect(seamRefs).toEqual(['lib/auth/boot.ts']);
+    const boot = readFileSync(join(SRC, 'lib/auth/boot.ts'), 'utf8');
+    expect(boot.split("import('./oidc')").length - 1).toBe(1);
+
+    // The rule itself, on text: every spelling is caught, and the mode name is not.
+    expect(reaches("import { oidcAuth } from '@/lib/auth/oidc';")).toBe(true);
+    expect(reaches("import { useSession } from '@/lib/auth/oidc/hooks';")).toBe(true);
+    expect(reaches("import x from '../../lib/auth/oidc/session';")).toBe(true);
+    expect(reaches("const m = await import('../auth/oidc');")).toBe(true);
+    expect(reaches("export * from './oidc';")).toBe(true);
+    expect(reaches("if (mode === 'oidc') return null;")).toBe(false);
+    expect(reaches("import { useAuthConfig } from '@/lib/auth';")).toBe(false);
+  });
+
   // A manual chunk group for Clerk also takes in react-dom, which the entry
   // needs, so the page would load Clerk up front again. Without a group, Clerk
   // stays in the chunk of boot.ts's dynamic import.

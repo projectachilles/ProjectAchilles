@@ -25,6 +25,8 @@ export interface ListedUser {
   role: AppRole | null;
   lastActiveAt: number | null;
   createdAt: number;
+  /** Set where Achilles keeps the user's standing itself (OIDC); the Clerk directory leaves it out. */
+  active?: boolean;
 }
 
 export interface ListedInvitation {

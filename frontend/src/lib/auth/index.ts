@@ -56,7 +56,13 @@ export function ProfileScreen() {
   return createElement(authImplementation().ProfileScreen);
 }
 
-export { setAuthImplementation, hasAuthImplementation } from './implementation';
+export {
+  setAuthImplementation,
+  hasAuthImplementation,
+  notifyUnauthorized,
+  noteSignInClick,
+  refreshCsrf,
+} from './implementation';
 export type {
   AuthUser,
   AuthState,

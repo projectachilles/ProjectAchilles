@@ -6,6 +6,8 @@ import { setAuthImplementation, type AuthImplementation } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 
 vi.mock('@/lib/auth/boot', () => ({ loadAuthImplementation: vi.fn() }));
+// An API on another origin than the page, as the split-origin screen describes it.
+vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: 'https://api.example.org/base' }));
 
 import { loadAuthImplementation } from '@/lib/auth/boot';
 import { AuthGate } from '../AuthGate';
@@ -117,6 +119,9 @@ describe('AuthGate', () => {
     render(<AuthGate><p>app</p></AuthGate>);
     expect(await screen.findByRole('heading', { name: 'This console is not set up for this sign-in mode' })).toBeInTheDocument();
     expect(screen.getByText(/needs the console and its API on one address/)).toBeInTheDocument();
+    expect(screen.getByText(
+      `The console is at ${window.location.origin}; its API is at https://api.example.org, from the VITE_API_URL setting.`,
+    )).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
     expect(screen.queryByText('app')).not.toBeInTheDocument();
   });
@@ -134,6 +139,24 @@ describe('AuthGate', () => {
     expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
     await act(async () => { setAuthImplementation(clerkAuth); done(clerkAuth); });
     expect(screen.getByText('app')).toBeInTheDocument();
+  });
+
+  it('shows that a try is running: the button is disabled and reads "Trying…" until it ends', async () => {
+    setAuthImplementation(null);
+    let fail!: (e: unknown) => void;
+    vi.mocked(loadAuthImplementation)
+      .mockRejectedValueOnce(unreachable())
+      .mockReturnValueOnce(new Promise((_r, reject) => { fail = reject; }));
+    render(<AuthGate><p>app</p></AuthGate>);
+    const retry = await screen.findByRole('button', { name: 'Try again' });
+    expect(retry).toBeEnabled();
+    await userEvent.click(retry);
+    const busy = screen.getByRole('button', { name: 'Trying…' });
+    expect(busy).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    await act(async () => { fail(unreachable()); });
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeEnabled();
+    expect(loadAuthImplementation).toHaveBeenCalledTimes(2);
   });
 
   it('tries again every 5 seconds and starts the app without a click once the backend answers', async () => {

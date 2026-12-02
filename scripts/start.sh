@@ -1736,6 +1736,12 @@ fi
 export PORT=$BACKEND_PORT
 export VITE_BACKEND_PORT=$BACKEND_PORT
 
+# A backend/.env line that puts the backend in OIDC mode, as dotenv reads it:
+# an optional "export", "=" (or ": "), the value bare or in single or double
+# quotes, and an optional "# comment". The backend trims the value and accepts
+# exactly "oidc", in lower case. Commented-out lines do not match.
+AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
+
 # VITE_API_URL tells the frontend to make direct requests to the backend
 # instead of using Vite's /api proxy. In tunnel mode, the proxy is required
 # (the browser can't reach localhost on the remote server), so leave it unset.
@@ -1747,6 +1753,34 @@ if [ "$TUNNEL_MODE" = true ]; then
         sed -i.bak 's|^VITE_API_URL=.*|# VITE_API_URL= # cleared for tunnel mode|' "$FRONTEND_ENV" && rm -f "${FRONTEND_ENV}.bak"
     fi
     export VITE_API_URL=""
+elif [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
+     || { [ -f "$BACKEND_ENV" ] && grep -qE "$AUTH_MODE_OIDC_LINE" "$BACKEND_ENV"; }; then
+    # OIDC sign-in keeps the session in a cookie of the API's origin, so the
+    # console and its API must share one origin. The backend's own port is
+    # another origin; the Vite proxy (/api on the frontend's port) is the same.
+    echo "  The backend runs in OIDC sign-in mode: the frontend calls the API through the Vite proxy (one origin)."
+    export VITE_API_URL=""
+    # The provider sends the browser back to PUBLIC_APP_URL (the environment
+    # first, as dotenv does not override it, then backend/.env), so the console
+    # must run on that address's port: 5173 when the variable is absent.
+    oidc_public_url="${PUBLIC_APP_URL:-}"
+    if [ -z "$oidc_public_url" ] && [ -f "$BACKEND_ENV" ]; then
+        oidc_public_url=$(grep -E '^[[:space:]]*(export[[:space:]]+)?PUBLIC_APP_URL[[:space:]]*=' "$BACKEND_ENV" | tail -n 1 \
+            | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'"'"']//; s/["'"'"'][[:space:]]*$//')
+    fi
+    oidc_expected_port=5173
+    if [[ "$oidc_public_url" =~ ^([A-Za-z]+)://[^/:?#]+(:([0-9]+))? ]]; then
+        if [ -n "${BASH_REMATCH[3]}" ]; then
+            oidc_expected_port="${BASH_REMATCH[3]}"
+        elif [[ "${BASH_REMATCH[1]}" == [Hh][Tt][Tt][Pp][Ss] ]]; then
+            oidc_expected_port=443
+        else
+            oidc_expected_port=80
+        fi
+    fi
+    if [ "$FRONTEND_PORT" != "$oidc_expected_port" ]; then
+        echo "  Warning: the console runs on port $FRONTEND_PORT, but sign-in expects port $oidc_expected_port (PUBLIC_APP_URL=${oidc_public_url:-unset}). The console's address, PUBLIC_APP_URL and the provider's redirect address must name the same port."
+    fi
 else
     export VITE_API_URL="http://localhost:$BACKEND_PORT"
 fi

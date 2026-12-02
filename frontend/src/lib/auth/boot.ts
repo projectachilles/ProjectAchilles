@@ -6,12 +6,12 @@
 // never Clerk. The one exception is the backend's own 404, which is a backend
 // that predates the endpoint (backend-serverless, older releases), and those
 // only run Clerk.
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { isChunkReloadPending } from '@/lib/chunkReload';
 import { setAuthImplementation } from './implementation';
 import type { AuthConfigInfo, AuthImplementation } from './types';
 
-/** The API's base address, read the same way as the API client reads it. */
-export const apiBaseUrl: string = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
+export { apiBaseUrl };
 
 /**
  * unreachable: no usable answer from the backend. split_origin: OIDC mode with
@@ -108,16 +108,26 @@ async function fetchConfig(fetchImpl: typeof fetch, apiBase: string): Promise<Au
   }
 }
 
-/** Loads the Clerk implementation, or throws when it does not arrive in time. */
-async function importClerk(): Promise<AuthImplementation> {
+/**
+ * Waits for a sign-in chunk, 15 seconds at most. A chunk that does not arrive
+ * in time, fails to load, or does not hold what it should is a 'chunk' error,
+ * except when lib/chunkReload is reloading the page for a chunk a newer deploy
+ * replaced: then this never settles, so the loading view stays up rather than
+ * an error screen.
+ */
+async function importChunk<T>(chunk: Promise<T | undefined>, pick: (mod: T) => AuthImplementation): Promise<AuthImplementation> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error('The sign-in code took too long to load')), IMPORT_TIMEOUT_MS);
   });
   try {
     // Undefined when lib/chunkReload cancelled a failed load to reload the page.
-    const mod = await Promise.race([import('./clerk'), timeout]);
-    return mod.clerkAuth;
+    const mod = await Promise.race([chunk, timeout]);
+    if (!mod) throw new Error('The sign-in code did not load');
+    return pick(mod);
+  } catch {
+    if (isChunkReloadPending()) await new Promise<never>(() => {});
+    throw new AuthBootError('chunk', 'The sign-in code could not be loaded');
   } finally {
     clearTimeout(timer);
   }
@@ -127,22 +137,14 @@ async function load(fetchImpl: typeof fetch, apiBase: string): Promise<AuthImple
   const config = await fetchConfig(fetchImpl, apiBase);
   let impl: AuthImplementation;
   if (config.mode === 'clerk') {
-    try {
-      impl = await importClerk();
-    } catch {
-      // A chunk a newer deploy replaced: lib/chunkReload is already reloading the
-      // page, so stay on the loading view rather than show an error screen.
-      if (isChunkReloadPending()) await new Promise<never>(() => {});
-      throw new AuthBootError('chunk', 'The sign-in code could not be loaded');
-    }
+    impl = await importChunk(import('./clerk'), (mod) => mod.clerkAuth);
   } else {
     // OIDC keeps its session in a cookie of the API's origin, so the console
     // must be served from that origin too.
     if (!sameOrigin(apiBase)) {
       throw new AuthBootError('split_origin', 'The API is on another origin than the console');
     }
-    console.warn('The server runs in OIDC sign-in mode, which this build of the console does not have yet.');
-    throw new AuthBootError('unreachable', 'This build has no OIDC sign-in mode');
+    impl = await importChunk(import('./oidc'), (mod) => mod.oidcAuth(config));
   }
   setAuthImplementation(impl);
   loaded = impl;

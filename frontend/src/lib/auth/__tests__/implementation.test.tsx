@@ -7,6 +7,7 @@ import {
   SignInScreen,
   SignUpScreen,
   hasAuthImplementation,
+  noteSignInClick,
   setAuthImplementation,
   useAuthConfig,
   useAuthHeaders,
@@ -79,5 +80,16 @@ describe('auth seam implementation', () => {
     rerender();
     expect(result.current).toBe(first);
     expect(renderHook(() => useAuthState()).result.current.userId).toBe('test-user-001');   // through the global Clerk mock
+  });
+
+  it('noteSignInClick does nothing without a mode or without the method, and calls the mode\'s method when present', () => {
+    setAuthImplementation(null);
+    expect(() => noteSignInClick()).not.toThrow();
+    setAuthImplementation(fake());
+    expect(() => noteSignInClick()).not.toThrow();
+    const note = vi.fn();
+    setAuthImplementation(fake({ noteSignInClick: note }));
+    noteSignInClick();
+    expect(note).toHaveBeenCalledTimes(1);
   });
 });

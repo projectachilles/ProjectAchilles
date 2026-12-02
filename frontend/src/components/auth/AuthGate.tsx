@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { hasAuthImplementation } from '@/lib/auth';
 import { loadAuthImplementation, type AuthBootErrorKind } from '@/lib/auth/boot';
 import { Button } from '@/components/shared/ui/Button';
@@ -12,6 +13,15 @@ const QUIET_RETRY_MS = 5_000;
 function errorKind(err: unknown): AuthBootErrorKind {
   const kind = typeof err === 'object' && err !== null ? (err as { kind?: unknown }).kind : undefined;
   return kind === 'split_origin' || kind === 'chunk' ? kind : 'unreachable';
+}
+
+/** The origin the API base names, or the base itself when it is not an address. */
+function apiOrigin(): string {
+  try {
+    return new URL(apiBaseUrl || '/', window.location.origin).origin;
+  } catch {
+    return apiBaseUrl;
+  }
 }
 
 function GateScreen({ title, children }: { title: string; children: ReactNode }) {
@@ -30,6 +40,8 @@ function GateScreen({ title, children }: { title: string; children: ReactNode })
 // them, and no hook of the auth seam: none is usable before the mode is known.
 export function AuthGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>(() => (hasAuthImplementation() ? 'ready' : 'loading'));
+  // True while a try runs, so the retry button can show it.
+  const [trying, setTrying] = useState(false);
   const mounted = useRef(false);
   const loading = useRef(false);
   const lastWarning = useRef<string | null>(null);
@@ -39,13 +51,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const attempt = useCallback(() => {
     if (loading.current) return;
     loading.current = true;
+    if (mounted.current) setTrying(true);
     loadAuthImplementation().then(
       () => {
         loading.current = false;
-        if (mounted.current) setState('ready');
+        if (mounted.current) {
+          setTrying(false);
+          setState('ready');
+        }
       },
       (err: unknown) => {
         loading.current = false;
+        if (mounted.current) setTrying(false);
         const message = err instanceof Error ? err.message : String(err);
         // The same failure every 5 seconds is logged once.
         if (message !== lastWarning.current) {
@@ -107,6 +124,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
           Sign-in through your organization's identity provider needs the console and its API on one address. Ask
           whoever installed it to check its configuration.
         </p>
+        <p className="text-muted-foreground mt-2 text-sm break-words">
+          {`The console is at ${window.location.origin}; its API is at ${apiOrigin()}, from the VITE_API_URL setting.`}
+        </p>
       </GateScreen>
     );
   }
@@ -125,7 +145,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       <p className="text-muted-foreground mb-4">
         It may still be starting, or your connection may be down. This page keeps trying.
       </p>
-      <Button onClick={attempt}>Try again</Button>
+      <Button onClick={attempt} disabled={trying}>{trying ? 'Trying…' : 'Try again'}</Button>
     </GateScreen>
   );
 }

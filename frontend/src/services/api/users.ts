@@ -10,6 +10,8 @@ export interface UserInfo {
   role: AppRole | null;
   lastActiveAt: number | null;
   createdAt: number;
+  /** False for someone whose access was withdrawn at the identity provider; absent on older backends. */
+  active?: boolean;
 }
 
 export interface InvitationInfo {
