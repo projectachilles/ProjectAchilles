@@ -136,8 +136,12 @@ func (r *reviewScreen) rows() []string {
 		row("", "issuer "+c.OIDCIssuer)
 		row("", "client ID "+c.OIDCClientID)
 		row("", "client secret "+mask(c.OIDCClientSecret))
+		if c.OIDCTokenAuthMethod == "post" {
+			row("", "token auth method post (secret in the request body)")
+		}
 		row("", "redirect URI to register at the provider:")
-		row("", oidccheck.RedirectURI(c.AchillesDomain)) // a row of its own: it fits at 80 columns
+		// From column 0, never cut: the admin types it into the provider.
+		out = append(out, hardBreak(oidccheck.RedirectURI(c.AchillesDomain), r.s.width)...)
 		if c.OIDCCACertFile != "" {
 			row("", "CA file "+c.OIDCCACertFile)
 		}

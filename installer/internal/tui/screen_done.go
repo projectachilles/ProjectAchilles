@@ -72,7 +72,7 @@ func (d *doneScreen) Init() tea.Cmd {
 
 // refresh rebuilds the content (and the terminal summary) in place.
 func (d *doneScreen) refresh() {
-	d.lines = d.build()
+	d.lines = d.build(false)
 	d.s.summary = d.plain()
 	d.scroll.setLines(d.lines, false)
 	d.scroll.setHeight(d.s.height - 1)
@@ -115,7 +115,7 @@ func (d *doneScreen) adminStep(url string) string {
 // URI, and who the first administrator is.
 func oidcSteps(c *config.Config) []string {
 	return []string{
-		"Register this redirect URI at the provider: " + oidccheck.RedirectURI(c.AchillesDomain),
+		"Register this redirect URI at the provider:", // the URI follows on its own line
 		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) at %s.",
 			adminRoleValues(c.OIDCRoleMap), orDefault(c.OIDCProviderName, "your identity provider")),
 	}
@@ -141,10 +141,13 @@ func adminRoleValues(roleMap string) string {
 	return strings.Join(vals, ", ")
 }
 
-// plain is the whole content without styling (also the terminal summary).
-func (d *doneScreen) plain() string { return ansi.Strip(strings.Join(d.lines, "\n")) }
+// plain is the whole content without styling: the terminal summary, where
+// the redirect URI is on one line however long it is.
+func (d *doneScreen) plain() string { return ansi.Strip(strings.Join(d.build(true), "\n")) }
 
-func (d *doneScreen) build() []string {
+// build is the content; whole keeps the redirect URI on one line (the
+// summary) instead of breaking it at the frame's width.
+func (d *doneScreen) build(whole bool) []string {
 	t := d.s.theme
 	c := d.s.cfg
 	w := d.s.width
@@ -184,6 +187,17 @@ func (d *doneScreen) build() []string {
 	) {
 		// "  1. " then continuation lines hang under the text
 		add(fmt.Sprintf("  %d. ", i+1) + strings.ReplaceAll(wrap(step, w-5), "\n", "\n     "))
+		if i == 0 && c.IsOIDC() {
+			// The redirect URI from column 0, never wrapped at a hyphen or cut.
+			uri := oidccheck.RedirectURI(c.AchillesDomain)
+			parts := []string{uri}
+			if !whole {
+				parts = hardBreak(uri, w)
+			}
+			for _, p := range parts {
+				add(t.Code.Render(p))
+			}
+		}
 	}
 	add("")
 	// sudo + ./ so the commands paste as they are: the binary is not on PATH

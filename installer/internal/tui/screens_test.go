@@ -1269,7 +1269,10 @@ func TestLoginOIDCWarningsAndPostOnly(t *testing.T) {
 		t.Errorf("warnings are not a failure:\n%s", f)
 	}
 	d.enter()
-	d.waitText("Where should Elasticsearch run?")
+	d.passAnalyticsSelf()
+	d.passOrg("Acme Corp", "")
+	// Review says what will be written.
+	d.waitFlat("Review", "token auth method post (secret in the request body)")
 	if c := d.quit().cfg; c.OIDCTokenAuthMethod != "post" || c.AuthMode != "oidc" {
 		t.Fatalf("applied: %+v", c)
 	}
@@ -1547,4 +1550,266 @@ func checkedGolden(t *testing.T, d *driver, name string, texts ...string) string
 	f := d.waitText(texts...)
 	checkGolden(t, name, f)
 	return f
+}
+
+// ---------------------------------------------------------------------------
+// Login: answers of a mode the operator left, and the redirect URI whole
+// ---------------------------------------------------------------------------
+
+// fetchSeq answers each FetchJSON call with the next answer; the last one
+// repeats.
+func fetchSeq(answers ...[]byte) func(context.Context, string, string) ([]byte, error) {
+	var mu sync.Mutex
+	return func(context.Context, string, string) ([]byte, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		b := answers[0]
+		if len(answers) > 1 {
+			answers = answers[1:]
+		}
+		return b, nil
+	}
+}
+
+var (
+	postOnlyDoc  = discoveryJSON(oidcIssuer, map[string]any{"token_endpoint_auth_methods_supported": []string{"client_secret_post"}})
+	basicOnlyDoc = discoveryJSON(oidcIssuer, map[string]any{"token_endpoint_auth_methods_supported": []string{"client_secret_basic"}})
+)
+
+// A "post" from an earlier check goes once a later check no longer says so:
+// back to the existing config's value, or blank on a new install.
+func TestLoginOIDCLaterCheckUndoesPost(t *testing.T) {
+	t.Run("new install", func(t *testing.T) {
+		d := start(t, oidcDeps(t, fetchSeq(postOnlyDoc, basicOnlyDoc)), nil)
+		d.toLoginChoice()
+		d.chooseOIDC()
+		d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+		d.waitFlat(postNoteText)
+		d.enter() // continue
+		d.waitText("Where should Elasticsearch run?")
+		d.esc() // back to Login
+		d.waitText("Login", "> "+oidcChoice)
+		d.enter()
+		for range 6 { // every answer kept (the secret is now stored)
+			d.enter()
+		}
+		d.waitText("Where should Elasticsearch run?")
+		if c := d.quit().cfg; c.OIDCTokenAuthMethod != "" {
+			t.Fatalf("OIDC_TOKEN_AUTH_METHOD = %q after a basic-only provider", c.OIDCTokenAuthMethod)
+		}
+	})
+	t.Run("existing value", func(t *testing.T) {
+		d := start(t, oidcDeps(t, fetchSeq(postOnlyDoc, basicOnlyDoc)), existingOIDC()) // method "basic"
+		d.reconfigureToOIDCForm()
+		for range 6 {
+			d.enter()
+		}
+		d.waitFlat(postNoteText)
+		d.enter()
+		d.waitText("Where should Elasticsearch run?")
+		if c := d.cfgNow(); c.OIDCTokenAuthMethod != "post" {
+			t.Fatalf("post not applied: %q", c.OIDCTokenAuthMethod)
+		}
+		d.esc()
+		d.reopenOIDCForm()
+		for range 6 {
+			d.enter()
+		}
+		d.waitText("Where should Elasticsearch run?")
+		if c := d.quit().cfg; c.OIDCTokenAuthMethod != "basic" {
+			t.Fatalf("OIDC_TOKEN_AUTH_METHOD = %q, want the existing basic", c.OIDCTokenAuthMethod)
+		}
+	})
+}
+
+// cfgNow reads the answers applied so far without ending the wizard.
+func (d *driver) cfgNow() config.Config {
+	ch := make(chan config.Config, 1)
+	d.tm.Send(probeMsg{fn: func(a *App) { ch <- a.cfg }})
+	return <-ch
+}
+
+// writtenAfterReview confirms Review and returns the file it wrote.
+func (d *driver) writtenAfterReview(path string) (config.Config, string) {
+	d.t.Helper()
+	d.waitText("Review", "Yes, install")
+	d.enter()
+	d.waitText("Installing")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	c, err := config.Load(path)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return c, string(raw)
+}
+
+// A new install that goes into one mode and then chooses the other writes
+// nothing of the mode it left.
+func TestLoginDetourWritesNothingOfTheLeftMode(t *testing.T) {
+	t.Run("OIDC then Clerk", func(t *testing.T) {
+		deps := oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil))
+		deps.Runner = (&fakeEngine{runs: []fakeRun{{hold: make(chan struct{})}}}).runner
+		d := start(t, deps, nil)
+		d.toLoginChoice()
+		d.chooseOIDC()
+		d.fillOIDC("Example IdP", oidcIssuer, "achilles", oidcSecret)
+		d.waitText("Where should Elasticsearch run?")
+		d.esc()
+		d.waitText("Login", oidcChoice)
+		d.up() // Clerk
+		d.enter()
+		d.focus("Clerk publishable key")
+		d.typ(devPK)
+		d.enter()
+		d.focus("Clerk secret key")
+		d.typ(testSK)
+		d.enter()
+		d.passAdmin()
+		d.passAnalyticsSelf()
+		d.passOrg("Acme Corp", "")
+		c, raw := d.writtenAfterReview(deps.ConfigPath)
+		if strings.Contains(raw, "OIDC_") || strings.Contains(raw, "AUTH_MODE") || strings.Contains(raw, oidcSecret) {
+			t.Errorf("the file holds answers of the mode left:\n%s", raw)
+		}
+		if c.ClerkSecretKey != testSK {
+			t.Errorf("Clerk answers missing: %+v", c)
+		}
+		d.quitRunning()
+	})
+	t.Run("Clerk then OIDC", func(t *testing.T) {
+		deps := oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil))
+		deps.Runner = (&fakeEngine{runs: []fakeRun{{hold: make(chan struct{})}}}).runner
+		d := start(t, deps, nil)
+		d.toLoginChoice()
+		d.enter() // Clerk
+		d.focus("Clerk publishable key")
+		d.typ(devPK)
+		d.enter()
+		d.focus("Clerk secret key")
+		d.typ(testSK)
+		d.enter()
+		d.focus("First admin email (optional: invited as admin)")
+		d.typ("ops@example.com")
+		d.enter()
+		d.waitText("Where should Elasticsearch run?")
+		d.esc()
+		d.waitText("Login", "> Clerk")
+		d.chooseOIDC()
+		d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+		d.passAnalyticsSelf()
+		d.passOrg("Acme Corp", "")
+		c, raw := d.writtenAfterReview(deps.ConfigPath)
+		if c.ClerkPublishableKey != "" || c.ClerkSecretKey != "" || c.AdminEmail != "" || strings.Contains(raw, testSK) {
+			t.Errorf("the file holds answers of the mode left:\n%s", raw)
+		}
+		if c.AuthMode != "oidc" || c.OIDCClientSecret != oidcSecret {
+			t.Errorf("OIDC answers missing: %+v", c)
+		}
+		d.quitRunning()
+	})
+}
+
+const longHost = "achilles-security-validation.eu-west-internal.corp.example.com"
+
+var longRedirect = oidccheck.RedirectURI(longHost)
+
+func longHostDeps(t *testing.T, fetch func(context.Context, string, string) ([]byte, error)) Deps {
+	deps := oidcDeps(t, fetch)
+	deps.Resolver = fakeResolver{ns: map[string]bool{"example.com": true}, hosts: map[string][]string{longHost: {testIP}}}
+	return deps
+}
+
+// joinedURI finds the line where uri starts at the body's column 0 and
+// joins the lines it continues on: a URI split at character boundaries
+// with no indent joins back exactly.
+func joinedURI(frame, uri string) string {
+	lines := strings.Split(frame, "\n")
+	body := func(l string) string { return strings.TrimRight(strings.TrimPrefix(l, " "), " ") }
+	for i, l := range lines {
+		s := body(l)
+		if s == "" || !strings.HasPrefix(s, "https://") || !strings.HasPrefix(uri, s) {
+			continue
+		}
+		for j := i + 1; j < len(lines) && len(s) < len(uri); j++ {
+			s += body(lines[j])
+		}
+		return s
+	}
+	return ""
+}
+
+// The redirect URI is never cut, wrapped at a hyphen or indented: on Login,
+// Review and Done it starts at column 0 and continues at character
+// boundaries; the terminal summary has it whole on a line of its own.
+func TestRedirectURIShownWhole(t *testing.T) {
+	if len(longRedirect) <= 78 {
+		t.Fatalf("the test needs a URI longer than the frame: %d", len(longRedirect))
+	}
+	deps := longHostDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil))
+	mkCA(t, deps, "eu-west-internal.corp.example.com", false) // the zone the CA step proposes
+	deps.RepoRoot = "/opt/projectachilles"                    // shown on done; never written: the engine is fake
+	deps.Runner = (&fakeEngine{runs: []fakeRun{okRun()}}).runner
+	d := start(t, deps, nil)
+	d.forbid = secretParts(oidcSecret)
+	d.passWelcome()
+	d.passPreflight()
+	d.waitText("Network", "ens18")
+	d.enter()
+	d.waitText("Server hostname")
+	d.typ(longHost)
+	d.waitText("public name servers")
+	d.enter()
+	d.waitFlat("resolves to " + testIP) // wrapped at this length
+	d.enter()
+	d.waitText("LAN subnets")
+	d.enter()
+	d.passCertsCA()
+	d.chooseOIDC()
+	f := d.waitText("Redirect URI to register at the provider:")
+	checkGolden(t, "37-login-oidc-long-host", f)
+	if got := joinedURI(f, longRedirect); got != longRedirect {
+		t.Errorf("Login: URI lines join to %q:\n%s", got, f)
+	}
+	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+	d.passAnalyticsSelf()
+	d.passOrg("Acme Corp", "")
+	f = d.waitText("Review", "Yes, install")
+	if got := joinedURI(f, longRedirect); got != longRedirect {
+		t.Errorf("Review: URI lines join to %q:\n%s", got, f)
+	}
+	d.enter()
+	d.waitText("Install complete")
+	d.enter()
+	d.waitText("ProjectAchilles is installed")
+	for range 30 {
+		d.down()
+	}
+	f = d.waitFlat("Register this redirect URI at the provider:")
+	checkGolden(t, "38-done-oidc-long-host", f)
+	if got := joinedURI(f, longRedirect); got != longRedirect {
+		t.Errorf("Done: URI lines join to %q:\n%s", got, f)
+	}
+	d.enter()
+	sum := d.final().Outcome().Summary
+	if !strings.Contains("\n"+sum+"\n", "\n"+longRedirect+"\n") {
+		t.Errorf("summary does not hold the URI whole on a line of its own:\n%s", sum)
+	}
+}
+
+// reconfigureToOIDCForm walks a Reconfigure of an OIDC install to its form.
+func (d *driver) reconfigureToOIDCForm() {
+	d.t.Helper()
+	d.reconfigureToLogin()
+	d.reopenOIDCForm()
+}
+
+// reopenOIDCForm waits for Login on an OIDC config and opens its form.
+func (d *driver) reopenOIDCForm() {
+	d.t.Helper()
+	d.waitText("Login", "> "+oidcChoice)
+	d.enter()
+	d.focus("Provider name")
 }

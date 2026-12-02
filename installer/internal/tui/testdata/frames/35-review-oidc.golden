@@ -7,7 +7,7 @@
                client ID achilles
                client secret ••••Lc2s
                redirect URI to register at the provider:
-               https://achilles.corp.example.com/api/auth/oidc/callback
+ https://achilles.corp.example.com/api/auth/oidc/callback
  Analytics     Self-hosted Elasticsearch · demo data: no
  Organisation  Acme Corp
  ↓ more below · ↑/↓ scroll

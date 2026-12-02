@@ -115,6 +115,21 @@ func wrap(s string, width int) string {
 	return ansi.Wordwrap(s, width, "")
 }
 
+// hardBreak splits s into lines of at most width characters at character
+// boundaries, with no indent, hyphen or ellipsis added, so the lines join
+// back to s exactly. For a value the admin copies whole (a URI): word-wrap
+// would break it at a hyphen, truncation would cut it.
+func hardBreak(s string, width int) []string {
+	width = max(width, 1)
+	r := []rune(s)
+	var out []string
+	for len(r) > width {
+		out = append(out, string(r[:width]))
+		r = r[width:]
+	}
+	return append(out, string(r))
+}
+
 // indent prefixes every line of s.
 func indent(s, prefix string) string {
 	lines := strings.Split(s, "\n")

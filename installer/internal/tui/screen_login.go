@@ -485,8 +485,10 @@ func (l *loginScreen) View() tea.View {
 func (l *loginScreen) oidcView() string {
 	t := l.s.theme
 	w := l.s.width - 2
-	top := t.Muted.Render("Redirect URI to register at the provider:") + "\n" +
-		"  " + t.Code.Render(oidccheck.RedirectURI(l.s.cfg.AchillesDomain)) + "\n"
+	top := t.Muted.Render("Redirect URI to register at the provider:") + "\n"
+	for _, part := range hardBreak(oidccheck.RedirectURI(l.s.cfg.AchillesDomain), l.s.width) {
+		top += t.Code.Render(part) + "\n" // column 0, never cut or wrapped at a hyphen
+	}
 	switch l.step {
 	case loginOIDCCheck:
 		return top + "\n" + t.Muted.Render(wrap("Checking the provider's discovery document at "+oidccheck.DiscoveryURL(l.issuer)+"…", l.s.width))
@@ -550,11 +552,16 @@ func (l *loginScreen) probeLine() string {
 	}
 }
 
-// Apply stores the chosen mode's answers and leaves the other mode's as
-// they were, so switching back is one step. A Clerk install over a file
-// with no AUTH_MODE writes none (the file stays as it was before the choice
-// existed).
+// Apply stores the chosen mode's answers. The other mode's settings go back
+// to what the existing config held (blank without one): the wizard never
+// writes answers of a mode the operator left, and never clears what the
+// existing config held. A Clerk install over a file with no AUTH_MODE
+// writes none (the file stays as it was before the choice existed).
 func (l *loginScreen) Apply(c *config.Config) {
+	var ex config.Config
+	if l.s.existing != nil {
+		ex = *l.s.existing
+	}
 	if l.mode == signInOIDC {
 		c.AuthMode = "oidc"
 		c.OIDCProviderName, c.OIDCIssuer, c.OIDCClientID = l.name, l.issuer, l.clientID
@@ -562,14 +569,28 @@ func (l *loginScreen) Apply(c *config.Config) {
 			c.OIDCClientSecret = l.secret
 		}
 		c.OIDCRoleMap, c.OIDCCACertFile = l.roleMap, l.caFile
+		// Only the last check counts: a "post" from an earlier provider
+		// would break every sign-in at one that takes basic.
+		c.OIDCTokenAuthMethod = ex.OIDCTokenAuthMethod
 		if l.post {
 			c.OIDCTokenAuthMethod = "post"
 		}
+		c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = ex.ClerkPublishableKey, ex.ClerkSecretKey, ex.AdminEmail
 		return
 	}
 	c.AuthMode = ""
-	if e := l.s.existing; e != nil && e.AuthMode != "" {
+	if ex.AuthMode != "" {
 		c.AuthMode = "clerk"
 	}
 	c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = l.pk, l.sk, l.admin
+	restoreOIDC(c, ex)
+}
+
+// restoreOIDC puts every OIDC setting back to ex's.
+func restoreOIDC(c *config.Config, ex config.Config) {
+	c.OIDCIssuer, c.OIDCClientID, c.OIDCClientSecret = ex.OIDCIssuer, ex.OIDCClientID, ex.OIDCClientSecret
+	c.OIDCProviderName, c.OIDCScopes, c.OIDCRoleClaim = ex.OIDCProviderName, ex.OIDCScopes, ex.OIDCRoleClaim
+	c.OIDCRoleMap, c.OIDCOrgID = ex.OIDCRoleMap, ex.OIDCOrgID
+	c.OIDCSessionIdleMinutes, c.OIDCSessionMaxHours, c.OIDCRevalidateMinutes = ex.OIDCSessionIdleMinutes, ex.OIDCSessionMaxHours, ex.OIDCRevalidateMinutes
+	c.OIDCLogout, c.OIDCTokenAuthMethod, c.OIDCCACertFile = ex.OIDCLogout, ex.OIDCTokenAuthMethod, ex.OIDCCACertFile
 }
