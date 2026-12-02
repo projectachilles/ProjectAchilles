@@ -10,8 +10,9 @@ import {
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
-import { deactivateUserByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
+import { deactivateUserByIdentity, getAuthUserByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
 import { createSession, revokeSession, revokeUserSessions, setUserSessionsRole } from '../services/auth/sessions.js';
+import { revokeCliSessions } from '../services/cliSessions.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
 import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js';
@@ -37,6 +38,15 @@ export const TX_COOKIE_BYTE_BUDGET = 4096;
 export const MAX_OTHER_TX_COOKIES = 3;
 
 type Failure = SignInFailure | 'expired';
+
+// Logged once per process: a provider that issues no refresh token does so
+// for every sign-in.
+let loggedNoRefreshToken = false;
+
+/** Lets a test see the once-per-process lines again. */
+export function resetSignInNoticesForTests(): void {
+  loggedNoRefreshToken = false;
+}
 
 // The base of the transaction cookies' names. Each sign-in has its own cookie,
 // named by txCookieName, so two sign-ins in one browser do not overwrite each
@@ -279,11 +289,16 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       // The provider's answer is the person's current standing, so it applies
       // to every session they hold. The writes are one transaction: a failure
       // part way leaves nothing changed.
+      // A changed standing also ends the person's CLI sessions (revokeCliSessions
+      // runs its own transaction, a savepoint inside this one).
       const db = getDatabase();
       if (!role) {
         db.transaction(() => {
           const userId = deactivateUserByIdentity(identity.issuer, identity.subject);
-          if (userId !== null) revokeUserSessions(userId);
+          if (userId !== null) {
+            revokeUserSessions(userId);
+            revokeCliSessions(userId);
+          }
           if (carried !== undefined) revokeSession(carried);
         })();
         // The subject and the claim's name only, never the values it held.
@@ -295,8 +310,17 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         return;
       }
 
+      if (identity.refreshToken === null && !loggedNoRefreshToken) {
+        loggedNoRefreshToken = true;
+        console.warn('[auth] The provider issued no refresh token: users are checked only when they sign in');
+      }
       const session = db.transaction(() => {
-        const user = upsertSignedInUser(identity, role);
+        // The role before this sign-in. A first sign-in has none, and an
+        // unchanged role leaves the CLI sessions alone (an inactive person's
+        // were ended when they became inactive).
+        const before = getAuthUserByIdentity(identity.issuer, identity.subject);
+        const user = upsertSignedInUser(identity, role, new Date(), identity.refreshToken);
+        if (before !== null && before.role !== role) revokeCliSessions(user.id);
         setUserSessionsRole(user.id, role);
         if (carried !== undefined) revokeSession(carried);
         return createSession({ userId: user.id, role, kind: 'oidc' }, lifetimes);

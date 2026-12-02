@@ -35,13 +35,16 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
-const { createAuthRouter, logSafeUrl, txCookiesToEvict, TX_COOKIE_BYTE_BUDGET, MAX_OTHER_TX_COOKIES } = await import('../auth.routes.js');
+const {
+  createAuthRouter, logSafeUrl, txCookiesToEvict, TX_COOKIE_BYTE_BUDGET, MAX_OTHER_TX_COOKIES, resetSignInNoticesForTests,
+} = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { requireClerkAuth, requirePermission } = await import('../../middleware/clerk.middleware.js');
 const { acceptApiKey } = await import('../../middleware/apiKeyAuth.middleware.js');
 const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
 const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
-const { listAuthUsers } = await import('../../services/auth/authUsers.js');
+const { listAuthUsers, readRefreshToken } = await import('../../services/auth/authUsers.js');
+const { isCliTokenRevoked } = await import('../../services/cliSessions.js');
 const { localDirectory } = await import('../../services/identity/localDirectory.js');
 const { seal } = await import('../../services/auth/sealed.js');
 const { generateApiKey } = await import('../../services/apiKeys/apiKeys.service.js');
@@ -739,6 +742,84 @@ describe('sign-in routes (OIDC mode)', () => {
     expect((await request(clerkApp).get('/api/auth/config')).body).toEqual({ mode: 'clerk' });
   });
 
+  it('keeps the provider\'s refresh token sealed on the user row, and a sign-in without one clears it', async () => {
+    await signIn(agent);
+    const [user] = listAuthUsers();
+    expect(user.hasRefreshToken).toBe(true);
+    const token = readRefreshToken(user.id);
+    expect(token).toEqual(expect.any(String));
+    const stored = (testDb.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?').get(user.id) as { refresh_token_enc: string }).refresh_token_enc;
+    expect(stored).not.toContain(token!);
+
+    p.tamper({ noRefreshToken: true });
+    expect((await signIn(agent)).headers.location).toBe('/tests');
+    expect(listAuthUsers().map((u) => [u.id, u.hasRefreshToken])).toEqual([[user.id, false]]);
+    expect(readRefreshToken(user.id)).toBeNull();
+  });
+
+  it('logs once that the provider issued no refresh token, for two such sign-ins', async () => {
+    resetSignInNoticesForTests();
+    const line = 'The provider issued no refresh token: users are checked only when they sign in';
+    const count = () => warn.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes(line)).length;
+    await signIn(agent);
+    expect(count()).toBe(0);
+    p.tamper({ noRefreshToken: true });
+    expect((await signIn(agent)).headers.location).toBe('/tests');
+    p.tamper({ noRefreshToken: true });
+    expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
+    expect(count()).toBe(1);
+  });
+
+  describe('the person\'s CLI sessions', () => {
+    const earlier = Math.floor(Date.now() / 1000) - 60;
+    const addCliSession = (userId: string) => testDb.prepare(`
+      INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
+      VALUES (?, ?, 'default', 'admin', ?)
+    `).run(`h-${Math.random()}`, userId, new Date(Date.now() + 3_600_000).toISOString());
+    const cliSessions = (userId: string) =>
+      (testDb.prepare('SELECT COUNT(*) AS n FROM cli_refresh_tokens WHERE user_id = ?').get(userId) as { n: number }).n;
+
+    it('end when the provider gives no mapped role', async () => {
+      await signIn(agent);
+      const [user] = listAuthUsers();
+      addCliSession(user.id);
+      p.setUser({ sub: 's1', roles: ['Everyone'] });
+      expect((await signIn(request.agent(app))).headers.location).toBe('/no-access');
+      expect(cliSessions(user.id)).toBe(0);
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(true);
+    });
+
+    it('end when a sign-in brings another role', async () => {
+      await signIn(agent);
+      const [user] = listAuthUsers();
+      addCliSession(user.id);
+      p.setUser({ sub: 's1', roles: ['analyst'] });
+      expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
+      expect(cliSessions(user.id)).toBe(0);
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(true);
+    });
+
+    it('stay when a sign-in brings the same role, and on a first sign-in', async () => {
+      await signIn(agent);
+      const [user] = listAuthUsers();
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(false);
+      addCliSession(user.id);
+      expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
+      expect(cliSessions(user.id)).toBe(1);
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(false);
+    });
+
+    it('are not ended again when an inactive person signs in with the role they had', async () => {
+      await signIn(agent);
+      const [user] = listAuthUsers();
+      testDb.prepare('UPDATE auth_users SET active = 0 WHERE id = ?').run(user.id);
+      addCliSession(user.id);
+      expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
+      expect(cliSessions(user.id)).toBe(1);
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(false);
+    });
+  });
+
   it('logs no token, code or cookie value', async () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const)
       .map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
@@ -747,6 +828,9 @@ describe('sign-in routes (OIDC mode)', () => {
     const cb = new URL(await p.authorize(start.headers.location));
     const done = await agent.get(cb.pathname + cb.search);
     const session = sessionCookieOf(done)!;
+    const userId = listAuthUsers()[0].id;
+    const refresh = readRefreshToken(userId)!;
+    const sealedRefresh = (testDb.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?').get(userId) as { refresh_token_enc: string }).refresh_token_enc;
     const me = await agent.get('/api/auth/session');
     await agent.post('/api/auth/logout').set('X-CSRF-Token', me.body.csrfToken);
     // A failed callback too: the client logs a line there.
@@ -755,7 +839,7 @@ describe('sign-in routes (OIDC mode)', () => {
 
     const secrets = [
       tx, session, me.body.csrfToken as string, cb.searchParams.get('code')!, cb.searchParams.get('state')!,
-      p.lastIdToken()!, p.clientSecret,
+      p.lastIdToken()!, p.clientSecret, refresh, sealedRefresh,
     ];
     for (const s of secrets) expect(s.length).toBeGreaterThan(8);
     const logged = spies.flatMap((s) => s.mock.calls).map((args) => args.map((a) => inspect(a, { depth: 5 })).join(' ')).join('\n');

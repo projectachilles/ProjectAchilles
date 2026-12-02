@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import { getDatabase } from '../agent/database.js';
 import { parseAppRole, type AppRole } from '../../types/roles.js';
 import type { VerifiedIdentity } from './oidcClient.js';
+import { seal, unseal } from './sealed.js';
 
 export interface AuthUser {
   id: string;
@@ -18,6 +19,10 @@ export interface AuthUser {
   validatedAt: string;
   firstSeenAt: string;
   lastSeenAt: string;
+  /** A refresh token is stored for this user. The token itself is read only by readRefreshToken. */
+  hasRefreshToken: boolean;
+  refreshClaimAt: string | null;
+  refreshFailedAt: string | null;
 }
 
 interface AuthUserRow {
@@ -31,6 +36,9 @@ interface AuthUserRow {
   validated_at: string;
   first_seen_at: string;
   last_seen_at: string;
+  has_refresh_token: number;
+  refresh_claim_at: string | null;
+  refresh_failed_at: string | null;
 }
 
 // Name and email come from a token and are shown in the UI.
@@ -54,10 +62,47 @@ function toAuthUser(row: AuthUserRow): AuthUser | null {
     validatedAt: row.validated_at,
     firstSeenAt: row.first_seen_at,
     lastSeenAt: row.last_seen_at,
+    hasRefreshToken: row.has_refresh_token === 1,
+    refreshClaimAt: row.refresh_claim_at,
+    refreshFailedAt: row.refresh_failed_at,
   };
 }
 
-const COLUMNS = 'id, issuer, subject, name, email, role, active, validated_at, first_seen_at, last_seen_at';
+// The general read. It says whether a refresh token is stored, never what it
+// is: only readRefreshToken selects refresh_token_enc.
+const COLUMNS = 'id, issuer, subject, name, email, role, active, validated_at, first_seen_at, last_seen_at, '
+  + 'refresh_token_enc IS NOT NULL AS has_refresh_token, refresh_claim_at, refresh_failed_at';
+
+/** The longest refresh token stored. A longer one is not kept, as if none was issued. */
+export const REFRESH_TOKEN_MAX_CHARS = 6000;
+
+// Each user's token is sealed under a purpose of its own, so a value copied
+// to another user's row does not open there.
+const refreshPurpose = (userId: string) => `oidc-refresh-v1:${userId}`;
+
+// Lines logged once per process.
+let loggedTooLong = false;
+let loggedUnopened = false;
+
+/** Lets a test see the once-per-process lines again. */
+export function resetRefreshTokenNoticesForTests(): void {
+  loggedTooLong = false;
+  loggedUnopened = false;
+}
+
+// The column's value for this sign-in: the sealed token, or null when there is
+// none to keep (absent, empty, or too long).
+function sealedRefreshToken(userId: string, token: string | null): string | null {
+  if (token === null || token === '') return null;
+  if (token.length > REFRESH_TOKEN_MAX_CHARS) {
+    if (!loggedTooLong) {
+      loggedTooLong = true;
+      console.warn(`[auth] A refresh token longer than ${REFRESH_TOKEN_MAX_CHARS} characters was not stored: that user is checked only when they sign in`);
+    }
+    return null;
+  }
+  return seal(refreshPurpose(userId), token);
+}
 
 function isBlank(value: unknown): boolean {
   return typeof value !== 'string' || value.trim() === '';
@@ -66,40 +111,77 @@ function isBlank(value: unknown): boolean {
 /**
  * Records a sign-in: creates the user or updates the existing one with the
  * name, email and role the provider gave this time, and makes them active.
- * One statement, so two sign-ins at the same moment cannot make two rows.
+ * One statement makes or finds the row, so two sign-ins at the same moment
+ * cannot make two rows.
+ *
+ * The refresh token is stored sealed for the row's id, which is known only
+ * once that statement has run (an existing row keeps its id), so a second
+ * statement writes it; both run in one transaction (a savepoint inside the
+ * caller's). A sign-in always writes the column: no token clears an older one,
+ * whose grant is no longer the current one. It also clears the refresh claim
+ * and the last failure: a sign-in is a fresh answer from the provider.
  * Throws on an empty issuer or subject: such a key would name no one.
  */
 export function upsertSignedInUser(
   who: Pick<VerifiedIdentity, 'issuer' | 'subject' | 'name' | 'email' | 'oid' | 'tid'>,
   role: AppRole,
   now: Date = new Date(),
+  refreshToken: string | null = null,
 ): AuthUser {
   if (isBlank(who.issuer) || isBlank(who.subject)) {
     throw new Error('A signed-in user needs an issuer and a subject');
   }
   const db = getDatabase();
   const at = now.toISOString();
-  const row = db.prepare(`
-    INSERT INTO auth_users (id, issuer, subject, name, email, oid, tid, role, active, validated_at, first_seen_at, last_seen_at)
-    VALUES (@id, @issuer, @subject, @name, @email, @oid, @tid, @role, 1, @at, @at, @at)
-    ON CONFLICT(issuer, subject) DO UPDATE SET
-      name = excluded.name, email = excluded.email, oid = excluded.oid, tid = excluded.tid,
-      role = excluded.role, active = 1, validated_at = excluded.validated_at, last_seen_at = excluded.last_seen_at
-    RETURNING ${COLUMNS}
-  `).get({
-    id: 'ou_' + crypto.randomBytes(16).toString('base64url'),
-    issuer: who.issuer,
-    subject: who.subject,
-    name: cleanText(who.name),
-    email: cleanText(who.email),
-    oid: who.oid ?? null,
-    tid: who.tid ?? null,
-    role,
-    at,
-  }) as AuthUserRow;
-  const user = toAuthUser(row);
-  if (!user) throw new Error('Signed-in user was stored with an invalid role');
-  return user;
+  return db.transaction(() => {
+    const row = db.prepare(`
+      INSERT INTO auth_users (id, issuer, subject, name, email, oid, tid, role, active, validated_at, first_seen_at, last_seen_at)
+      VALUES (@id, @issuer, @subject, @name, @email, @oid, @tid, @role, 1, @at, @at, @at)
+      ON CONFLICT(issuer, subject) DO UPDATE SET
+        name = excluded.name, email = excluded.email, oid = excluded.oid, tid = excluded.tid,
+        role = excluded.role, active = 1, validated_at = excluded.validated_at, last_seen_at = excluded.last_seen_at,
+        refresh_claim_at = NULL, refresh_failed_at = NULL
+      RETURNING ${COLUMNS}
+    `).get({
+      id: 'ou_' + crypto.randomBytes(16).toString('base64url'),
+      issuer: who.issuer,
+      subject: who.subject,
+      name: cleanText(who.name),
+      email: cleanText(who.email),
+      oid: who.oid ?? null,
+      tid: who.tid ?? null,
+      role,
+      at,
+    }) as AuthUserRow;
+    const user = toAuthUser(row);
+    if (!user) throw new Error('Signed-in user was stored with an invalid role');
+    const sealed = sealedRefreshToken(user.id, refreshToken);
+    db.prepare('UPDATE auth_users SET refresh_token_enc = ? WHERE id = ?').run(sealed, user.id);
+    return { ...user, hasRefreshToken: sealed !== null };
+  })();
+}
+
+/**
+ * The user's refresh token, unsealed, or null when none is stored. A stored
+ * value that does not open (sealed for another user, a changed
+ * ENCRYPTION_SECRET, damaged) is null too, and is cleared so it is not tried
+ * again; that user is then checked only when they sign in.
+ */
+export function readRefreshToken(userId: string): string | null {
+  const db = getDatabase();
+  const row = db.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?')
+    .get(userId) as { refresh_token_enc: string | null } | undefined;
+  if (!row || row.refresh_token_enc === null) return null;
+  const token = unseal(refreshPurpose(userId), row.refresh_token_enc);
+  if (token !== null) return token;
+  // Only the value that failed: a sign-in may have stored a new one meanwhile.
+  db.prepare('UPDATE auth_users SET refresh_token_enc = NULL WHERE id = ? AND refresh_token_enc = ?')
+    .run(userId, row.refresh_token_enc);
+  if (!loggedUnopened) {
+    loggedUnopened = true;
+    console.warn(`[auth] The stored refresh token of user ${userId} could not be opened and was cleared: that user is checked only when they sign in`);
+  }
+  return null;
 }
 
 /**
@@ -112,6 +194,13 @@ export function deactivateUserByIdentity(issuer: string, subject: string): strin
     .prepare('UPDATE auth_users SET active = 0 WHERE issuer = ? AND subject = ? RETURNING id')
     .get(issuer, subject) as { id: string } | undefined;
   return row ? row.id : null;
+}
+
+/** The user with this issuer and subject, or null (also for a row whose role is not one of the four). */
+export function getAuthUserByIdentity(issuer: string, subject: string): AuthUser | null {
+  const row = getDatabase().prepare(`SELECT ${COLUMNS} FROM auth_users WHERE issuer = ? AND subject = ?`)
+    .get(issuer, subject) as AuthUserRow | undefined;
+  return row ? toAuthUser(row) : null;
 }
 
 export function getAuthUser(id: string): AuthUser | null {
