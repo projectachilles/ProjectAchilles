@@ -7,10 +7,12 @@ import { clerkAuth } from '@/lib/auth/clerk';
 import type { UserInfo } from '@/services/api/users';
 
 const listUsers = vi.fn();
+const signOutEverywhere = vi.fn();
 vi.mock('@/services/api/users', () => ({
   usersApi: {
     listUsers: (...a: unknown[]) => listUsers(...a),
     listInvitations: vi.fn(),
+    signOutEverywhere: (...a: unknown[]) => signOutEverywhere(...a),
   },
 }));
 
@@ -49,7 +51,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-beforeEach(() => listUsers.mockReset());
+beforeEach(() => { listUsers.mockReset(); signOutEverywhere.mockReset(); });
 afterEach(() => setAuthImplementation(clerkAuth));
 
 describe('ManagedUsersList', () => {
@@ -105,7 +107,7 @@ describe('ManagedUsersList', () => {
     render(<ManagedUsersList />);
     await screen.findByText('Ana Reyes');
     const headers = screen.getAllByRole('columnheader');
-    expect(headers.map((h) => h.textContent)).toEqual(['Name', 'Email', 'Role', 'Last sign-in', 'Status']);
+    expect(headers.map((h) => h.textContent)).toEqual(['Name', 'Email', 'Role', 'Last sign-in', 'Status', 'Actions']);
     for (const h of headers) expect(h).toHaveAttribute('scope', 'col');
   });
 
@@ -186,5 +188,94 @@ describe('ManagedUsersList', () => {
     await act(async () => first.resolve([user({ firstName: 'Old Name' })]));
     expect(await screen.findByText('New Name')).toBeInTheDocument();
     expect(screen.queryByText('Old Name')).not.toBeInTheDocument();
+  });
+
+  describe('Sign out everywhere', () => {
+    const dialogText = 'This ends their console sessions and their CLI sign-ins now.';
+
+    async function open(name = 'Ana Reyes', label = 'Sign Ana Reyes out everywhere') {
+      await screen.findByText(name);
+      const btn = within(row(name)).getByRole('button', { name: label });
+      await userEvent.click(btn);
+      return btn;
+    }
+
+    it('each row has a "Sign out everywhere" button', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({}), user({ id: 'ou_b', firstName: 'Luis Mora', active: false })]);
+      render(<ManagedUsersList />);
+      await screen.findByText('Ana Reyes');
+      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toBeInTheDocument();
+      expect(within(row('Luis Mora')).getByRole('button', { name: 'Sign Luis Mora out everywhere' })).toBeInTheDocument();
+    });
+
+    it('asks before acting', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      const btn = await open();
+      const dlg = screen.getByRole('button', { name: 'Cancel' }).closest('div.relative')! as HTMLElement;
+      expect(dlg).toHaveTextContent(dialogText);
+      expect(dlg).toHaveTextContent('They can sign in again unless their access is removed in Contoso.');
+      await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(signOutEverywhere).not.toHaveBeenCalled();
+      expect(screen.queryByText('Sign Ana Reyes out everywhere?')).not.toBeInTheDocument();
+      expect(btn).toHaveFocus();
+    });
+
+    it('signs the user out and says what happened', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({}), user({ id: 'ou_b', firstName: 'Luis Mora' })]);
+      signOutEverywhere.mockResolvedValue({ sessions: 2 });
+      render(<ManagedUsersList />);
+      await open('Luis Mora', 'Sign Luis Mora out everywhere');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(signOutEverywhere).toHaveBeenCalledTimes(1);
+      expect(signOutEverywhere).toHaveBeenCalledWith('ou_b');
+      const status = await within(row('Luis Mora')).findByRole('status');
+      expect(status).toHaveTextContent('Signed out everywhere.');
+      expect(within(row('Luis Mora')).queryByRole('button', { name: /everywhere/ })).not.toBeInTheDocument();
+      expect(within(row('Ana Reyes')).getByRole('button', { name: /everywhere/ })).toBeInTheDocument();
+      expect(screen.queryByText('Sign Luis Mora out everywhere?')).not.toBeInTheDocument();
+      expect(listUsers).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows the server's refusal", async () => {
+      setup();
+      listUsers.mockResolvedValue([user({ id: 'ou_b' })]);
+      signOutEverywhere.mockRejectedValue({ response: { data: { error: 'User not found' } } });
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(await within(row('Ana Reyes')).findByRole('status')).toHaveTextContent('User not found');
+      expect(screen.queryByText('Sign Ana Reyes out everywhere?')).not.toBeInTheDocument();
+      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toBeEnabled();
+    });
+
+    it('the button is disabled while a request is in flight', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      const d = deferred<{ sessions: number }>();
+      signOutEverywhere.mockReturnValue(d.promise);
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toBeDisabled();
+      await userEvent.click(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' }));
+      expect(signOutEverywhere).toHaveBeenCalledTimes(1);
+      await act(async () => d.resolve({ sessions: 1 }));
+      expect(await within(row('Ana Reyes')).findByRole('status')).toHaveTextContent('Signed out everywhere.');
+    });
+
+    it("the administrator's own row has the button too", async () => {
+      setup(undefined, 'ou_1');
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      await open();
+      const dlg = screen.getByRole('button', { name: 'Cancel' }).closest('div.relative')! as HTMLElement;
+      expect(dlg).toHaveTextContent(dialogText);
+      expect(dlg).toHaveTextContent('You will be signed out here as well.');
+      expect(dlg).not.toHaveTextContent('They can sign in again');
+    });
   });
 });
