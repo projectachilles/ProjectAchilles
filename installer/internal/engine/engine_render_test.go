@@ -1436,7 +1436,7 @@ func TestEngineOIDCFull(t *testing.T) {
 		envKV{"OIDC_SCOPES", "'openid profile email offline_access groups'"},
 		envKV{"OIDC_ROLE_CLAIM", "'groups'"},
 		envKV{"OIDC_ROLE_MAP", "'admin=/Security Team,operator=ops'"},
-		envKV{"OIDC_ORG_ID", "'org-main'"},
+		envKV{"OIDC_ORG_ID", `'org\\a\"b\nc'`},
 		envKV{"OIDC_SESSION_IDLE_MINUTES", "'60'"},
 		envKV{"OIDC_SESSION_MAX_HOURS", "'8'"},
 		envKV{"OIDC_REVALIDATE_MINUTES", "'30'"},
@@ -1482,6 +1482,15 @@ func TestEngineOIDCRefusals(t *testing.T) {
 		{name: "no client secret", extra: "OIDC_CLIENT_SECRET=\n", msg: "OIDC_CLIENT_SECRET"},
 		{name: "secret with a single quote", extra: `OIDC_CLIENT_SECRET="it's"` + "\n", msg: "OIDC_CLIENT_SECRET", hidden: []string{"it's"}},
 		{name: "value with a line break", extra: "OIDC_PROVIDER_NAME=$'Contoso\\nID'\n", msg: "OIDC_PROVIDER_NAME", hidden: []string{"Contoso"}},
+		// Compose's env-file parser reads \' as an escaped quote, so a value
+		// ending in an odd number of backslashes never closes its quote (and
+		// its error prints the next line's value). Every trailing backslash
+		// is refused, even counts too: one simple rule.
+		{name: "secret ending in a backslash", extra: `OIDC_CLIENT_SECRET='TopFakeValue\'` + "\n", msg: "OIDC_CLIENT_SECRET", hidden: []string{"TopFakeValue"}},
+		{name: "value ending in three backslashes", extra: `OIDC_CLIENT_ID='console\\\'` + "\n", msg: "OIDC_CLIENT_ID"},
+		{name: "value ending in two backslashes", extra: `OIDC_ROLE_CLAIM='groups\\'` + "\n", msg: "OIDC_ROLE_CLAIM"},
+		{name: "value that is one backslash", extra: `OIDC_PROVIDER_NAME='\'` + "\n", msg: "OIDC_PROVIDER_NAME"},
+		{name: "domain ending in a backslash", extra: `ACHILLES_DOMAIN='achilles.example.com\'` + "\n", msg: "ACHILLES_DOMAIN"},
 		{name: "plain http issuer", extra: "OIDC_ISSUER=http://login.example.com\n", msg: "OIDC_ISSUER"},
 		{name: "http issuer on a localhost lookalike", extra: "OIDC_ISSUER=http://localhost.example.com\n", msg: "OIDC_ISSUER"},
 		{name: "unknown OIDC_LOGOUT", extra: "OIDC_LOGOUT=everywhere\n", msg: "OIDC_LOGOUT"},

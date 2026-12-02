@@ -242,14 +242,20 @@ OIDC_KEYS=(OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_PROVIDER_NAME
 OIDC_CA_COPY="${REPO_ROOT}/deploy/oidc/ca.pem"
 OIDC_CA_IN_CONTAINER="/etc/achilles/oidc/ca.pem"
 
-# True when $1 holds a single quote or a line break: such a value can't be
-# written as KEY='value' for compose's env-file parser.
-unquotable() { [[ "$1" == *"'"* || "$1" == *$'\n'* || "$1" == *$'\r'* ]]; }
+# True when $1 holds a single quote or a line break, or ends in a backslash:
+# such a value can't be written as KEY='value' for compose's env-file parser.
+# It reads \' as an escaped quote, so a value ending in an odd number of
+# backslashes never closes its quote (compose then fails, printing the next
+# line's value). Every trailing backslash is refused, even counts too.
+unquotable() {
+  [[ "$1" == *"'"* || "$1" == *$'\n'* || "$1" == *$'\r'* || "$1" == *"\\" ]]
+}
+UNQUOTABLE_RULE="must not contain a single quote or a line break, or end in a backslash."
 
-# env_line KEY VALUE: one KEY='value' line. Compose's env-file parser reads a
-# single-quoted value literally ($, #, spaces, double quotes, backslashes).
-# Every value it writes is checked with unquotable in the validate phase (a
-# failure here would land in the file being written).
+# env_line KEY VALUE: one KEY='value' line. Compose's env-file parser keeps a
+# single-quoted value as written ($, #, spaces, double quotes, and backslashes
+# anywhere but at the end), so every value is checked with unquotable in the
+# validate phase first (a failure here would land in the file being written).
 env_line() { printf "%s='%s'\n" "$1" "$2"; }
 
 # The AUTH_MODE an earlier run wrote to backend/.env (quotes dropped), or
@@ -347,9 +353,9 @@ if [ "$AUTH_MODE" = oidc ]; then
   prompt_var OIDC_CLIENT_SECRET "OIDC client secret" yes
   # Messages name the key, never the value: it may be the client secret.
   for _k in "${OIDC_KEYS[@]}"; do
-    if unquotable "${!_k:-}"; then die "${_k} must not contain a single quote or a line break."; fi
+    if unquotable "${!_k:-}"; then die "${_k} ${UNQUOTABLE_RULE}"; fi
   done
-  if unquotable "$ACHILLES_DOMAIN"; then die "ACHILLES_DOMAIN must not contain a single quote or a line break."; fi
+  if unquotable "$ACHILLES_DOMAIN"; then die "ACHILLES_DOMAIN ${UNQUOTABLE_RULE}"; fi
   # Cheap checks only; the backend checks every setting when it starts.
   case "$OIDC_ISSUER" in
     https://?*|http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) : ;;
