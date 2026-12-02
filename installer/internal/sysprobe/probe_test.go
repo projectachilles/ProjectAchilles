@@ -197,3 +197,36 @@ func TestPreflightDiskExistingInstall(t *testing.T) {
 		t.Errorf("existing install with 30 GiB: got %v, want Pass", c.Status)
 	}
 }
+
+// An OIDC install has no use for Clerk: its egress check is left out, and
+// api.clerk.com is never contacted.
+func TestPreflightSkipClerkEgress(t *testing.T) {
+	s := good()
+	var asked []string
+	s.httpErr = map[string]error{}
+	cs := Preflight(context.Background(), &recordingSys{fakeSys: s, asked: &asked}, PreflightOptions{SkipClerkEgress: true})
+	for _, c := range cs {
+		if c.ID == "egress-clerk" {
+			t.Fatalf("egress-clerk ran: %+v", c)
+		}
+	}
+	for _, u := range asked {
+		if strings.Contains(u, "clerk") {
+			t.Fatalf("contacted %s", u)
+		}
+	}
+	if len(cs) != 10 {
+		t.Fatalf("want 10 checks, got %d", len(cs))
+	}
+	find(t, Preflight(context.Background(), good(), PreflightOptions{}), "egress-clerk")
+}
+
+type recordingSys struct {
+	*fakeSys
+	asked *[]string
+}
+
+func (r *recordingSys) HTTPReachable(ctx context.Context, u string) error {
+	*r.asked = append(*r.asked, u)
+	return r.fakeSys.HTTPReachable(ctx, u)
+}

@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Done  10 / 10
+────────────────────────────────────────────────────────────────────────────────
+ 
+ Push root.cer via GPO (Computer Configuration → Policies → Windows Settings →
+ Security Settings → Public Key Policies → Trusted Root Certification
+ Authorities). Never put enrollment tokens in GPO/SYSVOL.
+ 
+ Next steps
+   1. Register this redirect URI at the provider:
+      https://achilles.corp.example.com/api/auth/oidc/callback
+   2. The first administrator is whoever holds the admin role value (admin) at
+      Example IdP.
+   3. Register an agent version in the web UI before enrolling.
+   4. Create an enrollment token in the web UI, then enroll each endpoint as
+      shown above.
+ 
+ Day-2 commands (in /opt/projectachilles)
+   sudo ./achilles-installer status   health, certificates, last backup
+   sudo ./achilles-installer upgrade  move to a newer ProjectAchilles release
+   sudo ./achilles-installer backup   back up data, the CA and settings
+   sudo ./achilles-installer restore  restore a backup file
+ ↑ more above · ↑/↓ scroll
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · enter finish · ctrl+c quit

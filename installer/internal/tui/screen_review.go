@@ -11,6 +11,7 @@ import (
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
 )
 
 // reviewScreen shows every answer (secrets masked) and, once the admin
@@ -130,18 +131,30 @@ func (r *reviewScreen) rows() []string {
 		row("Certificates", "Let's Encrypt HTTP-01 · "+c.ACMEEmail)
 	}
 
-	clerk := "(not set)"
-	if k, err := clerkkey.DecodePublishable(c.ClerkPublishableKey); err == nil {
-		env := "development"
-		if k.Live {
-			env = "production"
+	if c.IsOIDC() {
+		row("Sign-in", "Your identity provider (OIDC) · "+orDefault(c.OIDCProviderName, "your organization"))
+		row("", "issuer "+c.OIDCIssuer)
+		row("", "client ID "+c.OIDCClientID)
+		row("", "client secret "+mask(c.OIDCClientSecret))
+		row("", "redirect URI to register at the provider:")
+		row("", oidccheck.RedirectURI(c.AchillesDomain)) // a row of its own: it fits at 80 columns
+		if c.OIDCCACertFile != "" {
+			row("", "CA file "+c.OIDCCACertFile)
 		}
-		clerk = fmt.Sprintf("%s key for %s (%s)", c.ClerkPublishableKey[:8], k.FAPIHost, env)
-	}
-	row("Clerk", clerk)
-	row("", "secret key "+mask(c.ClerkSecretKey))
-	if c.AdminEmail != "" {
-		row("", "first admin "+c.AdminEmail+" (invited after the install)")
+	} else {
+		clerk := "(not set)"
+		if k, err := clerkkey.DecodePublishable(c.ClerkPublishableKey); err == nil {
+			env := "development"
+			if k.Live {
+				env = "production"
+			}
+			clerk = fmt.Sprintf("%s key for %s (%s)", c.ClerkPublishableKey[:8], k.FAPIHost, env)
+		}
+		row("Clerk", clerk)
+		row("", "secret key "+mask(c.ClerkSecretKey))
+		if c.AdminEmail != "" {
+			row("", "first admin "+c.AdminEmail+" (invited after the install)")
+		}
 	}
 
 	if c.ESMode == "cloud" {

@@ -429,6 +429,29 @@ func orDefault(v, d string) string {
 	return v
 }
 
+// DefaultOIDCRoleMap is the backend's role map when OIDC_ROLE_MAP is unset:
+// each Achilles role is the provider value of the same name.
+const DefaultOIDCRoleMap = "admin=admin,operator=operator,analyst=analyst,explorer=explorer"
+
+// OIDCFieldProblem is Validate's verdict on one OIDC setting on its own
+// ("" = fine), so a form can check a field by the same rules. key is the
+// env-var name; settings that are judged together (the lifetimes) are only
+// checked one by one here.
+func OIDCFieldProblem(key, value string) string {
+	f, ok := lookup(key)
+	if !ok || f.s == nil || !strings.HasPrefix(key, "OIDC_") {
+		return ""
+	}
+	c := Config{AuthMode: "oidc"}
+	*f.s(&c) = value
+	for _, p := range c.validateOIDC() {
+		if p.Key == key {
+			return p.Message
+		}
+	}
+	return ""
+}
+
 // IsOIDC reports whether this install signs in with OIDC.
 func (c Config) IsOIDC() bool { return c.AuthMode == "oidc" }
 

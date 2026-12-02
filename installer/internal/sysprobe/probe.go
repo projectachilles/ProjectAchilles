@@ -63,6 +63,9 @@ type PreflightOptions struct {
 	// ExistingInstall marks a re-run over a working install: busy 80/443
 	// are then assumed to be our own Caddy.
 	ExistingInstall bool
+	// SkipClerkEgress leaves out the Clerk API check (an install that signs
+	// in through its own identity provider).
+	SkipClerkEgress bool
 }
 
 const (
@@ -81,8 +84,10 @@ func Preflight(ctx context.Context, s System, o PreflightOptions) []Check {
 	out = append(out,
 		checkEgress(ctx, s, "egress-docker", "Docker registry reachable", egressDockerURL, "registry-1.docker.io"),
 		checkEgress(ctx, s, "egress-github", "GitHub reachable", egressGitHubURL, "github.com"),
-		checkEgress(ctx, s, "egress-clerk", "Clerk API reachable", egressClerkURL, "api.clerk.com"),
 	)
+	if !o.SkipClerkEgress {
+		out = append(out, checkEgress(ctx, s, "egress-clerk", "Clerk API reachable", egressClerkURL, "api.clerk.com"))
+	}
 	out = append(out, checkDocker(s), checkTime(s))
 	return out
 }

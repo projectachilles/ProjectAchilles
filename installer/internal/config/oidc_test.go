@@ -269,3 +269,44 @@ func TestParseRoleMap(t *testing.T) {
 		t.Error("Validate skips the role map")
 	}
 }
+
+// OIDCFieldProblem is Validate's verdict on one setting alone, so the
+// wizard checks each field by the same rules without copying them.
+func TestOIDCFieldProblem(t *testing.T) {
+	for _, tc := range []struct{ key, val, want string }{
+		{"OIDC_ISSUER", "", "OIDC issuer URL is required"},
+		{"OIDC_ISSUER", "http://idp.example.org", "OIDC_ISSUER must be an https:// URL"},
+		{"OIDC_ISSUER", "https://login.microsoftonline.com/common/v2.0", "needs a tenant id"},
+		{"OIDC_ISSUER", "https://idp.example.org/it's", "must not contain a single quote"},
+		{"OIDC_ISSUER", "https://idp.example.org/realms/main", ""},
+		{"OIDC_CLIENT_ID", "", "OIDC client ID is required"},
+		{"OIDC_CLIENT_ID", "achilles", ""},
+		{"OIDC_CLIENT_SECRET", "", "OIDC client secret is required"},
+		{"OIDC_CLIENT_SECRET", `abc\`, "must not contain a single quote"},
+		{"OIDC_CLIENT_SECRET", "s3cret", ""},
+		{"OIDC_PROVIDER_NAME", "", ""},
+		{"OIDC_PROVIDER_NAME", "Bob's IdP", "must not contain a single quote"},
+		{"OIDC_ROLE_MAP", "", ""},
+		{"OIDC_ROLE_MAP", "boss=admin", `"boss" is not an Achilles role`},
+		{"OIDC_ROLE_MAP", "admin=admin,operator=operator", ""},
+		{"OIDC_CA_CERT_FILE", "", ""},
+		{"OIDC_CA_CERT_FILE", "/etc/ssl/ca.pem", ""},
+		{"OIDC_CA_CERT_FILE", "C:\\ca\\", "must not contain a single quote"},
+	} {
+		got := OIDCFieldProblem(tc.key, tc.val)
+		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%s=%q: got %q, want %q", tc.key, tc.val, got, tc.want)
+		}
+	}
+	// A message never carries the value: it may be the secret.
+	if got := OIDCFieldProblem("OIDC_CLIENT_SECRET", "topsecret'x"); strings.Contains(got, "topsecret") {
+		t.Errorf("message shows the value: %q", got)
+	}
+}
+
+func TestDefaultOIDCRoleMapParses(t *testing.T) {
+	m, err := ParseRoleMap(DefaultOIDCRoleMap)
+	if err != nil || m["admin"] != "admin" || len(m) != 4 {
+		t.Fatalf("%v %v", m, err)
+	}
+}

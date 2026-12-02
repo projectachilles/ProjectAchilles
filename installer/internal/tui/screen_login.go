@@ -9,10 +9,13 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/dnsclass"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
 )
 
 // probeTimeout bounds the Frontend API reachability check.
@@ -21,17 +24,42 @@ const probeTimeout = 5 * time.Second
 type loginStep int
 
 const (
-	loginKeys loginStep = iota // publishable + secret key
-	loginDNS                   // production keys: confirm Clerk's DNS records
+	loginMode        loginStep = iota // Clerk or your identity provider
+	loginKeys                         // Clerk: publishable + secret key
+	loginDNS                          // Clerk production keys: confirm Clerk's DNS records
+	loginOIDC                         // OIDC: the provider's settings
+	loginOIDCCheck                    // OIDC: reading the discovery document
+	loginOIDCConfirm                  // OIDC: warnings, or an unreachable provider
 )
 
-// loginScreen collects the Clerk keys. clerkkey.CheckFit runs live: an
-// error finding blocks Next, a warning doesn't. The decoded Frontend API
-// host is probed for reachability (warn only).
+// The sign-in modes the first step offers.
+const (
+	signInClerk = "clerk"
+	signInOIDC  = "oidc"
+)
+
+// Texts of the OIDC discovery check.
+const (
+	untrustedProvider   = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give its CA file below."
+	unreachableProvider = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
+	postOnlyProvider    = "This provider wants the client secret in the request body; the installer set that."
+)
+
+// loginScreen asks how people sign in: Clerk or the organization's own
+// identity provider (OIDC).
+//
+// Clerk: clerkkey.CheckFit runs live: an error finding blocks Next, a
+// warning doesn't. The decoded Frontend API host is probed for
+// reachability (warn only).
+//
+// OIDC: each field is checked by config's rules; on submit the provider's
+// discovery document is read and judged by oidccheck. A problem blocks, an
+// unreachable provider asks before going on.
 type loginScreen struct {
 	s    *shared
 	step loginStep
 	form *huh.Form
+	mode string // signInClerk | signInOIDC
 
 	pk, sk    string
 	admin     string // first admin's email (optional)
@@ -41,6 +69,16 @@ type loginScreen struct {
 	probeHost string // host the probe below belongs to
 	probing   bool
 	probeErr  error
+
+	// OIDC answers. secret stays empty when the stored one is kept.
+	name, issuer, clientID, secret, roleMap, caFile string
+	problems                                        []string // blocking, shown under the form
+	warnings                                        []string // loginOIDCConfirm
+	unreachable                                     bool     // loginOIDCConfirm is about an unreachable provider
+	post                                            bool     // the last check found a client_secret_post-only provider
+	proceed                                         string   // loginOIDCConfirm: continue | back
+	checkGen                                        int      // the discovery check an answer must belong to
+	cancel                                          context.CancelFunc
 }
 
 type clerkProbeMsg struct {
@@ -48,21 +86,59 @@ type clerkProbeMsg struct {
 	err  error
 }
 
+// discoveryMsg is a discovery check's answer; gen ties it to the check.
+type discoveryMsg struct {
+	gen  int
+	body []byte
+	err  error
+}
+
 func newLogin(s *shared) *loginScreen { return &loginScreen{s: s} }
 
-func (l *loginScreen) Title() string { return "Login (Clerk)" }
+func (l *loginScreen) Title() string { return "Login" }
 
 func (l *loginScreen) Help() string {
-	if l.step == loginDNS {
+	switch l.step {
+	case loginMode, loginDNS, loginOIDCConfirm:
 		return "↑/↓ choose · enter next · esc back · ctrl+c quit"
+	case loginOIDCCheck:
+		return "esc back · ctrl+c quit"
 	}
 	return "enter next field · shift+tab previous · esc back · ctrl+c quit"
 }
 
 func (l *loginScreen) Init() tea.Cmd {
-	l.pk, l.sk, l.admin = l.s.cfg.ClerkPublishableKey, l.s.cfg.ClerkSecretKey, l.s.cfg.AdminEmail
+	c := l.s.cfg
+	l.pk, l.sk, l.admin = c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail
 	l.attempted = false
-	return tea.Batch(l.toKeys(), l.maybeProbe())
+	l.mode = signInClerk
+	if c.IsOIDC() {
+		l.mode = signInOIDC
+	}
+	l.name, l.issuer, l.clientID, l.roleMap, l.caFile = c.OIDCProviderName, c.OIDCIssuer, c.OIDCClientID, c.OIDCRoleMap, c.OIDCCACertFile
+	if l.roleMap == "" {
+		l.roleMap = config.DefaultOIDCRoleMap
+	}
+	l.secret = ""
+	l.problems, l.warnings, l.post = nil, nil, false
+	l.stopCheck()
+	return l.toMode()
+}
+
+func (l *loginScreen) toMode() tea.Cmd {
+	l.step = loginMode
+	var cmd tea.Cmd
+	l.form, cmd = l.s.newForm(huh.NewGroup(
+		huh.NewSelect[string]().
+			Title("How do people sign in to the console?").
+			Description("Clerk is a hosted sign-in service. Your identity provider signs people in with their organization account (OpenID Connect).").
+			Options(
+				huh.NewOption("Clerk", signInClerk),
+				huh.NewOption("Your identity provider (OIDC)", signInOIDC),
+			).
+			Value(&l.mode),
+	))
+	return cmd
 }
 
 func (l *loginScreen) toKeys() tea.Cmd {
@@ -106,7 +182,7 @@ func (l *loginScreen) toKeys() tea.Cmd {
 				return validEmail(v)
 			}),
 	))
-	return cmd
+	return tea.Batch(cmd, l.maybeProbe())
 }
 
 func (l *loginScreen) toDNS() tea.Cmd {
@@ -123,6 +199,144 @@ func (l *loginScreen) toDNS() tea.Cmd {
 			Value(&l.dnsAnswer),
 	))
 	return cmd
+}
+
+// oidcRule is config.Validate's rule for one OIDC setting.
+func oidcRule(key string) func(string) error {
+	return func(v string) error {
+		if m := config.OIDCFieldProblem(key, strings.TrimSpace(v)); m != "" {
+			return errors.New(m)
+		}
+		return nil
+	}
+}
+
+// keepsSecret reports whether an empty secret entry keeps a stored one.
+func (l *loginScreen) keepsSecret() bool { return l.s.cfg.OIDCClientSecret != "" }
+
+func (l *loginScreen) toOIDC() tea.Cmd {
+	l.step = loginOIDC
+	secret := huh.NewInput().
+		Title("Client secret").
+		EchoMode(huh.EchoModePassword).
+		Value(&l.secret).
+		Validate(func(v string) error {
+			if l.keepsSecret() && strings.TrimSpace(v) == "" {
+				return nil
+			}
+			return oidcRule("OIDC_CLIENT_SECRET")(v)
+		})
+	if l.keepsSecret() {
+		secret.Description("leave empty to keep the stored secret")
+	}
+	var cmd tea.Cmd
+	l.form, cmd = l.s.newForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Provider name (optional: the sign-in button's text)").
+			Placeholder("your organization").
+			Value(&l.name).
+			Validate(oidcRule("OIDC_PROVIDER_NAME")),
+		huh.NewInput().
+			Title("Issuer URL").
+			Placeholder("https://login.example.com/…").
+			Value(&l.issuer).
+			Validate(oidcRule("OIDC_ISSUER")),
+		huh.NewInput().
+			Title("Client ID").
+			Value(&l.clientID).
+			Validate(oidcRule("OIDC_CLIENT_ID")),
+		secret,
+		huh.NewInput().
+			Title("Role map").
+			Description("Achilles role = the value your provider sends").
+			Value(&l.roleMap).
+			Validate(oidcRule("OIDC_ROLE_MAP")),
+		huh.NewInput().
+			Title("Private CA file (optional)").
+			Description("a PEM file on this server, only for a provider with a private certificate authority").
+			Value(&l.caFile).
+			Validate(oidcRule("OIDC_CA_CERT_FILE")),
+	))
+	return cmd
+}
+
+func (l *loginScreen) toConfirm() tea.Cmd {
+	l.step = loginOIDCConfirm
+	l.proceed = "continue"
+	label := "Continue"
+	if l.unreachable {
+		label = "Continue anyway"
+	}
+	var cmd tea.Cmd
+	l.form, cmd = l.s.newForm(huh.NewGroup(
+		huh.NewSelect[string]().
+			Options(
+				huh.NewOption(label, "continue"),
+				huh.NewOption("Go back and change it", "back"),
+			).
+			Value(&l.proceed),
+	))
+	return cmd
+}
+
+// startCheck reads the discovery document off the UI thread.
+func (l *loginScreen) startCheck() tea.Cmd {
+	l.stopCheck()
+	l.problems, l.warnings, l.unreachable, l.post = nil, nil, false, false
+	l.checkGen++
+	l.step = loginOIDCCheck
+	ctx, cancel := context.WithCancel(context.Background())
+	l.cancel = cancel
+	gen, url, ca, sys := l.checkGen, oidccheck.DiscoveryURL(l.issuer), l.caFile, l.s.deps.System
+	return func() tea.Msg {
+		if sys == nil {
+			return discoveryMsg{gen: gen, err: errors.New("this installer cannot read the provider's discovery document")}
+		}
+		body, err := sys.FetchJSON(ctx, url, ca)
+		return discoveryMsg{gen: gen, body: body, err: err}
+	}
+}
+
+// stopCheck cancels a running discovery check; its answer, if one still
+// comes, belongs to an older generation and is ignored.
+func (l *loginScreen) stopCheck() {
+	if l.cancel != nil {
+		l.cancel()
+		l.cancel = nil
+	}
+	l.checkGen++
+}
+
+// judge turns the discovery check's answer into the next step.
+func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
+	if l.cancel != nil {
+		l.cancel()
+		l.cancel = nil
+	}
+	switch err := m.err; {
+	case err == nil:
+		r := oidccheck.Check(l.issuer, m.body)
+		if len(r.Problems) > 0 {
+			l.problems = r.Problems
+			return l.toOIDC()
+		}
+		l.warnings, l.post = r.Warnings, r.TokenAuthMethod == "post"
+		if len(l.warnings) == 0 && !l.post {
+			return done(l)
+		}
+		return l.toConfirm()
+	case errors.Is(err, sysprobe.ErrUntrustedCertificate):
+		// A certificate this server does not trust fails at sign-in too.
+		l.problems = []string{untrustedProvider}
+	case errors.Is(err, sysprobe.ErrCAFile), errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
+		l.problems = []string{err.Error()}
+	case errors.Is(err, sysprobe.ErrUnreachable):
+		l.unreachable = true
+		return l.toConfirm()
+	default:
+		l.problems = []string{err.Error()}
+	}
+	return l.toOIDC()
 }
 
 // findings is CheckFit for the current input. "Required" findings wait
@@ -172,17 +386,34 @@ func (l *loginScreen) maybeProbe() tea.Cmd {
 }
 
 func (l *loginScreen) Back() (bool, tea.Cmd) {
-	if l.step == loginDNS {
+	switch l.step {
+	case loginKeys, loginOIDC:
+		return true, l.toMode()
+	case loginDNS:
 		return true, l.toKeys()
+	case loginOIDCCheck:
+		l.stopCheck()
+		return true, l.toOIDC()
+	case loginOIDCConfirm:
+		return true, l.toOIDC()
 	}
 	return false, nil
 }
 
 func (l *loginScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if m, ok := msg.(clerkProbeMsg); ok {
+	switch m := msg.(type) {
+	case clerkProbeMsg:
 		if m.host == l.probeHost {
 			l.probing, l.probeErr = false, m.err
 		}
+		return l, nil
+	case discoveryMsg:
+		if m.gen != l.checkGen || l.step != loginOIDCCheck {
+			return l, nil // a check the admin went back from
+		}
+		return l, l.judge(m)
+	}
+	if l.step == loginOIDCCheck {
 		return l, nil
 	}
 	completed, cmd := updateForm(l.form, msg)
@@ -193,10 +424,25 @@ func (l *loginScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return l, cmd
 	}
 	switch l.step {
+	case loginMode:
+		if l.mode == signInOIDC {
+			return l, tea.Batch(cmd, l.toOIDC())
+		}
+		return l, tea.Batch(cmd, l.toKeys())
 	case loginKeys:
 		l.pk, l.sk, l.admin = strings.TrimSpace(l.pk), strings.TrimSpace(l.sk), strings.TrimSpace(l.admin)
 		if k, ok := l.fapi(); ok && k.Live {
 			return l, tea.Batch(cmd, l.toDNS())
+		}
+		return l, tea.Batch(cmd, done(l))
+	case loginOIDC:
+		for _, v := range []*string{&l.name, &l.issuer, &l.clientID, &l.secret, &l.roleMap, &l.caFile} {
+			*v = strings.TrimSpace(*v)
+		}
+		return l, tea.Batch(cmd, l.startCheck())
+	case loginOIDCConfirm:
+		if l.proceed == "back" {
+			return l, tea.Batch(cmd, l.toOIDC())
 		}
 		return l, tea.Batch(cmd, done(l))
 	default:
@@ -208,12 +454,17 @@ func (l *loginScreen) View() tea.View {
 	t := l.s.theme
 	w := l.s.width - 2
 	var b strings.Builder
-	if l.step == loginDNS {
+	switch l.step {
+	case loginMode:
+		return tea.NewView(l.form.View())
+	case loginDNS:
 		k, _ := l.fapi()
 		b.WriteString(wrap(fmt.Sprintf("This production app's Frontend API is %s. Clerk's dashboard (Domains) lists DNS records (CNAMEs) for it to add to your public zone; sign-in fails until Clerk has verified them.", t.Strong.Render(k.FAPIHost)), l.s.width) + "\n\n")
 		b.WriteString(l.probeLine() + "\n\n")
 		b.WriteString(l.form.View())
 		return tea.NewView(b.String())
+	case loginOIDC, loginOIDCCheck, loginOIDCConfirm:
+		return tea.NewView(l.oidcView())
 	}
 	b.WriteString(t.Muted.Render(wrap(l.helpText(), l.s.width)) + "\n\n")
 	b.WriteString(l.form.View() + "\n\n")
@@ -228,6 +479,48 @@ func (l *loginScreen) View() tea.View {
 		}
 	}
 	return tea.NewView(strings.TrimRight(b.String(), "\n"))
+}
+
+// oidcView is the redirect URI to register, then the step's content.
+func (l *loginScreen) oidcView() string {
+	t := l.s.theme
+	w := l.s.width - 2
+	top := t.Muted.Render("Redirect URI to register at the provider:") + "\n" +
+		"  " + t.Code.Render(oidccheck.RedirectURI(l.s.cfg.AchillesDomain)) + "\n"
+	switch l.step {
+	case loginOIDCCheck:
+		return top + "\n" + t.Muted.Render(wrap("Checking the provider's discovery document at "+oidccheck.DiscoveryURL(l.issuer)+"…", l.s.width))
+	case loginOIDCConfirm:
+		var b strings.Builder
+		b.WriteString(top + "\n")
+		if l.unreachable {
+			b.WriteString(t.warn(wrap(unreachableProvider, w)) + "\n")
+		}
+		for _, m := range l.warnings {
+			b.WriteString(t.warn(wrap(m, w)) + "\n")
+		}
+		if l.post {
+			b.WriteString(t.ok(wrap(postOnlyProvider, w)) + "\n")
+		}
+		b.WriteString("\n" + l.form.View())
+		return b.String()
+	}
+	var bottom strings.Builder
+	for _, p := range l.problems {
+		bottom.WriteString(t.bad(wrap(p, w)) + "\n")
+	}
+	under := strings.TrimRight(bottom.String(), "\n")
+	// The form scrolls in what the redirect URI and the problems leave.
+	avail := l.s.height - lipgloss.Height(top) - 1
+	if under != "" {
+		avail -= lipgloss.Height(under) + 1
+	}
+	l.form.WithHeight(max(avail, 6))
+	out := top + "\n" + l.form.View()
+	if under != "" {
+		out = strings.TrimRight(out, "\n ") + "\n\n" + under
+	}
+	return out
 }
 
 // helpText explains which Clerk keys fit this server name.
@@ -257,7 +550,26 @@ func (l *loginScreen) probeLine() string {
 	}
 }
 
-// Apply stores the keys and the first admin.
+// Apply stores the chosen mode's answers and leaves the other mode's as
+// they were, so switching back is one step. A Clerk install over a file
+// with no AUTH_MODE writes none (the file stays as it was before the choice
+// existed).
 func (l *loginScreen) Apply(c *config.Config) {
+	if l.mode == signInOIDC {
+		c.AuthMode = "oidc"
+		c.OIDCProviderName, c.OIDCIssuer, c.OIDCClientID = l.name, l.issuer, l.clientID
+		if l.secret != "" {
+			c.OIDCClientSecret = l.secret
+		}
+		c.OIDCRoleMap, c.OIDCCACertFile = l.roleMap, l.caFile
+		if l.post {
+			c.OIDCTokenAuthMethod = "post"
+		}
+		return
+	}
+	c.AuthMode = ""
+	if e := l.s.existing; e != nil && e.AuthMode != "" {
+		c.AuthMode = "clerk"
+	}
 	c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = l.pk, l.sk, l.admin
 }

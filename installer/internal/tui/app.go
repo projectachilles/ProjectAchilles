@@ -1,7 +1,8 @@
 // Package tui is the achilles-installer wizard: a Bubble Tea app that walks
 // the admin through an ordered list of screens, each owning one part of
 // deploy.config.env. The TUI only reads the host (preflight, DNS, the
-// existing CA, the Clerk reachability probe); every change to the server is
+// existing CA, the Clerk reachability probe, an identity provider's
+// discovery document); every change to the server is
 // the engine's job, which the install screen runs. The TUI's own writes are
 // the Enterprise-CA / bring-your-own certificate material under
 // deploy/caddy/certs/ and, once the admin confirms on Review,

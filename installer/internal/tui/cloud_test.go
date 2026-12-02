@@ -219,7 +219,7 @@ func TestSwitchToPublicInterfaceResetsCertDefault(t *testing.T) {
 	d.enter()
 	d.waitText("the IP 10.110.0.2")
 	d.enter()
-	d.waitText("Login (Clerk)")
+	d.waitText("Login", oidcChoice)
 	d.esc() // back to Certificates
 	d.waitText("Certificates", "ProjectAchilles CA")
 	d.esc() // back to Network
@@ -247,7 +247,7 @@ func TestHTTP01ClearsDNSCredentials(t *testing.T) {
 	d.enter()
 	d.typ("dop_v1_SECRET")
 	d.enter()
-	d.waitText("Login (Clerk)")
+	d.waitText("Login", oidcChoice)
 	d.esc()
 	d.waitText("Certificates", "Let's Encrypt HTTP-01")
 	d.up() // HTTP-01

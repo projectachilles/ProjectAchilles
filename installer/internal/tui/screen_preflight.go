@@ -58,7 +58,11 @@ func (p *preflightScreen) run() tea.Cmd {
 	p.gen++
 	p.running, p.checks, p.blocked = true, nil, ""
 	gen, sys := p.gen, p.s.deps.System
-	opts := sysprobe.PreflightOptions{ExistingInstall: p.s.existing != nil}
+	opts := sysprobe.PreflightOptions{
+		ExistingInstall: p.s.existing != nil,
+		// An OIDC install never talks to Clerk.
+		SkipClerkEgress: p.s.existing != nil && p.s.existing.IsOIDC(),
+	}
 	return tea.Batch(p.spin.Tick, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
 		defer cancel()

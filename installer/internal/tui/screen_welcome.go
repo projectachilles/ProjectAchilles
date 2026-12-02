@@ -128,7 +128,7 @@ func (w *welcomeScreen) View() tea.View {
 			"Check that this server is ready (read-only)",
 			"Pick the network interface and the server's DNS name",
 			"Choose how HTTPS certificates are issued",
-			"Login (Clerk), analytics and organisation settings",
+			"Login, analytics and organisation settings",
 			"Review everything, then install",
 		} {
 			fmt.Fprintf(&b, "  %s %s\n", t.Brand.Render(fmt.Sprintf("%d.", i+1)), step)

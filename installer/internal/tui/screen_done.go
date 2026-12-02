@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/projectachilles/ProjectAchilles/installer/internal/ca"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
 )
 
 // windowsOneLiner enrolls a Windows endpoint; <TOKEN> stays a placeholder
@@ -77,9 +79,10 @@ func (d *doneScreen) refresh() {
 }
 
 // startAdmin makes ADMIN_EMAIL an admin, once: Init also runs on resize.
+// An OIDC install has no Clerk to ask, whatever ADMIN_EMAIL still says.
 func (d *doneScreen) startAdmin() tea.Cmd {
 	c, f := *d.s.cfg, d.s.deps.Admin
-	if d.admin != adminIdle || c.AdminEmail == "" || f == nil {
+	if d.admin != adminIdle || c.IsOIDC() || c.AdminEmail == "" || f == nil {
 		return nil
 	}
 	d.admin = adminRunning
@@ -106,6 +109,36 @@ func (d *doneScreen) adminStep(url string) string {
 	default:
 		return d.adminRes.Message() + " Sign in at " + url + "."
 	}
+}
+
+// oidcSteps are an OIDC install's first "Next steps": register the redirect
+// URI, and who the first administrator is.
+func oidcSteps(c *config.Config) []string {
+	return []string{
+		"Register this redirect URI at the provider: " + oidccheck.RedirectURI(c.AchillesDomain),
+		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) at %s.",
+			adminRoleValues(c.OIDCRoleMap), orDefault(c.OIDCProviderName, "your identity provider")),
+	}
+}
+
+// adminRoleValues names the provider values the role map gives the admin
+// role (the backend's default map when none is set).
+func adminRoleValues(roleMap string) string {
+	m, err := config.ParseRoleMap(orDefault(roleMap, config.DefaultOIDCRoleMap))
+	if err != nil {
+		return "see OIDC_ROLE_MAP"
+	}
+	var vals []string
+	for v, role := range m {
+		if role == "admin" {
+			vals = append(vals, v)
+		}
+	}
+	if len(vals) == 0 {
+		return "none: the role map gives no value the admin role"
+	}
+	sort.Strings(vals)
+	return strings.Join(vals, ", ")
 }
 
 // plain is the whole content without styling (also the terminal summary).
@@ -141,11 +174,14 @@ func (d *doneScreen) build() []string {
 	}
 
 	add(t.Title.Render("Next steps"))
-	for i, step := range []string{
-		d.adminStep(url),
+	first := []string{d.adminStep(url)}
+	if c.IsOIDC() {
+		first = oidcSteps(c)
+	}
+	for i, step := range append(first,
 		"Register an agent version in the web UI before enrolling.",
 		"Create an enrollment token in the web UI, then enroll each endpoint as shown above.",
-	} {
+	) {
 		// "  1. " then continuation lines hang under the text
 		add(fmt.Sprintf("  %d. ", i+1) + strings.ReplaceAll(wrap(step, w-5), "\n", "\n     "))
 	}
