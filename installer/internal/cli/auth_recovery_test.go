@@ -26,7 +26,8 @@ func stillOldRoute(repo, oldName, newMode string, hasBak bool) string {
 	case newMode == "oidc":
 		return s + "To undo: remove the AUTH_MODE line from " + cfg + "."
 	default:
-		return s + "To undo: put AUTH_MODE=oidc back in " + cfg + "."
+		return s + "To undo: put AUTH_MODE=oidc and the OIDC_* settings back in " + cfg +
+			" (the installed values are in " + filepath.Join(repo, "backend", ".env") + ")."
 	}
 }
 
@@ -249,5 +250,100 @@ func TestAuthSwitchFailureWithoutAReadableInstall(t *testing.T) {
 	want := "The deploy script failed. " + genericRoute(repo, false) + "\n"
 	if res.code != 1 || !strings.HasSuffix(res.err, want) {
 		t.Fatalf("exit %d, stderr does not end with %q:\n%s", res.code, want, res.all())
+	}
+}
+
+// A .bak of the other mode (the pre-switch file an earlier successful switch
+// left) is not the settings the install runs with: no kept-line, no cp as the
+// undo, and the undo printed instead gives a file the installer accepts.
+func TestAuthOtherModeBakIsNeverTheUndo(t *testing.T) {
+	// A Clerk install whose .bak is an OIDC file; the operator edits
+	// AUTH_MODE=oidc in and runs auth set --mode oidc.
+	handOIDC := clerkCfg + "AUTH_MODE='oidc'\nOIDC_ISSUER='" + goodIssuer + "'\nOIDC_CLIENT_ID='achilles'\nOIDC_CLIENT_SECRET='" + testSecret + "'\n"
+	repo := authRepo(t, "clerk", handOIDC)
+	writeT(t, cfgIn(repo)+".bak", oidcWithClerkCfg)
+	res := runAuth(t, repo, authOpts{engineErr: exitCode(3)}, "auth", "set", "--mode", "oidc", "--yes")
+	if want := "The deploy script failed. " + stillOldRoute(repo, "Clerk", "oidc", false) + "\n"; res.code != 1 || !strings.HasSuffix(res.err, want) {
+		t.Fatalf("to OIDC: exit %d, want suffix\n%s\ngot:\n%s", res.code, want, res.all())
+	}
+	if strings.Contains(res.out, ".bak is kept") || strings.Contains(res.err, "cp ") {
+		t.Errorf("to OIDC: the other mode's .bak was offered:\n%s", res.all())
+	}
+	if readFileT(t, cfgIn(repo)+".bak") != oidcWithClerkCfg {
+		t.Error("to OIDC: the .bak changed")
+	}
+	c := cfgOf(t, repo)
+	c.AuthMode = ""
+	if err := c.Write(cfgIn(repo)); err != nil {
+		t.Fatal(err)
+	}
+	if r := runAuth(t, repo, authOpts{}, "auth", "show"); r.code != 0 || !strings.Contains(r.out, "Sign-in: Clerk") {
+		t.Fatalf("to OIDC, after the undo: exit %d: %s", r.code, r.all())
+	}
+
+	// The mirror: an OIDC install whose .bak is a Clerk file, the file
+	// edited to Clerk, auth set --mode clerk.
+	handClerk := strings.Replace(oidcWithClerkCfg, "AUTH_MODE='oidc'\n", "", 1)
+	repo = authRepo(t, "oidc", handClerk)
+	writeT(t, cfgIn(repo)+".bak", clerkCfg)
+	res = runAuth(t, repo, authOpts{engineErr: exitCode(3)}, "auth", "set", "--mode", "clerk", "--yes")
+	if want := "The deploy script failed. " + stillOldRoute(repo, "OIDC", "clerk", false) + "\n"; res.code != 1 || !strings.HasSuffix(res.err, want) {
+		t.Fatalf("to Clerk: exit %d, want suffix\n%s\ngot:\n%s", res.code, want, res.all())
+	}
+	if strings.Contains(res.out, ".bak is kept") || strings.Contains(res.err, "cp ") {
+		t.Errorf("to Clerk: the other mode's .bak was offered:\n%s", res.all())
+	}
+	c = cfgOf(t, repo)
+	c.AuthMode = "oidc"
+	if err := c.Write(cfgIn(repo)); err != nil {
+		t.Fatal(err)
+	}
+	if r := runAuth(t, repo, authOpts{}, "auth", "show"); r.code != 0 || !strings.Contains(r.out, "Sign-in: OIDC") {
+		t.Fatalf("to Clerk, after the undo: exit %d: %s", r.code, r.all())
+	}
+
+	// An unreadable .bak does not count either.
+	repo = authRepo(t, "clerk", handOIDC)
+	writeT(t, cfgIn(repo)+".bak", "AUTH_MODE='saml'\n")
+	res = runAuth(t, repo, authOpts{engineErr: exitCode(3)}, "auth", "set", "--mode", "oidc", "--yes")
+	if strings.Contains(res.out, ".bak is kept") || strings.Contains(res.err, "cp ") {
+		t.Errorf("unreadable .bak offered:\n%s", res.all())
+	}
+}
+
+// The retry after a failed switch carries the organization the run was
+// given with --org: pasted as printed (plus --yes), it is accepted where
+// the report has rows of no organization.
+func TestAuthSwitchRetryCarriesTheOrg(t *testing.T) {
+	rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":true}],"unscopedRows":3}`
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep, engineErr: exitCode(3)}, withArgs(toOIDC, "--org", "org_2abc")...)
+	cmds := printedCommands(res.err)
+	want := binOf(repo) + " auth set --mode oidc --org org_2abc"
+	if res.code != 1 || len(cmds) == 0 || cmds[0] != want {
+		t.Fatalf("exit %d, commands %q, want first %q:\n%s", res.code, cmds, want, res.all())
+	}
+	args := append(strings.Fields(strings.TrimPrefix(cmds[0], binOf(repo)+" ")), "--yes")
+	retry := runAuth(t, repo, authOpts{report: &rep}, args...)
+	if retry.code != 0 || retry.engineRuns != 1 || cfgOf(t, repo).OIDCOrgID != "org_2abc" {
+		t.Fatalf("retry: exit %d, engine %d: %s", retry.code, retry.engineRuns, retry.all())
+	}
+
+	// Chosen automatically (one organization, nothing unowned): no --org.
+	rep = `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":true}],"unscopedRows":0}`
+	repo = authRepo(t, "clerk", clerkCfg)
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep, engineErr: exitCode(3)}, toOIDC...)
+	if cmds := printedCommands(res.err); len(cmds) == 0 || cmds[0] != binOf(repo)+" auth set --mode oidc" {
+		t.Fatalf("automatic: commands %q", cmds)
+	}
+}
+
+// auth show with nothing installed points at the install, not at auth set.
+func TestAuthShowWithNothingInstalled(t *testing.T) {
+	repo := authRepo(t, "", clerkCfg)
+	res := runAuth(t, repo, authOpts{}, "auth", "show")
+	want := "Nothing is installed yet. To choose how people sign in, run:\n  sudo " + binOf(repo) + " install\n"
+	if res.code != 0 || !strings.HasSuffix(res.out, want) || strings.Contains(res.out, "auth set") {
+		t.Fatalf("exit %d:\n%s", res.code, res.out)
 	}
 }

@@ -412,7 +412,7 @@ func TestAuthSwitchFromADisagreement(t *testing.T) {
 	if res.code != 0 || readFileT(t, cfgIn(repo)+".bak") != clerkCfg || cfgOf(t, repo).OIDCClientID != "achilles-2" {
 		t.Fatalf("exit %d: %s", res.code, res.all())
 	}
-	if !strings.Contains(res.out, "  deploy.config.env.bak is kept as it is (the settings the install runs with now).\n") ||
+	if !strings.Contains(res.out, "  deploy.config.env.bak is kept as it is (the settings from before the switch was first tried).\n") ||
 		strings.Contains(res.out, "The previous settings") {
 		t.Errorf("summary:\n%s", res.out)
 	}

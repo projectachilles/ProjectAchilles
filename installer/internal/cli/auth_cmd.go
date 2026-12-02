@@ -325,13 +325,14 @@ func authShowCmd(dio day2IO, name string) Handler {
 		if err != nil {
 			return err
 		}
-		printAuth(dio.stdout, root, c)
+		_, installed := config.InstalledMode(root)
+		printAuth(dio.stdout, root, c, installed)
 		return nil
 	}
 }
 
 // printAuth shows the sign-in settings, never the client secret.
-func printAuth(w io.Writer, root string, c config.Config) {
+func printAuth(w io.Writer, root string, c config.Config, installed bool) {
 	if !c.IsOIDC() {
 		fmt.Fprintln(w, "Sign-in: Clerk")
 		// As the wizard's Review shows it; never the secret key.
@@ -344,6 +345,12 @@ func printAuth(w io.Writer, root string, c config.Config) {
 			clerk = fmt.Sprintf("%s key for %s (%s)", tui.ShownValue(strings.TrimSpace(c.ClerkPublishableKey)[:8]), tui.ShownValue(k.FAPIHost), env)
 		}
 		fmt.Fprintf(w, "  %s  %s\n", "Clerk", clerk)
+		if !installed {
+			// auth set refuses with nothing installed: the wizard chooses.
+			fmt.Fprintln(w, "Nothing is installed yet. To choose how people sign in, run:")
+			fmt.Fprintln(w, cmdLine(root, "install"))
+			return
+		}
 		fmt.Fprintln(w, "To sign people in with your identity provider, run:")
 		fmt.Fprintln(w, cmdLine(root, "auth", "set", "--mode", "oidc", "--issuer", "<url>", "--client-id", "<id>"))
 		return
@@ -619,7 +626,7 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			first = "sign-in: Clerk → OIDC"
 		}
-		printAuthSummary(dio.stdout, old, nw, first, append(extra, bakKeptLine(cfgPath, backup)...))
+		printAuthSummary(dio.stdout, old, nw, first, append(extra, bakKeptLine(cfgPath, installedAs, backup)...))
 		if switching {
 			fmt.Fprintln(dio.stdout, switchSignOutLine)
 		}
@@ -642,7 +649,14 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			from, to = "clerk", "oidc"
 		}
-		wr, err := writeAndRunAuth(ctx, dio, root, cfgPath, *caDir, nw, backup, from, to, env...)
+		// The retry after a failed switch carries an organization chosen
+		// with --org (by now a reported, usable id): without it the report
+		// would ask again.
+		retryOrg := ""
+		if switching && given["org"] && pasteableArg(nw.OIDCOrgID) {
+			retryOrg = nw.OIDCOrgID
+		}
+		wr, err := writeAndRunAuth(ctx, dio, root, cfgPath, *caDir, nw, backup, from, to, retryOrg, env...)
 		if err != nil {
 			return err
 		}
@@ -663,14 +677,28 @@ func authSetCmd(dio day2IO) Handler {
 
 // bakKeptLine is the summary's line for a write that keeps an existing
 // .bak as it is (the file already says another mode than the install runs).
-func bakKeptLine(cfgPath string, backup bool) []string {
-	if backup {
+// Only a .bak of the installed mode counts: one of the other mode (the file
+// from before an earlier successful switch) is not what the install runs.
+func bakKeptLine(cfgPath, installedAs string, backup bool) []string {
+	if backup || !bakOfInstalledMode(cfgPath, installedAs) {
 		return nil
 	}
-	if _, err := os.Lstat(cfgPath + ".bak"); err != nil {
-		return nil
+	return []string{"deploy.config.env.bak is kept as it is (the settings from before the switch was first tried)."}
+}
+
+// bakOfInstalledMode reports whether <cfgPath>.bak can be loaded and says
+// the installed sign-in mode: only then is it an undo.
+func bakOfInstalledMode(cfgPath, installedAs string) bool {
+	b, err := config.Load(cfgPath + ".bak")
+	if err != nil {
+		return false
 	}
-	return []string{"deploy.config.env.bak is kept as it is (the settings the install runs with now)."}
+	for _, p := range b.Validate() {
+		if p.Key == "AUTH_MODE" {
+			return false
+		}
+	}
+	return configMode(b) == installedAs
 }
 
 // backupNote names the .bak once, when this run wrote one: it holds the
@@ -721,7 +749,7 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 		}
 		return exitWith(1, fmt.Errorf("%d setting(s) need fixing. Nothing was changed", len(ps)))
 	}
-	printAuthSummary(dio.stdout, old, nw, "sign-in: OIDC → Clerk", bakKeptLine(cfgPath, backup))
+	printAuthSummary(dio.stdout, old, nw, "sign-in: OIDC → Clerk", bakKeptLine(cfgPath, "oidc", backup))
 	fmt.Fprintln(dio.stdout, switchSignOutLine)
 	ok := authConfirmed(dio, yes)
 	if err := interrupted(ctx); err != nil {
@@ -731,7 +759,7 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 		fmt.Fprintln(dio.stdout, authNothingChanged)
 		return nil
 	}
-	wr, err := writeAndRunAuth(ctx, dio, root, cfgPath, caDir, nw, backup, "oidc", "clerk", switchAuthModeEnv)
+	wr, err := writeAndRunAuth(ctx, dio, root, cfgPath, caDir, nw, backup, "oidc", "clerk", "", switchAuthModeEnv)
 	if err != nil {
 		return err
 	}
@@ -834,7 +862,7 @@ func interrupted(ctx context.Context) error {
 // it could not be started (the cause, exit 1); or it was interrupted (exit
 // 130). Then how to go on: after a switch, the routes that work, read from
 // what backend/.env says now (switchRecovery); otherwise genericRecovery.
-func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, backup bool, from, to string, env ...string) (day2.WriteResult, error) {
+func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, backup bool, from, to, retryOrg string, env ...string) (day2.WriteResult, error) {
 	if err := interrupted(ctx); err != nil {
 		return day2.WriteResult{}, err
 	}
@@ -865,7 +893,7 @@ func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir strin
 		lead = cause + " "
 	}
 	if from != "" {
-		if r := switchRecovery(root, cfgPath, from, to, intr); r != "" {
+		if r := switchRecovery(root, cfgPath, from, to, retryOrg, intr); r != "" {
 			return wr, exitWith(code, errors.New(lead+r))
 		}
 	}
@@ -889,6 +917,25 @@ func genericRecovery(root, cfgPath string, intr bool) string {
 		cmdLine(root, "install", "--config", cfgPath, "--yes")
 }
 
+// retryWords is the retry of a switch to mode: auth set --mode <mode>, and
+// --org <id> when the run was given one.
+func retryWords(mode, org string) []string {
+	w := []string{"auth", "set", "--mode", mode}
+	if org != "" {
+		w = append(w, "--org", org)
+	}
+	return w
+}
+
+// pasteableArg reports whether v can be printed in a command line exactly as
+// typed: shown unchanged by the escaping helper and holding nothing a shell
+// would read otherwise.
+func pasteableArg(v string) bool {
+	return v != "" && tui.ShownValue(v) == v && !strings.ContainsFunc(v, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_.:@+-", r))
+	})
+}
+
 // modeName is a sign-in mode as the texts name it.
 func modeName(mode string) string {
 	if mode == "oidc" {
@@ -907,9 +954,10 @@ func modeName(mode string) string {
 //     the .bak must not be copied back (the install and the file would then
 //     disagree);
 //   - it says the old mode: only the file changed, so auth set --mode <new>
-//     tries again (it starts from a disagreement), and undoing is the .bak
-//     copied back, or, with none, the AUTH_MODE line put right.
-func switchRecovery(root, cfgPath, from, to string, intr bool) string {
+//     (with the --org the run was given) tries again (it starts from a
+//     disagreement), and undoing is the .bak copied back when it holds the
+//     installed mode, or else the AUTH_MODE line put right.
+func switchRecovery(root, cfgPath, from, to, retryOrg string, intr bool) string {
 	installed, ok := config.InstalledMode(root)
 	switch {
 	case !ok:
@@ -927,15 +975,15 @@ func switchRecovery(root, cfgPath, from, to string, intr bool) string {
 		return s + "To go back to " + modeName(from) + ":\n" + cmdLine(root, "auth", "set", "--mode", from)
 	default:
 		s := "The install still signs in with " + modeName(from) + "; only deploy.config.env was changed.\n" +
-			"To try again after fixing the cause:\n" + cmdLine(root, "auth", "set", "--mode", to) + "\n"
-		bak := cfgPath + ".bak"
-		switch _, err := os.Lstat(bak); {
-		case err == nil:
-			return s + "To undo:\n  sudo cp " + bak + " " + cfgPath
+			"To try again after fixing the cause:\n" + cmdLine(root, retryWords(to, retryOrg)...) + "\n"
+		switch {
+		case bakOfInstalledMode(cfgPath, installed):
+			return s + "To undo:\n  sudo cp " + cfgPath + ".bak " + cfgPath
 		case to == "oidc":
 			return s + "To undo: remove the AUTH_MODE line from " + cfgPath + "."
 		default:
-			return s + "To undo: put AUTH_MODE=oidc back in " + cfgPath + "."
+			return s + "To undo: put AUTH_MODE=oidc and the OIDC_* settings back in " + cfgPath +
+				" (the installed values are in " + filepath.Join(root, "backend", ".env") + ")."
 		}
 	}
 }
