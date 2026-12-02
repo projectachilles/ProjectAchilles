@@ -13,6 +13,7 @@
 //  - GET /endpoint/v1/endpoints/{id}/tamper-protection (returns the tamper
 //    password) is not on the allowlist and has no method.
 
+import { AppError } from '../../middleware/error.middleware.js';
 import type { SophosCredentials, SophosPermissionMode } from '../../types/sophos.js';
 import { describeError, isRetryableNetworkError } from '../shared/networkError.js';
 
@@ -79,10 +80,9 @@ export class SophosApiError extends Error {
 }
 
 /** Raised when a request is outside the allowlist or a write is attempted in read_only mode. */
-export class SophosPermissionError extends Error {
-  readonly statusCode = 403;
+export class SophosPermissionError extends AppError {
   constructor(message: string) {
-    super(message);
+    super(message, 403);
     this.name = 'SophosPermissionError';
   }
 }

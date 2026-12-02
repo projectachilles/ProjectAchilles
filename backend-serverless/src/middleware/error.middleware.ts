@@ -24,7 +24,7 @@ export function notFoundHandler(req: Request, res: Response) {
 }
 
 const UPSTREAM_AUTH_STATUSES: ReadonlySet<number> = new Set([401, 403, 407]);
-const UPSTREAM_AUTH_MESSAGE = "A connected service refused the console's credentials or permissions.";
+const UPSTREAM_AUTH_MESSAGE = "A connected service refused the console's request.";
 
 /**
  * The console's own errors: an AppError, an error made by Express's own
@@ -37,22 +37,32 @@ function isConsoleError(err: object): boolean {
 }
 
 /**
- * The status a failed request is answered with. A status counts only when it
- * is a whole number from 400 to 599, else 500. An error of another service
- * (Elasticsearch, an EDR API) that carries 401, 403 or 407 is the failure of a
- * dependency, not of the caller's sign-in: it is answered as 502, so a client
- * never takes it for its own credentials being refused.
+ * The status to answer with for a status that another service reported
+ * (Elasticsearch, an EDR API, Clerk). A status counts only when it is a whole
+ * number from 400 to 599, else 500. 401, 403 and 407 are the refusal of a
+ * dependency, not of the caller's sign-in or role: they become 502, so a
+ * client never takes them for its own credentials being refused. Never build
+ * an AppError from another service's status without passing it through here.
+ */
+export function upstreamStatus(status: unknown): number {
+  if (typeof status !== 'number' || !Number.isInteger(status) || status < 400 || status > 599) return 500;
+  return UPSTREAM_AUTH_STATUSES.has(status) ? 502 : status;
+}
+
+/**
+ * The status a failed request is answered with: the status of the console's
+ * own errors as it is (when a whole number from 400 to 599, else 500), and
+ * `upstreamStatus` of the `statusCode` of any other error.
  */
 export function responseStatus(err: unknown): { status: number; upstreamAuth: boolean } {
   if (typeof err !== 'object' || err === null) return { status: 500, upstreamAuth: false };
   const code = (err as { statusCode?: unknown }).statusCode;
-  if (typeof code !== 'number' || !Number.isInteger(code) || code < 400 || code > 599) {
-    return { status: 500, upstreamAuth: false };
+  if (isConsoleError(err)) {
+    const valid = typeof code === 'number' && Number.isInteger(code) && code >= 400 && code <= 599;
+    return { status: valid ? code : 500, upstreamAuth: false };
   }
-  if (!isConsoleError(err) && UPSTREAM_AUTH_STATUSES.has(code)) {
-    return { status: 502, upstreamAuth: true };
-  }
-  return { status: code, upstreamAuth: false };
+  const status = upstreamStatus(code);
+  return { status, upstreamAuth: status === 502 && UPSTREAM_AUTH_STATUSES.has(code as number) };
 }
 
 // Global error handler

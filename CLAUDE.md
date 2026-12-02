@@ -215,7 +215,7 @@ router.get('/resource/:id', asyncHandler(async (req, res) => {
 
 Error response format: `{ success: false, error: "message" }`
 
-An error that is not an `AppError` (and has no `expose`, as Express's own middleware errors do) and carries 401, 403 or 407 is a dependency's refusal (Elasticsearch, an EDR API): `responseStatus()` in `error.middleware.ts` answers it as 502, so a client never takes it for its own sign-in failing. Both backends.
+An error that is not the console's own (an `AppError`, or one of Express's own `http-errors`) and carries 401, 403 or 407 is another service's refusal, and `errorHandler` answers it as 502. Never build an `AppError` from another service's status directly: pass it through `responseStatus(err).status` or `upstreamStatus(status)` (`error.middleware.ts`, both backends), as `wrapEsError` and the Clerk invitation errors do.
 
 ### Bundle Results Ingestion
 

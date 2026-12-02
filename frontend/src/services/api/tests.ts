@@ -34,6 +34,10 @@ export const BUILD_INTERRUPTED_MESSAGE = 'Build was interrupted because the serv
 
 // Poll failures worth retrying: rate limiting (the per-user API limit is
 // shared with the rest of the dashboard), a restarting backend, or no response.
+// A 502 can also mean a connected service (Elasticsearch, an EDR integration) refused the
+// console's request. The build routes these helpers serve reach no such service, so here it
+// means a restarting backend; a caller polling an analytics or integration route must not
+// reuse TRANSIENT_POLL_STATUSES or isBackendUnreachable as they are.
 const TRANSIENT_POLL_STATUSES = new Set([429, 502, 503, 504]);
 const MAX_CONSECUTIVE_POLL_FAILURES = 5;
 // Each failed poll doubles the wait, up to 16x the interval. With the 2 s

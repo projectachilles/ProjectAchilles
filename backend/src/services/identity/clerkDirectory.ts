@@ -4,7 +4,7 @@
 // it loads and also reads the database.
 
 import { clerkClient } from '@clerk/express';
-import { AppError } from '../../middleware/error.middleware.js';
+import { AppError, upstreamStatus } from '../../middleware/error.middleware.js';
 import { parseAppRole } from '../../types/roles.js';
 import { revokeCliSessions } from '../cliSessions.js';
 import { toDirectoryUser } from './directoryUser.js';
@@ -114,7 +114,7 @@ const userAdmin: UserAdmin = {
     } catch (err: unknown) {
       const clerkErr = err as { status?: number; errors?: Array<{ message?: string; longMessage?: string; code?: string }> };
       const detail = clerkErr.errors?.[0]?.longMessage || clerkErr.errors?.[0]?.message || String(err);
-      throw new AppError(detail, clerkErr.status || 500);
+      throw new AppError(detail, upstreamStatus(clerkErr.status));
     }
     return {
       id: invitation.id,

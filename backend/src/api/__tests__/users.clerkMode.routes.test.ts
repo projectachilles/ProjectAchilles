@@ -81,6 +81,21 @@ describe('/api/users with Clerk user administration', () => {
     expect(res.body).toEqual({ success: false, error: 'Already a member' });
   });
 
+  it.each([
+    [401, 502],
+    [403, 502],
+    [407, 502],
+    [400, 400],
+    [429, 429],
+    [undefined, 500],
+    [99, 500],
+  ])('POST /invite answers a Clerk status of %s as %s with Clerk\'s message (the admin\'s own session was not refused)', async (clerkStatus, expected) => {
+    createInvitation.mockRejectedValue({ status: clerkStatus, errors: [{ longMessage: 'Clerk says no' }] });
+    const res = await request(await makeApp()).post('/api/users/invite').send({ email: 'new@x.io', role: 'operator' });
+    expect(res.status).toBe(expected);
+    expect(res.body).toEqual({ success: false, error: 'Clerk says no' });
+  });
+
   it('GET /invitations lists pending invitations', async () => {
     getInvitationList.mockResolvedValue({
       data: [{ id: 'inv_1', emailAddress: 'new@x.io', publicMetadata: { role: 'analyst' }, status: 'pending', createdAt: 333 }],

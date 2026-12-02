@@ -415,7 +415,7 @@ All routes validate inputs before passing to services:
 }
 ```
 
-HTTP status codes follow standard conventions: `400` for validation errors, `401` for authentication failures, `403` for authorization failures (a missing permission, another organization, or a route that needs a browser session), `404` for missing resources (including rows of another organization), `409` for conflicts (for example deleting an unfinished task), `429` for rate limits, and `500` for server errors.
+HTTP status codes follow standard conventions: `400` for validation errors, `401` for authentication failures, `403` for authorization failures (a missing permission, another organization, or a route that needs a browser session), `404` for missing resources (including rows of another organization), `409` for conflicts (for example deleting an unfinished task), `429` for rate limits, `500` for server errors, and `502` when a connected service (Elasticsearch, an EDR integration, the identity service) refused the console's request.
 
 :::tip[Error Handling Pattern]
 All async route handlers are wrapped with `asyncHandler()`, which catches rejected promises and forwards them to the global error middleware. Throw `AppError` with an HTTP status code for structured error responses:

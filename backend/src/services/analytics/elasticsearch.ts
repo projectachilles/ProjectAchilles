@@ -6,7 +6,7 @@ import { RiskAcceptanceService } from '../risk-acceptance/risk-acceptance.servic
 import { attackSimulationExclusions } from './attack-simulation-filter.js';
 import { NOT_STAGELESS } from './enrichment-eligibility.js';
 import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags } from '../reports/stageOutcome.js';
-import { AppError, responseStatus } from '../../middleware/error.middleware.js';
+import { AppError, upstreamStatus } from '../../middleware/error.middleware.js';
 import { activityBuckets, bucketIndexOf } from './activityBuckets.js';
 import {
   MAX_FRESHNESS_DAYS,
@@ -4570,7 +4570,7 @@ export class ElasticsearchService {
 
     // Elasticsearch's own 401/403/407 is not the caller's sign-in being refused: answer 502.
     // The log line above keeps Elasticsearch's status.
-    throw new AppError(`Archive ${operation}: ${detail}`, responseStatus(err).status);
+    throw new AppError(`Archive ${operation}: ${detail}`, upstreamStatus(e.statusCode));
   }
 
   /** Ensure the archive index exists with the correct mapping. */

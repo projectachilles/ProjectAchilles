@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import express from 'express';
 import request from 'supertest';
 import { errors } from '@elastic/elasticsearch';
-import { AppError, asyncHandler, errorHandler, notFoundHandler, responseStatus } from '../error.middleware.js';
+import { AppError, asyncHandler, errorHandler, notFoundHandler, responseStatus, upstreamStatus } from '../error.middleware.js';
 import { GraphPatchError } from '../../services/defender/graph-client.js';
 import { FalconApiError } from '../../services/crowdstrike/falcon-client.js';
 import { SentinelOneApiError, SentinelOnePermissionError } from '../../services/sentinelone/s1-client.js';
@@ -152,7 +152,7 @@ describe('asyncHandler', () => {
 
 // --- Status decision: a connected service's refusal is not the console's own ---
 
-const FIXED = "A connected service refused the console's credentials or permissions.";
+const FIXED = "A connected service refused the console's request.";
 
 function esError(statusCode: number, reason = 'security_exception'): errors.ResponseError {
   return new errors.ResponseError({
@@ -210,6 +210,20 @@ describe('responseStatus', () => {
     expect(responseStatus(new AppError('x', 700))).toEqual({ status: 500, upstreamAuth: false });
     expect(responseStatus('not an error')).toEqual({ status: 500, upstreamAuth: false });
     expect(responseStatus(null)).toEqual({ status: 500, upstreamAuth: false });
+  });
+});
+
+describe('upstreamStatus', () => {
+  it('turns 401, 403 and 407 into 502', () => {
+    for (const code of [401, 403, 407]) expect(upstreamStatus(code)).toBe(502);
+  });
+  it('keeps every other status from 400 to 599', () => {
+    for (const code of [400, 404, 422, 429, 500, 503, 599]) expect(upstreamStatus(code)).toBe(code);
+  });
+  it('answers 500 for anything that is not a whole number from 400 to 599', () => {
+    for (const bad of [undefined, null, 'abc', '404', 99, 399, 600, 404.5, NaN, Infinity, {}]) {
+      expect(upstreamStatus(bad)).toBe(500);
+    }
   });
 });
 
@@ -336,6 +350,15 @@ describe('errorHandler: the vendor API errors', () => {
       expect(res.status).toBe(404);
     });
   }
+
+  it('the two permission errors are AppErrors with status 403 and their own name', () => {
+    const s1 = new SentinelOnePermissionError('read only');
+    const sophos = new SophosPermissionError('not allowed');
+    expect(s1).toBeInstanceOf(AppError);
+    expect(sophos).toBeInstanceOf(AppError);
+    expect([s1.statusCode, sophos.statusCode]).toEqual([403, 403]);
+    expect([s1.name, sophos.name]).toEqual(['SentinelOnePermissionError', 'SophosPermissionError']);
+  });
 
   it("the console's own permission refusals (403) are not answered as 502", async () => {
     for (const err of [new SentinelOnePermissionError('read only'), new SophosPermissionError('not allowed')]) {
