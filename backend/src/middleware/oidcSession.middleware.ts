@@ -179,10 +179,10 @@ export function oidcSessionAuth(config: OidcConfig): RequestHandler {
     try {
       const session = findSession(cookieValue, life);
       if (session && session.kind === 'break_glass') {
-        // Only the row the break-glass link writes: any other user id on a
-        // break-glass row is no principal.
+        // Only the row the break-glass link writes (user break-glass, role
+        // admin): any other user id or role on a break-glass row is no principal.
         const ends = breakGlassEnds(session);
-        if (session.userId === BREAK_GLASS_USER_ID && ends !== null && Date.now() < ends) {
+        if (session.userId === BREAK_GLASS_USER_ID && session.role === 'admin' && ends !== null && Date.now() < ends) {
           breakGlass = {
             cookieValue,
             csrfToken: csrfTokenFor(cookieValue),

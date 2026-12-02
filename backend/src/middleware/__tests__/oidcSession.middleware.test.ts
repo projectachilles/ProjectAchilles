@@ -393,6 +393,19 @@ describe('oidcSessionAuth', () => {
     expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(200);
   });
 
+  it.each(['operator', 'analyst', 'explorer'] as const)(
+    'gives no principal for a break-glass row whose role is %s, not admin', async (role) => {
+      const glass = createSession({ userId: 'break-glass', role, kind: 'break_glass' }, life);
+      const glassCookie = `achilles_session=${glass.cookieValue}`;
+      expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
+      expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body)
+        .toEqual({ session: null, unavailable: null, unverified: null });
+      expect(ensureValidated).not.toHaveBeenCalled();
+      // The row the link writes (role admin) is one.
+      const admin = createSession({ userId: 'break-glass', role: 'admin', kind: 'break_glass' }, life);
+      expect((await request(app()).get('/whoami').set('Cookie', `achilles_session=${admin.cookieValue}`)).status).toBe(200);
+    });
+
   it('gives no principal when the user row is from another issuer than OIDC_ISSUER', async () => {
     // The same sessions, with the issuer changed in the settings.
     const moved = appFor(configFor({ OIDC_ISSUER: 'https://login.example.org/other/v2.0' }));
