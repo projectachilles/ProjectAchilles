@@ -23,14 +23,20 @@ function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
-const device = () => ({
+// How long the device code lives, in real time. A run that must finish by being
+// authorized gets a window a slow runner cannot reach (a real failure then shows
+// as the test's own timeout); a run that ends at the deadline (the mocked exit
+// returns, so the loop goes on) gets a short one.
+const LONG_WINDOW_MS = 60_000;
+const SHORT_WINDOW_MS = 400;
+
+const device = (windowMs: number) => ({
   success: true,
   data: {
     device_code: 'dev',
     verification_url: 'https://console.example.test/cli',
     user_code: 'ABCD',
-    // Short, so a run that exits (the mocked exit returns) ends at the deadline.
-    expires_at: new Date(Date.now() + 400).toISOString(),
+    expires_at: new Date(Date.now() + windowMs).toISOString(),
   },
 });
 const TOKENS = {
@@ -41,7 +47,7 @@ const TOKENS = {
   },
 };
 
-function run(pollAnswers: Array<() => Response>) {
+function run(pollAnswers: Array<() => Response>, windowMs: number = SHORT_WINDOW_MS) {
   const polls = [...pollAnswers];
   const lines: string[] = [];
   const output = {
@@ -51,7 +57,7 @@ function run(pollAnswers: Array<() => Response>) {
     success: (s: string) => { lines.push(s); },
   };
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (String(url).endsWith('/device-code')) return json(200, device());
+    if (String(url).endsWith('/device-code')) return json(200, device(windowMs));
     return polls.shift()!();
   }));
   // The handler's own try/catch would swallow a throwing exit, so it only records.
@@ -74,7 +80,7 @@ describe('login poll', () => {
       () => json(503, { success: false, error: 'cannot check' }),
       () => json(503, { success: false, error: 'cannot check' }),
       () => json(200, TOKENS),
-    ]);
+    ], LONG_WINDOW_MS);
     await t.go();
     expect(t.exit).not.toHaveBeenCalled();
     expect(saveMock).toHaveBeenCalledWith(expect.objectContaining({
