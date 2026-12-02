@@ -15,7 +15,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 }));
 
 const {
-  createBreakGlassToken, redeemBreakGlassToken, deleteExpiredBreakGlassTokens,
+  createBreakGlassToken, redeemBreakGlassToken, deleteExpiredBreakGlassTokens, endBreakGlassSessions,
   BreakGlassNotReadyError, BREAK_GLASS_USER_ID, BREAK_GLASS_LABEL,
   BREAK_GLASS_TOKEN_MINUTES, BREAK_GLASS_SESSION_MINUTES,
 } = await import('../breakGlass.js');
@@ -126,5 +126,47 @@ describe('break-glass token store', () => {
       ROLE_PERMISSIONS.admin.filter((p) => p !== 'settings:users:manage').sort(),
     );
     expect(ADMIN_API_KEY_PERMISSIONS.has('settings:users:manage')).toBe(false);
+  });
+});
+
+describe('ending every break-glass session from the server', () => {
+  beforeEach(() => { testDb = createTestDatabase(); });
+  afterEach(() => { testDb.close(); });
+
+  const addSession = (id: string, userId: string, kind: string, revokedAt: string | null = null) => testDb
+    .prepare(`INSERT INTO auth_sessions (id_hash, user_id, role, kind, created_at, last_seen_at, expires_at, revoked_at)
+              VALUES (?, ?, 'admin', ?, ?, ?, ?, ?)`)
+    .run(id, userId, kind, t0.toISOString(), t0.toISOString(), at(3600).toISOString(), revokedAt);
+  const revokedAt = (id: string) =>
+    (testDb.prepare('SELECT revoked_at FROM auth_sessions WHERE id_hash = ?').get(id) as { revoked_at: string | null }).revoked_at;
+
+  it('ends the open break-glass sessions and cancels the unused links, and counts them', () => {
+    addSession('g1', 'break-glass', 'break_glass');
+    addSession('g2', 'break-glass', 'break_glass');
+    addSession('g3', 'break-glass', 'break_glass', at(-60).toISOString());
+    addSession('u1', 'ou_ana', 'oidc');
+    const before = createBreakGlassToken(testDb, t0);
+    createBreakGlassToken(testDb, t0);
+    const spent = createBreakGlassToken(testDb, t0);
+    expect(redeemBreakGlassToken(spent.token, at(10)).ok).toBe(true);
+    // Expired already: it cannot be opened, so it is not counted.
+    createBreakGlassToken(testDb, at(-3600));
+
+    expect(endBreakGlassSessions(testDb, at(60))).toEqual({ ended: 2, linksCancelled: 2 });
+    expect(revokedAt('g1')).toBe(at(60).toISOString());
+    expect(revokedAt('g2')).toBe(at(60).toISOString());
+    // An already ended one keeps its own time; a user's session is untouched.
+    expect(revokedAt('g3')).toBe(at(-60).toISOString());
+    expect(revokedAt('u1')).toBeNull();
+    // A link made before is refused after.
+    expect(redeemBreakGlassToken(before.token, at(61))).toEqual({ ok: false, reason: 'used' });
+    // Run again: nothing left to end.
+    expect(endBreakGlassSessions(testDb, at(120))).toEqual({ ended: 0, linksCancelled: 0 });
+  });
+
+  it('a database the console has not set up yet is not ready', () => {
+    const bare = new Database(':memory:');
+    expect(() => endBreakGlassSessions(bare, t0)).toThrow(BreakGlassNotReadyError);
+    bare.close();
   });
 });

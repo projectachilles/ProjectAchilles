@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, mkdirSync, existsSync, symlinkSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, mkdirSync, existsSync, readFileSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
@@ -13,7 +13,7 @@ vi.mock('../../services/agent/database.js', () => {
   return { getDatabase };
 });
 
-const { breakGlassLink } = await import('../breakGlass.js');
+const { breakGlassLink, endBreakGlass } = await import('../breakGlass.js');
 const { redeemBreakGlassToken, BREAK_GLASS_SESSION_MINUTES } = await import('../../services/auth/breakGlass.js');
 
 const OIDC_ENV: NodeJS.ProcessEnv = {
@@ -36,10 +36,27 @@ function makeDb(withTable = true): Database.Database {
     CREATE TABLE agents (id TEXT PRIMARY KEY);`);
   if (withTable) {
     db.exec(`CREATE TABLE auth_break_glass_tokens (
-      token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);`);
+      token_hash TEXT PRIMARY KEY, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, used_at TEXT);
+      CREATE TABLE auth_sessions (
+      id_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, role TEXT NOT NULL, kind TEXT NOT NULL,
+      created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, expires_at TEXT NOT NULL, revoked_at TEXT);`);
   }
   return db;
 }
+
+// One open break-glass session, one user session and one link not yet opened.
+// `at` is the time they were made (the built script runs on the real clock).
+function seedSessions(db: Database.Database, at: Date = NOW): void {
+  const add = db.prepare(`INSERT INTO auth_sessions (id_hash, user_id, role, kind, created_at, last_seen_at, expires_at)
+    VALUES (?, ?, 'admin', ?, ?, ?, ?)`);
+  const later = new Date(at.getTime() + 3_600_000).toISOString();
+  add.run('g1', 'break-glass', 'break_glass', at.toISOString(), at.toISOString(), later);
+  add.run('u1', 'ou_ana', 'oidc', at.toISOString(), at.toISOString(), later);
+  db.prepare('INSERT INTO auth_break_glass_tokens (token_hash, created_at, expires_at) VALUES (?, ?, ?)')
+    .run('h1', at.toISOString(), later);
+}
+const revoked = (db: Database.Database, id: string) =>
+  (db.prepare('SELECT revoked_at FROM auth_sessions WHERE id_hash = ?').get(id) as { revoked_at: string | null }).revoked_at;
 
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'break-glass-'));
@@ -166,11 +183,61 @@ describe('breakGlassLink', () => {
   });
 });
 
+describe('endBreakGlass (--end)', () => {
+  it('ends the break-glass sessions, cancels the unused links, counts them and logs one line', () => {
+    const db = makeDb();
+    seedSessions(db);
+    const lines: string[] = [];
+    const later = new Date(NOW.getTime() + 60_000);
+    expect(endBreakGlass(OIDC_ENV, dbPath, later, (l) => lines.push(l))).toEqual({ ok: true, ended: 1, linksCancelled: 1 });
+    expect(lines).toEqual(['[auth] Break-glass sessions ended from the server (1 sessions, 1 unused links)']);
+    expect(revoked(db, 'g1')).toBe(later.toISOString());
+    expect(revoked(db, 'u1')).toBeNull();
+    expect((db.prepare('SELECT used_at FROM auth_break_glass_tokens').get() as { used_at: string }).used_at).toBe(later.toISOString());
+    db.close();
+  });
+
+  it('a link made before --end is refused after it', () => {
+    const db = makeDb();
+    const made = breakGlassLink(OIDC_ENV, dbPath, NOW, () => {});
+    if (!made.ok) throw new Error('failed');
+    expect(endBreakGlass(OIDC_ENV, dbPath, NOW, () => {})).toEqual({ ok: true, ended: 0, linksCancelled: 1 });
+    state.db = db;
+    const token = new URL(made.url).searchParams.get('t') as string;
+    expect(redeemBreakGlassToken(token, new Date(NOW.getTime() + 1000))).toEqual({ ok: false, reason: 'used' });
+    db.close();
+  });
+
+  for (const env of [{}, { AUTH_MODE: 'clerk' }]) {
+    it(`outside OIDC mode it answers not_oidc and opens nothing (${JSON.stringify(env)})`, () => {
+      const lines: string[] = [];
+      expect(endBreakGlass(env, dbPath, NOW, (l) => lines.push(l))).toEqual({ ok: false, error: 'not_oidc' });
+      expect(lines).toEqual([]);
+      expect(existsSync(dbPath)).toBe(false);
+    });
+  }
+
+  it('the same categories as the link mode, and no log line on a failure', () => {
+    const lines: string[] = [];
+    expect(endBreakGlass(OIDC_ENV, dbPath, NOW, (l) => lines.push(l))).toEqual({ ok: false, error: 'database_unreadable' });
+    makeDb(false).close();
+    expect(endBreakGlass(OIDC_ENV, dbPath, NOW, (l) => lines.push(l))).toEqual({ ok: false, error: 'not_ready' });
+    expect(endBreakGlass({ AUTH_MODE: 'oidc' }, dbPath, NOW, (l) => lines.push(l))).toEqual({ ok: false, error: 'unexpected' });
+    expect(lines).toEqual([]);
+    expect(state.getDatabase).not.toHaveBeenCalled();
+  });
+});
+
 const built = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../dist/scripts/breakGlass.js');
-describe.skipIf(!existsSync(built))('the built script (SKIPPED when dist/scripts/breakGlass.js is missing: run `npm run build` first)', () => {
-  function run(home: string, env: NodeJS.ProcessEnv = OIDC_ENV, script = built) {
-    return spawnSync(process.execPath, [script], {
-      env: { PATH: process.env.PATH, HOME: home, ...env }, encoding: 'utf8',
+// Each launch starts a Node process; on a loaded machine (the pre-commit hook
+// runs every suite) that takes seconds, so this group allows 20 s a test.
+describe.skipIf(!existsSync(built))('the built script (SKIPPED when dist/scripts/breakGlass.js is missing: run `npm run build` first)', { timeout: 20_000 }, () => {
+  // The log line goes to a file of the test's own, never to PID 1's standard error.
+  const logFile = () => path.join(dir, 'container.log');
+  const logged = () => (existsSync(logFile()) ? readFileSync(logFile(), 'utf8') : '');
+  function run(home: string, env: NodeJS.ProcessEnv = OIDC_ENV, script = built, args: string[] = []) {
+    return spawnSync(process.execPath, [script, ...args], {
+      env: { PATH: process.env.PATH, HOME: home, ACHILLES_BREAK_GLASS_LOG: logFile(), ...env }, encoding: 'utf8',
     });
   }
   function homeWithDb(withTable = true): string {
@@ -190,7 +257,50 @@ describe.skipIf(!existsSync(built))('the built script (SKIPPED when dist/scripts
     expect(parsed.url).toMatch(/^https:\/\/achilles\.example\.invalid\/api\/auth\/break-glass\?t=[A-Za-z0-9_-]{43}$/);
     expect(parsed.sessionMinutes).toBe(60);
     expect(r.stdout.trim().split('\n')).toHaveLength(1);
+    // The creation line went to the log file named by ACHILLES_BREAK_GLASS_LOG.
+    expect(logged()).toMatch(/^\[auth\] Break-glass link created \(valid until \S+\)\n$/);
+    expect(logged()).not.toMatch(TOKEN_RUN);
   });
+
+  it('--end prints the counts on one line, nothing on standard error, and logs one line', () => {
+    const home = homeWithDb();
+    const db = new Database(dbPath);
+    seedSessions(db, new Date());
+    db.close();
+    const r = run(home, OIDC_ENV, built, ['--end']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe('{"ok":true,"ended":1,"linksCancelled":1}\n');
+    expect(logged()).toBe('[auth] Break-glass sessions ended from the server (1 sessions, 1 unused links)\n');
+    const after = new Database(dbPath);
+    expect(revoked(after, 'g1')).not.toBeNull();
+    expect(revoked(after, 'u1')).toBeNull();
+    after.close();
+  });
+
+  it('--end outside OIDC mode: not_oidc, exit 1', () => {
+    const r = run(homeWithDb(), { AUTH_MODE: 'clerk' }, built, ['--end']);
+    expect(r.stdout).toBe('{"ok":false,"error":"not_oidc"}\n');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toBe('');
+  });
+
+  for (const args of [['--nope'], ['--end', 'extra'], ['end'], ['--END']]) {
+    it(`an unknown argument is usage, exit 2, and changes nothing (${args.join(' ')})`, () => {
+      const home = homeWithDb();
+      const db = new Database(dbPath);
+      seedSessions(db);
+      db.close();
+      const r = run(home, OIDC_ENV, built, args);
+      expect(r.stdout).toBe('{"ok":false,"error":"usage"}\n');
+      expect(r.status).toBe(2);
+      expect(r.stderr).toBe('');
+      expect(logged()).toBe('');
+      const after = new Database(dbPath);
+      expect(revoked(after, 'g1')).toBeNull();
+      after.close();
+    });
+  }
 
   it('runs when started through a symlink', () => {
     const home = homeWithDb();

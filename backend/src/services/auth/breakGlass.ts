@@ -76,3 +76,30 @@ export function deleteExpiredBreakGlassTokens(now: Date = new Date()): number {
     .prepare('DELETE FROM auth_break_glass_tokens WHERE expires_at < ?')
     .run(cutoff).changes;
 }
+
+/**
+ * Ends every open break-glass session and cancels every link that can still
+ * be opened (marked used), in one transaction. Run by the server's script
+ * (`breakGlass.js --end`) on a database it opened itself. An open tab of an
+ * ended session gets 401 on its next request (findSession reads revoked_at).
+ */
+export function endBreakGlassSessions(
+  db: Database.Database,
+  now: Date = new Date(),
+): { ended: number; linksCancelled: number } {
+  const stamp = now.toISOString();
+  try {
+    return db.transaction(() => {
+      const ended = db
+        .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE kind = 'break_glass' AND revoked_at IS NULL")
+        .run(stamp).changes;
+      const linksCancelled = db
+        .prepare('UPDATE auth_break_glass_tokens SET used_at = ? WHERE used_at IS NULL AND expires_at > ?')
+        .run(stamp, stamp).changes;
+      return { ended, linksCancelled };
+    }).immediate();
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) throw new BreakGlassNotReadyError();
+    throw err;
+  }
+}

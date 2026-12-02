@@ -65,7 +65,7 @@ type OidcClient = ReturnType<typeof createOidcClient>;
 const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
 const { listAuthUsers } = await import('../../services/auth/authUsers.js');
 const { revokeUserSessions } = await import('../../services/auth/sessions.js');
-const { createBreakGlassToken } = await import('../../services/auth/breakGlass.js');
+const { createBreakGlassToken, endBreakGlassSessions } = await import('../../services/auth/breakGlass.js');
 const { resetRevalidationNoticesForTests } = await import('../../services/auth/revalidation.js');
 const { createSchedule } = await import('../../services/agent/schedules.service.js');
 const { resolveRequesterLabel } = await import('../../services/agent/requesterLabel.js');
@@ -332,6 +332,19 @@ describe('a break-glass session, end to end', () => {
     expect(listAuthUsers()).toEqual(usersBefore);
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_session_revocations').get()).toEqual({ n: 0 });
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL').get(anaId)).toEqual({ n: 1 });
+  });
+
+  it('ended from the server (--end), it is no principal, and a user\'s session goes on', async () => {
+    const user = await signIn();
+    const glass = await breakGlass();
+    expect((await request(app).get('/api/agent/admin/tasks').set('Cookie', glass.cookie)).status).toBe(200);
+    expect(endBreakGlassSessions(testDb)).toEqual({ ended: 1, linksCancelled: 0 });
+    const session = await request(app).get('/api/auth/session').set('Cookie', glass.cookie);
+    expect(session.status).toBe(401);
+    expect((await request(app).get('/api/agent/admin/tasks').set('Cookie', glass.cookie)).status).toBe(401);
+    const id = scheduleId();
+    expect((await asSession(glass).write('patch', `/api/agent/admin/schedules/${id}`, { status: 'paused' })).status).toBe(401);
+    expect((await request(app).get('/api/auth/session').set('Cookie', user.cookie)).status).toBe(200);
   });
 
   it('the session answer names the kind', async () => {
