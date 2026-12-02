@@ -10,8 +10,11 @@ const LOOKUP_TIMEOUT_MS = 3_000;
 
 const cache = new Map<string, { label: string; at: number }>();
 
-/** Clerk user ids look like `user_…`; anything else (API keys, test ids) is shown as is. */
-const isClerkUserId = (id: string) => id.startsWith('user_');
+/**
+ * A person's id: `user_…` in Clerk mode, `ou_…` (a row of auth_users) in OIDC
+ * mode. Anything else (API keys, `system`, test ids) is shown as is.
+ */
+export const isUserId = (id: string) => id.startsWith('user_') || id.startsWith('ou_');
 
 interface ClerkUserLike {
   firstName?: string | null;
@@ -36,7 +39,7 @@ export function formatUserLabel(u: ClerkUserLike, fallback: string): string {
  * identity provider outage can't hold up a notice. Successful lookups are cached for an hour.
  */
 export async function resolveUserLabel(userId: string, now = Date.now()): Promise<string> {
-  if (!userId || !isClerkUserId(userId)) return userId;
+  if (!userId || !isUserId(userId)) return userId;
   const hit = cache.get(userId);
   if (hit && now - hit.at < CACHE_TTL_MS) return hit.label;
 
@@ -45,7 +48,7 @@ export async function resolveUserLabel(userId: string, now = Date.now()): Promis
     const user = await Promise.race([
       getIdentityDirectory().getUser(userId),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Clerk lookup timed out')), LOOKUP_TIMEOUT_MS);
+        timer = setTimeout(() => reject(new Error('User lookup timed out')), LOOKUP_TIMEOUT_MS);
       }),
     ]);
     const label = labelOf(user, userId);

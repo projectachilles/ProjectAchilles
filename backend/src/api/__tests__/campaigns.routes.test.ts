@@ -11,7 +11,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 vi.mock('../../services/outcomes/edr.js', () => ({ fetchEdrDocs: async () => ({ status: 'not_configured', docs: new Map() }) }));
-vi.mock('../../services/notices/userLabel.js', () => ({ resolveUserLabel: async (id: string) => id }));
+vi.mock('../../services/notices/userLabel.js', () => ({ isUserId: () => false, resolveUserLabel: async (id: string) => id }));
 vi.mock('../../services/agent/test-catalog.service.js', () => ({
   getTestMetadata: (uuid: string) => ({ uuid, name: `Test ${uuid}`, techniques: [] }),
 }));

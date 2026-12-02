@@ -2,7 +2,7 @@ import { AppError } from '../../middleware/error.middleware.js';
 import { getDatabase } from '../agent/database.js';
 import { getNoticeRecord, getNoticeSummaries } from '../notices/notices.repo.js';
 import { csvCell } from '../notices/render.js';
-import { resolveUserLabel } from '../notices/userLabel.js';
+import { isUserId, resolveUserLabel } from '../notices/userLabel.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import type { NoticeRecord, NoticeScope, NoticeSummary } from '../notices/types.js';
 import type { TaskStatus } from '../../types/agent.js';
@@ -242,12 +242,12 @@ function totalsOf(cells: Record<string, Record<string, MatrixCell>>): RunMatrix[
 
 /**
  * The snapshot's display name. Runs launched before names were looked up
- * stored the Clerk user id; resolve those for display (the snapshot itself
+ * stored the user id; resolve those for display (the snapshot itself
  * is never rewritten).
  */
 async function startedByName(row: CampaignRunRow, snap: RunSnapshot): Promise<string> {
   const name = snap.started_by_name || row.started_by;
-  return name.startsWith('user_') ? resolveUserLabel(name) : name;
+  return isUserId(name) ? resolveUserLabel(name) : name;
 }
 
 /** The matrix shows SentinelOne without "Singularity" (unchanged since campaigns shipped). */

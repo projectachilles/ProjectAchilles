@@ -29,8 +29,9 @@ const { mockCurrentFingerprintMap } = vi.hoisted(() => ({
   mockCurrentFingerprintMap: vi.fn(async (): Promise<Map<string, { fingerprint: string; commit: string | null }> | undefined> => undefined),
 }));
 vi.mock('../../browser/currentFingerprints.js', () => ({ currentFingerprintMap: mockCurrentFingerprintMap }));
-vi.mock('../../notices/userLabel.js', () => ({
-  resolveUserLabel: async (id: string) => (id === 'user_jane' ? 'Jane Doe (jane@x.io)' : id),
+vi.mock('../../notices/userLabel.js', async (importOriginal) => ({
+  isUserId: (await importOriginal<typeof import('../../notices/userLabel.js')>()).isUserId,
+  resolveUserLabel: async (id: string) => (id === 'user_jane' ? 'Jane Doe (jane@x.io)' : id === 'ou_ana' ? 'Ana (ana@x.io)' : id),
 }));
 
 const { getRunMatrix, computeRunTotals, listRuns, listAllRuns, runMatrixCsv } = await import('../matrix.js');
@@ -294,6 +295,11 @@ describe('campaign run matrix', () => {
     expect(all.items.map((r) => r.id)).toEqual(['p3', 'p2', 'p1']);
     expect((await listAllRuns(ORG, 25, 10))).toEqual({ items: [], total: 5 });
     expect((await listAllRuns(undefined, 25, 0)).total).toBe(6);
+  });
+
+  it('a run started by an OIDC user (browser or CLI token) shows the name', async () => {
+    insertRun('r20', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'ou_ana' });
+    expect((await getRunMatrix('r20', ORG)).run.started_by_name).toBe('Ana (ana@x.io)');
   });
 
   it('started_by_name stored as a Clerk user id is resolved for display', async () => {
