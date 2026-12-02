@@ -13,9 +13,12 @@ import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.mi
 // protected by the sign-in transaction instead (state and PKCE, bound to the
 // transaction cookie). A break-glass link is followed from a note or a mail;
 // its GET only shows a page and spends nothing. GET only, compared in
-// canonical form (canonicalPath), so every spelling Express routes there is
-// exempt and nothing else is. The session middleware does not check the
-// session on these either.
+// canonical form (canonicalPath): every spelling Express routes to these
+// handlers is exempt, and so are a few it does not route
+// (`/api//auth/break-glass`, `/api/auth/break-glass//`,
+// `//api/auth/break-glass`), which reach no handler (404). The POST's Origin
+// and Sec-Fetch-Site checks still apply to those. The session middleware does
+// not check the session on these either.
 export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set([
   '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/break-glass',
 ]);
