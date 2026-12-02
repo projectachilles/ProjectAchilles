@@ -484,6 +484,16 @@ export function initializeTables(database: Database.Database): void {
     );
   `);
 
+  // When the CLI sign-in a refresh token belongs to ends (JS ISO string), set
+  // once at sign-in and carried over unchanged by every refresh. Rows written
+  // before this column existed end 7 days after their created_at.
+  const cliRefreshCols = new Set(
+    (database.prepare('PRAGMA table_info(cli_refresh_tokens)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!cliRefreshCols.has('session_expires_at')) {
+    addColumn(database, 'ALTER TABLE cli_refresh_tokens ADD COLUMN session_expires_at TEXT');
+  }
+
   // API keys — direct bearer credentials for programmatic API access
   database.exec(`
     CREATE TABLE IF NOT EXISTS api_keys (
@@ -541,7 +551,8 @@ export function initializeTables(database: Database.Database): void {
   // database the table doesn't exist until that statement runs.
   migrateAdminApiKeyScope(database);
 
-  // Periodic cleanup of expired CLI auth codes and refresh tokens
+  // Start-up cleanup of expired CLI auth codes and refresh tokens; the hourly
+  // tick runs the same DELETEs (deleteExpiredCliRows in cliSessions.ts).
   // These columns hold JS ISO strings, so they are compared with ISO strings:
   // SQLite's datetime('now') uses a space where ISO has 'T', which made every
   // same-day row compare as "later than now".

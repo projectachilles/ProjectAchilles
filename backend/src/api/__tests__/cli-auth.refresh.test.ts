@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import crypto from 'crypto';
@@ -400,5 +400,124 @@ describe('POST /api/cli/auth/poll (a verified device code)', () => {
     expect(res.status).toBe(404);
     expect(res.body.data).toBeUndefined();
     expect(tokenCount()).toBe(0);
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const T0 = Date.parse('2026-12-01T12:00:00.000Z');
+
+const rowsFor = (userId = 'user_1') =>
+  testDb.prepare('SELECT * FROM cli_refresh_tokens WHERE user_id = ?').all(userId) as {
+    token_hash: string;
+    expires_at: string;
+    session_expires_at: string | null;
+  }[];
+
+describe('a CLI sign-in lasts 7 days, and each refresh token is used once', () => {
+  beforeEach(() => {
+    // Only Date: supertest and Express need real timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('two refreshes of one token at once: one succeeds, the other gets 401', async () => {
+    // Both refreshes read the row, then wait on the user check at the same time.
+    let release!: () => void;
+    const bothWaiting = new Promise<void>((resolve) => { release = resolve; });
+    let waiting = 0;
+    getUser.mockImplementation(async () => {
+      if (++waiting === 2) release();
+      await bothWaiting;
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+
+    const token = storeRefreshToken();
+    const [a, b] = await Promise.all([refresh(token), refresh(token)]);
+
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect([a.status, b.status].sort()).toEqual([200, 401]);
+    const loser = [a, b].find((r) => r.status === 401)!;
+    expect(loser.body.data).toBeUndefined();
+    const winner = [a, b].find((r) => r.status === 200)!;
+    expect(rowsFor('user_1')).toHaveLength(1);
+    expect(rowsFor('user_1')[0].token_hash).toBe(sha256(winner.body.data.refresh_token));
+  });
+
+  it('issues nothing when the sessions are ended while the user is being checked', async () => {
+    const { revokeCliSessions } = await import('../../services/cliSessions.js');
+    getUser.mockImplementation(async () => {
+      revokeCliSessions('user_1');
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(storeRefreshToken());
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  it('a refresh keeps the end of the sign-in where the approval put it', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    expect(first.status).toBe(200);
+    expect(first.body.data.session_expires_at).toBe(new Date(T0 + 7 * DAY).toISOString());
+    // The access token still lives one hour.
+    expect(first.body.data.expires_at).toBe(new Date(T0 + 60 * 60 * 1000).toISOString());
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      expires_at: first.body.data.session_expires_at,
+      session_expires_at: first.body.data.session_expires_at,
+    })]);
+
+    vi.setSystemTime(T0 + 3 * DAY);
+    const second = await refresh(first.body.data.refresh_token);
+    expect(second.status).toBe(200);
+    expect(second.body.data.session_expires_at).toBe(first.body.data.session_expires_at);
+    expect(second.body.data.expires_at).toBe(new Date(T0 + 3 * DAY + 60 * 60 * 1000).toISOString());
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      token_hash: sha256(second.body.data.refresh_token),
+      expires_at: first.body.data.session_expires_at,
+      session_expires_at: first.body.data.session_expires_at,
+    })]);
+  });
+
+  it('refuses a refresh after 7 days and removes the row', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    vi.setSystemTime(T0 + 6 * DAY);
+    const second = await refresh(first.body.data.refresh_token);
+    expect(second.status).toBe(200);
+    getUser.mockClear();
+
+    vi.setSystemTime(T0 + 7 * DAY + 1000);
+    const third = await refresh(second.body.data.refresh_token);
+    expect(third.status).toBe(401);
+    expect(third.body.data).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  it('a row written before this change ends 7 days after it was created', async () => {
+    // Written by the previous release: no session_expires_at, a one-hour
+    // expires_at, and created_at in SQLite's own form (UTC, no zone).
+    const insertOld = (token: string, createdAt: string) => testDb.prepare(`
+      INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, created_at)
+      VALUES (?, 'user_1', 'default', 'admin', ?, ?)
+    `).run(sha256(token), new Date(T0 + 30 * 60 * 1000).toISOString(), createdAt);
+
+    insertOld('old-token', '2026-12-01 11:30:00');
+    const res = await refresh('old-token');
+    expect(res.status).toBe(200);
+    expect(res.body.data.session_expires_at).toBe('2026-12-08T11:30:00.000Z');
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      expires_at: '2026-12-08T11:30:00.000Z',
+      session_expires_at: '2026-12-08T11:30:00.000Z',
+    })]);
+
+    // One created more than 7 days ago has ended, whatever its expires_at says.
+    testDb.prepare('DELETE FROM cli_refresh_tokens').run();
+    insertOld('older-token', '2026-11-24 11:59:59');
+    const late = await refresh('older-token');
+    expect(late.status).toBe(401);
+    expect(rowsFor('user_1')).toHaveLength(0);
   });
 });

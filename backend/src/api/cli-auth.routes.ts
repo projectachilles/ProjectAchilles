@@ -22,6 +22,7 @@ import { VerifyCodeSchema, PollDeviceCodeSchema, RefreshTokenSchema } from '../s
 import { getDatabase } from '../services/agent/database.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
 import { CLI_TOKEN_ISSUER, cliTokenAudience } from '../middleware/cliAuth.middleware.js';
+import { parseSqliteUtc } from '../services/edr/agent-kill-evidence.js';
 
 const router = Router();
 
@@ -55,6 +56,21 @@ const refreshLimiter = rateLimit({
 
 const DEVICE_CODE_TTL_SECONDS = 600; // 10 minutes
 const CLI_TOKEN_TTL_SECONDS = 60 * 60; // 1 hour (refresh token extends the session)
+/**
+ * How long a CLI sign-in lasts, counted from the poll that collects it. Every
+ * refresh keeps this end; after it the user signs in again.
+ */
+export const CLI_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * When the sign-in of a stored refresh row ends, in ms (NaN when unreadable).
+ * A row written before `session_expires_at` existed ends 7 days after its
+ * `created_at` (SQLite's datetime('now'): UTC, no zone).
+ */
+function sessionEndMs(row: { session_expires_at: string | null; created_at: string }): number {
+  if (row.session_expires_at) return Date.parse(row.session_expires_at);
+  return parseSqliteUtc(row.created_at) + CLI_SESSION_TTL_SECONDS * 1000;
+}
 
 function getCliSecret(): string {
   const secret = process.env.CLI_AUTH_SECRET;
@@ -199,7 +215,10 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
 
   const secret = getCliSecret();
   const refreshToken = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  const now = Date.now();
+  const expiresAt = new Date(now + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  // The refresh token is good until the sign-in ends.
+  const sessionExpiresAt = new Date(now + CLI_SESSION_TTL_SECONDS * 1000).toISOString();
 
   // A device code is good for one sign-in. The check above waits on Clerk, so
   // by now another poll of this code may have used it, or the user's CLI
@@ -214,14 +233,15 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     `).run(deviceCodeHash, userId);
     if (taken.changes !== 1) return false;
     db.prepare(`
-      INSERT OR REPLACE INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT OR REPLACE INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
     `).run(
       crypto.createHash('sha256').update(refreshToken).digest('hex'),
       userId,
       code.org_id,
       role,
-      expiresAt,
+      sessionExpiresAt,
+      sessionExpiresAt,
     );
     return true;
   })();
@@ -251,6 +271,7 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
       access_token: accessToken,
       refresh_token: refreshToken,
       expires_at: expiresAt,
+      session_expires_at: sessionExpiresAt,
       user_id: code.user_id,
       org_id: code.org_id,
       role,
@@ -270,27 +291,66 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   const tokenHash = crypto.createHash('sha256').update(refresh_token).digest('hex');
   const db = getDatabase();
 
-  // expires_at is a JS ISO string: compare it with one, not datetime('now').
   const stored = db.prepare(`
-    SELECT * FROM cli_refresh_tokens
-    WHERE token_hash = ? AND expires_at > ?
-  `).get(tokenHash, new Date().toISOString()) as {
+    SELECT * FROM cli_refresh_tokens WHERE token_hash = ?
+  `).get(tokenHash) as {
     user_id: string;
     org_id: string;
     role: string | null;
     expires_at: string;
+    session_expires_at: string | null;
+    created_at: string;
   } | undefined;
 
   if (!stored) {
     throw new AppError('Invalid or expired refresh token', 401);
   }
 
+  // expires_at is a JS ISO string, never datetime('now'). A row whose expiry or
+  // sign-in has passed (an unreadable time counts as passed) is of no more use.
+  const now = Date.now();
+  const sessionEnd = sessionEndMs(stored);
+  if (!(Date.parse(stored.expires_at) > now) || !(sessionEnd > now)) {
+    db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    throw new AppError('Invalid or expired refresh token', 401);
+  }
+  // Carried over unchanged: no refresh moves the end of the sign-in.
+  const sessionExpiresAt = stored.session_expires_at ?? new Date(sessionEnd).toISOString();
+
   // Before extending the session, confirm the user still exists, still belongs
   // to the stored organization, and may sign in; take their role as it is now.
   const { role } = await getIdentityDirectory().loadActiveCliUser(stored.user_id, stored.org_id);
 
-  // Issue new access token
   const secret = getCliSecret();
+
+  // A refresh token is good for one refresh. The check above waits on the
+  // identity directory, so by now another refresh of this token may have used
+  // it, or the user's CLI sessions may have been ended (which deletes it).
+  // Take the old row and store the new one in one step, and issue nothing
+  // unless this request is the one that took it.
+  const newRefreshToken = crypto.randomBytes(32).toString('hex');
+  const rotated = db.transaction(() => {
+    const taken = db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    if (taken.changes !== 1) return false;
+    db.prepare(`
+      INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
+      stored.user_id,
+      stored.org_id,
+      role,
+      sessionExpiresAt,
+      sessionExpiresAt,
+    );
+    return true;
+  })();
+  if (!rotated) {
+    // Same answer as a refresh token that is gone.
+    throw new AppError('Invalid or expired refresh token', 401);
+  }
+
+  // Issue new access token
   const newExpiresAt = new Date(Date.now() + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
   const accessToken = jwt.sign(
     {
@@ -307,26 +367,13 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     },
   );
 
-  // Rotate refresh token
-  const newRefreshToken = crypto.randomBytes(32).toString('hex');
-  db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
-  db.prepare(`
-    INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
-    crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
-    stored.user_id,
-    stored.org_id,
-    role,
-    newExpiresAt,
-  );
-
   res.json({
     success: true,
     data: {
       access_token: accessToken,
       refresh_token: newRefreshToken,
       expires_at: newExpiresAt,
+      session_expires_at: sessionExpiresAt,
     },
   });
 }));
