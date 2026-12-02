@@ -43,6 +43,19 @@ export class SignInUnconfirmedError extends Error {
   }
 }
 
+/** The server renewed the sign-in but the answer could not be used or stored. */
+export class RenewedUnusableError extends AuthError {
+  constructor() {
+    super('The server renewed your sign-in, but the answer could not be used. Run achilles login.');
+  }
+}
+
+const REFRESH_RACE_WAIT_MS = 300;
+
+function sameSignIn(a: StoredTokens, b: StoredTokens): boolean {
+  return a.user_id === b.user_id && a.org_id === b.org_id;
+}
+
 export class NetworkError extends Error {
   constructor(
     message: string,
@@ -100,55 +113,85 @@ class HttpClient {
   /**
    * Swap the stored refresh token for a new pair and save it before the new
    * access token is used. Returns null when the server refused the token (the
-   * caller raises AuthError); throws SignInUnconfirmedError when the server
-   * could not answer, with the stored tokens untouched.
+   * caller raises AuthError). Throws SignInUnconfirmedError when the server
+   * could not answer (stored tokens untouched), and AuthError when the server
+   * renewed the sign-in but the answer could not be used or saved (the old
+   * refresh token is dead, so retrying cannot work).
    */
   private async refreshToken(stored: StoredTokens): Promise<string | null> {
+    // The sign-in itself has ended: the server would answer 401.
+    if (stored.session_expires_at && Date.parse(stored.session_expires_at) <= Date.now()) return null;
+
     let resp: Response;
-    type Answer = {
-      success: boolean;
-      data?: { access_token: string; refresh_token?: string; expires_at: string; session_expires_at?: string };
-    };
-    let data = null as Answer | null;
     try {
       resp = await fetch(this.buildUrl('/api/cli/auth/refresh'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
         body: JSON.stringify({ refresh_token: stored.refresh_token }),
       });
-      if (resp.status >= 500) throw new SignInUnconfirmedError();
-      if (resp.ok) data = (await resp.json()) as Answer;
-    } catch (err) {
-      if (err instanceof SignInUnconfirmedError) throw err;
+    } catch {
       throw new SignInUnconfirmedError();
     }
+    if (resp.status >= 500 || resp.status === 429) throw new SignInUnconfirmedError();
 
-    if (resp.status === 401) {
-      // Another terminal may have won the race for this refresh token and
-      // already saved its new pair: use that one instead of failing.
-      const current = loadTokens();
-      if (
-        current &&
-        !isTokenExpired(current) &&
-        (current.refresh_token !== stored.refresh_token ||
-          new Date(current.expires_at).getTime() > new Date(stored.expires_at).getTime())
-      ) {
-        return current.access_token;
-      }
-      return null;
+    if (resp.status === 401) return this.adoptOtherProcessTokens(stored);
+    if (!resp.ok) return null;
+
+    type Answer = {
+      success: boolean;
+      data?: { access_token: string; refresh_token?: string; expires_at: string; session_expires_at?: string };
+    };
+    let answer: Answer;
+    try {
+      answer = (await resp.json()) as Answer;
+    } catch {
+      throw new RenewedUnusableError();
     }
+    if (answer && answer.success === false) return null;
+    const fresh = answer?.data;
+    if (!fresh || typeof fresh.access_token !== 'string' || !fresh.access_token) throw new RenewedUnusableError();
 
-    if (!data?.success || !data.data?.access_token) return null;
-    const fresh = data.data;
-    const base = loadTokens() ?? stored;
-    saveTokens({
-      ...base,
-      access_token: fresh.access_token,
-      refresh_token: fresh.refresh_token ?? base.refresh_token,
-      expires_at: fresh.expires_at,
-      ...(fresh.session_expires_at ? { session_expires_at: fresh.session_expires_at } : {}),
-    });
+    // Only the file this process started from may be rewritten: if another
+    // sign-in (or a logout) replaced it meanwhile it is not ours any more, and
+    // the new access token serves this request from memory only.
+    const current = loadTokens();
+    if (current && sameSignIn(current, stored) && current.refresh_token === stored.refresh_token) {
+      try {
+        saveTokens({
+          ...stored,
+          access_token: fresh.access_token,
+          refresh_token: fresh.refresh_token ?? stored.refresh_token,
+          expires_at: fresh.expires_at,
+          ...(fresh.session_expires_at ? { session_expires_at: fresh.session_expires_at } : {}),
+        });
+      } catch {
+        throw new RenewedUnusableError();
+      }
+    }
     return fresh.access_token;
+  }
+
+  /**
+   * A 401 on refresh: another terminal may have won the race for this refresh
+   * token and be about to save (or have saved) its new pair. Adopt it only if
+   * it is the same sign-in (same user and organization).
+   */
+  private async adoptOtherProcessTokens(stored: StoredTokens): Promise<string | null> {
+    const adopt = (): StoredTokens | 'other' | null => {
+      const current = loadTokens();
+      if (!current || !sameSignIn(current, stored)) return 'other';
+      const changed =
+        current.refresh_token !== stored.refresh_token ||
+        new Date(current.expires_at).getTime() > new Date(stored.expires_at).getTime();
+      return changed && !isTokenExpired(current) ? current : null;
+    };
+    let found = adopt();
+    if (found === null) {
+      // The winner may not have written yet.
+      await new Promise((resolve) => setTimeout(resolve, REFRESH_RACE_WAIT_MS));
+      found = adopt();
+    }
+    return found && found !== 'other' ? found.access_token : null;
   }
 
   private async request<T>(method: HttpMethod, path: string, opts: RequestOptions = {}): Promise<T> {

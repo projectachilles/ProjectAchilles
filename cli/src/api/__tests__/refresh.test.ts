@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync, chmodSync, existsSync, readdirSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -16,6 +16,7 @@ vi.mock('../../config/store.js', () => ({
 
 const { client, AuthError, ApiError } = await import('../client.js');
 const { SignInUnconfirmedError } = await import('../client.js');
+const AUTH_FILE = () => join(dir.path, 'auth.json');
 const { loadTokens, saveTokens } = await import('../../auth/token-store.js');
 
 const HOUR = 3600_000;
@@ -169,5 +170,154 @@ describe('token refresh', () => {
     expect(err).toBeInstanceOf(SignInUnconfirmedError);
     expect(loadTokens()).toEqual(before);
     expect(readFileSync(join(dir.path, 'auth.json'), 'utf-8')).not.toContain('undefined');
+  });
+
+  it('a login as another user during the refresh leaves that file byte-equal and still serves this request', async () => {
+    saveTokens(stored());
+    const other = JSON.stringify(stored({
+      user_id: 'user_2', org_id: 'org_2', access_token: 'access-y', refresh_token: 'refresh-y', expires_at: iso(HOUR),
+    }));
+    route({ refresh: () => { writeFileSync(AUTH_FILE(), other); return refreshAnswer(1); } });
+    await client.get('/api/x');
+    expect(readFileSync(AUTH_FILE(), 'utf-8')).toBe(other);
+    expect(apiAuth).toEqual(['Bearer access-1']);
+  });
+
+  it('a logout during the refresh does not bring the file back', async () => {
+    saveTokens(stored());
+    route({ refresh: () => { rmSync(AUTH_FILE()); return refreshAnswer(1); } });
+    await client.get('/api/x');
+    expect(existsSync(AUTH_FILE())).toBe(false);
+  });
+
+  it('writes all four fields when the file is unchanged', async () => {
+    saveTokens(stored());
+    route({ refresh: () => refreshAnswer(1) });
+    await client.get('/api/x');
+    const t = loadTokens()!;
+    expect([t.access_token, t.refresh_token, !!t.expires_at, !!t.session_expires_at]).toEqual(['access-1', 'refresh-1', true, true]);
+  });
+
+  it('a 401 does not adopt another user\'s unexpired tokens', async () => {
+    saveTokens(stored());
+    route({
+      refresh: () => {
+        writeFileSync(AUTH_FILE(), JSON.stringify(stored({
+          user_id: 'user_2', access_token: 'access-y', refresh_token: 'refresh-y', expires_at: iso(HOUR),
+        })));
+        return json(401, {});
+      },
+    });
+    await expect(client.get('/api/x')).rejects.toBeInstanceOf(AuthError);
+    expect(apiAuth).toEqual([]);
+  });
+
+  it('a 401 does not adopt tokens of another organization', async () => {
+    saveTokens(stored());
+    route({
+      refresh: () => {
+        writeFileSync(AUTH_FILE(), JSON.stringify(stored({
+          org_id: 'org_2', access_token: 'access-y', refresh_token: 'refresh-y', expires_at: iso(HOUR),
+        })));
+        return json(401, {});
+      },
+    });
+    await expect(client.get('/api/x')).rejects.toBeInstanceOf(AuthError);
+  });
+
+  describe('the winner has not written yet', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('a write that lands during the 300 ms wait lets the loser continue', async () => {
+      saveTokens(stored());
+      route({ refresh: () => json(401, {}) });
+      const p = client.get('/api/x');
+      await vi.advanceTimersByTimeAsync(100);
+      writeFileSync(AUTH_FILE(), JSON.stringify(stored({ access_token: 'access-w', refresh_token: 'refresh-w', expires_at: iso(HOUR) })));
+      await vi.advanceTimersByTimeAsync(200);
+      await p;
+      expect(apiAuth).toEqual(['Bearer access-w']);
+    });
+
+    it('with no write the loser raises AuthError after one wait only', async () => {
+      saveTokens(stored());
+      route({ refresh: () => json(401, {}) });
+      const p = client.get('/api/x').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(299);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await p).toBeInstanceOf(AuthError);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(refreshBodies.length).toBe(1);
+    });
+  });
+
+  const UNUSABLE = 'The server renewed your sign-in, but the answer could not be used. Run achilles login.';
+
+  it('a 200 that is not JSON raises AuthError with the lost-sign-in message', async () => {
+    saveTokens(stored());
+    route({ refresh: () => new Response('<html>', { status: 200 }) });
+    const err = await client.get('/api/x').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect((err as Error).message).toBe(UNUSABLE);
+  });
+
+  it('a 200 without an access token raises the same', async () => {
+    saveTokens(stored());
+    route({ refresh: () => json(200, { success: true, data: {} }) });
+    const err = await client.get('/api/x').catch((e: unknown) => e);
+    expect((err as Error).message).toBe(UNUSABLE);
+  });
+
+  it('a save that fails raises it and sends no request with the unsaved token', async () => {
+    saveTokens(stored());
+    // A read-only folder makes the new file impossible to write.
+    route({ refresh: () => { chmodSync(dir.path, 0o500); return refreshAnswer(1); } });
+    try {
+      const err = await client.get('/api/x').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(AuthError);
+      expect((err as Error).message).toBe(UNUSABLE);
+      expect(apiAuth).toEqual([]);
+    } finally {
+      chmodSync(dir.path, 0o700);
+    }
+  });
+
+  it('429 reads as unconfirmed with the tokens kept', async () => {
+    const before = stored();
+    saveTokens(before);
+    route({ refresh: () => json(429, {}) });
+    expect(await client.get('/api/x').catch((e: unknown) => e)).toBeInstanceOf(SignInUnconfirmedError);
+    expect(loadTokens()).toEqual(before);
+  });
+
+  it.each([400, 403])('a %i stays an AuthError', async (status) => {
+    saveTokens(stored());
+    route({ refresh: () => json(status, {}) });
+    const err = await client.get('/api/x').catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err).not.toBeInstanceOf(SignInUnconfirmedError);
+  });
+
+  it('does not call /refresh when the sign-in has ended', async () => {
+    saveTokens(stored({ session_expires_at: iso(-1000) }));
+    route({ refresh: () => refreshAnswer(1) });
+    await expect(client.get('/api/x')).rejects.toBeInstanceOf(AuthError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('a file without session_expires_at refreshes as before', async () => {
+    saveTokens(stored());
+    route({ refresh: () => refreshAnswer(1) });
+    await client.get('/api/x');
+    expect(refreshBodies.length).toBe(1);
+  });
+
+  it('leaves no temporary file behind', async () => {
+    saveTokens(stored());
+    route({ refresh: () => refreshAnswer(1) });
+    await client.get('/api/x');
+    expect(readdirSync(dir.path)).toEqual(['auth.json']);
   });
 });

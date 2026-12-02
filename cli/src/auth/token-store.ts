@@ -3,7 +3,9 @@
  * Tokens are stored as plain JSON (file permissions 0600 restrict access).
  */
 
-import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync } from 'fs';
+import { dirname, join } from 'path';
+import { randomBytes } from 'crypto';
 import { CONFIG_DIR, TOKEN_REFRESH_MARGIN_MS } from '../config/constants.js';
 import { getAuthFilePath } from '../config/store.js';
 
@@ -41,7 +43,17 @@ export function loadTokens(): StoredTokens | null {
 export function saveTokens(tokens: StoredTokens): void {
   ensureDir();
   const authFile = getAuthFilePath();
-  writeFileSync(authFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+  // The file holds the only copy of a rotating refresh token: write a whole
+  // new file beside it and rename it over, so a crash never leaves half a file.
+  const tmp = join(dirname(authFile), `.auth-${process.pid}-${randomBytes(8).toString('hex')}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify(tokens, null, 2), { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, authFile);
+  } catch (err) {
+    try { unlinkSync(tmp); } catch { /* never created */ }
+    throw err;
+  }
 }
 
 export function clearTokens(): void {
