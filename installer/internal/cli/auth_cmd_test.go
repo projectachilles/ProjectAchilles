@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
@@ -34,9 +35,16 @@ type authOpts struct {
 	// ps is `docker compose ps --format json`'s output (default: the
 	// backend runs); report and reportErr are the organization report's
 	// standard output and exit (default: no organizations).
-	ps        *string
-	report    *string
-	reportErr error
+	ps    *string
+	psErr error // ps fails: Docker is not answering
+	// imageMissing: the backend image is not on the server; block names a
+	// docker call ("ps", "config", "inspect", "exec", "run") that hangs
+	// until its context ends; reportTimeout is the report's deadline.
+	imageMissing  bool
+	block         string
+	reportTimeout time.Duration
+	report        *string
+	reportErr     error
 	// ctx is the command's context (default: never cancelled).
 	ctx context.Context
 	// runnerErr fails making the engine run; startErr fails starting it;
@@ -67,6 +75,8 @@ const reportMarker = "STDERR-of-the-report-xq81"
 const (
 	psUp         = `{"Service":"backend","State":"running"}` + "\n"
 	noOrgsReport = `{"ok":true,"organizations":[],"unscopedRows":0}` + "\n"
+	// backendImageName is what `compose config --images backend` names.
+	backendImageName = "projectachilles-backend"
 )
 
 // authCmd answers the docker calls auth set makes: ps and the organization
@@ -78,12 +88,27 @@ type authCmd struct {
 	o   *authOpts
 }
 
-func (c authCmd) answer(args []string) ([]byte, error) {
-	if slices.Contains(args, "ps") {
+func (c authCmd) answer(ctx context.Context, args []string) ([]byte, error) {
+	if c.o.block != "" && slices.Contains(args, c.o.block) {
+		<-ctx.Done() // a docker call that hangs until it is killed
+		return nil, exitCode(137)
+	}
+	switch {
+	case slices.Contains(args, "ps"):
+		if c.o.psErr != nil {
+			return nil, c.o.psErr
+		}
 		if c.o.ps != nil {
 			return []byte(*c.o.ps), nil
 		}
 		return []byte(psUp), nil
+	case slices.Contains(args, "config"):
+		return []byte(backendImageName + "\n"), nil
+	case slices.Contains(args, "inspect"):
+		if c.o.imageMissing {
+			return nil, exitCode(1)
+		}
+		return []byte("sha256:0123\n"), nil
 	}
 	if c.o.report != nil {
 		return []byte(*c.o.report), c.o.reportErr
@@ -91,15 +116,15 @@ func (c authCmd) answer(args []string) ([]byte, error) {
 	return []byte(noOrgsReport), c.o.reportErr
 }
 
-func (c authCmd) RunStdout(_ context.Context, name string, args ...string) ([]byte, error) {
+func (c authCmd) RunStdout(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c.res.calls = append(c.res.calls, name+" "+strings.Join(args, " "))
-	return c.answer(args)
+	return c.answer(ctx, args)
 }
 
-func (c authCmd) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+func (c authCmd) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	c.res.calls = append(c.res.calls, name+" "+strings.Join(args, " "))
 	c.res.combined++
-	out, err := c.answer(args)
+	out, err := c.answer(ctx, args)
 	return append([]byte(reportMarker+"\n"), out...), err
 }
 
@@ -157,7 +182,8 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 			res.fetches++
 			return o.fetch(ctx, u, ca)
 		}},
-		stdinTTY: func() bool { return o.stdinTTY },
+		stdinTTY:      func() bool { return o.stdinTTY },
+		reportTimeout: o.reportTimeout,
 		readPassword: func() ([]byte, error) {
 			if o.onPassword != nil {
 				o.onPassword()

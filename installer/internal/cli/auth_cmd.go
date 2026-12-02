@@ -539,7 +539,7 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			rep, err := day2.ReadOrgReport(ctx, day2Deps(dio, root, *caDir))
 			if err != nil {
-				return orgReportRefusal(bin, err)
+				return orgReportRefusal(ctx, bin, err)
 			}
 			id, lines, err := chooseOrg(dio.stderr, rep, given["org"], *vals["org"])
 			if err != nil {
@@ -806,10 +806,19 @@ func switchRecovery(root, cfgPath, from, to string) string {
 }
 
 // orgReportRefusal is auth set's answer when the organization report gave
-// none.
-func orgReportRefusal(bin string, err error) error {
+// none. Nothing was written: a Ctrl-C is an interrupt.
+func orgReportRefusal(ctx context.Context, bin string, err error) error {
+	if e := interrupted(ctx); e != nil {
+		return e
+	}
 	var re *day2.OrgReportError
 	switch {
+	case errors.Is(err, day2.ErrDockerNotAnswering):
+		return exitWith(1, errors.New("Docker did not answer (docker compose ps failed), so the install could not be asked which organizations it holds data for. Start Docker, then run this again. Nothing was changed."))
+	case errors.Is(err, day2.ErrBackendImageMissing):
+		return exitWith(1, fmt.Errorf("The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. Run sudo %s install (or upgrade) first, then run this again. Nothing was changed.", bin))
+	case errors.Is(err, day2.ErrOrgReportTimeout):
+		return exitWith(1, errors.New("The install did not answer in time when asked which organizations it holds data for. Nothing was changed."))
 	case errors.Is(err, day2.ErrOrgReportUnavailable):
 		return exitWith(1, fmt.Errorf("Upgrade this install first (sudo %s upgrade), then run this again. Nothing was changed.", bin))
 	case errors.As(err, &re):

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/day2"
@@ -35,6 +36,8 @@ type day2IO struct {
 	// reads one line from it with no echo (auth set's new client secret).
 	stdinTTY     func() bool
 	readPassword func() ([]byte, error)
+	// reportTimeout is the organization report's deadline (0: two minutes).
+	reportTimeout time.Duration
 }
 
 func init() {
@@ -113,7 +116,7 @@ func registerDay2(r *Registry, dio day2IO) {
 func day2Deps(dio day2IO, root, caDir string) day2.Deps {
 	d := day2.Deps{
 		Cmd: dio.cmd, RepoDir: root, CADir: caDir, BackupDir: day2.DefaultBackupDir,
-		Out: dio.stdout, In: dio.stdin,
+		Out: dio.stdout, In: dio.stdin, OrgReportTimeout: dio.reportTimeout,
 	}
 	if c, err := config.Load(filepath.Join(root, "deploy.config.env")); err == nil {
 		d.Host, d.TLSMode = c.AchillesDomain, c.TLSMode

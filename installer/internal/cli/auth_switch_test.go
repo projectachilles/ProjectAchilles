@@ -2,12 +2,14 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
@@ -36,7 +38,9 @@ func reportCalls(repo string, running bool) []string {
 	if running {
 		return []string{ps, "docker compose -f " + f + " exec -T backend node dist/scripts/orgReport.js"}
 	}
-	return []string{ps, "docker compose -f " + f + " run --rm --no-deps -T backend node dist/scripts/orgReport.js"}
+	return []string{ps, "docker compose -f " + f + " config --images backend",
+		"docker image inspect --format {{.Id}} -- " + backendImageName,
+		"docker compose -f " + f + " run --rm --no-deps --pull never -T backend node dist/scripts/orgReport.js"}
 }
 
 // switched checks what every successful switch shares: the engine ran once
@@ -226,7 +230,6 @@ func TestAuthSwitchToOIDCReportFailures(t *testing.T) {
 		want func(repo string) string
 	}{
 		"module not found":    {"", exitCode(1), upgrade},
-		"module named":        {"Error: Cannot find module '/app/dist/scripts/orgReport.js'\n", exitCode(1), upgrade},
 		"cannot start":        {"", errors.New(`exec: "docker": executable file not found in $PATH`), upgrade},
 		"database_unreadable": {`{"ok":false,"error":"database_unreadable"}` + "\n", exitCode(1), func(string) string { return could("database_unreadable") }},
 		"settings_unreadable": {`{"ok":false,"error":"settings_unreadable"}` + "\n", exitCode(1), func(string) string { return could("settings_unreadable") }},
@@ -453,4 +456,66 @@ func TestUpgradeHasNoSwitchVariable(t *testing.T) {
 	if res.engineRuns != 1 || res.withEnv != 0 || len(res.engineEnv) != 0 {
 		t.Fatalf("engine runs %d, environment %q", res.engineRuns, res.engineEnv)
 	}
+}
+
+// Docker not answering, the backend image missing, a report that hangs and
+// a Ctrl-C during the report: each stops before anything is written, with
+// its own sentence, and nothing runs after the call that failed.
+func TestAuthSwitchToOIDCReportStops(t *testing.T) {
+	down := `[{"Service":"backend","State":"exited"}]`
+	for name, tc := range map[string]struct {
+		o     authOpts
+		want  func(repo string) string
+		calls int // docker calls made
+		code  int
+	}{
+		"docker down": {authOpts{psErr: exitCode(1)}, func(string) string {
+			return "Docker did not answer (docker compose ps failed), so the install could not be asked which organizations it holds data for. Start Docker, then run this again. Nothing was changed."
+		}, 1, 1},
+		"docker cannot start": {authOpts{psErr: errors.New(`exec: "docker": executable file not found in $PATH`)}, func(string) string {
+			return "Docker did not answer (docker compose ps failed)"
+		}, 1, 1},
+		"image missing": {authOpts{ps: &down, imageMissing: true}, func(repo string) string {
+			return "The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. Run sudo " +
+				filepath.Join(repo, "achilles-installer") + " install (or upgrade) first, then run this again. Nothing was changed."
+		}, 3, 1},
+		"report hangs (exec)": {authOpts{block: "exec", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 2, 1},
+		"ps hangs":            {authOpts{block: "ps", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 1, 1},
+		"run hangs":           {authOpts{ps: &down, block: "run", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 4, 1},
+		"empty output after ps": {authOpts{report: ptr(""), reportErr: exitCode(1)}, func(repo string) string {
+			return "Upgrade this install first (sudo " + filepath.Join(repo, "achilles-installer") + " upgrade), then run this again. Nothing was changed."
+		}, 2, 1},
+	} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		o := tc.o
+		o.stdin = newSecret + "\n"
+		res := runAuth(t, repo, o, toOIDC...)
+		if want := tc.want(repo); res.code != tc.code || !strings.Contains(res.err, want) {
+			t.Errorf("%s: exit %d, stderr lacks %q:\n%s", name, res.code, want, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
+		if len(res.calls) != tc.calls {
+			t.Errorf("%s: docker calls %q, want %d", name, res.calls, tc.calls)
+		}
+		for _, c := range res.calls {
+			if strings.Contains(c, " run ") && name != "run hangs" {
+				t.Errorf("%s: run was called: %q", name, c)
+			}
+		}
+	}
+
+	// Ctrl-C while the report runs: an interrupt, not a timeout.
+	repo := authRepo(t, "clerk", clerkCfg)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
+	res := runAuth(t, repo, authOpts{ctx: ctx, stdin: newSecret + "\n", block: "exec"}, toOIDC...)
+	if res.code != 130 || !strings.Contains(res.err, "Interrupted. Nothing was changed.") {
+		t.Fatalf("interrupt: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+}
+
+func timeoutSentence(string) string {
+	return "The install did not answer in time when asked which organizations it holds data for. Nothing was changed."
 }

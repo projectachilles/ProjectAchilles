@@ -99,6 +99,9 @@ type Deps struct {
 	// InstallerVersion is this binary's version (main.version). Upgrade
 	// uses it to tell the operator how to update the installer itself.
 	InstallerVersion string
+	// OrgReportTimeout is the deadline ReadOrgReport's docker calls share;
+	// 0 means two minutes.
+	OrgReportTimeout time.Duration
 }
 
 func (d Deps) now() time.Time {

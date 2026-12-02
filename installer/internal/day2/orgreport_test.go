@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // stdoutCall is one call a stdoutFake answered.
@@ -20,7 +21,7 @@ type stdoutCall struct {
 // report is read: standard output alone.
 type stdoutFake struct {
 	calls  []stdoutCall
-	answer func(args []string) ([]byte, error)
+	answer func(ctx context.Context, args []string) ([]byte, error)
 }
 
 func (f *stdoutFake) Run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -28,9 +29,9 @@ func (f *stdoutFake) Run(_ context.Context, name string, args ...string) ([]byte
 	return nil, errors.New("Run is not how the report is read")
 }
 
-func (f *stdoutFake) RunStdout(_ context.Context, name string, args ...string) ([]byte, error) {
+func (f *stdoutFake) RunStdout(ctx context.Context, name string, args ...string) ([]byte, error) {
 	f.calls = append(f.calls, stdoutCall{name, args})
-	return f.answer(args)
+	return f.answer(ctx, args)
 }
 
 type exitStatus int
@@ -38,13 +39,24 @@ type exitStatus int
 func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
 func (e exitStatus) ExitCode() int { return int(e) }
 
-const psBackendUp = `{"Service":"backend","State":"running"}` + "\n" + `{"Service":"caddy","State":"running"}` + "\n"
+const (
+	psBackendUp   = `{"Service":"backend","State":"running"}` + "\n" + `{"Service":"caddy","State":"running"}` + "\n"
+	psBackendDown = `[{"Service":"backend","State":"exited"},{"Service":"caddy","State":"running"}]`
+	backendImage  = "projectachilles-backend"
+	noOrgs        = `{"ok":true,"organizations":[],"unscopedRows":0}`
+)
 
-// reportFake answers ps with ps and the report with (out, err).
+// reportFake answers ps with ps, the image question with the backend
+// image (present), and the report with (out, err).
 func reportFake(ps string, out string, err error) *stdoutFake {
-	return &stdoutFake{answer: func(args []string) ([]byte, error) {
-		if slicesHas(args, "ps") {
+	return &stdoutFake{answer: func(_ context.Context, args []string) ([]byte, error) {
+		switch {
+		case slicesHas(args, "ps"):
 			return []byte(ps), nil
+		case slicesHas(args, "config"):
+			return []byte(backendImage + "\n"), nil
+		case slicesHas(args, "inspect"):
+			return []byte("sha256:0123\n"), nil
 		}
 		return []byte(out), err
 	}}
@@ -79,32 +91,135 @@ func TestReadOrgReportExecWhenTheBackendRuns(t *testing.T) {
 	}
 }
 
+// The backend is not running: the image is looked for without asking
+// Compose to make it, then the report runs in a one-off container that
+// never pulls.
 func TestReadOrgReportRunWhenTheBackendIsDown(t *testing.T) {
 	repo := t.TempDir()
-	for _, ps := range []string{"", `[{"Service":"backend","State":"exited"},{"Service":"caddy","State":"running"}]`} {
-		f := reportFake(ps, `{"ok":true,"organizations":[],"unscopedRows":0}`, nil)
+	file := filepath.Join(repo, "docker-compose.server.yml")
+	for _, ps := range []string{"", "[]", psBackendDown} {
+		f := reportFake(ps, noOrgs, nil)
 		if _, err := ReadOrgReport(context.Background(), Deps{Cmd: f, RepoDir: repo}); err != nil {
 			t.Fatal(err)
 		}
-		file := filepath.Join(repo, "docker-compose.server.yml")
-		if want := []string{"compose", "-f", file, "run", "--rm", "--no-deps", "-T", "backend", "node", "dist/scripts/orgReport.js"}; len(f.calls) != 2 || !reflect.DeepEqual(f.calls[1].args, want) {
-			t.Fatalf("ps %q: calls = %q", ps, f.calls)
+		want := []stdoutCall{
+			{"docker", []string{"compose", "-f", file, "ps", "--format", "json"}},
+			{"docker", []string{"compose", "-f", file, "config", "--images", "backend"}},
+			{"docker", []string{"image", "inspect", "--format", "{{.Id}}", "--", backendImage}},
+			{"docker", []string{"compose", "-f", file, "run", "--rm", "--no-deps", "--pull", "never", "-T", "backend", "node", "dist/scripts/orgReport.js"}},
 		}
-	}
-	// ps itself fails (the daemon is down): the run form is tried.
-	f := &stdoutFake{answer: func(args []string) ([]byte, error) {
-		if slicesHas(args, "ps") {
-			return nil, exitStatus(1)
+		if !reflect.DeepEqual(f.calls, want) {
+			t.Fatalf("ps %q: calls = %q\nwant %q", ps, f.calls, want)
 		}
-		return []byte(`{"ok":true,"organizations":[],"unscopedRows":0}`), nil
-	}}
-	if _, err := ReadOrgReport(context.Background(), Deps{Cmd: f, RepoDir: repo}); err != nil || len(f.calls) != 2 || !slicesHas(f.calls[1].args, "run") {
-		t.Fatalf("ps failed: %v %q", err, f.calls)
 	}
 }
 
-// The script is missing from the image, or the command cannot be started:
-// ErrOrgReportUnavailable (the caller says to upgrade first).
+// The image is not there (or Compose cannot name it): no run, which would
+// build it.
+func TestReadOrgReportImageMissing(t *testing.T) {
+	for name, answer := range map[string]func(args []string) ([]byte, error){
+		"inspect: no such image": func(args []string) ([]byte, error) {
+			if slicesHas(args, "inspect") {
+				return nil, exitStatus(1)
+			}
+			return []byte(backendImage + "\n"), nil
+		},
+		"config fails": func(args []string) ([]byte, error) { return nil, exitStatus(15) },
+		"config names nothing": func(args []string) ([]byte, error) {
+			return []byte("\n"), nil
+		},
+		"config names two": func(args []string) ([]byte, error) {
+			return []byte("a\nb\n"), nil
+		},
+	} {
+		f := &stdoutFake{answer: func(_ context.Context, args []string) ([]byte, error) {
+			if slicesHas(args, "ps") {
+				return []byte(psBackendDown), nil
+			}
+			if slicesHas(args, "run") {
+				return []byte(noOrgs), nil
+			}
+			return answer(args)
+		}}
+		_, err := ReadOrgReport(context.Background(), Deps{Cmd: f, RepoDir: t.TempDir()})
+		if !errors.Is(err, ErrBackendImageMissing) {
+			t.Errorf("%s: err = %v, want ErrBackendImageMissing", name, err)
+		}
+		for _, c := range f.calls {
+			if slicesHas(c.args, "run") {
+				t.Errorf("%s: run was called: %q", name, f.calls)
+			}
+		}
+	}
+}
+
+// ps itself fails: Docker or Compose is not answering. Nothing else runs.
+func TestReadOrgReportDockerNotAnswering(t *testing.T) {
+	for name, psErr := range map[string]error{
+		"exits non-zero": exitStatus(1),
+		"cannot start":   errors.New(`exec: "docker": executable file not found in $PATH`),
+	} {
+		f := &stdoutFake{answer: func(_ context.Context, args []string) ([]byte, error) {
+			if slicesHas(args, "ps") {
+				return nil, psErr
+			}
+			return []byte(noOrgs), nil
+		}}
+		_, err := ReadOrgReport(context.Background(), Deps{Cmd: f, RepoDir: t.TempDir()})
+		if !errors.Is(err, ErrDockerNotAnswering) || len(f.calls) != 1 {
+			t.Errorf("%s: err = %v, calls %q", name, err, f.calls)
+		}
+	}
+}
+
+// The docker calls share one deadline; a cancel of the caller's context is
+// a cancel, not a timeout.
+func TestReadOrgReportDeadline(t *testing.T) {
+	block := func(stage string) *stdoutFake {
+		base := reportFake(psBackendDown, noOrgs, nil)
+		return &stdoutFake{answer: func(ctx context.Context, args []string) ([]byte, error) {
+			if slicesHas(args, stage) {
+				<-ctx.Done()
+				return nil, exitStatus(-1) // killed
+			}
+			return base.answer(ctx, args)
+		}}
+	}
+	for _, stage := range []string{"ps", "config", "inspect", "run"} {
+		f := block(stage)
+		start := time.Now()
+		_, err := ReadOrgReport(context.Background(), Deps{Cmd: f, RepoDir: t.TempDir(), OrgReportTimeout: 30 * time.Millisecond})
+		if !errors.Is(err, ErrOrgReportTimeout) {
+			t.Errorf("%s blocks: err = %v, want ErrOrgReportTimeout", stage, err)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Errorf("%s blocks: the deadline did not end it", stage)
+		}
+		last := f.calls[len(f.calls)-1]
+		if !slicesHas(last.args, stage) {
+			t.Errorf("%s blocks: something ran after it: %q", stage, f.calls)
+		}
+	}
+	// Ctrl-C: the caller's context ends first.
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &stdoutFake{answer: func(c context.Context, args []string) ([]byte, error) {
+		cancel()
+		<-c.Done()
+		return nil, exitStatus(-1)
+	}}
+	if _, err := ReadOrgReport(ctx, Deps{Cmd: f, RepoDir: t.TempDir()}); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: err = %v, want context.Canceled", err)
+	}
+	// The default deadline is two minutes.
+	if orgReportTimeout(Deps{}) != 2*time.Minute {
+		t.Errorf("default deadline %v", orgReportTimeout(Deps{}))
+	}
+}
+
+// After a successful ps, the report fails with no output (Node writes
+// "Cannot find module" on standard error, which is not read: an image older
+// than the script), or cannot be started: ErrOrgReportUnavailable (the
+// caller says to upgrade first).
 func TestReadOrgReportUnavailable(t *testing.T) {
 	for name, tc := range map[string]struct {
 		out string
@@ -113,8 +228,6 @@ func TestReadOrgReportUnavailable(t *testing.T) {
 		"cannot start":        {"", errors.New(`exec: "docker": executable file not found in $PATH`)},
 		"non-zero, no output": {"", exitStatus(1)},
 		"non-zero, blank":     {" \n", exitStatus(1)},
-		"module not found":    {"Error: Cannot find module '/app/dist/scripts/orgReport.js'\n", exitStatus(1)},
-		"module code":         {"code: 'ERR_MODULE_NOT_FOUND'\n", exitStatus(1)},
 	} {
 		_, err := ReadOrgReport(context.Background(), Deps{Cmd: reportFake(psBackendUp, tc.out, tc.err), RepoDir: t.TempDir()})
 		if !errors.Is(err, ErrOrgReportUnavailable) {

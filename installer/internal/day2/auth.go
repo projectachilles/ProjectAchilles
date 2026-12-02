@@ -1,13 +1,13 @@
 package day2
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 )
@@ -91,9 +91,24 @@ type OrgReport struct {
 	UnscopedRows  int64 // rows written without an organization
 }
 
-// ErrOrgReportUnavailable: the report could not be run at all, because the
-// command could not be started or the backend image predates the script.
+// ErrOrgReportUnavailable: the report could not be run at all after Docker
+// answered: the command could not be started, or it failed with no output
+// (an image older than the script; Node's "Cannot find module" goes to
+// standard error, which is not read).
 var ErrOrgReportUnavailable = errors.New("the organization report could not be run")
+
+// ErrDockerNotAnswering: `docker compose ps` itself failed, so nothing else
+// was asked.
+var ErrDockerNotAnswering = errors.New("docker compose ps failed")
+
+// ErrBackendImageMissing: the backend is not running and its image is not on
+// this server (or Compose could not name it). The report is not run: Compose
+// would build the image.
+var ErrBackendImageMissing = errors.New("the backend image is not on this server")
+
+// ErrOrgReportTimeout: the report's docker calls did not finish within their
+// shared deadline.
+var ErrOrgReportTimeout = errors.New("the organization report did not finish in time")
 
 // OrgReportError is a report that ran but gave no usable answer. Category is
 // the report's own error category when it is a known one, else
@@ -107,42 +122,86 @@ func (e *OrgReportError) Error() string {
 // orgReportCommand runs the report inside the backend image.
 var orgReportCommand = []string{"backend", "node", "dist/scripts/orgReport.js"}
 
+// orgReportTimeout is the deadline the report's docker calls share.
+func orgReportTimeout(d Deps) time.Duration {
+	if d.OrgReportTimeout > 0 {
+		return d.OrgReportTimeout
+	}
+	return 2 * time.Minute
+}
+
 // ReadOrgReport asks the install which organizations it holds data for, by
 // running the report inside the backend container: `exec -T` when the
-// backend runs, else `run --rm --no-deps -T`. The report is read-only and
-// runs no migration. Only standard output is read (d.Cmd must be a
-// StdoutCmd).
+// backend runs, else `run --rm --no-deps --pull never -T`, and only once
+// `config --images` and `docker image inspect` have found the backend image
+// on this server (Compose's run has no --no-build: it would build a missing
+// image). The report is read-only and runs no migration. Only standard
+// output is read (d.Cmd must be a StdoutCmd). All the calls share one
+// deadline (orgReportTimeout); a cancel of ctx is returned as ctx's error.
 func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
 	sc, ok := d.Cmd.(StdoutCmd)
 	if !ok {
 		return OrgReport{}, errors.New("this command runner cannot read a program's standard output alone")
 	}
+	rctx, cancel := context.WithTimeout(ctx, orgReportTimeout(d))
+	defer cancel()
+	docker := func(args ...string) ([]byte, error) { return sc.RunStdout(rctx, "docker", args...) }
 	compose := func(args ...string) ([]byte, error) {
-		return sc.RunStdout(ctx, "docker", append([]string{"compose", "-f", d.composeFile()}, args...)...)
+		return docker(append([]string{"compose", "-f", d.composeFile()}, args...)...)
+	}
+	// ended is the caller's cancel or the deadline, whichever ended the call.
+	ended := func() error {
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case rctx.Err() != nil:
+			return ErrOrgReportTimeout
+		}
+		return nil
+	}
+
+	ps, err := compose("ps", "--format", "json")
+	if e := ended(); e != nil {
+		return OrgReport{}, e
+	}
+	if err != nil {
+		return OrgReport{}, ErrDockerNotAnswering
 	}
 	running := false
-	if ps, err := compose("ps", "--format", "json"); err == nil {
-		svcs, _ := parsePS(ps)
-		for _, s := range svcs {
-			if s.Service == "backend" && s.State == "running" {
-				running = true
-			}
+	svcs, _ := parsePS(ps)
+	for _, s := range svcs {
+		if s.Service == "backend" && s.State == "running" {
+			running = true
 		}
 	}
-	args := append([]string{"run", "--rm", "--no-deps", "-T"}, orgReportCommand...)
-	if running {
-		args = append([]string{"exec", "-T"}, orgReportCommand...)
+	args := append([]string{"exec", "-T"}, orgReportCommand...)
+	if !running {
+		names, err := compose("config", "--images", "backend")
+		if e := ended(); e != nil {
+			return OrgReport{}, e
+		}
+		image := strings.TrimSpace(string(names))
+		if err != nil || image == "" || strings.ContainsAny(image, "\r\n") {
+			return OrgReport{}, ErrBackendImageMissing
+		}
+		_, err = docker("image", "inspect", "--format", "{{.Id}}", "--", image)
+		if e := ended(); e != nil {
+			return OrgReport{}, e
+		}
+		if err != nil {
+			return OrgReport{}, ErrBackendImageMissing
+		}
+		args = append([]string{"run", "--rm", "--no-deps", "--pull", "never", "-T"}, orgReportCommand...)
 	}
 	out, err := compose(args...)
-	if ctx.Err() != nil {
-		return OrgReport{}, ctx.Err()
+	if e := ended(); e != nil {
+		return OrgReport{}, e
 	}
 	var exit interface{ ExitCode() int }
 	switch {
 	case err != nil && !errors.As(err, &exit): // could not be started
 		return OrgReport{}, ErrOrgReportUnavailable
-	case err != nil && strings.TrimSpace(string(out)) == "",
-		bytes.Contains(out, []byte("Cannot find module")), bytes.Contains(out, []byte("ERR_MODULE_NOT_FOUND")):
+	case err != nil && strings.TrimSpace(string(out)) == "":
 		return OrgReport{}, ErrOrgReportUnavailable
 	}
 	rep, perr := ParseOrgReport(out)
