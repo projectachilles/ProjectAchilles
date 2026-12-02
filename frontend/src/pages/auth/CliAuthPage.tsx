@@ -2,23 +2,36 @@
  * CLI device flow verification page.
  *
  * The CLI displays a code and sends the user here. Since they're already
- * logged in via Clerk, this page just confirms the code and calls the
+ * signed in (Clerk or an OIDC cookie session), this page just confirms the code and calls the
  * backend to link the CLI session to their identity.
  */
 
 import { useState } from 'react';
-import { useAuthConfig, useAuthHeaders } from '@/lib/auth';
+import { isAxiosError } from 'axios';
+import { useAuthConfig, useAuthState } from '@/lib/auth';
+import { apiClient } from '@/hooks/useAuthenticatedApi';
 import { useConsoleIdentity } from '@/hooks/useConsoleIdentity';
 import { IdentityChipFromContext } from '@/components/layout/ConsoleIdentity';
+
+/** The backend's own error text when the answer has one, else the generic message. */
+function failureMessage(err: unknown): string {
+  if (isAxiosError(err) && err.response) {
+    const text = (err.response.data as { error?: unknown } | null)?.error;
+    return typeof text === 'string' && text ? text : 'Verification failed';
+  }
+  return err instanceof Error ? err.message : 'Network error';
+}
 
 export default function CliAuthPage() {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
-  const authHeaders = useAuthHeaders();
+  const { isSignedIn } = useAuthState();
   const { identity } = useConsoleIdentity();
-  // The CLI has no sign-in in OIDC mode yet (the backend does not mount its routes).
-  const cliAvailable = useAuthConfig().mode !== 'oidc';
+  const config = useAuthConfig();
+  const lifetime = config.mode === 'oidc'
+    ? `The CLI stays signed in for up to 7 days, or until your account can no longer be confirmed with ${config.providerName || 'your identity provider'}.`
+    : 'The CLI stays signed in for 7 days. Your account is checked again about every hour while you use it.';
 
   async function verify(userCode: string) {
     if (!userCode.trim()) return;
@@ -27,33 +40,27 @@ export default function CliAuthPage() {
     setErrorMessage('');
 
     try {
-      const headers = await authHeaders();
-      if (Object.keys(headers).length === 0) {
+      if (!isSignedIn) {
         setStatus('error');
         setErrorMessage('Not authenticated. Please sign in first.');
         return;
       }
-      const apiBase = window.__env__?.VITE_API_URL || import.meta.env.VITE_API_URL || '';
-      const response = await fetch(`${apiBase}/api/cli/auth/verify`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...headers,
-        },
-        body: JSON.stringify({ user_code: userCode.trim().toUpperCase() }),
-      });
+      // The API client carries the sign-in mode's headers (the bearer token, or
+      // the CSRF token with a cookie session) and repeats once after a stale CSRF token.
+      const { data } = await apiClient.post<{ success?: boolean; error?: string }>(
+        '/cli/auth/verify',
+        { user_code: userCode.trim().toUpperCase() },
+      );
 
-      const data = await response.json();
-
-      if (response.ok && data.success) {
+      if (data?.success) {
         setStatus('success');
       } else {
         setStatus('error');
-        setErrorMessage(data.error ?? 'Verification failed');
+        setErrorMessage(data?.error ?? 'Verification failed');
       }
     } catch (err) {
       setStatus('error');
-      setErrorMessage(err instanceof Error ? err.message : 'Network error');
+      setErrorMessage(failureMessage(err));
     }
   }
 
@@ -67,9 +74,7 @@ export default function CliAuthPage() {
         </div>
 
         <div className="border border-border rounded-lg bg-card p-6 shadow-lg">
-          {!cliAvailable ? (
-            <p className="text-center text-muted-foreground">The CLI is not available with this sign-in mode yet.</p>
-          ) : status === 'success' ? (
+          {status === 'success' ? (
             <div className="text-center space-y-4">
               <div className="text-4xl">✓</div>
               <h2 className="text-xl font-semibold text-success">CLI Authorized</h2>
@@ -137,7 +142,7 @@ export default function CliAuthPage() {
 
               <p className="text-xs text-center text-muted-foreground">
                 This grants the CLI access to your ProjectAchilles account.
-                The CLI stays signed in for 7 days. Your account is checked again about every hour while you use it.
+                {lifetime}
               </p>
             </div>
           )}
