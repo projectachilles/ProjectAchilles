@@ -215,6 +215,8 @@ router.get('/resource/:id', asyncHandler(async (req, res) => {
 
 Error response format: `{ success: false, error: "message" }`
 
+An error that is not an `AppError` (and has no `expose`, as Express's own middleware errors do) and carries 401, 403 or 407 is a dependency's refusal (Elasticsearch, an EDR API): `responseStatus()` in `error.middleware.ts` answers it as 502, so a client never takes it for its own sign-in failing. Both backends.
+
 ### Bundle Results Ingestion
 
 Both cyber-hygiene bundle tests and multi-stage intel-driven tests produce per-control/per-stage results that are fanned out into individual Elasticsearch documents for granular tracking. The same `bundle_results.json` protocol and backend ingestion pipeline handles both.

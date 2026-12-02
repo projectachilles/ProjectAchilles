@@ -11,6 +11,9 @@ This project uses two version streams:
 
 ## [Unreleased]
 
+### Changed
+- An API route now answers `502` instead of `401` or `403` when a connected service (Elasticsearch, an EDR integration) refuses the console's credentials or permissions, with the service's message after a fixed sentence. A rejected Elasticsearch API key used to make every Analytics route answer `401`, which a browser, the CLI or a script read as its own sign-in failing. The console's own `401` and `403` answers are unchanged.
+
 ### Fixed
 - Server installs: rate limits that are counted per client address were counted for all clients together, because the backend saw the reverse proxy's address.
 
