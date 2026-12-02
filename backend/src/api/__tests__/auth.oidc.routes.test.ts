@@ -39,7 +39,8 @@ const { createAuthRouter, logSafeUrl, txCookiesToEvict, TX_COOKIE_BYTE_BUDGET, M
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { requireClerkAuth, requirePermission } = await import('../../middleware/clerk.middleware.js');
 const { acceptApiKey } = await import('../../middleware/apiKeyAuth.middleware.js');
-const { createOidcClient } = await import('../../services/auth/oidcClient.js');
+const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
+const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
 const { listAuthUsers } = await import('../../services/auth/authUsers.js');
 const { localDirectory } = await import('../../services/identity/localDirectory.js');
 const { seal } = await import('../../services/auth/sealed.js');
@@ -808,5 +809,44 @@ describe('logSafeUrl (the request log)', () => {
     for (const url of ['/api/auth/oidc/callback', '/api/auth/oidc/login?returnTo=%2Ftests', '/api/x?code=1', '/api/auth/oidc/callbackx?code=1']) {
       expect(logSafeUrl(url)).toBe(url);
     }
+  });
+});
+
+describe('the router\'s client when none is given', () => {
+  afterEach(() => {
+    setSharedOidcClientForTests(null);
+    setAuthConfigForTests(null);
+  });
+
+  const stub = (url: string) => ({
+    beginSignIn: vi.fn(async () => ({
+      url,
+      tx: { state: 'st', nonce: 'n', verifier: 'v', returnTo: '/', expiresAt: Date.now() + 60_000 },
+    })),
+    completeSignIn: vi.fn(),
+    endSessionUrl: vi.fn(async () => null),
+    refresh: vi.fn(),
+  });
+
+  it('is the process\'s shared client when the router has the process\'s settings', async () => {
+    setAuthConfigForTests(config);
+    const shared = stub('https://shared.example/authorize');
+    setSharedOidcClientForTests(shared);
+    const a = express().use('/api/auth', createAuthRouter(config));
+    const res = await request(a).get('/api/auth/oidc/login');
+    expect(res.status).toBe(302);
+    expect(res.headers.location).toBe('https://shared.example/authorize');
+    expect(shared.beginSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('is a client of its own when the router has other settings', async () => {
+    setAuthConfigForTests(configFor(p, { providerName: 'Another' }));
+    const shared = stub('https://shared.example/authorize');
+    setSharedOidcClientForTests(shared);
+    const a = express().use('/api/auth', createAuthRouter(config));
+    const res = await request(a).get('/api/auth/oidc/login');
+    expect(res.status).toBe(302);
+    expect(res.headers.location.startsWith(`${p.issuer}/authorize`)).toBe(true);
+    expect(shared.beginSignIn).not.toHaveBeenCalled();
   });
 });

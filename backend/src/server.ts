@@ -22,7 +22,7 @@ import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
 import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
-import { createOidcClient } from './services/auth/oidcClient.js';
+import { getSharedOidcClient } from './services/auth/oidcClient.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -495,10 +495,11 @@ async function startServer() {
 
   // Sign-in: which mode the install runs (public, read before sign-in); in
   // OIDC mode also sign-in, the session and sign-out. The client loads the
-  // openid-client library on first use, so Clerk mode never loads it.
+  // openid-client library on first use, so Clerk mode never loads it. The
+  // process's one client: sign-ins and refreshes share its discovery.
   app.use('/api/auth', createAuthRouter(
     authConfig,
-    authConfig.mode === 'oidc' ? { client: createOidcClient(authConfig) } : undefined,
+    authConfig.mode === 'oidc' ? { client: getSharedOidcClient() } : undefined,
   ));
 
   // ============ ERROR HANDLING ============

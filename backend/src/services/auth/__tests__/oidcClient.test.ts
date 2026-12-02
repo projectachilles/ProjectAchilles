@@ -3,7 +3,10 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
-import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../oidcClient.js';
+import { setAuthConfigForTests } from '../authConfig.js';
+import {
+  createOidcClient, getSharedOidcClient, safeReturnTo, setSharedOidcClientForTests, SignInError, TX_LIFETIME_MS,
+} from '../oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../oidcClient.js';
 
 let p: FakeProvider;
@@ -314,6 +317,51 @@ describe('createOidcClient', () => {
     }
     p.down(true);
     expect(await client.endSessionUrl()).toBeNull();
+  });
+});
+
+describe('getSharedOidcClient', () => {
+  afterEach(() => {
+    setSharedOidcClientForTests(null);
+    setAuthConfigForTests(null);
+  });
+
+  it('builds one client from the process\'s settings and returns it every time', async () => {
+    setAuthConfigForTests(configFor(p));
+    setSharedOidcClientForTests(null);
+    const shared = getSharedOidcClient();
+    expect(getSharedOidcClient()).toBe(shared);
+    // It is the provider's client: it signs in there.
+    const { tx, callback } = await signIn(shared);
+    const who = await shared.completeSignIn(callback, tx);
+    expect(who.issuer).toBe(p.issuer);
+  });
+
+  it('serves a sign-in and a refresh with one discovery', async () => {
+    setAuthConfigForTests(configFor(p));
+    setSharedOidcClientForTests(null);
+    const { tx, callback } = await signIn(getSharedOidcClient());
+    const who = await getSharedOidcClient().completeSignIn(callback, tx);
+    expect(await getSharedOidcClient().refresh(who.refreshToken!, who.subject)).toMatchObject({ kind: 'ok' });
+    expect(p.discoveryRequests()).toBe(1);
+  });
+
+  it('throws outside OIDC mode, and builds nothing', () => {
+    setAuthConfigForTests({ mode: 'clerk' });
+    setSharedOidcClientForTests(null);
+    expect(() => getSharedOidcClient()).toThrow(Error);
+    setAuthConfigForTests(configFor(p));
+    // The failed call kept nothing: in OIDC mode it now builds a client.
+    expect(getSharedOidcClient()).toEqual(expect.objectContaining({ refresh: expect.any(Function) }));
+  });
+
+  it('can be replaced and cleared for tests', () => {
+    setAuthConfigForTests(configFor(p));
+    const replacement = createOidcClient(configFor(p));
+    setSharedOidcClientForTests(replacement);
+    expect(getSharedOidcClient()).toBe(replacement);
+    setSharedOidcClientForTests(null);
+    expect(getSharedOidcClient()).not.toBe(replacement);
   });
 });
 

@@ -2,8 +2,11 @@ import { createHash } from 'crypto';
 import { Router } from 'express';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import { getAuthConfig } from '../services/auth/authConfig.js';
 import type { AuthConfig, OidcConfig } from '../services/auth/authConfig.js';
-import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../services/auth/oidcClient.js';
+import {
+  createOidcClient, getSharedOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS,
+} from '../services/auth/oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
@@ -139,6 +142,16 @@ function queryOf(originalUrl: string): string {
   return q < 0 ? '' : originalUrl.slice(q);
 }
 
+// True when these are the settings the process runs with (not a test's own).
+function isProcessConfig(config: AuthConfig): boolean {
+  try {
+    return getAuthConfig() === config;
+  } catch {
+    // The environment's settings do not load, so these are not them.
+    return false;
+  }
+}
+
 /**
  * Routes under /api/auth. No sign-in needed: the frontend reads
  * GET /api/auth/config before it knows how to sign anyone in. In OIDC mode
@@ -160,7 +173,9 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
 
   if (config.mode !== 'oidc') return router;
 
-  const client = deps?.client ?? createOidcClient(config);
+  // The process's own settings get the process's one client; a router built
+  // from other settings (tests) gets its own.
+  const client = deps?.client ?? (isProcessConfig(config) ? getSharedOidcClient() : createOidcClient(config));
   const txBase = txCookieBase(config);
   // The only names a transaction cookie can have. Any other name that starts
   // like one is not ours and is left alone: it may not even be a valid cookie
