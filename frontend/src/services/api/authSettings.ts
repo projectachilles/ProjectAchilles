@@ -15,6 +15,10 @@ export interface SignInSettings {
   logout: 'local' | 'provider';
   privateCa: boolean;
   organizationId: string | null;
+  /** How often each user is checked again with the provider, in minutes. */
+  revalidateMinutes: number;
+  /** Active users, and how many of them have a refresh token (the ones the re-check can reach). */
+  refreshTokens: { users: number; withToken: number };
 }
 
 export const authSettingsApi = {

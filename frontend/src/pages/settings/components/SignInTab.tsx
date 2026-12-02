@@ -13,6 +13,22 @@ function idleText(minutes: number): string {
 
 const NONE = '(none)';
 
+/**
+ * The re-check row's text, or null when the server did not send the two
+ * fields (a server from before the re-check): the row is then left out.
+ */
+function recheckText(settings: SignInSettings): string | null {
+  const { revalidateMinutes, refreshTokens } = settings as Partial<SignInSettings>;
+  if (typeof revalidateMinutes !== 'number' || typeof refreshTokens !== 'object' || refreshTokens === null) return null;
+  const { users, withToken } = refreshTokens;
+  if (typeof users !== 'number' || typeof withToken !== 'number') return null;
+  if (users === 0) return `every ${revalidateMinutes} min · no active users`;
+  if (withToken === 0) return `every ${revalidateMinutes} min · no refresh token issued, so users are checked only when they sign in`;
+  return users === 1
+    ? `every ${revalidateMinutes} min · 1 of 1 user has a refresh token`
+    : `every ${revalidateMinutes} min · ${withToken} of ${users} users have a refresh token`;
+}
+
 function Field({ label, children, mono, wide }: { label: string; children: ReactNode; mono?: boolean; wide?: boolean }) {
   return (
     <div className={cn('flex flex-col gap-0.5 min-w-0', wide && 'sm:col-span-2')}>
@@ -54,6 +70,8 @@ export function SignInTab() {
     load();
     return () => { latest.current++; };
   }, [load]);
+
+  const recheck = settings ? recheckText(settings) : null;
 
   return (
     <div>
@@ -105,6 +123,7 @@ export function SignInTab() {
             <Field label="sessions">
               {`${settings.sessionMaxHours} h at most · ${idleText(settings.sessionIdleMinutes)} idle`}
             </Field>
+            {recheck !== null && <Field label="re-check">{recheck}</Field>}
             <Field label="sign-out">
               {settings.logout === 'provider'
                 ? `also signs out of ${settings.providerName || 'your identity provider'}`

@@ -28,3 +28,10 @@ it('loads the library on first use, and a failure to load is a failed sign-in', 
   expect(warn).toHaveBeenCalledTimes(1);
   warn.mockRestore();
 });
+
+it('a refresh whose library fails to load is unavailable, never a throw', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await expect(createOidcClient(config).refresh('rt', 'sub')).resolves.toEqual({ kind: 'unavailable', why: 'other' });
+  expect(warn).toHaveBeenCalledTimes(1);
+  warn.mockRestore();
+});

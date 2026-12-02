@@ -6,13 +6,14 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { OidcConfig } from '../services/auth/authConfig.js';
 import { csrfTokenMatches } from '../services/auth/sessions.js';
-import type { OidcRequestSession } from './oidcSession.middleware.js';
+import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.middleware.js';
 
 // The provider sends the browser back to the callback with a cross-site
 // navigation, and a sign-in link may be followed from anywhere. Both are
 // protected by the sign-in transaction instead (state and PKCE, bound to the
 // transaction cookie). GET only, matched exactly: no other spelling is exempt.
-const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '/api/auth/oidc/callback']);
+// The session middleware does not check the session on these either.
+export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '/api/auth/oidc/callback']);
 // Absent is allowed too: older browsers do not send the header.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(['same-origin', 'none']);
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -22,7 +23,8 @@ const CROSS_SITE = { error: 'Cross-site request refused', code: 'cross_site' } a
 const BAD_TOKEN = { error: 'Missing or invalid CSRF token', code: 'csrf_token' } as const;
 type Refusal = typeof CROSS_SITE | typeof BAD_TOKEN;
 
-function pathOf(req: Request): string {
+/** The request's path as the exempt paths are compared with it: the original URL less its query. */
+export function pathOf(req: Request): string {
   const url = req.originalUrl;
   const q = url.indexOf('?');
   return q < 0 ? url : url.slice(0, q);
@@ -34,11 +36,15 @@ function pathOf(req: Request): string {
  * `null` included), a Sec-Fetch-Site other than same-origin or none, and a
  * method other than GET, HEAD or OPTIONS without the session's X-CSRF-Token.
  * A header sent twice never matches. Mounted right after the session
- * middleware, which sets `res.locals.oidcSession` only for a live session.
+ * middleware, which sets `res.locals.oidcSession` only for a live session, and
+ * `res.locals.oidcUnverified` for a live session the provider could not be
+ * asked about: that one is no principal, but it can still be signed out, so
+ * the same checks apply to it.
  */
 export function csrfGuard(config: OidcConfig): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const session = res.locals.oidcSession as OidcRequestSession | undefined;
+    const session = (res.locals.oidcSession ?? res.locals.oidcUnverified) as
+      OidcRequestSession | OidcUnverifiedSession | undefined;
     if (!session) {
       next();
       return;

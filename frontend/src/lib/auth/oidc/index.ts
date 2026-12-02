@@ -1,7 +1,7 @@
 import type { AuthConfigInfo, AuthImplementation } from '../types';
 import { useAuthState, useAuthHeaders, useCurrentUser, useSignOut } from './hooks';
 import { AuthProvider, SignedInOnly, SignInScreen, SignUpScreen, ProfileScreen } from './components';
-import { loadSession } from './session';
+import { loadSession, recheckAfterForbidden } from './session';
 import { noteSignInClick } from './signInStart';
 
 /**
@@ -25,6 +25,17 @@ function onUnauthorized(): void {
   void loadSession();
 }
 
+/**
+ * Called by the API client on a 403 with no code: the backend refused a
+ * permission, possibly because its re-check with the provider lowered the
+ * role. Reads the session again, at most once per 30 seconds (see
+ * recheckAfterForbidden); the new role then reaches every subscriber. It
+ * never navigates.
+ */
+function onForbidden(): void {
+  recheckAfterForbidden();
+}
+
 // OIDC as one sign-in mode: a cookie session read from GET /api/auth/session,
 // with a CSRF header on every request.
 export function oidcAuth(config: AuthConfigInfo): AuthImplementation {
@@ -40,6 +51,7 @@ export function oidcAuth(config: AuthConfigInfo): AuthImplementation {
     SignUpScreen,
     ProfileScreen,
     onUnauthorized,
+    onForbidden,
     refreshCsrf,
     noteSignInClick,
   };

@@ -20,6 +20,11 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
+// The check with the provider is driven by each test: by default it vouches
+// for the user as the row stands (see beforeEach).
+const ensureValidated = vi.hoisted(() => vi.fn());
+vi.mock('../../services/auth/revalidation.js', () => ({ ensureValidated }));
+
 const { oidcSessionAuth, sessionCookieName, readCookie, cookieNamesWithPrefix } = await import('../oidcSession.middleware.js');
 const {
   requireClerkAuth, requirePermission, getUserId, getUserRole, getUserOrgId, getUserDisplayName,
@@ -28,7 +33,7 @@ const { requireUserSession } = await import('../userSession.middleware.js');
 const { callerOrg, scopeResultsToCallerOrg } = await import('../orgScope.js');
 const { errorHandler } = await import('../error.middleware.js');
 const { createSession, revokeSession, csrfTokenFor } = await import('../../services/auth/sessions.js');
-const { upsertSignedInUser } = await import('../../services/auth/authUsers.js');
+const { upsertSignedInUser, getAuthUser } = await import('../../services/auth/authUsers.js');
 const { default: campaignsRoutes } = await import('../../api/campaigns.routes.js');
 
 function configFor(env: Record<string, string>): OidcConfig {
@@ -49,11 +54,27 @@ function withRoutes(app: express.Express): express.Express {
       orgId: getUserOrgId(req.auth), name: getUserDisplayName(req.auth),
     });
   });
-  app.get('/locals', (_req, res) => { res.json({ session: res.locals.oidcSession ?? null }); });
+  app.get('/locals', (_req, res) => {
+    res.json({
+      session: res.locals.oidcSession ?? null,
+      unavailable: res.locals.authUnavailable ?? null,
+      unverified: res.locals.oidcUnverified ?? null,
+    });
+  });
   // The principal as a call returns it, and the same fields read off the function.
   app.get('/auth', (req, res) => {
     const raw = (req as unknown as { auth?: (() => unknown) & Record<string, unknown> }).auth;
     res.json({ called: raw ? raw() : null, fields: raw ? { ...raw } : null });
+  });
+  // The sign-in routes and the session route, as paths only: what the middleware left for them.
+  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session'], (req, res) => {
+    const raw = (req as unknown as { auth?: unknown }).auth;
+    res.json({
+      principal: raw !== undefined,
+      session: res.locals.oidcSession ?? null,
+      unavailable: res.locals.authUnavailable ?? null,
+      unverified: res.locals.oidcUnverified ?? null,
+    });
   });
   app.post('/session-only', requireClerkAuth(), requireUserSession(), (_req, res) => { res.json({ ok: true }); });
   app.get('/admin-only', requireClerkAuth(), requirePermission('settings:users:manage'), (_req, res) => {
@@ -92,6 +113,11 @@ let analystCookie: string;
 
 beforeEach(() => {
   testDb = createTestDatabase();
+  ensureValidated.mockReset();
+  ensureValidated.mockImplementation(async (id: string) => {
+    const row = getAuthUser(id);
+    return row ? { ok: true, user: row } : { ok: false, reason: 'unknown' };
+  });
   ({ user, s, cookie } = signIn(ana, 'admin'));
   analystCookie = signIn(bo, 'analyst').cookie;
 });
@@ -179,11 +205,126 @@ describe('oidcSessionAuth', () => {
   it('gives an analyst no admin permission', async () =>
     expect((await request(app()).get('/admin-only').set('Cookie', analystCookie)).status).toBe(403));
 
-  it('takes the role from the session, not from the user row', async () => {
-    testDb.prepare("UPDATE auth_users SET role = 'admin'").run();
+  it('takes the role, name and email from the user row as the check leaves it, not from the session', async () => {
+    // The session says analyst; the provider's answer made the row an operator with a new name.
+    ensureValidated.mockImplementation(async (id: string) => ({
+      ok: true, user: { ...getAuthUser(id)!, role: 'operator', name: 'Bo Brown', email: 'bo.brown@example.org' },
+    }));
     const res = await request(app()).get('/whoami').set('Cookie', analystCookie);
-    expect(res.body.role).toBe('analyst');
-    expect((await request(app()).get('/admin-only').set('Cookie', analystCookie)).status).toBe(403);
+    expect(res.body.role).toBe('operator');
+    expect(res.body.name).toBe('Bo Brown');
+    const auth = (await request(app()).get('/auth').set('Cookie', analystCookie)).body.called;
+    expect(auth.sessionClaims).toEqual({ org_id: undefined, metadata: { role: 'operator' }, name: 'Bo Brown', email: 'bo.brown@example.org' });
+    const locals = (await request(app()).get('/locals').set('Cookie', analystCookie)).body;
+    expect(locals.session.role).toBe('operator');
+    expect(locals.session.user).toEqual({ id: expect.stringMatching(/^ou_/), name: 'Bo Brown', email: 'bo.brown@example.org' });
+    // The row (via the default check) is what decides, whatever the session row holds.
+    ensureValidated.mockImplementation(async (id: string) => ({ ok: true, user: getAuthUser(id)! }));
+    testDb.prepare("UPDATE auth_users SET role = 'admin'").run();
+    expect((await request(app()).get('/admin-only').set('Cookie', analystCookie)).status).toBe(200);
+  });
+
+  it('checks the user with the provider, once per request, by the user id', async () => {
+    await request(app()).get('/whoami').set('Cookie', cookie);
+    expect(ensureValidated).toHaveBeenCalledTimes(1);
+    expect(ensureValidated).toHaveBeenCalledWith(user.id);
+  });
+
+  it('does not check a session it does not accept', async () => {
+    for (const kind of ['unknown', 'revoked', 'inactive user', 'user row gone']) {
+      expect((await request(app()).get('/whoami').set(headersFor(kind))).status).toBe(401);
+    }
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+
+  it.each(['unknown', 'inactive', 'expired'])(
+    'gives no principal and no flag when the check answers %s', async (reason) => {
+      ensureValidated.mockResolvedValue({ ok: false, reason });
+      const res = await request(app()).get('/whoami').set('Cookie', cookie);
+      expect(res.status).toBe(401);
+      expect(res.body).toEqual({ success: false, error: 'Authentication required' });
+      expect((await request(app()).get('/locals').set('Cookie', cookie)).body)
+        .toEqual({ session: null, unavailable: null, unverified: null });
+      // The session row is left as it is.
+      expect(testDb.prepare('SELECT revoked_at FROM auth_sessions WHERE user_id = ?').get(user.id)).toEqual({ revoked_at: null });
+    });
+
+  it('answers 503 and keeps what sign-out needs when the provider could not be reached past the grace period', async () => {
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    const res = await request(app()).get('/whoami').set('Cookie', cookie);
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual({
+      success: false,
+      error: 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.',
+      code: 'provider_unreachable',
+    });
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body).toEqual({
+      session: null,
+      unavailable: true,
+      unverified: { cookieValue: s.cookieValue, csrfToken: csrfTokenFor(s.cookieValue), userId: user.id },
+    });
+    expect((await request(app()).get('/auth').set('Cookie', cookie)).body).toEqual({ called: null, fields: null });
+    expect((await request(app()).get('/admin-only').set('Cookie', cookie)).status).toBe(503);
+  });
+
+  it('lets a principal another middleware set after the session pass while the provider cannot be reached', async () => {
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    // As the API key middleware, mounted after the session chain, would.
+    const keyApp = withRoutes(express()
+      .use(oidcSessionAuth(config))
+      .use((req, _res, next) => {
+        const auth = { userId: 'apikey:1' };
+        (req as unknown as { auth: unknown }).auth = Object.assign(() => auth, auth);
+        next();
+      }));
+    const res = await request(keyApp).get('/whoami').set('Cookie', cookie);
+    expect(res.status).toBe(200);
+    expect(res.body.userId).toBe('apikey:1');
+  });
+
+  it('is 503 with what sign-out needs, and never logs the cookie, when the check throws for a live session', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const value = s.cookieValue;
+    ensureValidated.mockRejectedValue(new Error(`database unreadable near ${value}`));
+    const res = await request(app()).get('/whoami').set('Cookie', cookie);
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('provider_unreachable');
+    expect(errors).toHaveBeenCalledTimes(1);
+    const logged = errors.mock.calls[0].map(String).join(' ');
+    expect(logged.startsWith('[sessions]')).toBe(true);
+    expect(logged).not.toContain(value);
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body).toEqual({
+      session: null,
+      unavailable: true,
+      unverified: { cookieValue: s.cookieValue, csrfToken: csrfTokenFor(s.cookieValue), userId: user.id },
+    });
+    expect((await request(app()).get('/auth').set('Cookie', cookie)).body).toEqual({ called: null, fields: null });
+    // The session route says the same: never "signed out".
+    expect((await request(app()).get('/api/auth/session').set('Cookie', cookie)).body)
+      .toMatchObject({ principal: false, session: null, unavailable: true });
+  });
+
+  it.each(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/callback?code=c&state=s'])(
+    'does not check the session, and sets no principal and no flag, for GET %s', async (path) => {
+      ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+      const res = await request(app()).get(path).set('Cookie', cookie);
+      expect(res.body).toEqual({ principal: false, session: null, unavailable: null, unverified: null });
+      expect(ensureValidated).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['POST', '/api/auth/config'],
+    ['POST', '/api/auth/oidc/login'],
+    ['POST', '/api/auth/oidc/callback'],
+    ['GET', '/api/auth/session'],
+    // Matched exactly, as the CSRF guard matches its exempt paths: no other spelling is exempt.
+    ['GET', '/api/auth/oidc/login/'],
+    ['GET', '/API/auth/config'],
+  ])('still checks the session for %s %s', async (method, path) => {
+    const req = method === 'POST' ? request(app()).post(path) : request(app()).get(path);
+    const res = await req.set('Cookie', cookie);
+    expect(ensureValidated).toHaveBeenCalledTimes(1);
+    expect(res.body).toMatchObject({ principal: true, session: { user: { id: user.id } } });
   });
 
   it('carries OIDC_ORG_ID as the organization', async () => {
@@ -262,6 +403,10 @@ describe('oidcSessionAuth', () => {
     const logged = errors.mock.calls[0].map(String).join(' ');
     expect(logged.startsWith('[sessions]')).toBe(true);
     expect(logged).not.toContain(value);
+    // No flag either: the session was never found live, so nothing says the provider is at fault.
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body)
+      .toEqual({ session: null, unavailable: null, unverified: null });
+    expect(ensureValidated).not.toHaveBeenCalled();
   });
 
   it('calls next once and sets nothing for a request without a cookie', () => {

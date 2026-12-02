@@ -434,6 +434,8 @@ export function initializeTables(database: Database.Database): void {
       refresh_token_enc TEXT,
       first_seen_at TEXT NOT NULL,
       last_seen_at TEXT NOT NULL,
+      refresh_claim_at TEXT,
+      refresh_failed_at TEXT,
       UNIQUE(issuer, subject)
     );
     CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -449,6 +451,19 @@ export function initializeTables(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
   `);
+
+  // Migration: auth_users.refresh_claim_at and refresh_failed_at, which the
+  // hourly check of a user with the provider uses to coordinate (when a check
+  // was claimed, when the last one failed). A sign-in clears both.
+  const authUserCols = new Set(
+    (database.prepare(`PRAGMA table_info(auth_users)`).all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!authUserCols.has('refresh_claim_at')) {
+    addColumn(database, 'ALTER TABLE auth_users ADD COLUMN refresh_claim_at TEXT');
+  }
+  if (!authUserCols.has('refresh_failed_at')) {
+    addColumn(database, 'ALTER TABLE auth_users ADD COLUMN refresh_failed_at TEXT');
+  }
 
   // CLI auth tables — device authorization flow for headless CLI login
   database.exec(`
