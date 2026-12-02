@@ -156,7 +156,8 @@ app.use(cors(corsOptions(authConfig)));
 
 // Request logging
 // The URL token is the default one (originalUrl, else url) less the query of
-// the OIDC callback, which holds the authorization code.
+// the OIDC callback, which holds the authorization code, and the break-glass
+// link, which holds its one-time token.
 morgan.token('url', (req) => logSafeUrl((req as express.Request).originalUrl || req.url || ''));
 app.use(morgan('dev'));
 

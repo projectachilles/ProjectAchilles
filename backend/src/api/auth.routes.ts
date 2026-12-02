@@ -87,7 +87,7 @@ export function txCookiesToEvict(
   return evicted;
 }
 
-// Login and callback answer GET only. Without this, Express would run the GET
+// Login, callback and break-glass answer GET only. Without this, Express would run the GET
 // handler for a HEAD request.
 function getOnly(req: Request, res: Response, next: NextFunction): void {
   if (req.method === 'GET') {
@@ -202,7 +202,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   // provider's cross-site redirect back to the callback carries the cookie.
   const flags: CookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: config.secureCookies };
 
-  // The two routes a browser reaches before it is signed in. Counted per
+  // The three routes a browser reaches before it is signed in (login,
+  // callback, break-glass). Counted per
   // address; one limiter per router, so each app built has its own count.
   const signInLimiter = rateLimit({
     windowMs: 60_000,
@@ -362,14 +363,16 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       res.redirect(303, '/signed-out?reason=break-glass');
       return;
     }
-    // The link has worked: it ends the session the browser carried.
-    const carried = readCookie(req.headers.cookie, sessionName);
-    if (carried !== undefined) revokeSession(carried);
     // maxHours is one: the row's own expiry (created + 60 minutes) is the cap.
+    // The new session is made first: if that fails, the browser keeps the one
+    // it carried.
     const session = createSession(
       { userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
       { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
     );
+    // The link has worked: it ends the session the browser carried.
+    const carried = readCookie(req.headers.cookie, sessionName);
+    if (carried !== undefined) revokeSession(carried);
     res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: BREAK_GLASS_SESSION_MINUTES * 60_000 });
     console.warn(`[auth] Break-glass session opened (link made ${result.createdAt}) from ${from}`);
     res.redirect(303, '/');

@@ -43,6 +43,19 @@ vi.mock('../../services/auth/breakGlass.js', async (importOriginal) => {
   };
 });
 
+// Making a break-glass session fails on demand.
+const createFails = vi.hoisted(() => ({ on: false }));
+vi.mock('../../services/auth/sessions.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../services/auth/sessions.js')>();
+  return {
+    ...real,
+    createSession: (...args: Parameters<typeof real.createSession>) => {
+      if (createFails.on && args[0].kind === 'break_glass') throw new Error('disk full');
+      return real.createSession(...args);
+    },
+  };
+});
+
 const { createAuthRouter, logSafeUrl } = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { createOidcClient } = await import('../../services/auth/oidcClient.js');
@@ -68,6 +81,7 @@ async function buildApp(cfg: OidcConfig): Promise<express.Express> {
 
 beforeEach(async () => {
   redeemFails.on = false;
+  createFails.on = false;
   testDb = createTestDatabase();
   p = await startFakeProvider();
   config = configFor(p);
@@ -177,15 +191,44 @@ describe('GET /api/auth/break-glass', () => {
 
   it('a carried session is not checked with the provider first', async () => {
     const user = upsertSignedInUser(
-      { issuer: config.issuer, subject: 's1', name: 'Ana', email: 'ana@example.org', claims: {} } as never, 'admin', new Date(), null,
+      { issuer: config.issuer, subject: 's1', name: 'Ana', email: 'ana@example.org', claims: {} } as never, 'admin', new Date(), 'refresh-token-1',
     );
-    const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 8 });
+    // A refresh token and a check that is due: any other request with this
+    // session would ask the provider.
+    testDb.prepare('UPDATE auth_users SET validated_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 30 * 24 * 3_600_000).toISOString(), user.id);
+    const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 24 * 60 });
     p.down(true);
     const before = p.requestUrls().length;
     const res = await request(app).get(link(fresh())).set('Cookie', `${SESSION}=${carried.cookieValue}`);
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/');
     expect(p.requestUrls().length).toBe(before);
+  });
+
+  it('a link clicked from another site works for someone who holds a session', async () => {
+    const user = upsertSignedInUser(
+      { issuer: config.issuer, subject: 's1', name: 'Ana', email: 'ana@example.org', claims: {} } as never, 'admin', new Date(), null,
+    );
+    const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 8 });
+    const res = await request(app).get(link(fresh()))
+      .set('Cookie', `${SESSION}=${carried.cookieValue}`)
+      .set('Sec-Fetch-Site', 'cross-site')
+      .set('Origin', 'https://mail.example.invalid');
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/');
+    expect(setCookies(res)[0]).toMatch(/^achilles_session=/);
+    expect(rows()).toHaveLength(1);
+  });
+
+  it('a session that cannot be made loses nothing: 500, the carried session still works', async () => {
+    const carried = createSession({ userId: 'someone', role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 8 });
+    createFails.on = true;
+    const res = await request(app).get(link(fresh())).set('Cookie', `${SESSION}=${carried.cookieValue}`);
+    expect(res.status).toBe(500);
+    expect(setCookies(res)).toHaveLength(0);
+    expect(findSession(carried.cookieValue, { idleMinutes: 120, maxHours: 8 })).not.toBeNull();
+    expect(rows()).toHaveLength(0);
   });
 
   it('a database error is a 500, not a refused link, and sets no cookie', async () => {
