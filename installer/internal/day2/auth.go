@@ -131,6 +131,68 @@ func orgReportTimeout(d Deps) time.Duration {
 	return 2 * time.Minute
 }
 
+// composeSession is the part of reading a script's answer from the backend
+// that ReadOrgReport and the break-glass commands share: standard output
+// alone, one deadline over all the docker calls, and the question whether the
+// backend runs.
+type composeSession struct {
+	ctx        context.Context // the caller's
+	rctx       context.Context // the caller's, with the deadline
+	cancel     context.CancelFunc
+	sc         StdoutCmd
+	file       string
+	timeoutErr error
+}
+
+// newComposeSession starts the deadline. Its error is the runner's, when it
+// cannot read standard output alone. The caller defers cs.cancel().
+func newComposeSession(ctx context.Context, d Deps, limit time.Duration, timeoutErr error) (*composeSession, error) {
+	sc, ok := d.Cmd.(StdoutCmd)
+	if !ok {
+		return nil, errors.New("this command runner cannot read a program's standard output alone")
+	}
+	rctx, cancel := context.WithTimeout(ctx, limit)
+	return &composeSession{ctx: ctx, rctx: rctx, cancel: cancel, sc: sc, file: d.composeFile(), timeoutErr: timeoutErr}, nil
+}
+
+func (s *composeSession) docker(args ...string) ([]byte, error) {
+	return s.sc.RunStdout(s.rctx, "docker", args...)
+}
+
+func (s *composeSession) compose(args ...string) ([]byte, error) {
+	return s.docker(append([]string{"compose", "-f", s.file}, args...)...)
+}
+
+// ended is the caller's cancel or the deadline, whichever ended the call.
+func (s *composeSession) ended() error {
+	switch {
+	case s.ctx.Err() != nil:
+		return s.ctx.Err()
+	case s.rctx.Err() != nil:
+		return s.timeoutErr
+	}
+	return nil
+}
+
+// backendRunning asks `compose ps` whether the backend service runs. A failed
+// ps is ErrDockerNotAnswering; a cancel or the deadline is returned as such.
+func (s *composeSession) backendRunning() (bool, error) {
+	ps, err := s.compose("ps", "--format", "json")
+	if e := s.ended(); e != nil {
+		return false, e
+	}
+	if err != nil {
+		return false, ErrDockerNotAnswering
+	}
+	svcs, _ := parsePS(ps)
+	for _, sv := range svcs {
+		if sv.Service == "backend" && sv.State == "running" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // ReadOrgReport asks the install which organizations it holds data for, by
 // running the report inside the backend container: `exec -T` when the
 // backend runs, else `run --rm --no-deps --pull never -T`, and only once
@@ -140,40 +202,16 @@ func orgReportTimeout(d Deps) time.Duration {
 // output is read (d.Cmd must be a StdoutCmd). All the calls share one
 // deadline (orgReportTimeout); a cancel of ctx is returned as ctx's error.
 func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
-	sc, ok := d.Cmd.(StdoutCmd)
-	if !ok {
-		return OrgReport{}, errors.New("this command runner cannot read a program's standard output alone")
-	}
-	rctx, cancel := context.WithTimeout(ctx, orgReportTimeout(d))
-	defer cancel()
-	docker := func(args ...string) ([]byte, error) { return sc.RunStdout(rctx, "docker", args...) }
-	compose := func(args ...string) ([]byte, error) {
-		return docker(append([]string{"compose", "-f", d.composeFile()}, args...)...)
-	}
-	// ended is the caller's cancel or the deadline, whichever ended the call.
-	ended := func() error {
-		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case rctx.Err() != nil:
-			return ErrOrgReportTimeout
-		}
-		return nil
-	}
-
-	ps, err := compose("ps", "--format", "json")
-	if e := ended(); e != nil {
-		return OrgReport{}, e
-	}
+	cs, err := newComposeSession(ctx, d, orgReportTimeout(d), ErrOrgReportTimeout)
 	if err != nil {
-		return OrgReport{}, ErrDockerNotAnswering
+		return OrgReport{}, err
 	}
-	running := false
-	svcs, _ := parsePS(ps)
-	for _, s := range svcs {
-		if s.Service == "backend" && s.State == "running" {
-			running = true
-		}
+	defer cs.cancel()
+	docker, compose, ended := cs.docker, cs.compose, cs.ended
+
+	running, err := cs.backendRunning()
+	if err != nil {
+		return OrgReport{}, err
 	}
 	args := append([]string{"exec", "-T"}, orgReportCommand...)
 	if !running {

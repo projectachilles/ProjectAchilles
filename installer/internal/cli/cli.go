@@ -16,7 +16,7 @@ type Handler func(ctx context.Context, args []string) error
 // commands is the full subcommand table. Handlers are registered by later tasks.
 var commands = []string{
 	"install", "status", "upgrade", "backup", "restore",
-	"auth", "auth show", "auth set",
+	"auth", "auth show", "auth set", "break-glass",
 	"ca init", "ca renew", "ca export", "ca bootstrap",
 	"firstboot", "appliance menu", "appliance issue", "version",
 }

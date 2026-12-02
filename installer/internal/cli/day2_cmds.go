@@ -36,7 +36,8 @@ type day2IO struct {
 	// reads one line from it with no echo (auth set's new client secret).
 	stdinTTY     func() bool
 	readPassword func() ([]byte, error)
-	// reportTimeout is the organization report's deadline (0: two minutes).
+	// reportTimeout is the deadline of the organization report and of
+	// break-glass (0: two minutes, one minute).
 	reportTimeout time.Duration
 }
 
@@ -108,6 +109,7 @@ func registerDay2(r *Registry, dio day2IO) {
 	r.Register("backup", asRoot(dio, "backup", withSignals(backupCmd(dio))))
 	r.Register("restore", asRoot(dio, "restore", withSignals(restoreCmd(dio))))
 	registerAuth(r, dio)
+	registerBreakGlass(r, dio)
 }
 
 // day2Deps builds the shared dependencies for the checkout at root. A missing
@@ -116,7 +118,7 @@ func registerDay2(r *Registry, dio day2IO) {
 func day2Deps(dio day2IO, root, caDir string) day2.Deps {
 	d := day2.Deps{
 		Cmd: dio.cmd, RepoDir: root, CADir: caDir, BackupDir: day2.DefaultBackupDir,
-		Out: dio.stdout, In: dio.stdin, OrgReportTimeout: dio.reportTimeout,
+		Out: dio.stdout, In: dio.stdin, OrgReportTimeout: dio.reportTimeout, BreakGlassTimeout: dio.reportTimeout,
 	}
 	if c, err := config.Load(filepath.Join(root, "deploy.config.env")); err == nil {
 		d.Host, d.TLSMode = c.AchillesDomain, c.TLSMode
