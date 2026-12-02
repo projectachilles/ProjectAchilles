@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { useAuthConfig, useCurrentUser } from '@/lib/auth';
+import { useAuthConfig, useCurrentUser, useSignOut } from '@/lib/auth';
+import { clientErrorSentence } from '@/hooks/useAuthenticatedApi';
 import { usersApi, type UserInfo } from '@/services/api/users';
 import { ROLE_LABELS, ROLE_COLORS } from '@/types/roles';
 import { Loading } from '@/components/shared/ui/Spinner';
@@ -15,6 +16,8 @@ interface SignOutTarget { id: string; name: string; self: boolean }
 interface SignOutResult { ok: boolean; text: string }
 
 function refusalText(err: unknown): string {
+  const own = clientErrorSentence(err);
+  if (own) return own;
   const server = (err as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
   if (typeof server === 'string' && server) return server;
   return err instanceof Error && err.message ? err.message : 'Could not sign the user out';
@@ -27,6 +30,7 @@ function refusalText(err: unknown): string {
 export function ManagedUsersList() {
   const { providerName } = useAuthConfig();
   const { user: currentUser } = useCurrentUser();
+  const signOut = useSignOut();
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -68,7 +72,12 @@ export function ManagedUsersList() {
 
   useEffect(() => {
     if (!focusAfter) return;
-    (focusAfter.to === 'status' ? statuses : buttons).current.get(focusAfter.id)?.focus();
+    const own = buttons.current.get(focusAfter.id);
+    // Move focus only when it is still where the action left it, never from another dialog.
+    const active = document.activeElement;
+    if (active === document.body || active === own) {
+      (focusAfter.to === 'status' ? statuses : buttons).current.get(focusAfter.id)?.focus();
+    }
     setFocusAfter(null);
   }, [focusAfter]);
 
@@ -79,22 +88,30 @@ export function ManagedUsersList() {
 
   const confirmSignOut = async () => {
     if (!target) return;
-    const { id } = target;
+    const { id, self } = target;
     if (signingOut.has(id)) return;
     setTarget(null);
     setSigningOut((s) => new Set(s).add(id));
     // The button stays focusable while the request runs, so focus never drops to the page.
     buttons.current.get(id)?.focus();
     let ok = true;
+    let skipFocus = false;
     try {
       await usersApi.signOutEverywhere(id);
+      if (self) {
+        // Their own session is gone: end on the signed-out page, with no result line and no focus move.
+        signOut().catch(() => {});
+        ok = false;
+        skipFocus = true;
+        return;
+      }
       setResults((r) => ({ ...r, [id]: { ok: true, text: 'Signed out everywhere.' } }));
     } catch (err) {
       ok = false;
       setResults((r) => ({ ...r, [id]: { ok: false, text: refusalText(err) } }));
     } finally {
       setSigningOut((s) => { const n = new Set(s); n.delete(id); return n; });
-      setFocusAfter({ id, to: ok ? 'status' : 'button' });
+      if (!skipFocus) setFocusAfter({ id, to: ok ? 'status' : 'button' });
     }
   };
 
@@ -177,13 +194,13 @@ export function ManagedUsersList() {
                       >
                         {result?.text}
                       </div>
-                      {!result?.ok && (
-                        <Button
+                      <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           aria-label={`Sign ${label} out everywhere`}
                           aria-disabled={signingOut.has(u.id) ? 'true' : undefined}
+                          className={signingOut.has(u.id) ? 'opacity-50 cursor-not-allowed' : undefined}
                           ref={(el) => { if (el) buttons.current.set(u.id, el); else buttons.current.delete(u.id); }}
                           onClick={(e) => {
                             if (signingOut.has(u.id)) return;
@@ -193,7 +210,6 @@ export function ManagedUsersList() {
                         >
                           Sign out everywhere
                         </Button>
-                      )}
                     </td>
                   </tr>
                 );
@@ -211,11 +227,13 @@ export function ManagedUsersList() {
             </DialogHeader>
             <DialogContent>
               <p>This ends their console sessions and their CLI sign-ins now.</p>
-              <p className="mt-2">
-                {target.self
-                  ? 'You will be signed out here as well.'
-                  : `They can sign in again unless their access is removed in ${providerName || 'your identity provider'}.`}
-              </p>
+              {!target.self && (
+                <p className="mt-2">
+                  {`It does not remove their access: a console tab they have open signs in again by itself unless their access is removed in ${providerName || 'your identity provider'}.`}
+                </p>
+              )}
+              <p className="mt-2">API keys they created keep working; review them in Settings › API keys.</p>
+              {target.self && <p className="mt-2">You will be signed out here as well.</p>}
             </DialogContent>
             <DialogFooter>
               <Button type="button" variant="outline" autoFocus onClick={closeDialog}>Cancel</Button>
