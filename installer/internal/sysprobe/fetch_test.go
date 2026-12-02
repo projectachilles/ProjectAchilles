@@ -319,9 +319,12 @@ func TestNoCodeSkipsCertificateVerification(t *testing.T) {
 			return err
 		}
 		scanned++
-		if bytes.Contains(b, []byte("InsecureSkipVerify")) {
-			rel, _ := filepath.Rel(root, p)
-			t.Errorf("%s names InsecureSkipVerify", rel)
+		// A custom verifier can accept what the standard check refuses.
+		for _, name := range []string{"InsecureSkipVerify", "VerifyPeerCertificate", "VerifyConnection"} {
+			if bytes.Contains(b, []byte(name)) {
+				rel, _ := filepath.Rel(root, p)
+				t.Errorf("%s names %s", rel, name)
+			}
 		}
 		return nil
 	})

@@ -1,9 +1,11 @@
 package sysprobe
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -48,7 +51,154 @@ var (
 	// ErrBadAnswer: the server answered, but not with a usable document
 	// (a status other than 200, a redirect, a body over 1 MiB).
 	ErrBadAnswer = errors.New("the server's answer cannot be used")
+	// ErrHostOnlyTrust: the certificate verified, but only through a CA
+	// this host's administrators added to its store (see localAnchorDirs),
+	// which the console does not use. It stands alone: callers test it first.
+	ErrHostOnlyTrust = errors.New("this server trusts the provider through a certificate authority installed on this server, which the console does not use")
 )
+
+// anchorDir is a place where an administrator adds a CA to this host's
+// store.
+type anchorDir struct {
+	path      string
+	recursive bool   // read sub-directories too
+	suffix    string // only files with this suffix ("" = every file)
+}
+
+// localAnchorDirs are where Debian/Ubuntu (update-ca-certificates),
+// RHEL/Fedora, Arch and SUSE (p11-kit) keep the CAs an administrator added;
+// SSL_CERT_FILE and SSL_CERT_DIR count too (localAnchors). A certificate
+// that verifies only through one of these is trusted by this host and not by
+// the console, whose backend trusts Node's public roots plus
+// OIDC_CA_CERT_FILE. The list is short on purpose: the public roots a
+// distribution ships live elsewhere, so a public provider is never refused.
+// The accepted cost: on a host whose administrator also copied a public root
+// into one of these places, a provider under that root is refused until its
+// CA is given as the CA file.
+var localAnchorDirs = []anchorDir{
+	{path: "/usr/local/share/ca-certificates", recursive: true, suffix: ".crt"},
+	{path: "/etc/pki/ca-trust/source/anchors"},
+	{path: "/etc/ca-certificates/trust-source/anchors"},
+	{path: "/usr/share/pki/trust/anchors"},
+	{path: "/etc/pki/trust/anchors"},
+}
+
+// systemRoots is this host's certificate store (replaced in tests).
+var systemRoots = x509.SystemCertPool
+
+// maxAnchorFile caps how much of one anchor file is read.
+const maxAnchorFile = 1 << 20
+
+// certsIn returns the DER bytes of every certificate in a PEM file, or the
+// whole file when it holds no PEM block (a DER certificate).
+func certsIn(b []byte) [][]byte {
+	var out [][]byte
+	rest := b
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" {
+			out = append(out, blk.Bytes)
+		}
+	}
+	if len(out) == 0 && len(b) > 0 {
+		out = append(out, b)
+	}
+	return out
+}
+
+// readAnchorFile returns the certificates of one anchor file; a file that
+// cannot be read, or is too large, contributes nothing.
+func readAnchorFile(p string) [][]byte {
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxAnchorFile {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	return certsIn(b)
+}
+
+// readAnchorDir returns the certificates of the files in d; read errors are
+// ignored.
+func readAnchorDir(d anchorDir) [][]byte {
+	var out [][]byte
+	ents, err := os.ReadDir(d.path)
+	if err != nil {
+		return nil
+	}
+	for _, e := range ents {
+		p := filepath.Join(d.path, e.Name())
+		isDir := e.IsDir()
+		if e.Type()&fs.ModeSymlink != 0 { // ca-certificates links certs in
+			if fi, err := os.Stat(p); err == nil {
+				isDir = fi.IsDir()
+			}
+		}
+		switch {
+		case isDir && d.recursive:
+			out = append(out, readAnchorDir(anchorDir{path: p, recursive: true, suffix: d.suffix})...)
+		case isDir:
+		case d.suffix == "" || strings.HasSuffix(e.Name(), d.suffix):
+			out = append(out, readAnchorFile(p)...)
+		}
+	}
+	return out
+}
+
+// localAnchors are the certificates an administrator added to this host's
+// store (localAnchorDirs, SSL_CERT_FILE, SSL_CERT_DIR).
+func localAnchors() [][]byte {
+	var out [][]byte
+	for _, d := range localAnchorDirs {
+		out = append(out, readAnchorDir(d)...)
+	}
+	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
+		out = append(out, readAnchorFile(f)...)
+	}
+	if ds := os.Getenv("SSL_CERT_DIR"); ds != "" {
+		for _, d := range filepath.SplitList(ds) {
+			if d != "" {
+				out = append(out, readAnchorDir(anchorDir{path: d})...)
+			}
+		}
+	}
+	return out
+}
+
+func holds(set [][]byte, raw []byte) bool {
+	for _, c := range set {
+		if bytes.Equal(c, raw) {
+			return true
+		}
+	}
+	return false
+}
+
+// hostOnlyTrust reports whether every chain the handshake verified ends in a
+// local anchor of this host that the CA file does not hold: a path the
+// console cannot take. Certificates are compared by their raw bytes.
+func hostOnlyTrust(cs *tls.ConnectionState, caCerts [][]byte) bool {
+	if cs == nil || len(cs.VerifiedChains) == 0 {
+		return false
+	}
+	anchors := localAnchors()
+	for _, chain := range cs.VerifiedChains {
+		if len(chain) == 0 {
+			return false
+		}
+		root := chain[len(chain)-1].Raw
+		if holds(caCerts, root) || !holds(anchors, root) {
+			return false // the console has this path
+		}
+	}
+	return true
+}
 
 // checkFetchURL applies the issuer's address rule: https://, or http:// on
 // a loopback name.
@@ -69,38 +219,71 @@ func checkFetchURL(raw string) error {
 	return ErrURLNotAllowed
 }
 
-// fetchTransport is the default transport (with the environment's proxy
-// settings) with TLS 1.2 at least and, when caFile is set, the system roots
-// plus that file's certificates.
+// fetchTransport is the default transport with no proxy (the backend uses
+// none), TLS 1.2 at least, and the system roots plus, when caFile is set,
+// that file's certificates.
 func fetchTransport(caFile string) (*http.Transport, error) {
+	tr, _, err := transportFor(caFile)
+	return tr, err
+}
+
+// transportFor is fetchTransport, also returning the DER bytes of the CA
+// file's certificates.
+func transportFor(caFile string) (*http.Transport, [][]byte, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			reason := "it could not be opened"
-			var pe *fs.PathError
-			if errors.As(err, &pe) {
-				reason = pe.Err.Error() // the system's reason, never the content
-			}
-			return nil, fmt.Errorf("%w: %s could not be read (%s)", ErrCAFile, caFile, reason)
-		}
-		pool, err := x509.SystemCertPool() // a copy: adding to it changes no other pool
-		if err != nil || pool == nil {
-			pool = x509.NewCertPool()
-		}
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%w: %s holds no PEM certificate", ErrCAFile, caFile)
-		}
-		cfg.RootCAs = pool
+	pool, err := systemRoots() // a copy: adding to it changes no other pool
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
 	}
+	var caCerts [][]byte
+	if caFile != "" {
+		if caCerts, err = readCAFile(caFile); err != nil {
+			return nil, nil, err
+		}
+		for _, der := range caCerts {
+			c, _ := x509.ParseCertificate(der) // readCAFile parsed each one
+			pool.AddCert(c)
+		}
+	}
+	cfg.RootCAs = pool
 	var tr *http.Transport
 	if d, ok := http.DefaultTransport.(*http.Transport); ok {
 		tr = d.Clone()
 	} else {
-		tr = &http.Transport{Proxy: http.ProxyFromEnvironment}
+		tr = &http.Transport{}
 	}
+	tr.Proxy = nil // the backend reaches the provider directly
 	tr.TLSClientConfig = cfg
-	return tr, nil
+	return tr, caCerts, nil
+}
+
+// readCAFile reads a CA file and returns its certificates' DER bytes.
+func readCAFile(caFile string) ([][]byte, error) {
+	b, err := os.ReadFile(caFile)
+	if err != nil {
+		reason := "it could not be opened"
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			reason = pe.Err.Error() // the system's reason, never the content
+		}
+		return nil, fmt.Errorf("%w: %s could not be read (%s)", ErrCAFile, caFile, reason)
+	}
+	var out [][]byte
+	for rest := b; ; {
+		var blk *pem.Block
+		if blk, rest = pem.Decode(rest); blk == nil {
+			break
+		}
+		if blk.Type == "CERTIFICATE" {
+			if _, err := x509.ParseCertificate(blk.Bytes); err == nil {
+				out = append(out, blk.Bytes)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: %s holds no PEM certificate", ErrCAFile, caFile)
+	}
+	return out, nil
 }
 
 // certificateRefused reports whether err is a failed certificate check.
@@ -194,7 +377,7 @@ func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) (
 	if err := checkFetchURL(raw); err != nil {
 		return nil, err
 	}
-	tr, err := fetchTransport(caFile)
+	tr, caCerts, err := transportFor(caFile)
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +403,11 @@ func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) (
 		return nil, unreachable(err)
 	}
 	defer resp.Body.Close()
+	// Trust first: an answer over a path the console cannot take proves
+	// nothing. (http:// on loopback has no TLS state.)
+	if hostOnlyTrust(resp.TLS, caCerts) {
+		return nil, ErrHostOnlyTrust
+	}
 
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:

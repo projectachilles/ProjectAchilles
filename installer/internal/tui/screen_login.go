@@ -40,9 +40,13 @@ const (
 
 // Texts of the OIDC discovery check.
 const (
-	untrustedProvider   = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give its CA file below."
-	unreachableProvider = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
-	postOnlyProvider    = "This provider wants the client secret in the request body; the installer set that."
+	untrustedProvider = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give that CA's certificate as the private CA file."
+	// HostOnlyTrustMessage is the wizard's and the unattended install's
+	// answer to sysprobe.ErrHostOnlyTrust.
+	HostOnlyTrustMessage = "This server trusts the provider through a certificate authority installed on this server, which the console does not use. Give that CA's certificate as the private CA file."
+	caFileDescription    = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
+	unreachableProvider  = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
+	postOnlyProvider     = "This provider wants the client secret in the request body; the installer set that."
 )
 
 // loginScreen asks how people sign in: Clerk or the organization's own
@@ -253,7 +257,13 @@ func oidcRule(key string) func(string) error {
 // keepsSecret reports whether an empty secret entry keeps a stored one.
 func (l *loginScreen) keepsSecret() bool { return l.s.cfg.OIDCClientSecret != "" }
 
-func (l *loginScreen) toOIDC() tea.Cmd {
+// oidcCAField is the Private CA file field's position in the OIDC form.
+const oidcCAField = 5
+
+// toOIDC opens the OIDC form; focusCA opens it on the Private CA file field.
+func (l *loginScreen) toOIDC() tea.Cmd { return l.openOIDC(false) }
+
+func (l *loginScreen) openOIDC(focusCA bool) tea.Cmd {
 	l.step = loginOIDC
 	secret := huh.NewInput().
 		Title("Client secret").
@@ -292,11 +302,20 @@ func (l *loginScreen) toOIDC() tea.Cmd {
 			Validate(oidcRule("OIDC_ROLE_MAP")),
 		huh.NewInput().
 			Title("Private CA file (optional)").
-			Description("a PEM file on this server, only for a provider with a private certificate authority").
+			Description(caFileDescription).
 			Value(&l.caFile).
 			Validate(oidcRule("OIDC_CA_CERT_FILE")),
 	))
-	return cmd
+	if !focusCA {
+		return cmd
+	}
+	// The problem names the CA file: open the form there. Every earlier
+	// answer passed its check when the form was submitted.
+	cmds := []tea.Cmd{cmd}
+	for range oidcCAField {
+		cmds = append(cmds, l.form.NextField())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (l *loginScreen) toConfirm() tea.Cmd {
@@ -364,10 +383,18 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 			return done(l)
 		}
 		return l.toConfirm()
+	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
+		// Trust the console does not have fails at sign-in.
+		l.problems = []string{HostOnlyTrustMessage}
+		return l.openOIDC(true)
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate):
 		// A certificate this server does not trust fails at sign-in too.
 		l.problems = []string{untrustedProvider}
-	case errors.Is(err, sysprobe.ErrCAFile), errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
+		return l.openOIDC(true)
+	case errors.Is(err, sysprobe.ErrCAFile):
+		l.problems = []string{err.Error()}
+		return l.openOIDC(true)
+	case errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		l.problems = []string{err.Error()}
 	case errors.Is(err, sysprobe.ErrUnreachable):
 		l.unreachable = true

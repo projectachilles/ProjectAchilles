@@ -278,3 +278,25 @@ func TestUnattendedClerkOutputUnchanged(t *testing.T) {
 		t.Fatalf("stdout %q stderr %q", b.out.String(), b.err.String())
 	}
 }
+
+// Trust only this host has is refused before anything is written, with the
+// sentence that says what to do.
+func TestUnattendedOIDCHostOnlyTrustStops(t *testing.T) {
+	cfg := oidcConfig(t, nil)
+	before := readFileT(t, cfg)
+	repo := t.TempDir()
+	o := runOIDC(t, cfg, repo, fail(sysprobe.ErrHostOnlyTrust))
+	if o.code != 1 {
+		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
+	}
+	const want = "This server trusts the provider through a certificate authority installed on this server, which the console does not use. Give that CA's certificate as the private CA file. Nothing was changed."
+	if !strings.Contains(o.bufs.err.String(), want) {
+		t.Errorf("stderr lacks the sentence:\n%s", o.bufs.err.String())
+	}
+	if len(*o.calls) != 0 || readFileT(t, cfg) != before {
+		t.Error("the engine started or the operator's file changed")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
+		t.Error("the config was copied into the checkout")
+	}
+}

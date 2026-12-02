@@ -926,7 +926,7 @@ const (
 	// oidcSecret is recognisable: no frame may hold any 5 characters of it.
 	oidcSecret = "QzXv9TkWpR7mNb3yLc2s"
 
-	untrustedText   = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give its CA file below."
+	untrustedText   = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give that CA's certificate as the private CA file."
 	unreachableText = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
 	postNoteText    = "This provider wants the client secret in the request body; the installer set that."
 )
@@ -1166,13 +1166,15 @@ func TestLoginOIDCDiscoveryMismatchBlocks(t *testing.T) {
 // unusable answer block, each with its own text; none offers to continue.
 func TestLoginOIDCFetchErrorsBlock(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		err  error
-		want string
+		name  string
+		err   error
+		want  string
+		focus string // the field the form reopens on
 	}{
-		{"untrusted", fmt.Errorf("%w: %w: x509: certificate signed by unknown authority", sysprobe.ErrUnreachable, sysprobe.ErrUntrustedCertificate), untrustedText},
-		{"ca file", fmt.Errorf("%w: /etc/ssl/idp-ca.pem holds no certificate", sysprobe.ErrCAFile), "/etc/ssl/idp-ca.pem holds no certificate"},
-		{"bad answer", fmt.Errorf("%w: HTTP 404", sysprobe.ErrBadAnswer), "HTTP 404"},
+		{"untrusted", fmt.Errorf("%w: %w: x509: certificate signed by unknown authority", sysprobe.ErrUnreachable, sysprobe.ErrUntrustedCertificate), untrustedText, "Private CA file"},
+		{"ca file", fmt.Errorf("%w: /etc/ssl/idp-ca.pem holds no certificate", sysprobe.ErrCAFile), "/etc/ssl/idp-ca.pem holds no certificate", "Private CA file"},
+		{"host-only trust", sysprobe.ErrHostOnlyTrust, hostOnlyText, "Private CA file"},
+		{"bad answer", fmt.Errorf("%w: HTTP 404", sysprobe.ErrBadAnswer), "HTTP 404", "Provider name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := start(t, oidcDeps(t, answer(nil, tc.err, nil)), nil)
@@ -1184,7 +1186,7 @@ func TestLoginOIDCFetchErrorsBlock(t *testing.T) {
 			if strings.Contains(f, "Continue anyway") || strings.Contains(flatText(f), "could not reach the provider") {
 				t.Fatalf("offered to continue:\n%s", f)
 			}
-			d.focus("Provider name")
+			d.focus(tc.focus)
 			if c := d.quit().cfg; c.AuthMode != "" {
 				t.Fatalf("applied: %+v", c)
 			}

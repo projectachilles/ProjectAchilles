@@ -250,6 +250,8 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	body, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
 	switch {
 	case err == nil:
+	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
+		return stop(tui.HostOnlyTrustMessage)
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate), errors.Is(err, sysprobe.ErrCAFile),
 		errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		return stop(err.Error() + ".")
