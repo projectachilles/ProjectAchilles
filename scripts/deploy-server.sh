@@ -32,6 +32,9 @@
 #                              images built from this commit exist
 #   ACHILLES_SWITCH_AUTH_MODE=1  allow a config without AUTH_MODE=oidc to
 #                              switch an OIDC install (backend/.env) to Clerk
+#   ACHILLES_HEALTH_WAIT_SECONDS  test hook: how long OIDC mode waits after
+#                              `up` for the backend to report healthy
+#                              (default: 90)
 #
 # AUTH_MODE in the config picks the sign-in: clerk (the default) or oidc, which
 # needs OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET instead of the
@@ -199,7 +202,7 @@ CONFIG_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --render-only) RENDER_ONLY=1 ;;
-    -h|--help) sed -n '2,50p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && /^# =+$/ && ++n == 3 { exit } NR > 1' "${BASH_SOURCE[0]}"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) [ -z "$CONFIG_FILE" ] || die "unexpected argument: $1"; CONFIG_FILE="$1" ;;
   esac
@@ -499,6 +502,17 @@ if [ -n "${LAN_SUBNETS:-}" ]; then
 fi
 
 PUBLIC_URL="https://${ACHILLES_DOMAIN}"
+# How to check the API once it is up: the closing lines print it, and so does
+# OIDC mode's wait for the backend. The achilles-ca root is in a root-only
+# (0700) folder, so reading it needs sudo.
+if [ "$TLS_MODE" = "achilles-ca" ]; then
+  HEALTH_CMD="sudo curl -s --cacert ${CA_DIR}/public/root.crt ${PUBLIC_URL}/api/health"
+else
+  HEALTH_CMD="curl -sk ${PUBLIC_URL}/api/health"
+fi
+# Test hook: how long OIDC mode waits for the backend to report healthy.
+HEALTH_WAIT="${ACHILLES_HEALTH_WAIT_SECONDS:-90}"
+[[ "$HEALTH_WAIT" =~ ^[0-9]+$ ]] || HEALTH_WAIT=90
 
 # CADDY_BIND_IP: bare for `ca init --ip`, bracketed when IPv6 for compose's
 # port syntax. Empty = compose publishes on every IPv4 and IPv6 address.
@@ -912,21 +926,78 @@ compose_up() {
   ( cd "$REPO_ROOT" && "${via[@]}" docker compose -f "$COMPOSE_FILE" up -d "$@" )
 }
 
-# start_stack ARGS...: compose_up, and when it fails in OIDC mode, the
-# backend's own reason from its log (a backend that refuses its sign-in
-# settings exits, restarts and never becomes healthy, so `up` only says
-# "unhealthy"). Returns compose_up's status.
-start_stack() {
-  local rc=0 lines
-  compose_up "$@" || rc=$?
-  [ "$rc" -ne 0 ] || return 0
-  if [ "$AUTH_MODE" = oidc ]; then
-    lines="$($DOCKER compose -f "$COMPOSE_FILE" logs --no-color --no-log-prefix --tail 60 backend 2>/dev/null \
-      | sign_in_error_lines)" || true
-    if [ -n "$lines" ]; then
-      printf 'The backend did not start (docker compose logs backend):\n%s\n' "$lines" >&2
+# backend_came_up: OIDC mode, after `up` returned 0. Compose's own wait may
+# not fail on a backend that refuses to start (it keeps polling a "starting"
+# container, or skips the wait), so ask Docker for the backend container's
+# state every 3 seconds, for at most HEALTH_WAIT seconds. Succeeds when it is
+# healthy, or still starting when the wait ends (a warning: a slow first
+# start is not a failure). Fails, with BACKEND_DOWN set to what was seen,
+# when it is restarting, exited, dead or unhealthy, or restarted since the
+# first look. A state that cannot be read counts as still starting.
+BACKEND_DOWN=""
+backend_came_up() {
+  local cid="" state status health count first="" deadline=$((SECONDS + HEALTH_WAIT))
+  local fmt='{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}'
+  while :; do
+    if [ -z "$cid" ]; then
+      cid="$($DOCKER compose -f "$COMPOSE_FILE" ps -q backend 2>/dev/null | head -n1)" || cid=""
     fi
+    state=""
+    if [ -n "$cid" ]; then
+      state="$($DOCKER inspect -f "$fmt" "$cid" 2>/dev/null)" || state=""
+    fi
+    status="" health="" count=""
+    read -r status health count _ <<< "$state" || true
+    case "$status" in
+      restarting|exited|dead) BACKEND_DOWN="is ${status}"; return 1 ;;
+    esac
+    if [ "$health" = unhealthy ]; then BACKEND_DOWN="is unhealthy"; return 1; fi
+    if [[ "$count" =~ ^[0-9]+$ ]]; then
+      [ -n "$first" ] || first="$count"
+      if [ "$count" -gt "$first" ]; then
+        BACKEND_DOWN="keeps restarting (restart count ${first}, then ${count})"; return 1
+      fi
+    fi
+    [ "$health" != healthy ] || return 0
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      warn "The backend is not healthy yet after ${HEALTH_WAIT} seconds; it may still be starting. Check it with: ${HEALTH_CMD}"
+      return 0
+    fi
+    sleep 3
+  done
+}
+
+# show_backend_refusal: OIDC mode, after a failed start. Prints the backend's
+# own sign-in or organization refusal from its log since this run's `up`
+# began (UP_SINCE), so an older container's refusal is never shown.
+show_backend_refusal() {
+  local lines
+  lines="$($DOCKER compose -f "$COMPOSE_FILE" logs --no-color --no-log-prefix --since "$UP_SINCE" --tail 60 backend 2>/dev/null \
+    | sign_in_error_lines)" || true
+  [ -n "$lines" ] || return 0
+  printf 'The backend did not start (docker compose logs backend):\n%s\n' "$lines" >&2
+  case "$lines" in
+    *"$OIDC_CA_IN_CONTAINER"*) printf '(%s is deploy/oidc/ca.pem on this server)\n' "$OIDC_CA_IN_CONTAINER" >&2 ;;
+  esac
+}
+
+# start_stack ARGS...: compose_up. In OIDC mode a backend that refuses its
+# sign-in settings exits, restarts and never becomes healthy: when `up` fails,
+# or returns 0 but backend_came_up finds the backend down, print the
+# backend's own reason from its log. Returns non-zero when the stack did not
+# come up.
+UP_SINCE=""
+start_stack() {
+  local rc=0
+  [ "$AUTH_MODE" != oidc ] || UP_SINCE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  compose_up "$@" || rc=$?
+  [ "$AUTH_MODE" = oidc ] || return "$rc"
+  if [ "$rc" -eq 0 ]; then
+    backend_came_up && return 0
+    rc=1
+    printf 'The backend did not come up after docker compose up: it %s.\n' "$BACKEND_DOWN" >&2
   fi
+  show_backend_refusal
   return "$rc"
 }
 
@@ -1116,12 +1187,7 @@ case "$TLS_MODE" in
 esac
 echo "  • Logs:    docker compose -f docker-compose.server.yml logs -f"
 echo "  • Status:  docker compose -f docker-compose.server.yml ps"
-if [ "$TLS_MODE" = "achilles-ca" ]; then
-  # The CA dir is root-only (0700), so reading the root needs sudo.
-  echo "  • Health:  sudo curl -s --cacert ${CA_DIR}/public/root.crt ${PUBLIC_URL}/api/health"
-else
-  echo "  • Health:  curl -sk ${PUBLIC_URL}/api/health"
-fi
+echo "  • Health:  ${HEALTH_CMD}"
 if [ "$AUTH_MODE" = oidc ]; then
   echo "  • Sign-in: OIDC (${OIDC_ISSUER})"
   echo "  • Register this redirect URI at the provider: ${PUBLIC_URL}/api/auth/oidc/callback"

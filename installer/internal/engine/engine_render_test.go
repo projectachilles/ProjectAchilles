@@ -1770,6 +1770,7 @@ exec "$(dirname "$0")/docker-stub" "$@"
 			s := newOIDCSandbox(t, "oidc-minimal", "")
 			addFullRunStubs(t, s)
 			failingDocker(t, s, c.logs)
+			before := time.Now().UTC().Add(-time.Second)
 			r := s.run(t, full, s.cfg)
 			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
 				t.Fatalf("want exit != 0 and ::fail up\n%s", r)
@@ -1785,10 +1786,9 @@ exec "$(dirname "$0")/docker-stub" "$@"
 					t.Errorf("output shows %q\n%s", n, r)
 				}
 			}
-			logs := strings.Join(stubLines(t, s, "docker"), "\n")
-			if !strings.Contains(logs, "docker compose -f "+s.path("docker-compose.server.yml")+" logs --no-color --no-log-prefix --tail 60 backend") {
-				t.Errorf("want the backend's last 60 log lines read, got:\n%s", logs)
-			}
+			// The last 60 lines since this run's `up` started, so an older
+			// container's refusal is never shown.
+			assertLogsSince(t, s, before)
 		})
 	}
 

@@ -389,5 +389,133 @@ func TestEngineCreatesOIDCFolder(t *testing.T) {
 	}
 }
 
-// keep the imports used while the file grows
-var _ = regexp.MustCompile
+// ---------------------------------------------------------------------------
+// B. A backend that did not come up fails the run, on any Compose
+// ---------------------------------------------------------------------------
+
+// fullOIDC runs oidc-minimal (acme-http) as a full run with docker stubbed.
+func fullOIDC(t *testing.T, extraCfg string, ov map[string]string) (*sandbox, result) {
+	t.Helper()
+	s := newOIDCSandbox(t, "oidc-minimal", extraCfg)
+	addFullRunStubs(t, s)
+	env := map[string]string{"ACHILLES_RENDER_ONLY": "", "ACHILLES_PROGRESS": "1"}
+	for k, v := range ov {
+		env[k] = v
+	}
+	return s, s.run(t, env, s.cfg)
+}
+
+const backendInspect = "docker inspect -f {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} backendcid"
+
+func TestEngineFullRunOIDCBackendState(t *testing.T) {
+	t.Run("healthy at once", func(t *testing.T) {
+		s, r := fullOIDC(t, "", nil)
+		if r.code != 0 {
+			t.Fatalf("engine failed\n%s", r)
+		}
+		phaseIDs(t, r)
+		calls := strings.Join(stubLines(t, s, "docker"), "\n")
+		for _, want := range []string{"docker compose -f " + s.path("docker-compose.server.yml") + " ps -q backend", backendInspect} {
+			if !strings.Contains(calls, want) {
+				t.Errorf("docker calls lack %q\n%s", want, calls)
+			}
+		}
+		if n := strings.Count(calls, backendInspect); n != 1 {
+			t.Errorf("backend inspected %d times, want once", n)
+		}
+		for _, e := range events(t, r.stdout) {
+			if e.kind == "warn" {
+				t.Errorf("unexpected warning %q", e.text)
+			}
+		}
+	})
+
+	log := "Sign-in: OIDC (https://login.example.com/realms/achilles)\n" +
+		"❌ Sign-in configuration:\n" +
+		"   - OIDC_CA_CERT_FILE holds no certificate (no -----BEGIN CERTIFICATE----- block): /etc/achilles/oidc/ca.pem\n" +
+		"> projectachilles-backend@2.12.0 start\n"
+	for _, c := range []struct{ name, states, wait, word string }{
+		{"restarting", "restarting starting 2", "", "is restarting."},
+		{"exited", "exited unhealthy 0", "", "is exited."},
+		{"dead", "dead none 0", "", "is dead."},
+		{"unhealthy", "running unhealthy 0", "", "is unhealthy."},
+		{"restart count rose", "running starting 0|running starting 1", "10", "keeps restarting (restart count 0, then 1)."},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "backend.log")
+			writeFile(t, logFile, log, 0o644)
+			before := time.Now().UTC().Add(-time.Second)
+			s, r := fullOIDC(t, "", map[string]string{"STUB_BACKEND_STATES": c.states, "STUB_BACKEND_LOG": logFile, "ACHILLES_HEALTH_WAIT_SECONDS": c.wait})
+			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
+				t.Fatalf("want exit != 0 and ::fail up\n%s", r)
+			}
+			for _, want := range []string{
+				"The backend did not come up after docker compose up: it " + c.word,
+				"The backend did not start (docker compose logs backend):\n❌ Sign-in configuration:\n   - OIDC_CA_CERT_FILE holds no certificate",
+				"\n(/etc/achilles/oidc/ca.pem is deploy/oidc/ca.pem on this server)\n",
+			} {
+				if !strings.Contains(r.stderr, want) {
+					t.Errorf("stderr lacks %q\n%s", want, r)
+				}
+			}
+			if strings.Contains(r.stdout, "ProjectAchilles is deploying at") {
+				t.Errorf("reported as deploying\n%s", r)
+			}
+			assertLogsSince(t, s, before)
+		})
+	}
+
+	t.Run("starting for the whole wait", func(t *testing.T) {
+		s, r := fullOIDC(t, "", map[string]string{"STUB_BACKEND_STATES": "running starting 0", "ACHILLES_HEALTH_WAIT_SECONDS": "0"})
+		if r.code != 0 {
+			t.Fatalf("a slow first start is not a failure\n%s", r)
+		}
+		phaseIDs(t, r)
+		want := "::warn The backend is not healthy yet after 0 seconds; it may still be starting. Check it with: curl -sk https://achilles.example.com/api/health"
+		if !strings.Contains(r.stdout, want+"\n") {
+			t.Errorf("stdout lacks %q\n%s", want, r)
+		}
+		if !strings.Contains(r.stdout, "ProjectAchilles is deploying at") {
+			t.Errorf("closing lines missing\n%s", r)
+		}
+		if l := stubLines(t, s, "docker compose -f "+s.path("docker-compose.server.yml")+" logs"); len(l) != 0 {
+			t.Errorf("read the log of a backend that is starting: %v", l)
+		}
+	})
+
+	t.Run("render-only never checks", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "")
+		s.mustRun(t, nil)
+		if b, err := os.ReadFile(s.stubLog); err == nil && len(b) > 0 {
+			t.Errorf("render-only ran docker:\n%s", b)
+		}
+	})
+}
+
+var logsSinceRe = regexp.MustCompile(` logs --no-color --no-log-prefix --since (\S+) --tail 60 backend$`)
+
+// assertLogsSince checks the backend's log was read from the moment this
+// run's `up` started, never before the test began.
+func assertLogsSince(t *testing.T, s *sandbox, before time.Time) {
+	t.Helper()
+	var found bool
+	for _, l := range stubLines(t, s, "docker compose -f "+s.path("docker-compose.server.yml")+" logs") {
+		m := logsSinceRe.FindStringSubmatch(l)
+		if m == nil {
+			t.Errorf("log read without --since: %s", l)
+			continue
+		}
+		since, err := time.Parse(time.RFC3339, m[1])
+		if err != nil {
+			t.Errorf("--since %q: %v", m[1], err)
+			continue
+		}
+		if since.Before(before.Truncate(time.Second)) || since.After(time.Now().Add(time.Second)) {
+			t.Errorf("--since %v is not this run's (began %v)", since, before)
+		}
+		found = true
+	}
+	if !found {
+		t.Errorf("the backend's log was not read\n%v", stubLines(t, s, "docker"))
+	}
+}
