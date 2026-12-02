@@ -142,11 +142,12 @@ describe('POST /api/users/:userId/sign-out', () => {
     const first = await signIn();
     expect((await signOut(idOf('ana@example.org'), admin)).status).toBe(200);
     expect((await session(first.cookie)).status).toBe(401);
-    const again = await signIn();
-    expect((await session(again.cookie)).status).toBe(200);
+    // Before the second sign-in, which would restore both.
     const stored = getAuthUser(idOf('ana@example.org'));
     expect(stored?.active).toBe(true);
     expect(stored?.hasRefreshToken).toBe(true);
+    const again = await signIn();
+    expect((await session(again.cookie)).status).toBe(200);
   });
 
   it('an admin may sign themselves out', async () => {

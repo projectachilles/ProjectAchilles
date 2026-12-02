@@ -100,9 +100,14 @@ export function ManagedUsersList() {
       await usersApi.signOutEverywhere(id);
       if (self) {
         // Their own session is gone: end on the signed-out page, with no result line and no focus move.
-        signOut().catch(() => {});
-        ok = false;
-        skipFocus = true;
+        try {
+          await signOut();
+          skipFocus = true;
+        } catch (err) {
+          // Not confirmed by the backend: the person may still be signed in, so say so on the row.
+          const text = err instanceof Error && err.message ? err.message : 'Sign-out could not be confirmed. Try again.';
+          setResults((r) => ({ ...r, [id]: { ok: false, text } }));
+        }
         return;
       }
       setResults((r) => ({ ...r, [id]: { ok: true, text: 'Signed out everywhere.' } }));

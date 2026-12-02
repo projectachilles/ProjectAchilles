@@ -296,6 +296,31 @@ describe('ManagedUsersList', () => {
       expect(signOutEverywhere).toHaveBeenCalledWith('ou_1');
       await vi.waitFor(() => expect(signOutSeam).toHaveBeenCalledTimes(1));
       expect(within(row('Ana Reyes')).queryByText('Signed out everywhere.')).not.toBeInTheDocument();
+      expect(listUsers).toHaveBeenCalledTimes(1);
+      expect(signOutEverywhere).toHaveBeenCalledTimes(1);
+      expect(within(row('Ana Reyes')).getByRole('status')).not.toHaveFocus();
+    });
+
+    it('says so when the seam could not confirm the own sign-out', async () => {
+      setup(undefined, 'ou_1');
+      listUsers.mockResolvedValue([user({})]);
+      signOutEverywhere.mockResolvedValue({ sessions: 1 });
+      signOutSeam.mockRejectedValueOnce(new Error('Sign-out could not be confirmed. Your session may still be open. Try again.'));
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      const status = await within(row('Ana Reyes')).findByText(/Sign-out could not be confirmed/);
+      expect(status).toHaveFocus();
+    });
+
+    it('names the identity provider generically when none is configured', async () => {
+      setup({ mode: 'oidc' });
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      await open();
+      expect(screen.getByRole('dialog')).toHaveTextContent(
+        'unless their access is removed in your identity provider.',
+      );
     });
 
     it("a refusal on the administrator's own row behaves as for any row", async () => {
