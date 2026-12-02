@@ -169,7 +169,8 @@ export function upsertSignedInUser(
  * The user's refresh token, unsealed, or null when none is stored. A stored
  * value that does not open (sealed for another user, a changed
  * ENCRYPTION_SECRET, damaged) is null too, and is cleared so it is not tried
- * again; that user is then checked only when they sign in.
+ * again. Not keyed on the refresh claim: the re-check reads the token with
+ * readClaimedRefreshToken, which ends the check for a value that does not open.
  */
 export function readRefreshToken(userId: string): string | null {
   const row = getDatabase().prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?')
@@ -178,8 +179,8 @@ export function readRefreshToken(userId: string): string | null {
   return openStoredToken(userId, row.refresh_token_enc);
 }
 
-// Unseals a stored value; one that does not open is cleared and logged (once
-// per process), and gives null.
+// Unseals a stored value for readRefreshToken; one that does not open is
+// cleared and logged (once per process), and gives null.
 function openStoredToken(userId: string, stored: string): string | null {
   const token = unseal(refreshPurpose(userId), stored);
   if (token !== null) return token;
@@ -281,14 +282,19 @@ export function takeRefreshClaim(
  * The refresh token, read only while this call holds the claim: null when it
  * does not (a sign-in or a take-over came first, and its token is not this
  * call's to present); otherwise the token, or `token: null` when none is
- * stored or the stored value does not open (it is then cleared, as
- * readRefreshToken does).
+ * stored. A stored value that does not open (a changed ENCRYPTION_SECRET,
+ * sealed for another user, damaged) is `token: null, unopenable: true`, and is
+ * left as it is: the caller ends the check under its claim (clearRefreshToken).
  */
-export function readClaimedRefreshToken(userId: string, claim: string): { token: string | null } | null {
+export function readClaimedRefreshToken(
+  userId: string, claim: string,
+): { token: string | null } | { token: null; unopenable: true } | null {
   const row = getDatabase().prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ? AND refresh_claim_at = ?')
     .get(userId, claim) as { refresh_token_enc: string | null } | undefined;
   if (!row) return null;
-  return { token: row.refresh_token_enc === null ? null : openStoredToken(userId, row.refresh_token_enc) };
+  if (row.refresh_token_enc === null) return { token: null };
+  const token = unseal(refreshPurpose(userId), row.refresh_token_enc);
+  return token === null ? { token: null, unopenable: true } : { token };
 }
 
 const OWNED = 'id = @id AND refresh_claim_at = @claim';

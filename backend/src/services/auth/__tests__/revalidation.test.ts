@@ -347,14 +347,78 @@ describe('an exchange with the provider', () => {
     expect(await ensureValidated(id, at(61 + 12 * 60))).toEqual({ ok: false, reason: 'expired' });
   });
 
-  it('a stored token that cannot be opened: the claim released, no request, and the no-token rule applies', async () => {
+  it('a stored token sealed under another ENCRYPTION_SECRET: expired, the user stays active, token and marks cleared, sessions and CLI ended; a new sign-in works', async () => {
+    const { warn } = quiet();
+    const { id } = await signIn();
+    const other = await signIn(['admin'], T0, 'sub-2');
+    sessionsFor(id);
+    setColumn(id, 'refresh_failed_at', at(10).toISOString());
+    // The secret changes: every token stored before cannot be opened any more.
+    process.env.ENCRYPTION_SECRET = 's'.repeat(40);
+    expect(await ensureValidated(id, at(61))).toEqual({ ok: false, reason: 'expired' });
+    expect(p.refreshRequests()).toBe(0);
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null, validated_at: EPOCH });
+    expect(liveSessions(id)).toEqual([]);
+    expect(cliRows(id)).toBe(0);
+    expect(cliTokenRevoked(id)).toBe(true);
+    // Every later call answers from the row, without a request.
+    expect(await ensureValidated(id, at(62))).toEqual({ ok: false, reason: 'expired' });
+    // A second user whose check comes due: the same end, no second line.
+    expect(await ensureValidated(other.id, at(61))).toEqual({ ok: false, reason: 'expired' });
+    expect(p.refreshRequests()).toBe(0);
+    expect(lines(warn).filter((l) => l.includes('could not be opened'))).toEqual([
+      `[auth] The stored refresh token of user ${id} could not be opened: that user must sign in again. `
+      + 'If ENCRYPTION_SECRET changed, this happens to every user as their check comes due. Further failures in this process are not logged.',
+    ]);
+
+    // A new sign-in stores a token sealed with the current secret, which opens and is exchanged.
+    const again = await signIn(['admin'], at(70));
+    expect(again.id).toBe(id);
+    expect(readRefreshToken(id)).toBe(again.token);
+    expect(await ensureValidated(id, at(71))).toMatchObject({ ok: true, user: { active: true, hasRefreshToken: true } });
+    expect(await ensureValidated(id, at(70 + 61))).toMatchObject({ ok: true, user: { validatedAt: at(70 + 61).toISOString() } });
+    expect(p.refreshRequests()).toBe(1);
+  });
+
+  it('a stored token sealed for another user (or damaged): the same end, expired', async () => {
     quiet();
     const { id } = await signIn();
-    setColumn(id, 'refresh_token_enc', 'not-a-sealed-value');
-    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { hasRefreshToken: false, refreshClaimAt: null } });
-    expect(raw(id)).toMatchObject({ refresh_token_enc: null, refresh_claim_at: null, validated_at: T0.toISOString(), active: 1 });
+    const other = await signIn(['admin'], T0, 'sub-2');
+    sessionsFor(id);
+    setColumn(id, 'refresh_token_enc', raw(other.id).refresh_token_enc);
+    expect(await ensureValidated(id, at(61))).toEqual({ ok: false, reason: 'expired' });
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, validated_at: EPOCH });
+    expect(liveSessions(id)).toEqual([]);
+    expect(cliTokenRevoked(id)).toBe(true);
+    const damaged = await signIn(['admin'], T0, 'sub-3');
+    setColumn(damaged.id, 'refresh_token_enc', 'not-a-sealed-value');
+    expect(await ensureValidated(damaged.id, at(61))).toEqual({ ok: false, reason: 'expired' });
+    expect(raw(damaged.id)).toMatchObject({ active: 1, refresh_token_enc: null, validated_at: EPOCH });
+    // The other user's own token is untouched.
+    expect(raw(other.id).refresh_token_enc).not.toBeNull();
     expect(p.refreshRequests()).toBe(0);
-    expect(await ensureValidated(id, at(12 * 60))).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  it('a stored token that cannot be opened, and a sign-in came between the claim and the write: nothing is ended', async () => {
+    quiet();
+    const { id } = await signIn();
+    sessionsFor(id);
+    setColumn(id, 'refresh_token_enc', 'not-a-sealed-value');
+    // The sign-in lands right after the claim's token read: the end of the check is conditional on the claim, so it writes nothing.
+    const original = testDb.prepare.bind(testDb);
+    let signedIn = false;
+    vi.spyOn(testDb, 'prepare').mockImplementation((sql: string) => {
+      if (!signedIn && /refresh_token_enc = NULL, refresh_claim_at = NULL,\s+refresh_failed_at = NULL, validated_at = @epoch/.test(sql)) {
+        signedIn = true;
+        upsertSignedInUser({ issuer: p.issuer, subject: 'sub-1', name: 'Ana', email: '', oid: null, tid: null }, 'admin', at(61), 'fresh-token');
+      }
+      return original(sql);
+    });
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { active: true, validatedAt: at(61).toISOString() } });
+    expect(signedIn).toBe(true);
+    expect(readRefreshToken(id)).toBe('fresh-token');
+    expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
+    expect(cliRows(id)).toBe(1);
   });
 
   it('an unexpected error propagates (the database cannot be read)', async () => {
@@ -653,7 +717,7 @@ describe('an attempt that left no record', () => {
   it('an error before the token is presented releases the claim and records no failure', async () => {
     quiet();
     const { id } = await signIn(['admin']);
-    // The stored value cannot be opened, and clearing it fails: the read throws before refresh() is called.
+    // The stored value cannot be opened, and the write that ends the check fails: it throws before refresh() is called.
     setColumn(id, 'refresh_token_enc', 'not-a-sealed-value');
     const restore = failWritesOf('refresh_token_enc');
     await expect(ensureValidated(id, at(61))).rejects.toThrow('database is locked');

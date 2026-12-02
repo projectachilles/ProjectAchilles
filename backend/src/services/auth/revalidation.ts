@@ -50,9 +50,13 @@ const UNAVAILABLE: Validation = { ok: false, reason: 'unavailable' };
 const MAX_UNREACHABLE_LOGGED = 1_000;
 const unreachableLogged = new Set<string>();
 
-/** Lets a test see the once-per-user lines again. */
+// Logged once per process: a changed ENCRYPTION_SECRET makes every stored token unopenable.
+let loggedUnopenable = false;
+
+/** Lets a test see the once-per-user and once-per-process lines again. */
 export function resetRevalidationNoticesForTests(): void {
   unreachableLogged.clear();
+  loggedUnopenable = false;
 }
 
 // How long ago the user was last vouched for. A time that does not parse
@@ -202,9 +206,22 @@ async function exchange(
     // A sign-in or a take-over came between the claim and this read: the
     // token is not this call's to present.
     if (read === null) return await judgeWithoutClaim(user.id, config, now);
+    if ('unopenable' in read) {
+      // A token that cannot be opened is no answer, and it cannot be asked
+      // about: the check ends as after an inconclusive refusal, and the
+      // person signs in again (which stores a token sealed with the current
+      // secret). Never the no-refresh-token rule: a wrong or rotated
+      // ENCRYPTION_SECRET would then turn the check off for everyone.
+      if (!endCheck(user.id, claim, now)) return await judgeWithoutClaim(user.id, config, now);
+      if (!loggedUnopenable) {
+        loggedUnopenable = true;
+        console.warn(`[auth] The stored refresh token of user ${user.id} could not be opened: that user must sign in again. `
+          + 'If ENCRYPTION_SECRET changed, this happens to every user as their check comes due. Further failures in this process are not logged.');
+      }
+      return EXPIRED;
+    }
     if (read.token === null) {
-      // It could not be opened (and was cleared) or is gone: the
-      // no-refresh-token rule applies.
+      // Gone since the claim was taken: the no-refresh-token rule applies.
       releaseRefreshClaim(user.id, claim);
       return await judgeWithoutClaim(user.id, config, now);
     }
@@ -267,13 +284,7 @@ function applyOutcome(
     // (recorded by that attempt, or by the take-over of its claim) the
     // provider may have spent the token on an answer we never read.
     if (user.refreshFailedAt === null) return deactivate(user, claim, 'the provider refused the refresh token', now);
-    const written = db.transaction(() => {
-      if (!clearRefreshToken(id, claim)) return false;
-      revokeUserSessions(id, now);
-      revokeCliSessions(id);
-      return true;
-    })();
-    if (!written) return 'lost';
+    if (!endCheck(id, claim, now)) return 'lost';
     console.info(`[auth] User ${id} must sign in again: the provider refused a refresh token after an attempt that may have used it up`);
     return EXPIRED;
   }
@@ -287,6 +298,19 @@ function applyOutcome(
       : `[auth] The provider could not be reached to re-check user ${id}; requests are refused until it answers`);
   }
   return answerFromRow(id, config, now);
+}
+
+// Ends the check without deactivating, in one transaction conditional on the
+// claim: token and marks cleared, validated_at the epoch, the user's browser
+// and CLI sessions ended, `active` left as it is. False when the claim is no
+// longer this call's (nothing was written).
+function endCheck(id: string, claim: string, now: Date): boolean {
+  return getDatabase().transaction(() => {
+    if (!clearRefreshToken(id, claim)) return false;
+    revokeUserSessions(id, now);
+    revokeCliSessions(id);
+    return true;
+  })();
 }
 
 function deactivate(user: AuthUser, claim: string, reason: string, now: Date): Validation | 'lost' {
