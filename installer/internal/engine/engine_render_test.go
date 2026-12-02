@@ -1601,7 +1601,7 @@ func TestEngineOIDCGuard(t *testing.T) {
 			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
 			want := "This install signs in with OIDC (backend/.env), but " + s.cfg +
 				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk." +
-				" To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
+				" To switch on purpose: achilles-installer auth set --mode clerk (without the installer: run again with ACHILLES_SWITCH_AUTH_MODE=1)."
 			e, ok := failEvent(t, r)
 			if r.code == 0 || !ok || e.id != "validate" || e.text != want {
 				t.Fatalf("want ::fail validate %s\n%s", want, r)

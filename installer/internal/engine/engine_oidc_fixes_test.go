@@ -677,7 +677,7 @@ func TestAuthModeRuleSharedWithStartSh(t *testing.T) {
 }
 
 func TestEngineFullRunOIDCWayBackToClerk(t *testing.T) {
-	const wayBack = "To go back to Clerk sign-in: remove AUTH_MODE=oidc from "
+	const wayBack = "To go back to Clerk sign-in: achilles-installer auth set --mode clerk (without the installer: remove AUTH_MODE=oidc from "
 	failed := map[string]string{"STUB_BACKEND_STATES": "restarting starting 1"}
 	cases := []struct {
 		name, existing string
@@ -702,7 +702,7 @@ func TestEngineFullRunOIDCWayBackToClerk(t *testing.T) {
 			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
 				t.Fatalf("want ::fail up\n%s", r)
 			}
-			line := wayBack + s.cfg + " and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n"
+			line := wayBack + s.cfg + " and run this script again with ACHILLES_SWITCH_AUTH_MODE=1).\n"
 			if got := strings.Contains(r.stderr, line); got != c.want {
 				t.Errorf("way-back line shown = %v, want %v\n%s", got, c.want, r)
 			}
@@ -725,7 +725,7 @@ exec "$(dirname "$0")/docker-stub" "$@"
 		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
 			t.Fatalf("want ::fail up\n%s", r)
 		}
-		if !strings.Contains(r.stderr, wayBack+s.cfg+" and run again with ACHILLES_SWITCH_AUTH_MODE=1.\n") {
+		if !strings.Contains(r.stderr, wayBack+s.cfg+" and run this script again with ACHILLES_SWITCH_AUTH_MODE=1).\n") {
 			t.Errorf("no way-back line\n%s", r)
 		}
 	})
