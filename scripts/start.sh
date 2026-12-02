@@ -982,14 +982,11 @@ prompt_clerk_keys() {
     echo "  ✓ Authentication configured"
 }
 
-check_and_setup_clerk() {
-    if backend_is_oidc; then
-        echo "Sign-in: OIDC (AUTH_MODE=oidc): skipping Clerk setup"
-        echo ""
-        return 0
-    fi
-    echo "Checking Clerk authentication..."
-
+# Creates backend/.env and frontend/.env from their examples when missing, and
+# generates SESSION_SECRET and ENCRYPTION_SECRET when missing or a
+# placeholder. Both sign-in modes need it (OIDC mode refuses to start without
+# an ENCRYPTION_SECRET).
+ensure_env_files_and_secrets() {
     # Ensure backend .env exists
     if [ ! -f "$BACKEND_ENV" ]; then
         if [ -f "$BACKEND_ENV_EXAMPLE" ]; then
@@ -1022,6 +1019,18 @@ check_and_setup_clerk() {
         write_env_value "$BACKEND_ENV" "ENCRYPTION_SECRET" "$(openssl rand -base64 32)"
         echo "  Generated ENCRYPTION_SECRET"
     fi
+}
+
+check_and_setup_clerk() {
+    if backend_is_oidc; then
+        echo "Sign-in: OIDC (AUTH_MODE=oidc): skipping Clerk setup"
+        ensure_env_files_and_secrets
+        echo ""
+        return 0
+    fi
+    echo "Checking Clerk authentication..."
+
+    ensure_env_files_and_secrets
 
     # Read current keys
     local pk sk fe_pk
@@ -1727,8 +1736,9 @@ if [ "$TUNNEL_MODE" = true ] && { [ "$RESTART_SERVERS" != true ] || [ "$START_FR
         fi
     fi
 
-    # Register tunnel URL with Clerk's allowed_origins (API-only, no dashboard UI)
-    if [ -n "$TUNNEL_FRONTEND_URL" ]; then
+    # Register tunnel URL with Clerk's allowed_origins (API-only, no dashboard
+    # UI). OIDC mode has no Clerk instance to tell.
+    if [ -n "$TUNNEL_FRONTEND_URL" ] && ! backend_is_oidc; then
         CLERK_SK_FOR_TUNNEL=$(read_env_value "$BACKEND_ENV" "CLERK_SECRET_KEY")
         if [ -n "$CLERK_SK_FOR_TUNNEL" ]; then
             echo "Registering tunnel with Clerk allowed_origins..."
