@@ -29,6 +29,9 @@ export interface Tamper {
   refreshSubject?: string;
   // The answer is sent after this delay; the token is rotated on arrival.
   refreshDelayMs?: number;
+  // A 200 answer cut off mid-body (the connection is closed), after the
+  // token was rotated: the answer is lost, the token spent.
+  refreshCutBody?: boolean;
   authorizeError?: { error: string; description: string };
   // Applied to the next discovery document.
   discoveryIssuer?: string;
@@ -257,7 +260,7 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       entry.spent = true;
       next = newRefreshToken(entry.subject, entry.family);
     }
-    const fault = take('alg', 'issuer', 'audience', 'expiredBySeconds', 'wrongKey', 'refreshNoIdToken', 'refreshSubject', 'refreshDelayMs');
+    const fault = take('alg', 'issuer', 'audience', 'expiredBySeconds', 'wrongKey', 'refreshNoIdToken', 'refreshSubject', 'refreshDelayMs', 'refreshCutBody');
     const now = Math.floor(Date.now() / 1000);
     const exp = fault.expiredBySeconds !== undefined ? now - fault.expiredBySeconds : now + 300;
     // No nonce: a refresh has none. The token's own subject wins over setUser's.
@@ -278,6 +281,12 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       ...(idToken ? { id_token: idToken } : {}),
       ...(next ? { refresh_token: next } : {}),
     };
+    if (fault.refreshCutBody) {
+      const text = JSON.stringify(body);
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': String(Buffer.byteLength(text)) });
+      res.write(text.slice(0, Math.floor(text.length / 2)), () => res.socket?.destroy());
+      return;
+    }
     if (fault.refreshDelayMs) {
       const timer = setTimeout(() => {
         delayTimers.delete(timer);

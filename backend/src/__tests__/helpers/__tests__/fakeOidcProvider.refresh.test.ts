@@ -185,6 +185,18 @@ describe('fake provider: refresh grant', () => {
       expect(res.status).toBe(200);
     });
 
+    it('refreshCutBody cuts the next 200 answer short after rotating, once', async () => {
+      const { refreshToken } = await signIn();
+      p.tamper({ refreshCutBody: true });
+      const cut = await refresh(refreshToken);
+      expect(cut.status).toBe(200);
+      await expect(cut.text()).rejects.toThrow();
+      // The token was spent before the answer was cut.
+      expect((await refresh(refreshToken)).status).toBe(400);
+      const next = await signIn();
+      expect(((await (await refresh(next.refreshToken)).json()) as { refresh_token?: string }).refresh_token).toEqual(expect.any(String));
+    });
+
     it('wrongKey and expiredBySeconds reach a refresh answer ID token, once', async () => {
       const { refreshToken } = await signIn();
       p.tamper({ expiredBySeconds: 3600 });

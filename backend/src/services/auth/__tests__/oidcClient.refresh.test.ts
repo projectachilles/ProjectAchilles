@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
+import { ResponseBodyError } from 'openid-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider, Tamper } from '../../../__tests__/helpers/fakeOidcProvider.js';
-import { createOidcClient } from '../oidcClient.js';
+import { createOidcClient, REFRESH_DEADLINE_MS } from '../oidcClient.js';
 import type { OidcClient, RefreshOutcome } from '../oidcClient.js';
 
 let p: FakeProvider;
@@ -35,6 +37,60 @@ async function signedIn(sub = 'sub-1', c: OidcClient = client, provider: FakePro
 }
 
 const unavailable = (why: string): RefreshOutcome => ({ kind: 'unavailable', why } as RefreshOutcome);
+
+// AbortSignal.timeout runs on Node's own timers, which fake timers do not
+// reach; this one runs on the fake setTimeout. Returns the limits requested.
+function fakeRequestTimeouts(): number[] {
+  const timeouts: number[] = [];
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
+    timeouts.push(ms);
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+    return controller.signal;
+  });
+  return timeouts;
+}
+
+// Waits in real time (setImmediate is not faked) until the condition holds.
+async function until(cond: () => boolean): Promise<void> {
+  const end = Date.now() + 2_000;
+  while (!cond() && Date.now() < end) await new Promise((r) => setImmediate(r));
+  expect(cond()).toBe(true);
+}
+
+// Requests to these paths wait `ms` on the fake clock before going out; those
+// in `failing` then fail as a network error instead. Returns the paths in the
+// order their requests started (the wait is on the clock as soon as its path
+// is listed), and those that failed.
+function slowRequests(paths: string[], ms: number, failing: string[] = []) {
+  const real = globalThis.fetch;
+  const started: string[] = [];
+  const failed: string[] = [];
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+    if (paths.includes(path)) {
+      started.push(path);
+      await new Promise((r) => setTimeout(r, ms));
+      if (failing.includes(path)) {
+        failed.push(path);
+        throw new TypeError('fetch failed');
+      }
+    }
+    return real(input, init);
+  });
+  return { started, failed };
+}
+
+// The body a fetch answers the token endpoint with, other requests going out.
+function tokenEndpointAnswers(answer: () => Response | Promise<Response>) {
+  const real = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    return url.endsWith('/token') ? answer() : real(input, init);
+  });
+}
+
+const DISCOVERY = '/.well-known/openid-configuration';
 
 describe('refresh: the provider still vouches', () => {
   it('returns the new ID token\'s claims and the rotated refresh token', async () => {
@@ -184,14 +240,7 @@ describe('refresh: unavailable, and never refused', () => {
   it('timeout: the answer takes longer than 10 seconds', async () => {
     quiet();
     const rt = await signedIn('abc');
-    // AbortSignal.timeout runs on Node's own timers; this one runs on the fake ones.
-    const timeouts: number[] = [];
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms: number) => {
-      timeouts.push(ms);
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
-      return controller.signal;
-    });
+    const timeouts = fakeRequestTimeouts();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     p.tamper({ refreshDelayMs: 60_000 });
     const pending = client.refresh(rt, 'abc');
@@ -253,6 +302,55 @@ describe('refresh: unavailable, and never refused', () => {
     expect(await client.refresh(rt, 'xyz')).toEqual(unavailable('other_subject'));
   });
 
+  it.each([500, 502])('server, never refused: the token endpoint answers invalid_grant with %i', async (status) => {
+    quiet();
+    const rt = await signedIn('abc');
+    p.tamper({ refreshError: { status, error: 'invalid_grant' } });
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('server'));
+  });
+
+  it('refuses only at a 4xx status, whatever error the library hands over', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    let status = 502;
+    tokenEndpointAnswers(() => {
+      throw new ResponseBodyError('server responded with an error in the response body', {
+        cause: { error: 'invalid_grant' }, response: new Response(null, { status }),
+      });
+    });
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('server'));
+    status = 400;
+    expect(await client.refresh(rt, 'abc')).toEqual({ kind: 'refused' });
+  });
+
+  it('network: a 200 answer cut short mid-body (the token was spent at the provider)', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    p.tamper({ refreshCutBody: true });
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('network'));
+  });
+
+  it('timeout: a 200 answer whose body stops at the time limit', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    tokenEndpointAnswers(() => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('{"access_token":"a'));
+        c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('timeout'));
+  });
+
+  it('bad_token: a complete 200 answer that is not JSON', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    tokenEndpointAnswers(() => new Response('{"access_token": nope', {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    expect(await client.refresh(rt, 'abc')).toEqual(unavailable('bad_token'));
+  });
+
   it.each([
     ['invalid_request', 400],
     ['invalid_scope', 400],
@@ -281,6 +379,82 @@ describe('refresh: unavailable, and never refused', () => {
   it('other: an empty refresh token, without throwing', async () => {
     quiet();
     await expect(client.refresh('', 'abc')).resolves.toEqual(unavailable('other'));
+  });
+});
+
+describe('refresh: one overall time limit', () => {
+  it('is 25 seconds', () => {
+    expect(REFRESH_DEADLINE_MS).toBe(25_000);
+  });
+
+  it('times out at 25 s, not before, when discovery, the token answer and the key set are each slow but under 10 s', async () => {
+    quiet();
+    const rt = await signedIn('abc');
+    // A client that has not discovered yet: discovery and the key set are fetched again.
+    const fresh = createOidcClient(configFor(p));
+    fakeRequestTimeouts();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { started } = slowRequests([DISCOVERY, '/token', '/jwks'], 9_000);
+    let settled = false;
+    const pending = fresh.refresh(rt, 'abc').finally(() => { settled = true; });
+    await until(() => started.length === 1);
+    await vi.advanceTimersByTimeAsync(9_000); // 9 s: discovery answers
+    await until(() => started.includes('/token'));
+    await vi.advanceTimersByTimeAsync(9_000); // 18 s: the token endpoint answers
+    await until(() => started.includes('/jwks'));
+    await vi.advanceTimersByTimeAsync(6_900); // 24.9 s
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(200); // 25.1 s
+    await until(() => settled);
+    expect(await pending).toEqual(unavailable('timeout'));
+  });
+
+  it('leaves no timer pending when the exchange settles first', async () => {
+    const rt = await signedIn('abc');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { started } = slowRequests(['/token'], 5_000);
+    const pending = client.refresh(rt, 'abc');
+    await until(() => started.length === 1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await pending).toMatchObject({ kind: 'ok' });
+    // fetch's idle-connection timer (a few seconds) is on the same fake clock:
+    // let it run out. 15 s in all, short of the 25 s limit, so a limit timer
+    // left behind would still be counted.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards a failure that comes after the limit: no unhandled rejection, no second log line', async () => {
+    const { warn } = quiet();
+    const rt = await signedIn('abc');
+    const fresh = createOidcClient(configFor(p));
+    fakeRequestTimeouts();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // The key set request fails as a network error at 27 s, after the limit.
+    const { started, failed } = slowRequests([DISCOVERY, '/token', '/jwks'], 9_000, ['/jwks']);
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      let settled = false;
+      const pending = fresh.refresh(rt, 'abc').finally(() => { settled = true; });
+      await until(() => started.length === 1);
+      await vi.advanceTimersByTimeAsync(9_000);
+      await until(() => started.includes('/token'));
+      await vi.advanceTimersByTimeAsync(9_000);
+      await until(() => started.includes('/jwks'));
+      await vi.advanceTimersByTimeAsync(7_100); // 25.1 s
+      await until(() => settled);
+      expect(await pending).toEqual(unavailable('timeout'));
+      await vi.advanceTimersByTimeAsync(5_000); // 30.1 s: the late failure
+      await until(() => failed.length === 1);
+      for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+      expect(unhandled).not.toHaveBeenCalled();
+      const refreshLines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('refreshing a sign-in failed'));
+      expect(refreshLines).toHaveLength(1);
+      expect(refreshLines[0]).toContain('(timeout)');
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 });
 
@@ -364,7 +538,8 @@ describe('refresh: logging', () => {
     await client.refresh(current, 'xyz');
     await new Promise((r) => setImmediate(r));
 
-    const out = spies.flatMap((s) => s.mock.calls).flat().map(String).join('\n');
+    // inspect, not String: a token nested in a logged object is seen too.
+    const out = spies.flatMap((s) => s.mock.calls).flat().map((a) => inspect(a, { depth: 10 })).join('\n');
     expect(out).not.toBe('');
     for (const t of tokens) expect(out).not.toContain(t);
     expect(out).not.toContain(p.clientSecret);

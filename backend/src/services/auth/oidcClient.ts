@@ -72,6 +72,13 @@ export interface OidcClient {
 
 type OpenIdClient = typeof import('openid-client');
 
+/**
+ * The longest one refresh() takes, from its call: discovery, the token
+ * request and the key set together. Each request also has its own 10 s limit,
+ * but a refresh can make up to four in a row.
+ */
+export const REFRESH_DEADLINE_MS = 25_000;
+
 /** How long a started sign-in can be completed: the transaction's expiry and its cookie's Max-Age. */
 export const TX_LIFETIME_MS = 10 * 60_000;
 // The return path travels in the sealed transaction cookie as JSON, and every
@@ -176,6 +183,19 @@ function transportFailure(err: unknown): 'network' | 'timeout' | 'server' | null
   return null;
 }
 
+// A 200 answer whose body could not be read to the end: the library reports
+// a failed JSON parse whose own cause is the reset or the timeout. The token
+// may already be spent at the provider, so this is the answer lost, not a bad
+// one. Judged by the inner error's type and code, never its message.
+function interruptedRead(err: unknown): 'network' | 'timeout' | null {
+  const outer = field(err, 'cause');
+  for (const inner of [outer, field(outer, 'cause')]) {
+    if (inner instanceof TypeError && typeof field(inner, 'code') !== 'string') return 'network';
+    if (inner instanceof DOMException && (inner.name === 'TimeoutError' || inner.name === 'AbortError')) return 'timeout';
+  }
+  return null;
+}
+
 // A failure to load the library or to discover the provider: never a refusal.
 function discoveryFailure(err: unknown): RefreshUnavailable {
   if (err instanceof SignInError) {
@@ -190,16 +210,29 @@ function discoveryFailure(err: unknown): RefreshUnavailable {
 // types and fields, never by message text.
 function grantFailure(lib: OpenIdClient, err: unknown): 'refused' | RefreshUnavailable {
   if (err instanceof lib.ResponseBodyError) {
-    if (err.error === 'invalid_grant') return 'refused';
+    // A refusal ends the user's access, so it needs the provider's own no:
+    // invalid_grant at a 4xx status. The library today builds this error for
+    // 4xx answers only (a 5xx body comes as RESPONSE_IS_NOT_CONFORM, so
+    // `server`), but that is its internals: the status is checked here, so an
+    // upgrade cannot turn a failing provider into a refusal.
+    if (err.error === 'invalid_grant' && err.status >= 400 && err.status <= 499) return 'refused';
     if (err.error === 'invalid_client' || err.error === 'unauthorized_client') return 'client_rejected';
     return err.status >= 500 ? 'server' : 'other';
   }
+  // The library checks for a challenge before it reads the body, so a 4xx
+  // invalid_grant that also carries a WWW-Authenticate header arrives here:
+  // `client_rejected` at 401, else `other` or `server`. Never a refusal, which
+  // is the safe direction.
   if (err instanceof lib.WWWAuthenticateChallengeError) {
     if (err.status === 401) return 'client_rejected';
     return err.status >= 500 ? 'server' : 'other';
   }
   const transport = transportFailure(err);
   if (transport) return transport;
+  if (err instanceof lib.ClientError && err.code === 'OAUTH_PARSE_ERROR') {
+    const lost = interruptedRead(err);
+    if (lost) return lost;
+  }
   if (err instanceof lib.ClientError && err.code !== undefined && BAD_ANSWER_CODES.has(err.code)) return 'bad_token';
   return 'other';
 }
@@ -226,6 +259,13 @@ function describeRefreshFailure(err: unknown): string {
 }
 
 let clientRejectedLogged = false;
+
+type RefreshOk = Extract<RefreshOutcome, { kind: 'ok' }>;
+// An exchange's result before it is logged: only the result that settles
+// refresh() is logged, so a late one leaves no line.
+type RefreshAttempt = RefreshOk | { kind: 'failed'; why: 'refused' | RefreshUnavailable; detail: string };
+
+const failed = (why: 'refused' | RefreshUnavailable, detail: string): RefreshAttempt => ({ kind: 'failed', why, detail });
 
 function refreshFailed(why: 'refused' | RefreshUnavailable, detail: string): RefreshOutcome {
   console.warn(`[oidc] refreshing a sign-in failed (${why})${detail ? `: ${detail}` : ''}`);
@@ -348,6 +388,34 @@ export function createOidcClient(config: OidcConfig): OidcClient {
     return inflight;
   }
 
+  // One refresh-token exchange, from discovery on. Never rejects and logs
+  // nothing of its own: refresh() logs the result it keeps.
+  async function exchange(refreshToken: string, expectedSubject: string): Promise<RefreshAttempt> {
+    let lib: OpenIdClient;
+    let c: Configuration;
+    try {
+      lib = await loadLibrary();
+      c = await configuration(lib);
+    } catch (err) {
+      return failed(discoveryFailure(err), describeRefreshFailure(err));
+    }
+    try {
+      const tokens = await lib.refreshTokenGrant(c, refreshToken);
+      const idClaims = tokens.claims();
+      if (idClaims && idClaims.sub !== expectedSubject) {
+        return failed('other_subject', 'the ID token names another subject');
+      }
+      const next = tokens.refresh_token;
+      return {
+        kind: 'ok',
+        claims: idClaims ? { ...idClaims } : null,
+        refreshToken: typeof next === 'string' && next !== '' ? next : null,
+      };
+    } catch (err) {
+      return failed(grantFailure(lib, err), describeRefreshFailure(err));
+    }
+  }
+
   return {
     async beginSignIn(returnTo, now = new Date()) {
       try {
@@ -429,33 +497,27 @@ export function createOidcClient(config: OidcConfig): OidcClient {
     },
 
     // The same configuration as a sign-in, so the private CA, the 10-second
-    // limit and the signature check apply. No scope parameter: the provider
-    // keeps the scope it granted at sign-in. The library checks a returned ID
-    // token's signature, algorithm, issuer, audience and expiry; the subject
-    // is compared here.
+    // limit per request and the signature check apply. No scope parameter: the
+    // provider keeps the scope it granted at sign-in. The library checks a
+    // returned ID token's signature, algorithm, issuer, audience and expiry;
+    // the subject is compared here. The whole exchange has REFRESH_DEADLINE_MS:
+    // past it the answer is `timeout` at once, and whatever the requests do
+    // later is dropped unlogged.
     async refresh(refreshToken, expectedSubject) {
-      let lib: OpenIdClient;
-      let c: Configuration;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<RefreshAttempt>((resolve) => {
+        timer = setTimeout(
+          () => resolve(failed('timeout', `no answer within ${REFRESH_DEADLINE_MS / 1000} s`)),
+          REFRESH_DEADLINE_MS,
+        );
+      });
+      const attempt = exchange(refreshToken, expectedSubject)
+        .catch((err: unknown) => failed('other', describeRefreshFailure(err)));
       try {
-        lib = await loadLibrary();
-        c = await configuration(lib);
-      } catch (err) {
-        return refreshFailed(discoveryFailure(err), describeRefreshFailure(err));
-      }
-      try {
-        const tokens = await lib.refreshTokenGrant(c, refreshToken);
-        const idClaims = tokens.claims();
-        if (idClaims && idClaims.sub !== expectedSubject) {
-          return refreshFailed('other_subject', 'the ID token names another subject');
-        }
-        const next = tokens.refresh_token;
-        return {
-          kind: 'ok',
-          claims: idClaims ? { ...idClaims } : null,
-          refreshToken: typeof next === 'string' && next !== '' ? next : null,
-        };
-      } catch (err) {
-        return refreshFailed(grantFailure(lib, err), describeRefreshFailure(err));
+        const result = await Promise.race([attempt, deadline]);
+        return result.kind === 'ok' ? result : refreshFailed(result.why, result.detail);
+      } finally {
+        clearTimeout(timer);
       }
     },
   };
