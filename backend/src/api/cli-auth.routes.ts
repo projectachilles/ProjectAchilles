@@ -22,6 +22,7 @@ import { validate } from '../middleware/validation.js';
 import { VerifyCodeSchema, PollDeviceCodeSchema, RefreshTokenSchema } from '../schemas/cli.schemas.js';
 import { getDatabase } from '../services/agent/database.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
+import { getAuthConfig } from '../services/auth/authConfig.js';
 import { CLI_TOKEN_ISSUER, cliTokenAudience } from '../middleware/cliAuth.middleware.js';
 import { parseSqliteUtc } from '../services/edr/agent-kill-evidence.js';
 
@@ -128,8 +129,11 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
     VALUES (?, ?, ?)
   `).run(deviceCodeHash, userCode, expiresAt);
 
-  // Build verification URL from the frontend origin or fallback
-  const frontendUrl = process.env.CORS_ORIGIN || 'http://localhost:5173';
+  // The address the CLI prints. In OIDC mode the console's one public address
+  // (PUBLIC_APP_URL, an origin with no trailing slash), which that mode needs
+  // and CORS_ORIGIN may not hold; in Clerk mode the frontend origin as before.
+  const config = getAuthConfig();
+  const frontendUrl = config.mode === 'oidc' ? config.publicUrl : process.env.CORS_ORIGIN || 'http://localhost:5173';
   const verificationUrl = `${frontendUrl}/cli-auth`;
 
   res.json({

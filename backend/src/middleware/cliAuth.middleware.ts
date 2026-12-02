@@ -14,7 +14,7 @@ import { safeClerkAuth } from './clerkAuthHelpers.js';
 import { isCliTokenRevoked } from '../services/cliSessions.js';
 import { ensureValidated } from '../services/auth/revalidation.js';
 import type { Validation } from '../services/auth/revalidation.js';
-import type { AuthConfig } from '../services/auth/authConfig.js';
+import type { AuthConfig, OidcConfig } from '../services/auth/authConfig.js';
 
 interface CliTokenPayload {
   sub: string;
@@ -117,15 +117,16 @@ function describeError(err: unknown, token: string): string {
  *
  * OIDC mode: after the token checks, ensureValidated decides whether the
  * provider still vouches for the token's user. `ok`: the principal, with the
- * role, name and email of the user's row as the check leaves it (no `session`
- * flag: a CLI token is not a browser session). A refusal: no principal. The
+ * role, name and email of the user's row as the check leaves it and the
+ * install's organization (OIDC_ORG_ID, never the token's), as for a cookie
+ * session (no `session` flag: a CLI token is not a browser session). A refusal: no principal. The
  * provider could not be asked past the grace period, or the check threw: no
  * principal, `res.locals.authUnavailable` (the guards answer 503) and
  * `res.locals.cliUnverified` (the rate limiter's user). Always ends in
  * next(), never next(err).
  */
 export function acceptCliAuth(config: AuthConfig): RequestHandler {
-  if (config.mode === 'oidc') return acceptOidcCliAuth();
+  if (config.mode === 'oidc') return acceptOidcCliAuth(config);
   return (req: Request, _res: Response, next: NextFunction) => {
     // Only inject CLI auth if Clerk didn't already authenticate. safeClerkAuth
     // handles both Clerk's v5 callable form and legacy property form, and
@@ -151,7 +152,7 @@ export function acceptCliAuth(config: AuthConfig): RequestHandler {
   };
 }
 
-function acceptOidcCliAuth(): RequestHandler {
+function acceptOidcCliAuth(config: OidcConfig): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     // A cookie session already set the principal.
     if (safeClerkAuth(req)?.userId) {
@@ -179,7 +180,10 @@ function acceptOidcCliAuth(): RequestHandler {
       res.locals.authUnavailable = true;
       res.locals.cliUnverified = { userId } satisfies CliUnverified;
     } else if (v.ok) {
-      const orgId = tokenOrg(cliPayload);
+      // The install's organization, as the cookie session sets it: the token's
+      // org_id is what /verify stored up to 7 days ago, and the operator may
+      // have changed OIDC_ORG_ID since. It is not read in this mode.
+      const orgId = config.orgId;
       setPrincipal(req, {
         userId,
         orgId,

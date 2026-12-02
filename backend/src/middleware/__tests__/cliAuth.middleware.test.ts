@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
+import type { OidcConfig } from '../../services/auth/authConfig.js';
 
 let testDb: Database.Database;
 vi.mock('../../services/agent/database.js', async (importOriginal) => {
@@ -24,7 +25,7 @@ const OIDC = loadAuthConfig({
   AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
   OIDC_CLIENT_SECRET: 'sec', CORS_ORIGIN: 'https://achilles.example.org',
   ENCRYPTION_SECRET: 'x'.repeat(32),
-});
+}) as OidcConfig;
 
 beforeEach(() => {
   testDb = createTestDatabase();
@@ -202,11 +203,11 @@ describe('the user id of a CLI token must be of the sign-in mode', () => {
 });
 
 // The OIDC mode runner: an async handler, a response with locals.
-async function runOidc(authorization: string | undefined, auth?: unknown) {
+async function runOidc(authorization: string | undefined, auth?: unknown, config = OIDC) {
   const req = { headers: authorization ? { authorization } : {}, ...(auth ? { auth } : {}) } as unknown as Request;
   const res = { locals: {} } as unknown as Response;
   const next = vi.fn();
-  await acceptCliAuth(OIDC)(req, res, next as unknown as NextFunction);
+  await acceptCliAuth(config)(req, res, next as unknown as NextFunction);
   return { next, req, res };
 }
 
@@ -240,10 +241,19 @@ describe('acceptCliAuth() in OIDC mode', () => {
     expect(res.locals).toEqual({});
   });
 
-  it("keeps the token's organization, as in Clerk mode", async () => {
+  it("takes the install's configured organization, never the token's, as a cookie session does", async () => {
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow() });
+    const { req } = await runOidc(`Bearer ${oidcToken('org_abc')}`, undefined, { ...OIDC, orgId: 'org_install' });
+    expect(getUserOrgId(authOf(req))).toBe('org_install');
+    expect(authOf(req)).toMatchObject({ orgId: 'org_install', sessionClaims: { org_id: 'org_install' } });
+    expect(getUserOrgId(req.auth)).toBe('org_install');
+  });
+
+  it('carries no organization when the install has none configured, whatever the token says', async () => {
     ensureValidated.mockResolvedValue({ ok: true, user: userRow() });
     const { req } = await runOidc(`Bearer ${oidcToken('org_abc')}`);
-    expect(getUserOrgId(authOf(req))).toBe('org_abc');
+    expect(getUserOrgId(authOf(req))).toBeUndefined();
+    expect(authOf(req)).toMatchObject({ orgId: undefined, sessionClaims: { org_id: undefined } });
   });
 
   it('leaves out a name or email the row does not have', async () => {

@@ -42,7 +42,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
 
 const { createAuthRouter } = await import('../auth.routes.js');
 const { buildSessionAuth, buildCliAuth, buildCliRoutes } = await import('../../middleware/authChain.js');
-const { requireClerkAuth, getUserRole, getUserDisplayName, getUserId } = await import('../../middleware/clerk.middleware.js');
+const { requireClerkAuth, getUserRole, getUserDisplayName, getUserId, getUserOrgId } = await import('../../middleware/clerk.middleware.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
 const { cliTokenAudience } = await import('../../middleware/cliAuth.middleware.js');
 const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
@@ -114,7 +114,10 @@ async function useConfig(next: OidcConfig): Promise<void> {
   app.use('/api/auth', createAuthRouter(config, { client }));
   app.use('/api/cli/auth', cliRoutes);
   app.get('/api/me', requireClerkAuth(), (req: Request, res: Response) => {
-    res.json({ userId: getUserId(req.auth), role: getUserRole(req.auth), name: getUserDisplayName(req.auth) ?? null });
+    res.json({
+      userId: getUserId(req.auth), role: getUserRole(req.auth), name: getUserDisplayName(req.auth) ?? null,
+      orgId: getUserOrgId(req.auth) ?? null,
+    });
   });
   app.use(errorHandler);
 }
@@ -183,8 +186,38 @@ describe('the CLI in OIDC mode', () => {
     expect(cliRows(id)).toBe(1);
     const res = await me(tokens.access_token);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ userId: id, role: 'admin', name: 'Ana' });
+    expect(res.body).toEqual({ userId: id, role: 'admin', name: 'Ana', orgId: null });
     expect(p.refreshRequests()).toBe(0);
+  });
+
+  it("acts in the install's configured organization, not the one the token was issued in", async () => {
+    await useConfig(configFor(p, { revalidateMinutes: 60, orgId: 'org_a' }));
+    const tokens = await cliSignIn();
+    expect(tokens.org_id).toBe('org_a');
+    expect((await me(tokens.access_token)).body.orgId).toBe('org_a');
+    // The operator changes OIDC_ORG_ID: a CLI sign-in made before follows it, as a console session does.
+    await useConfig(configFor(p, { revalidateMinutes: 60, orgId: 'org_b' }));
+    const res = await me(tokens.access_token);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ userId: userId(), role: 'admin', name: 'Ana', orgId: 'org_b' });
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['holding two origins', 'https://one.example.org,https://two.example.org'],
+  ])('achilles login prints the console address from the OIDC settings, with CORS_ORIGIN %s', async (_name, cors) => {
+    const savedCors = process.env.CORS_ORIGIN;
+    if (cors === undefined) delete process.env.CORS_ORIGIN;
+    else process.env.CORS_ORIGIN = cors;
+    try {
+      await useConfig(configFor(p, { revalidateMinutes: 60, publicUrl: 'https://console.example.org' }));
+      const res = await request(app).post('/api/cli/auth/device-code');
+      expect(res.status).toBe(200);
+      expect(res.body.data.verification_url).toBe('https://console.example.org/cli-auth');
+    } finally {
+      if (savedCors === undefined) delete process.env.CORS_ORIGIN;
+      else process.env.CORS_ORIGIN = savedCors;
+    }
   });
 
   it('refuses to approve a device code with a CLI token: the console session only', async () => {
@@ -208,7 +241,7 @@ describe('the CLI in OIDC mode', () => {
     at(61);
     const res = await me(renewed.body.data.access_token);
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ userId: userId(), role: 'admin', name: 'Ana' });
+    expect(res.body).toEqual({ userId: userId(), role: 'admin', name: 'Ana', orgId: null });
     expect(p.refreshRequests()).toBe(1);
     at(62);
     expect((await me(renewed.body.data.access_token)).status).toBe(200);
@@ -283,7 +316,7 @@ describe('the CLI in OIDC mode', () => {
     at(121, 31);
     const back = await me(r2.body.data.access_token);
     expect(back.status).toBe(200);
-    expect(back.body).toEqual({ userId: id, role: 'admin', name: 'Ana' });
+    expect(back.body).toEqual({ userId: id, role: 'admin', name: 'Ana', orgId: null });
     expect((await refresh(r2.body.data.refresh_token)).status).toBe(200);
   });
 

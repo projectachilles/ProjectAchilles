@@ -103,6 +103,13 @@ describe('CLI device authorization approval', () => {
     expect(res.body.data.verification_url).not.toContain(res.body.data.user_code);
   });
 
+  it('in Clerk mode, with CORS_ORIGIN unset, the address is the local default as before', async () => {
+    delete process.env.CORS_ORIGIN;
+    const res = await request(await makeApp()).post('/api/cli/auth/device-code').send();
+    expect(res.status).toBe(200);
+    expect(res.body.data.verification_url).toBe('http://localhost:5173/cli-auth');
+  });
+
   it.each([
     ['CLI token', callableAuth({ userId: 'user_1' })],
     ['API key', callableAuth({ userId: 'apikey:key_1', apiKeyPermissions: new Set<string>() })],
