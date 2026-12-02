@@ -54,9 +54,10 @@
 	}
 
 	# The sign-in callback (/api/auth/oidc/callback) carries a one-time code
-	# and state in its query: their values are logged as REDACTED. The line
+	# and state in its query, and the break-glass link (/api/auth/break-glass)
+	# a one-time token `t`: their values are logged as REDACTED. The line
 	# keeps the console format and every field. The filter applies to every
-	# request URI, so another route's `state` parameter is redacted too, and
+	# request URI, so another route's `state` or `t` parameter is redacted too, and
 	# a logged query has its parameters in sorted order.
 	# Checked by scripts/tests/proxy-log-redaction.sh.
 	log {
@@ -69,6 +70,7 @@
 					replace state REDACTED
 					replace session_state REDACTED
 					replace iss REDACTED
+					replace t REDACTED
 				}
 			}
 		}

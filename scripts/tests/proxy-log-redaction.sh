@@ -19,6 +19,9 @@
 #   - nginx again in the entrypoint's two other modes (BACKEND_HOST set;
 #     VITE_API_URL set, which deletes the /api/ and /ws blocks), each checked
 #     with `nginx -t` and asked the same two requests directly.
+# The break-glass link (GET /api/auth/break-glass?t=<one-time token>) is
+# asked too, with a 43-character base64url marker as the token; the marker
+# must be in no log, and the path must still be logged.
 # Requests: the callback with test values SECRET1, SECRET2, SECRET3 and an
 # `iss` of idp.example, then an ordinary request, /api/health?probe=VISIBLE.
 # A proxy fails when its log holds any test value or `idp.example`, when the
@@ -43,6 +46,9 @@ ENTRYPOINT="${REPO_ROOT}/frontend/docker-entrypoint.sh"
 
 CALLBACK='/api/auth/oidc/callback?code=SECRET1&state=SECRET2&session_state=SECRET3&iss=https%3A%2F%2Fidp.example'
 ORDINARY='/api/health?probe=VISIBLE'
+BG_MARKER='Zk3_-Qx9LmN2vB7tR4yH8cWdE1uJ5aGpS0oXiKfTzYq'
+[ "${#BG_MARKER}" -eq 43 ] || { echo "BG_MARKER must be 43 characters" >&2; exit 2; }
+BREAKGLASS="/api/auth/break-glass?t=${BG_MARKER}"
 
 skip() { echo "SKIP: $*" >&2; exit "$SKIP"; }
 
@@ -119,16 +125,17 @@ FAILED=0
 pass() { echo "  PASS $*"; }
 fail() { echo "  FAIL $*"; FAILED=1; }
 
-# check LABEL CONTAINER CALLBACK_PATTERN: the container's whole log, judged.
+# check LABEL CONTAINER CALLBACK_PATTERN BREAKGLASS_PATTERN: the container's
+# whole log, judged.
 check_log() {
-  local label="$1" name="$2" logged_pattern="$3" log
+  local label="$1" name="$2" logged_pattern="$3" bg_pattern="$4" log
   # Give the last request's log line time to be written.
   sleep 0.5
   log="$(docker logs "$name" 2>&1)"
-  echo "== ${label}: log lines for the two requests"
-  printf '%s\n' "$log" | grep -E 'oidc/callback|probe=' || echo "  (none)"
+  echo "== ${label}: log lines for the three requests"
+  printf '%s\n' "$log" | grep -E 'oidc/callback|break-glass|probe=' || echo "  (none)"
   local value
-  for value in SECRET1 SECRET2 SECRET3 idp.example; do
+  for value in SECRET1 SECRET2 SECRET3 idp.example "$BG_MARKER"; do
     if printf '%s\n' "$log" | grep -q -- "$value"; then
       fail "${label}: the log holds ${value}"
     else
@@ -144,6 +151,11 @@ check_log() {
     pass "${label}: the callback request is logged, redacted"
   else
     fail "${label}: no redacted callback line (/${logged_pattern}/)"
+  fi
+  if printf '%s\n' "$log" | grep -qE -- "$bg_pattern"; then
+    pass "${label}: the break-glass request is logged, redacted"
+  else
+    fail "${label}: no redacted break-glass line (/${bg_pattern}/)"
   fi
 }
 
@@ -177,21 +189,23 @@ wait_ready "${RUN_ID}-caddy" "http://127.0.0.1:8080${ORDINARY%%\?*}?ready=1"
 wait_ready "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80/?ready=1"
 wait_ready "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80/?ready=1"
 
-for path in "$CALLBACK" "$ORDINARY"; do
+for path in "$CALLBACK" "$BREAKGLASS" "$ORDINARY"; do
   get "${RUN_ID}-caddy" "http://127.0.0.1:8080${path}"
   get "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${path}"
   get "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80${path}"
 done
 
 # Caddy keeps the line's format and replaces the four parameters' values.
-check_log "caddy" "${RUN_ID}-caddy" '/api/auth/oidc/callback\?[^ "]*code=REDACTED'
-# nginx drops the callback's whole query.
+check_log "caddy" "${RUN_ID}-caddy" '/api/auth/oidc/callback\?[^ "]*code=REDACTED' \
+  '/api/auth/break-glass\?t=REDACTED'
+# nginx drops the callback's and the break-glass link's whole query.
 NGINX_REDACTED='"GET /api/auth/oidc/callback\?\[redacted\] HTTP/1\.1"'
-check_log "nginx (default mode, behind Caddy)" "${RUN_ID}-frontend" "$NGINX_REDACTED"
+NGINX_BG_REDACTED='"GET /api/auth/break-glass\?\[redacted\] HTTP/1\.1"'
+check_log "nginx (default mode, behind Caddy)" "${RUN_ID}-frontend" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
 check_config "nginx (default mode)" "${RUN_ID}-frontend"
-check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_REDACTED"
+check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
 check_config "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host"
-check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED"
+check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
 check_config "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors"
 
 if [ "$FAILED" -ne 0 ]; then
