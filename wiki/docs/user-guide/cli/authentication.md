@@ -113,11 +113,9 @@ The CLI automatically handles token lifecycle:
 - If expired, the HTTP client attempts a transparent refresh using the `refresh_token`
 - If refresh fails, you are prompted to run `achilles login` again
 
-An access token lasts **1 hour**. A refresh issues a new access token and a new refresh token, each valid for another hour. Each refresh checks the account with Clerk and issues the new token with the role the user has now.
+An access token lasts **1 hour**. A refresh issues a new access token and a new refresh token. Each refresh checks the account with Clerk and issues the new token with the role the user has now.
 
-:::tip
-The refresh token expires at the same time as the access token it was issued with. A refresh therefore only succeeds if you run a command during the last 5 minutes of the hour. After an idle period longer than that, run `achilles login` again.
-:::
+A sign-in lasts **7 days** from the moment you approve it, however often it is refreshed; after that, run `achilles login` again. If an administrator removes you or changes your role, it takes effect within the hour, at your next refresh. This needs a CLI that keeps the refresh token it is given; an older build still ends after about two hours, so update it.
 
 ## Deployment Binding
 

@@ -42,6 +42,12 @@ describe('CliAuthPage', () => {
     expect(screen.queryByText('The CLI is not available with this sign-in mode yet.')).not.toBeInTheDocument();
   });
 
+  it('states how long a CLI sign-in lasts and that the account is re-checked', () => {
+    render(<CliAuthPage />);
+    expect(screen.getByText(/The CLI stays signed in for 7 days\. Your account is checked again every hour\./)).toBeInTheDocument();
+    expect(screen.queryByText(/The session expires in 7 days/)).not.toBeInTheDocument();
+  });
+
   it('ignores a device code supplied by an untrusted verification link', () => {
     window.history.replaceState({}, '', '/cli-auth?code=EVIL-2345');
 

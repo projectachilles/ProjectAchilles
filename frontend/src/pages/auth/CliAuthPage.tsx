@@ -137,7 +137,7 @@ export default function CliAuthPage() {
 
               <p className="text-xs text-center text-muted-foreground">
                 This grants the CLI access to your ProjectAchilles account.
-                The session expires in 7 days.
+                The CLI stays signed in for 7 days. Your account is checked again every hour.
               </p>
             </div>
           )}
