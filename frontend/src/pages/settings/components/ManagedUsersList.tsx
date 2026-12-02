@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useAuthConfig, useCurrentUser } from '@/lib/auth';
 import { usersApi, type UserInfo } from '@/services/api/users';
@@ -6,7 +6,7 @@ import { ROLE_LABELS, ROLE_COLORS } from '@/types/roles';
 import { Loading } from '@/components/shared/ui/Spinner';
 import { Button } from '@/components/shared/ui/Button';
 import {
-  Dialog, DialogHeader, DialogTitle, DialogContent, DialogFooter,
+  Dialog, DialogHeader, DialogContent, DialogFooter,
 } from '@/components/shared/ui/Dialog';
 import { cn } from '@/lib/utils';
 import { timeAgo } from './timeAgo';
@@ -34,7 +34,12 @@ export function ManagedUsersList() {
   const latest = useRef(0);
   // "Sign out everywhere": the open dialog, the user being signed out, and what each call answered.
   const [target, setTarget] = useState<SignOutTarget | null>(null);
-  const [signingOut, setSigningOut] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState<ReadonlySet<string>>(new Set());
+  // Where focus goes once a confirmed request settles: the row's result line or its button.
+  const [focusAfter, setFocusAfter] = useState<{ id: string; to: 'status' | 'button' } | null>(null);
+  const titleId = useId();
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const statuses = useRef(new Map<string, HTMLDivElement>());
   const [results, setResults] = useState<Record<string, SignOutResult>>({});
   const trigger = useRef<HTMLElement | null>(null);
 
@@ -61,6 +66,12 @@ export function ManagedUsersList() {
     return () => { latest.current++; };
   }, [load]);
 
+  useEffect(() => {
+    if (!focusAfter) return;
+    (focusAfter.to === 'status' ? statuses : buttons).current.get(focusAfter.id)?.focus();
+    setFocusAfter(null);
+  }, [focusAfter]);
+
   const closeDialog = useCallback(() => {
     setTarget(null);
     trigger.current?.focus();
@@ -69,15 +80,21 @@ export function ManagedUsersList() {
   const confirmSignOut = async () => {
     if (!target) return;
     const { id } = target;
+    if (signingOut.has(id)) return;
     setTarget(null);
-    setSigningOut(id);
+    setSigningOut((s) => new Set(s).add(id));
+    // The button stays focusable while the request runs, so focus never drops to the page.
+    buttons.current.get(id)?.focus();
+    let ok = true;
     try {
       await usersApi.signOutEverywhere(id);
       setResults((r) => ({ ...r, [id]: { ok: true, text: 'Signed out everywhere.' } }));
     } catch (err) {
+      ok = false;
       setResults((r) => ({ ...r, [id]: { ok: false, text: refusalText(err) } }));
     } finally {
-      setSigningOut(null);
+      setSigningOut((s) => { const n = new Set(s); n.delete(id); return n; });
+      setFocusAfter({ id, to: ok ? 'status' : 'button' });
     }
   };
 
@@ -152,7 +169,12 @@ export function ManagedUsersList() {
                     </td>
                     <td className="px-4 py-2.5">{u.active === false ? 'Inactive' : 'Active'}</td>
                     <td className="px-4 py-2.5 text-right">
-                      <div role="status" className={cn('text-xs', result && !result.ok && 'text-destructive')}>
+                      <div
+                        role="status"
+                        tabIndex={-1}
+                        ref={(el) => { if (el) statuses.current.set(u.id, el); else statuses.current.delete(u.id); }}
+                        className={cn('text-xs', result && !result.ok && 'text-destructive')}
+                      >
                         {result?.text}
                       </div>
                       {!result?.ok && (
@@ -161,8 +183,10 @@ export function ManagedUsersList() {
                           size="sm"
                           variant="outline"
                           aria-label={`Sign ${label} out everywhere`}
-                          disabled={signingOut === u.id}
+                          aria-disabled={signingOut.has(u.id) ? 'true' : undefined}
+                          ref={(el) => { if (el) buttons.current.set(u.id, el); else buttons.current.delete(u.id); }}
                           onClick={(e) => {
+                            if (signingOut.has(u.id)) return;
                             trigger.current = e.currentTarget;
                             setTarget({ id: u.id, name: label, self: currentUser?.id === u.id });
                           }}
@@ -181,9 +205,9 @@ export function ManagedUsersList() {
 
       <Dialog open={target !== null} onClose={closeDialog}>
         {target && (
-          <>
+          <div role="dialog" aria-modal="true" aria-labelledby={titleId}>
             <DialogHeader onClose={closeDialog}>
-              <DialogTitle>Sign {target.name} out everywhere?</DialogTitle>
+              <h3 id={titleId} className="text-sm font-semibold tracking-tight">Sign {target.name} out everywhere?</h3>
             </DialogHeader>
             <DialogContent>
               <p>This ends their console sessions and their CLI sign-ins now.</p>
@@ -194,10 +218,10 @@ export function ManagedUsersList() {
               </p>
             </DialogContent>
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={closeDialog}>Cancel</Button>
+              <Button type="button" variant="outline" autoFocus onClick={closeDialog}>Cancel</Button>
               <Button type="button" variant="destructive" onClick={confirmSignOut}>Sign out everywhere</Button>
             </DialogFooter>
-          </>
+          </div>
         )}
       </Dialog>
     </div>

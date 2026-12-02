@@ -214,7 +214,7 @@ describe('ManagedUsersList', () => {
       listUsers.mockResolvedValue([user({})]);
       render(<ManagedUsersList />);
       const btn = await open();
-      const dlg = screen.getByRole('button', { name: 'Cancel' }).closest('div.relative')! as HTMLElement;
+      const dlg = screen.getByRole('dialog', { name: 'Sign Ana Reyes out everywhere?' });
       expect(dlg).toHaveTextContent(dialogText);
       expect(dlg).toHaveTextContent('They can sign in again unless their access is removed in Contoso.');
       await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -260,7 +260,7 @@ describe('ManagedUsersList', () => {
       render(<ManagedUsersList />);
       await open();
       await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
-      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toBeDisabled();
+      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toHaveAttribute('aria-disabled', 'true');
       await userEvent.click(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' }));
       expect(signOutEverywhere).toHaveBeenCalledTimes(1);
       await act(async () => d.resolve({ sessions: 1 }));
@@ -272,10 +272,97 @@ describe('ManagedUsersList', () => {
       listUsers.mockResolvedValue([user({})]);
       render(<ManagedUsersList />);
       await open();
-      const dlg = screen.getByRole('button', { name: 'Cancel' }).closest('div.relative')! as HTMLElement;
+      const dlg = screen.getByRole('dialog', { name: 'Sign Ana Reyes out everywhere?' });
       expect(dlg).toHaveTextContent(dialogText);
       expect(dlg).toHaveTextContent('You will be signed out here as well.');
       expect(dlg).not.toHaveTextContent('They can sign in again');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(signOutEverywhere).toHaveBeenCalledTimes(1);
+      expect(signOutEverywhere).toHaveBeenCalledWith('ou_1');
+    });
+
+    it('the dialog is announced by its title', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      await open();
+      const dlg = screen.getByRole('dialog', { name: 'Sign Ana Reyes out everywhere?' });
+      expect(dlg).toHaveAttribute('aria-modal', 'true');
+    });
+
+    it('focus starts on Cancel', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      await open();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    });
+
+    it('Escape closes it without calling the API', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      render(<ManagedUsersList />);
+      const btn = await open();
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(signOutEverywhere).not.toHaveBeenCalled();
+      expect(btn).toHaveFocus();
+    });
+
+    it('after a success focus is on the result line', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      signOutEverywhere.mockResolvedValue({ sessions: 1 });
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      const status = await within(row('Ana Reyes')).findByRole('status');
+      expect(status).toHaveTextContent('Signed out everywhere.');
+      expect(status).toHaveFocus();
+    });
+
+    it('after a refusal focus is back on the button', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      signOutEverywhere.mockRejectedValue({ response: { data: { error: 'User not found' } } });
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      await within(row('Ana Reyes')).findByText('User not found');
+      expect(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' })).toHaveFocus();
+    });
+
+    it('focus does not fall to the page while the request runs', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({})]);
+      const d = deferred<{ sessions: number }>();
+      signOutEverywhere.mockReturnValue(d.promise);
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(document.activeElement).toBe(within(row('Ana Reyes')).getByRole('button', { name: 'Sign Ana Reyes out everywhere' }));
+      await act(async () => d.resolve({ sessions: 1 }));
+    });
+
+    it('keeps one request per user with two in flight', async () => {
+      setup();
+      listUsers.mockResolvedValue([user({}), user({ id: 'ou_b', firstName: 'Luis Mora' })]);
+      const a = deferred<{ sessions: number }>();
+      const b = deferred<{ sessions: number }>();
+      signOutEverywhere.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
+      render(<ManagedUsersList />);
+      await open();
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      await open('Luis Mora', 'Sign Luis Mora out everywhere');
+      await userEvent.click(screen.getByRole('button', { name: 'Sign out everywhere' }));
+      expect(signOutEverywhere).toHaveBeenCalledTimes(2);
+      await act(async () => a.resolve({ sessions: 1 }));
+      const luis = within(row('Luis Mora')).getByRole('button', { name: 'Sign Luis Mora out everywhere' });
+      expect(luis).toHaveAttribute('aria-disabled', 'true');
+      await userEvent.click(luis);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(signOutEverywhere).toHaveBeenCalledTimes(2);
+      await act(async () => b.resolve({ sessions: 1 }));
     });
   });
 });
