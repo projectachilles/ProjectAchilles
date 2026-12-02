@@ -52,6 +52,14 @@ const refreshLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const logoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { success: false, error: 'Too many logout requests. Try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // ─── Constants ──────────────────────────────────────────────────────────────
 
 const DEVICE_CODE_TTL_SECONDS = 600; // 10 minutes
@@ -399,5 +407,21 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     },
   });
 }));
+
+/**
+ * POST /api/cli/auth/logout
+ * End one CLI sign-in: the one the given refresh token belongs to. Holding the
+ * refresh token is the proof, as for /refresh. The answer is the same whether
+ * or not the token was stored, so it cannot be used to tell which are live.
+ * The user's other CLI sign-ins are untouched (cli_session_revocations would
+ * end them all), so an access token already issued for this sign-in stays
+ * valid until it expires, at most an hour.
+ */
+router.post('/logout', logoutLimiter, validate(RefreshTokenSchema), (req, res) => {
+  const { refresh_token } = req.body as { refresh_token: string };
+  const tokenHash = crypto.createHash('sha256').update(refresh_token).digest('hex');
+  getDatabase().prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+  res.json({ success: true });
+});
 
 export default router;

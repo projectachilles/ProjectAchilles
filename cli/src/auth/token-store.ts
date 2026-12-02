@@ -3,7 +3,7 @@
  * Tokens are stored as plain JSON (file permissions 0600 restrict access).
  */
 
-import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync } from 'fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync, readdirSync } from 'fs';
 import { dirname, join } from 'path';
 import { randomBytes } from 'crypto';
 import { CONFIG_DIR, TOKEN_REFRESH_MARGIN_MS } from '../config/constants.js';
@@ -60,6 +60,15 @@ export function clearTokens(): void {
   const authFile = getAuthFilePath();
   if (existsSync(authFile)) {
     unlinkSync(authFile);
+  }
+  // A crash between a save's write and its rename can leave a temporary file
+  // holding a live token pair.
+  const folder = dirname(authFile);
+  let names: string[] = [];
+  try { names = readdirSync(folder); } catch { /* no folder, nothing left over */ }
+  for (const name of names) {
+    if (!/^\.auth-.*\.tmp$/.test(name)) continue;
+    try { unlinkSync(join(folder, name)); } catch { /* already gone */ }
   }
 }
 

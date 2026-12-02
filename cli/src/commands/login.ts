@@ -157,11 +157,44 @@ registerCommand({
   },
 });
 
+const LOGOUT_TIMEOUT_MS = 3000;
+
+/**
+ * Ask the server to end the sign-in this refresh token belongs to. True only
+ * when it confirmed; any failure (no answer in time, an older server without
+ * the route, a 5xx) is false and never an error.
+ */
+async function endSignInOnServer(serverUrl: string, refreshToken: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOGOUT_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${serverUrl}/api/cli/auth/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal: controller.signal,
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 registerCommand({
   name: 'logout',
   description: 'Clear stored authentication tokens',
   handler: async (ctx) => {
+    const stored = loadTokens();
+    const told = stored?.refresh_token
+      ? await endSignInOnServer(getServerUrl(), stored.refresh_token)
+      : true;
     clearTokens();
-    ctx.output.success('Logged out. Tokens cleared.');
+    if (told) {
+      ctx.output.success('Logged out. Tokens cleared.');
+    } else {
+      ctx.output.warn('Signed out here. The server could not be told, so this sign-in stays valid there until it expires (up to 7 days). An administrator can end it sooner.');
+    }
   },
 });

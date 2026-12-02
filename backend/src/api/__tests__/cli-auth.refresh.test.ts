@@ -249,6 +249,72 @@ describe('POST /api/cli/auth/refresh', () => {
   });
 });
 
+describe('POST /api/cli/auth/logout', () => {
+  const logout = async (body: unknown) =>
+    request(await makeApp()).post('/api/cli/auth/logout').send(body as object);
+
+  it('deletes the sign-in, after which a refresh with that token answers 401', async () => {
+    const token = storeRefreshToken();
+    const res = await logout({ refresh_token: token });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(tokenCount()).toBe(0);
+
+    const later = await refresh(token);
+    expect(later.status).toBe(401);
+    expect(later.body.data).toBeUndefined();
+  });
+
+  it('answers the same 200 for an unknown token and changes nothing', async () => {
+    storeRefreshToken();
+    const before = testDb.prepare('SELECT * FROM cli_refresh_tokens').all();
+    const res = await logout({ refresh_token: 'not-a-stored-token' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(testDb.prepare('SELECT * FROM cli_refresh_tokens').all()).toEqual(before);
+  });
+
+  it('leaves another sign-in of the same user untouched', async () => {
+    const here = storeRefreshToken();
+    const elsewhere = storeRefreshToken();
+    expect((await logout({ refresh_token: here })).status).toBe(200);
+    expect(tokenCount()).toBe(1);
+    expect(testDb.prepare('SELECT token_hash FROM cli_refresh_tokens').get())
+      .toEqual({ token_hash: sha256(elsewhere) });
+    expect((await refresh(elsewhere)).status).toBe(200);
+  });
+
+  it('does not end every CLI sign-in of the user', async () => {
+    await logout({ refresh_token: storeRefreshToken() });
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_session_revocations').get()).toEqual({ n: 0 });
+  });
+
+  it('answers 400 to a body without the field, as /refresh does', async () => {
+    const token = storeRefreshToken();
+    const res = await logout({});
+    const ref = await request(await makeApp()).post('/api/cli/auth/refresh').send({});
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(ref.body);
+    expect(tokenCount()).toBe(1);
+    expect(token).toBeTruthy();
+  });
+
+  it('needs no Authorization header and asks no identity directory', async () => {
+    const token = storeRefreshToken();
+    const router = (await import('../cli-auth.routes.js')).default;
+    const app = express();
+    app.use(express.json());
+    let authorization: string | undefined = 'not seen';
+    app.use((req, _res, next) => { authorization = req.headers.authorization; next(); });
+    app.use('/api/cli/auth', router);
+    const res = await request(app).post('/api/cli/auth/logout').send({ refresh_token: token });
+    expect(res.status).toBe(200);
+    expect(authorization).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(tokenCount()).toBe(0);
+  });
+});
+
 function storeVerifiedCode(opts: {
   deviceCode?: string;
   userId?: string;
