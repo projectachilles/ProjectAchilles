@@ -38,13 +38,23 @@ func TestCheckListsSecretMethods(t *testing.T) {
 
 // A non-200 answer on the discovery URL says what to do, the URL escaped.
 func TestNoDocument(t *testing.T) {
-	got := NoDocument("https://idp.example/realms/main/.well-known/openid-configuration", 404)
+	got := NoDocument("https://idp.example/realms/main/.well-known/openid-configuration", 404, "")
 	want := "The provider did not answer with a discovery document at https://idp.example/realms/main/.well-known/openid-configuration (HTTP 404). Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end."
 	if got != want {
 		t.Errorf("NoDocument =\n%q\nwant\n%q", got, want)
 	}
-	if got := NoDocument("https://idp.example/\x1b[2J\u202e/.well-known/openid-configuration", 500); strings.ContainsAny(got, "\x1b\u202e") ||
+	if got := NoDocument("https://idp.example/\x1b[2J\u202e/.well-known/openid-configuration", 500, ""); strings.ContainsAny(got, "\x1b\u202e") ||
 		!strings.Contains(got, `https://idp.example/\x1b[2J\u202e/.well-known/openid-configuration (HTTP 500)`) {
 		t.Errorf("not escaped: %q", got)
+	}
+}
+
+// A redirect names where it points: the target as the fetch error shows it
+// (sysprobe.StatusError.Redirect, already escaped and quoted).
+func TestNoDocumentRedirect(t *testing.T) {
+	got := NoDocument("https://idp.example/realms/main/.well-known/openid-configuration", 302, `"login.example.net"`)
+	want := `The provider did not answer with a discovery document at https://idp.example/realms/main/.well-known/openid-configuration (HTTP 302, a redirect to "login.example.net", which is not followed). Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end.`
+	if got != want {
+		t.Errorf("NoDocument =\n%q\nwant\n%q", got, want)
 	}
 }

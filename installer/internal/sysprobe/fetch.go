@@ -62,9 +62,12 @@ var (
 )
 
 // StatusError is a non-200 answer's status; it comes with ErrBadAnswer.
+// Redirect is set for a 3xx: where it points as the error shows it, already
+// escaped and quoted (or "no address", "an unreadable address").
 type StatusError struct {
-	Status int
-	text   string
+	Status   int
+	Redirect string
+	text     string
 }
 
 func (e *StatusError) Error() string { return e.text }
@@ -272,16 +275,46 @@ func transportFor(caFile string) (*http.Transport, [][]byte, error) {
 // certificateBlock is the backend's CERTIFICATE_BLOCK.
 var certificateBlock = regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----`)
 
-// readCAFile reads a CA file and returns its certificates' DER bytes.
+// maxCAFile caps the CA file.
+const maxCAFile = 1 << 20
+
+// readCAFile reads a CA file and returns its certificates' DER bytes. It
+// must be a regular file (symlinks followed) of at most 1 MiB, checked
+// before opening, so a FIFO or a device (/dev/zero) never hangs the check.
 func readCAFile(caFile string) ([][]byte, error) {
-	b, err := os.ReadFile(caFile)
-	if err != nil {
+	unreadable := func(err error) error {
 		reason := "it could not be opened"
 		var pe *fs.PathError
 		if errors.As(err, &pe) {
 			reason = pe.Err.Error() // the system's reason, never the content
 		}
-		return nil, fmt.Errorf("%w: %s could not be read (%s)", ErrCAFile, caFile, reason)
+		return fmt.Errorf("%w: %s could not be read (%s)", ErrCAFile, caFile, reason)
+	}
+	notRegular := fmt.Errorf("%w: %s is not a regular file", ErrCAFile, caFile)
+	tooLarge := fmt.Errorf("%w: %s is larger than 1 MiB", ErrCAFile, caFile)
+	fi, err := os.Stat(caFile)
+	switch {
+	case err != nil:
+		return nil, unreadable(err)
+	case !fi.Mode().IsRegular():
+		return nil, notRegular
+	case fi.Size() > maxCAFile:
+		return nil, tooLarge
+	}
+	f, err := os.Open(caFile)
+	if err != nil {
+		return nil, unreadable(err)
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() { // the path changed after the check
+		return nil, notRegular
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxCAFile+1))
+	switch {
+	case err != nil:
+		return nil, unreadable(err)
+	case len(b) > maxCAFile:
+		return nil, tooLarge
 	}
 	// The backend's rules (caCertProblem in providerFetch.ts): a file it
 	// refuses would stop the install after the build.
@@ -432,8 +465,9 @@ func fetchDocument(ctx context.Context, raw, caFile string, timeout time.Duratio
 
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return Fetched{}, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{Status: resp.StatusCode,
-			text: fmt.Sprintf("it answered HTTP %d, a redirect to %s, which is not followed", resp.StatusCode, redirectTarget(resp))})
+		to := redirectTarget(resp)
+		return Fetched{}, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{Status: resp.StatusCode, Redirect: to,
+			text: fmt.Sprintf("it answered HTTP %d, a redirect to %s, which is not followed", resp.StatusCode, to)})
 	case resp.StatusCode != http.StatusOK:
 		return Fetched{}, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{Status: resp.StatusCode,
 			text: fmt.Sprintf("it answered HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))})

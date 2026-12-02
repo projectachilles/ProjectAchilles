@@ -150,8 +150,9 @@ func (r *reviewScreen) rows() []string {
 		if c.OIDCCACertFile != "" {
 			row("", "CA file "+c.OIDCCACertFile)
 		}
-		// The role map, broken (never cut) to the value column's width.
-		for _, part := range hardBreak("role map "+shownValue(orDefault(c.OIDCRoleMap, config.DefaultOIDCRoleMap)), max(r.s.width-labelW, 10)) {
+		// The role map, broken after a comma (never inside a pair, never cut)
+		// to the value column's width.
+		for _, part := range breakAfterCommas("role map ", shownValue(orDefault(c.OIDCRoleMap, config.DefaultOIDCRoleMap)), max(r.s.width-labelW, 10)) {
 			row("", part)
 		}
 		// The settings no screen asks for, when set.
@@ -226,6 +227,37 @@ const offScreenFix = "This setting is not on any screen: edit deploy.config.env,
 
 // shownValue makes a value read from deploy.config.env safe to print: every
 // character outside printable ASCII written as a Go escape, capped.
+// breakAfterCommas lays out prefix + a comma-separated list (the role map)
+// in lines of at most width characters: a line breaks after a comma (or
+// after prefix) when the next pair does not fit, never inside a pair; only
+// a pair longer than a whole line is broken, where the line ends, at
+// character boundaries (hardBreak). Nothing is added or cut: the lines join
+// back to the text.
+func breakAfterCommas(prefix, value string, width int) []string {
+	width = max(width, 1)
+	words := []string{prefix}
+	for i, pair := range strings.Split(value, ",") {
+		if i > 0 {
+			words[len(words)-1] += ","
+		}
+		words = append(words, pair)
+	}
+	var out []string
+	cur := ""
+	for _, w := range words {
+		switch {
+		case lipgloss.Width(cur+w) <= width:
+			cur += w
+		case lipgloss.Width(w) <= width:
+			out, cur = append(out, cur), w
+		default: // longer than a line: broken where the line ends, never cut
+			parts := hardBreak(cur+w, width)
+			out, cur = append(out, parts[:len(parts)-1]...), parts[len(parts)-1]
+		}
+	}
+	return append(out, cur)
+}
+
 func shownValue(v string) string {
 	r, cut := []rune(v), false
 	if len(r) > 200 {

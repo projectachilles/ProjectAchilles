@@ -362,7 +362,8 @@ func TestUnattendedRefusesAConfigOfTheOtherMode(t *testing.T) {
 				t.Fatalf("exit %d, want 1: %s", o.code, o.all())
 			}
 			want := "This install signs in with " + tc.installed + ", but " + cfg + " says " + tc.says +
-				". Nothing was changed. To change how people sign in, use: achilles-installer auth set --mode " + tc.says + "."
+				". Nothing was changed. To change how people sign in on this install, run: sudo " +
+				filepath.Join(repo, "achilles-installer") + " auth set --mode " + tc.says + "\n"
 			if !strings.Contains(o.bufs.err.String(), want) {
 				t.Errorf("stderr lacks %q:\n%s", want, o.bufs.err.String())
 			}

@@ -44,3 +44,16 @@ func TestUnattendedOIDCIntermediateCAFileStops(t *testing.T) {
 		t.Errorf("the engine ran")
 	}
 }
+
+// A redirect on the discovery URL: the no-document sentence, naming where
+// it points.
+func TestUnattendedOIDCRedirectNamesTarget(t *testing.T) {
+	err := fmt.Errorf("%w: %w", sysprobe.ErrBadAnswer, &sysprobe.StatusError{Status: 302, Redirect: `"login.example.net"`})
+	o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, ""), fail(err))
+	want := "The provider did not answer with a discovery document at " + goodIssuer +
+		`/.well-known/openid-configuration (HTTP 302, a redirect to "login.example.net", which is not followed). ` +
+		"Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end. Nothing was changed."
+	if o.code != 1 || !strings.Contains(o.bufs.err.String(), want) {
+		t.Fatalf("exit %d, stderr lacks %q:\n%s", o.code, want, o.all())
+	}
+}

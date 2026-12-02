@@ -150,10 +150,16 @@ func RedirectURI(domain string) string {
 }
 
 // NoDocument says what to do when the discovery URL answers with a status
-// other than 200: the issuer is usually not the exact issuer.
-func NoDocument(discoveryURL string, status int) string {
-	return fmt.Sprintf("The provider did not answer with a discovery document at %s (HTTP %d). "+
-		"Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end.", escaped(discoveryURL), status)
+// other than 200: the issuer is usually not the exact issuer. redirect, for
+// a 3xx, is where it points as sysprobe.StatusError.Redirect gives it
+// (already escaped and quoted); "" otherwise.
+func NoDocument(discoveryURL string, status int, redirect string) string {
+	answer := fmt.Sprintf("HTTP %d", status)
+	if redirect != "" {
+		answer += ", a redirect to " + redirect + ", which is not followed"
+	}
+	return fmt.Sprintf("The provider did not answer with a discovery document at %s (%s). "+
+		"Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end.", escaped(discoveryURL), answer)
 }
 
 // escaped is shown without the quotes: capped at maxShown runes, every

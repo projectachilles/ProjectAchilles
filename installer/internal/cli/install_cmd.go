@@ -197,8 +197,8 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		says = "oidc"
 	}
 	if mode, installed := config.InstalledMode(root); installed && mode != says {
-		return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. "+
-			"To change how people sign in, use: achilles-installer auth set --mode %s.", mode, path, says, says))
+		return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. %s %s",
+			mode, path, says, tui.SwitchModeLead, strings.Join(tui.SwitchModeCommand(root, says), " ")))
 	}
 	// The engine always runs on <root>/deploy.config.env, so backup (and a
 	// restore elsewhere) finds the config the install really used.
@@ -282,7 +282,7 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	case errors.As(err, new(*sysprobe.StatusError)):
 		var se *sysprobe.StatusError
 		errors.As(err, &se)
-		return stop(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status))
+		return stop(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status, se.Redirect))
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate), errors.Is(err, sysprobe.ErrCAFile),
 		errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		return stop(sentence(err))

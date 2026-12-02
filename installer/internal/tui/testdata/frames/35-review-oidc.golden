@@ -8,8 +8,8 @@
                client secret ••••Lc2s
                redirect URI to register at the provider:
  https://achilles.corp.example.com/api/auth/oidc/callback
-               role map admin=admin,operator=operator,analyst=analyst,explorer=
-               explorer
+               role map admin=admin,operator=operator,analyst=analyst,
+               explorer=explorer
  ↓ more below · ↑/↓ scroll
  Unattended equivalent, once this is saved:
    sudo /opt/projectachilles/achilles-installer install --config \

@@ -5,11 +5,15 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
+
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
 )
 
 const unknownStoreText = "This server's certificate store layout is not known to the installer, so it could not check that the console will trust the provider's certificate. If the provider uses a private certificate authority, give its certificate as the private CA file."
@@ -84,6 +88,84 @@ func TestWelcomeOIDCInstallWithOIDCConfigGoesOn(t *testing.T) {
 	f := d.waitText("Reconfigure")
 	if strings.Contains(flatText(f), "does not say so") {
 		t.Fatalf("stopped:\n%s", f)
+	}
+	d.quit()
+}
+
+// A redirect on the discovery URL: the no-document sentence, naming where
+// it points.
+func TestLoginOIDCRedirectNamesTarget(t *testing.T) {
+	err := fmt.Errorf("%w: %w", sysprobe.ErrBadAnswer, &sysprobe.StatusError{Status: 302, Redirect: `"login.example.net"`})
+	d := start(t, oidcDeps(t, answer(nil, err, nil)), nil)
+	d.toLoginChoice()
+	d.chooseOIDC()
+	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+	want := "The provider did not answer with a discovery document at " + oidcIssuer +
+		`/.well-known/openid-configuration (HTTP 302, a redirect to "login.example.net", which is not followed). ` +
+		"Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end."
+	d.waitFor("the redirect text", func(f string) bool { return strings.Contains(squashed(f), squashed(want)) })
+	d.quit()
+}
+
+// The role map breaks after a comma when a pair does not fit, never inside
+// a pair (after the label when the first pair does not fit beside it); only
+// a pair longer than the line is broken, where the line ends (never cut). The lines join back to
+// the text exactly.
+func TestBreakAfterCommas(t *testing.T) {
+	long := "admin=" + strings.Repeat("g", 40)
+	for _, tc := range []struct {
+		value string
+		width int
+		want  []string
+	}{
+		{"admin=admin,operator=operator,analyst=analyst,explorer=explorer", 64,
+			[]string{"role map admin=admin,operator=operator,analyst=analyst,", "explorer=explorer"}},
+		{"admin=a,operator=o", 64, []string{"role map admin=a,operator=o"}},
+		{"admin=pa-admins,operator=pa-ops", 22, []string{"role map ", "admin=pa-admins,", "operator=pa-ops"}},
+		// Longer than a line: it goes on where the line is and breaks at its end.
+		{"x=y," + long + ",z=w", 30, []string{("role map x=y," + long)[:30], ("role map x=y," + long + ",")[30:], "z=w"}},
+	} {
+		got := breakAfterCommas("role map ", tc.value, tc.width)
+		if strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+			t.Errorf("breakAfterCommas(%q, %d) =\n%q\nwant\n%q", tc.value, tc.width, got, tc.want)
+		}
+		if strings.Join(got, "") != "role map "+tc.value {
+			t.Errorf("lines do not join back: %q", got)
+		}
+	}
+}
+
+// Review's role map row at 80x24: a pair is never split across lines.
+func TestReviewRoleMapBreaksAfterComma(t *testing.T) {
+	c := existingOIDC()
+	c.OIDCRoleMap = "admin=admin,operator=operator,analyst=analyst,explorer=explorer"
+	r := newReview(&shared{deps: testDeps(t), cfg: c, theme: newTheme(true), width: 78, height: 20})
+	var lines []string
+	for _, row := range r.rows() {
+		lines = append(lines, strings.TrimSpace(ansi.Strip(row)))
+	}
+	all := strings.Join(lines, "\n")
+	if !strings.Contains(all, "role map admin=admin,operator=operator,analyst=analyst,\nexplorer=explorer\n") {
+		t.Errorf("role map rows:\n%s", all)
+	}
+}
+
+const earlierRunText = "Settings from an earlier run were found (deploy.config.env); nothing is installed yet."
+
+// A deploy.config.env with no install behind it (no backend/.env) is not an
+// existing install: Welcome says what was found.
+func TestWelcomeConfigWithoutInstall(t *testing.T) {
+	d := start(t, testDeps(t), existingConfig())
+	f := d.waitText("Reconfigure")
+	if !strings.Contains(flatText(f), earlierRunText) || strings.Contains(f, "Existing install found") {
+		t.Fatalf("welcome:\n%s", f)
+	}
+	d.quit()
+
+	d = startInstalled(t, testDeps(t), existingConfig())
+	f = d.waitText("Reconfigure", "Existing install found: "+testHost)
+	if strings.Contains(flatText(f), "nothing is installed yet") {
+		t.Fatalf("welcome over an install:\n%s", f)
 	}
 	d.quit()
 }

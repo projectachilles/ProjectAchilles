@@ -354,10 +354,20 @@ func TestFetchJSONStatusError(t *testing.T) {
 			w.WriteHeader(code)
 		}))
 		_, err := fetchJSON(context.Background(), srv.URL, "", testFetchTimeout)
+		host := strings.TrimPrefix(srv.URL, "http://")
 		srv.Close()
 		var se *StatusError
 		if !errors.Is(err, ErrBadAnswer) || !errors.As(err, &se) || se.Status != code {
 			t.Errorf("%d: want ErrBadAnswer with a StatusError, got %v", code, err)
+			continue
+		}
+		// A redirect carries where it points, quoted: what the error says.
+		want := ""
+		if code == http.StatusFound {
+			want = `"` + host + `"`
+		}
+		if se.Redirect != want {
+			t.Errorf("%d: Redirect = %q, want %q", code, se.Redirect, want)
 		}
 	}
 }

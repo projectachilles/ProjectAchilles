@@ -185,14 +185,22 @@ func (l *loginScreen) switchHint() string {
 		other = signInClerk
 	}
 	t := l.s.theme
-	// Pasteable as it is, like Review's unattended equivalent: sudo and the
-	// binary's path (the binary is not on PATH).
-	out := t.Muted.Render("To change how people sign in on this install, run:")
-	bin := filepath.Join(l.s.deps.RepoRoot, "achilles-installer")
-	for _, line := range shellLines([]string{"sudo", bin, "auth", "set", "--mode", other}, l.s.width-4) {
+	out := t.Muted.Render(SwitchModeLead)
+	for _, line := range shellLines(SwitchModeCommand(l.s.deps.RepoRoot, other), l.s.width-4) {
 		out += "\n  " + t.Code.Render(line)
 	}
 	return out
+}
+
+// SwitchModeLead introduces SwitchModeCommand, in the wizard and the
+// unattended install alike.
+const SwitchModeLead = "To change how people sign in on this install, run:"
+
+// SwitchModeCommand is the command that switches the install in repoRoot to
+// mode, as words. Pasteable as it is, like Review's unattended equivalent:
+// sudo and the binary's path (the binary is not on PATH).
+func SwitchModeCommand(repoRoot, mode string) []string {
+	return []string{"sudo", filepath.Join(repoRoot, "achilles-installer"), "auth", "set", "--mode", mode}
 }
 
 func (l *loginScreen) Title() string { return "Login" }
@@ -476,7 +484,7 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 	case errors.As(err, new(*sysprobe.StatusError)):
 		var se *sysprobe.StatusError
 		errors.As(err, &se)
-		l.problems = []string{oidccheck.NoDocument(oidccheck.DiscoveryURL(l.issuer), se.Status)}
+		l.problems = []string{oidccheck.NoDocument(oidccheck.DiscoveryURL(l.issuer), se.Status, se.Redirect)}
 	case errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		l.problems = []string{err.Error()}
 	case errors.Is(err, sysprobe.ErrUnreachable):

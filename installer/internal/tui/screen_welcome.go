@@ -62,6 +62,10 @@ func authModeProblem(c *config.Config) string {
 // refuses the same case.
 const InstalledOIDCMessage = "This install signs in with OIDC, but deploy.config.env does not say so. Add AUTH_MODE=oidc and the OIDC_* settings to it (the installed values are in backend/.env), then start again."
 
+// EarlierRunMessage is Welcome's first line over a deploy.config.env with
+// no install behind it (no backend/.env).
+const EarlierRunMessage = "Settings from an earlier run were found (deploy.config.env); nothing is installed yet."
+
 // problem is why the wizard cannot go on, or "": an unknown AUTH_MODE, or an
 // OIDC install whose config does not say OIDC. The reverse (a Clerk install,
 // a config that says OIDC) goes on: Login shows the install's Clerk form and
@@ -204,7 +208,11 @@ func (w *welcomeScreen) View() tea.View {
 	if name == "" {
 		name = "(no domain set)"
 	}
-	b.WriteString(wrap("Existing install found: "+t.Strong.Render(name), w.s.width) + "\n")
+	if _, ok := installedMode(w.s); ok {
+		b.WriteString(wrap("Existing install found: "+t.Strong.Render(name), w.s.width) + "\n")
+	} else { // a first install that stopped before the engine ran
+		b.WriteString(wrap(EarlierRunMessage, w.s.width) + "\n")
+	}
 	b.WriteString(t.Muted.Render(wrap("Certificates: "+mode+" · Settings: "+w.s.deps.ConfigPath, w.s.width)) + "\n\n")
 	if w.confirm {
 		b.WriteString(t.warn(wrap("A fresh install discards your previous answers and starts from blank. Data volumes, the CA and the generated secrets are kept.", w.s.width-2)) + "\n\n")

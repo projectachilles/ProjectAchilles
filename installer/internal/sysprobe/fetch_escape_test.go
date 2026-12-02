@@ -64,6 +64,11 @@ func TestFetchJSONRedirectHostEscaped(t *testing.T) {
 			if !strings.Contains(err.Error(), tc.shown) {
 				t.Errorf("the host is not named as %s: %s", tc.shown, err)
 			}
+			// The target callers show, escaped the same way.
+			var se *StatusError
+			if !errors.As(err, &se) || se.Redirect != tc.shown {
+				t.Errorf("StatusError.Redirect = %+v, want %s", se, tc.shown)
+			}
 		})
 	}
 }
