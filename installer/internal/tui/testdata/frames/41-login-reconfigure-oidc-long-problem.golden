@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ Redirect URI to register at the provider:
+ https://achilles-security-validation.eu-west-internal.corp.example.com/api/aut
+ h/oidc/callback
+ 
+ ┃ Provider name (optional: the sign-in button's text)                         
+ ┃ > Example IdP                                                               
+                                                                               
+   Issuer URL                                                                  
+   >
+ 
+ ✗ The configured issuer
+   "https://idp.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/one" does not match the issuer
+   in the provider's discovery document,
+   "https://idp.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/two". Set the issuer to
+   exactly the provider's value, or nobody can sign in.
+
+────────────────────────────────────────────────────────────────────────────────
+ enter next field · shift+tab previous · esc back · ctrl+c quit

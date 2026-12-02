@@ -1360,21 +1360,44 @@ func TestLoginReconfigureOIDCShowsOnlyOIDC(t *testing.T) {
 	d.quit()
 }
 
-// A Reconfigure of a Clerk install (AUTH_MODE unset) offers no choice either.
+// A Reconfigure of a Clerk install (AUTH_MODE unset) offers no choice, and
+// no switch hint either: its frames are exactly a new install's in the same
+// state (the pre-existing goldens), so nothing the operator must act on is
+// pushed off an 80x24 screen.
 func TestLoginReconfigureClerkShowsOnlyClerk(t *testing.T) {
 	existing := existingConfig()
 	existing.ClerkPublishableKey, existing.ClerkSecretKey = devPK, testSK
 	d := start(t, testDeps(t), existing)
-	d.forbid = []string{testSK}
+	d.forbid = []string{testSK, "achilles-installer auth"}
 	d.reconfigureToLogin()
 	d.focus("Clerk publishable key")
-	f := d.waitFlat(switchLine("oidc"), "reachable from this server")
-	checkGolden(t, "39-login-reconfigure-clerk", f)
+	d.enter()
+	d.focus("Clerk secret key")
+	f := d.waitText("reachable from this server", "This is a Clerk development key")
+	checkGolden(t, "14-login", f)
 	if strings.Contains(f, oidcChoice) {
 		t.Fatalf("a choice offered on an existing install:\n%s", f)
 	}
 	d.esc()
 	d.waitText("Certificates")
+	d.quit()
+}
+
+// The reviewer's state: a Reconfigure whose stored production key belongs to
+// another name. The lines naming the acceptable Clerk domains stay visible.
+func TestLoginReconfigureClerkMismatchedKeyFrame(t *testing.T) {
+	existing := existingConfig()
+	existing.ClerkPublishableKey, existing.ClerkSecretKey = "pk_live_Y2xlcmsub3RoZXIuZXhhbXBsZS5vcmck", "sk_live_abcdefghijklmnop"
+	d := start(t, testDeps(t), existing)
+	d.forbid = []string{"achilles-installer auth"}
+	d.reconfigureToLogin()
+	d.focus("Clerk publishable key")
+	d.enter()
+	d.focus("Clerk secret key")
+	d.enter()
+	f := d.waitFlat("fix the problem shown below first",
+		"needs a Clerk app on one of: clerk.achilles.corp.example.com, clerk.corp.example.com, clerk.example.com.")
+	checkGolden(t, "19-login-blocked", f)
 	d.quit()
 }
 
@@ -1843,4 +1866,103 @@ func (d *driver) reopenOIDCForm() {
 	d.t.Helper()
 	d.waitText(loginHeader)
 	d.focus("Provider name")
+}
+
+// squashed drops all whitespace and the form's focus bar: a text broken at
+// any character still matches, a text cut with … does not.
+func squashed(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "┃", "")), "")
+}
+
+// longIssuer is an issuer as long as a problem message quotes whole (200
+// characters), ending in tail.
+func longIssuer(tail string) string {
+	base := "https://idp.example.org/"
+	return base + strings.Repeat("a", 200-len(base)-len(tail)) + tail
+}
+
+// The OIDC Reconfigure screen's worst case: the switch hint, a redirect URI
+// over two lines and the longest problem (a mismatch quoting two 200-character
+// issuers). The problem wins: the hint goes while it is shown, and no line of
+// the problem is cut.
+func TestLoginReconfigureOIDCLongProblemFits(t *testing.T) {
+	configured, found := longIssuer("/one"), longIssuer("/two")
+	want := oidccheck.Check(configured, discoveryJSON(found, nil)).Problems
+	if len(want) != 1 {
+		t.Fatalf("problems: %v", want)
+	}
+	existing := existingOIDC()
+	existing.AchillesDomain, existing.OIDCIssuer = longHost, configured
+	deps := longHostDeps(t, answer(discoveryJSON(found, nil), nil, nil))
+	d := start(t, deps, existing)
+	d.waitText("Reconfigure")
+	d.enter()
+	d.passPreflight()
+	d.waitText("Network", "ens18")
+	d.enter()
+	d.waitText("Server hostname", longHost)
+	d.enter()
+	d.waitFlat("resolves to " + testIP)
+	d.enter()
+	d.waitText("LAN subnets")
+	d.enter()
+	d.passCertsCA()
+	d.waitText(loginHeader)
+	d.focus("Provider name")
+	d.waitFlat(switchLine("clerk"))
+	for range 6 { // every answer as stored
+		d.enter()
+	}
+	f := d.waitFor("the whole problem", func(f string) bool { return strings.Contains(squashed(f), squashed(want[0])) })
+	checkGolden(t, "41-login-reconfigure-oidc-long-problem", f)
+	if got := joinedURI(f, longRedirect); got != longRedirect {
+		t.Errorf("URI lines join to %q:\n%s", got, f)
+	}
+	if strings.Contains(f, "achilles-installer auth") {
+		t.Errorf("the hint is shown with a problem:\n%s", f)
+	}
+	d.quit()
+}
+
+// A stored token method belongs to its issuer: it is kept only when the
+// submitted issuer is the stored one; with another issuer only the fresh
+// check can say post.
+func TestLoginOIDCStoredPostFollowsIssuer(t *testing.T) {
+	const otherIssuer = "https://login.example.net/tenant/v2.0"
+	both := []string{"client_secret_basic", "client_secret_post"}
+	for _, tc := range []struct {
+		name, issuer string
+		methods      []string
+		want         string
+	}{
+		{"same issuer, both methods", oidcIssuer, both, "post"},
+		{"other issuer, basic only", otherIssuer, []string{"client_secret_basic"}, ""},
+		{"other issuer, post only", otherIssuer, []string{"client_secret_post"}, "post"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := existingOIDC()
+			existing.OIDCTokenAuthMethod = "post"
+			doc := discoveryJSON(tc.issuer, map[string]any{"token_endpoint_auth_methods_supported": tc.methods})
+			d := start(t, oidcDeps(t, answer(doc, nil, nil)), existing)
+			d.reconfigureToOIDCForm()
+			d.enter() // provider name as stored
+			d.focus("Issuer URL")
+			if tc.issuer != oidcIssuer {
+				d.clearInput()
+				d.typ(tc.issuer)
+			}
+			d.enter()
+			for range 4 { // client ID, secret (kept), role map, CA file
+				d.enter()
+			}
+			if tc.want == "post" && tc.issuer != oidcIssuer {
+				d.waitFlat(postNoteText)
+				d.enter()
+			}
+			d.waitText("Where should Elasticsearch run?")
+			if c := d.quit().cfg; c.OIDCTokenAuthMethod != tc.want || c.OIDCIssuer != tc.issuer {
+				t.Fatalf("issuer %q, OIDC_TOKEN_AUTH_METHOD %q; want %q", c.OIDCIssuer, c.OIDCTokenAuthMethod, tc.want)
+			}
+		})
+	}
 }

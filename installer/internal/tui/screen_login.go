@@ -508,9 +508,8 @@ func (l *loginScreen) View() tea.View {
 	case loginOIDC, loginOIDCCheck, loginOIDCConfirm:
 		return tea.NewView(l.oidcView())
 	}
-	if hint := l.switchHint(); hint != "" {
-		b.WriteString(hint + "\n") // no blank line: at 80x24 the findings must stay visible
-	}
+	// No switch hint here: a Clerk install's frames stay as they were, and at
+	// 80x24 a blocking finding needs every line.
 	b.WriteString(t.Muted.Render(wrap(l.helpText(), l.s.width)) + "\n\n")
 	b.WriteString(l.form.View() + "\n\n")
 	if line := l.probeLine(); line != "" {
@@ -531,7 +530,8 @@ func (l *loginScreen) oidcView() string {
 	t := l.s.theme
 	w := l.s.width - 2
 	top := ""
-	if hint := l.switchHint(); hint != "" {
+	// The hint gives way to a problem or a warning: they must be read whole.
+	if hint := l.switchHint(); hint != "" && len(l.problems) == 0 && l.step != loginOIDCConfirm {
 		top = hint + "\n\n"
 	}
 	top += t.Muted.Render("Redirect URI to register at the provider:") + "\n"
@@ -545,20 +545,20 @@ func (l *loginScreen) oidcView() string {
 		var b strings.Builder
 		b.WriteString(top + "\n")
 		if l.unreachable {
-			b.WriteString(t.warn(wrap(unreachableProvider, w)) + "\n")
+			b.WriteString(t.warn(wrapAll(unreachableProvider, w)) + "\n")
 		}
 		for _, m := range l.warnings {
-			b.WriteString(t.warn(wrap(m, w)) + "\n")
+			b.WriteString(t.warn(wrapAll(m, w)) + "\n")
 		}
 		if l.post {
-			b.WriteString(t.ok(wrap(postOnlyProvider, w)) + "\n")
+			b.WriteString(t.ok(wrapAll(postOnlyProvider, w)) + "\n")
 		}
 		b.WriteString("\n" + l.form.View())
 		return b.String()
 	}
 	var bottom strings.Builder
 	for _, p := range l.problems {
-		bottom.WriteString(t.bad(wrap(p, w)) + "\n")
+		bottom.WriteString(t.bad(wrapAll(p, w)) + "\n")
 	}
 	under := strings.TrimRight(bottom.String(), "\n")
 	// The form scrolls in what the redirect URI and the problems leave.
@@ -566,7 +566,7 @@ func (l *loginScreen) oidcView() string {
 	if under != "" {
 		avail -= lipgloss.Height(under) + 1
 	}
-	l.form.WithHeight(max(avail, 6))
+	l.form.WithHeight(max(avail, 3)) // the problem wins; the form still shows its focused field
 	out := top + "\n" + l.form.View()
 	if under != "" {
 		out = strings.TrimRight(out, "\n ") + "\n\n" + under
@@ -618,9 +618,14 @@ func (l *loginScreen) Apply(c *config.Config) {
 			c.OIDCClientSecret = l.secret
 		}
 		c.OIDCRoleMap, c.OIDCCACertFile = l.roleMap, l.caFile
-		// Only the last check counts: a "post" from an earlier provider
-		// would break every sign-in at one that takes basic.
-		c.OIDCTokenAuthMethod = ex.OIDCTokenAuthMethod
+		// A stored method belongs to its issuer, and only the last check
+		// counts: a "post" from another provider would break every sign-in
+		// at one that takes basic (the check says "" for basic-only and for
+		// both alike).
+		c.OIDCTokenAuthMethod = ""
+		if l.issuer == ex.OIDCIssuer {
+			c.OIDCTokenAuthMethod = ex.OIDCTokenAuthMethod
+		}
 		if l.post {
 			c.OIDCTokenAuthMethod = "post"
 		}

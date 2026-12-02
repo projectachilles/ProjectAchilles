@@ -115,6 +115,15 @@ func wrap(s string, width int) string {
 	return ansi.Wordwrap(s, width, "")
 }
 
+// wrapAll word-wraps s to width and breaks a word longer than width (a
+// quoted URL) at character boundaries instead of letting the frame cut it.
+func wrapAll(s string, width int) string {
+	if width < 10 {
+		width = 10
+	}
+	return ansi.Wrap(s, width, "")
+}
+
 // hardBreak splits s into lines of at most width characters at character
 // boundaries, with no indent, hyphen or ellipsis added, so the lines join
 // back to s exactly. For a value the admin copies whole (a URI): word-wrap
