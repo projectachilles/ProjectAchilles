@@ -152,4 +152,5 @@ export const clerkDirectory: IdentityDirectory = {
   loadActiveCliUser,
   listUsers,
   userAdmin,
+  sessionAdmin: null,
 };
