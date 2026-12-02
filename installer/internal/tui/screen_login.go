@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -47,6 +48,7 @@ const (
 	caFileDescription    = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
 	unreachableProvider  = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
 	postOnlyProvider     = "This provider wants the client secret in the request body; the installer set that."
+	postCleared          = "This provider does not accept the client secret in the request body; the installer removed OIDC_TOKEN_AUTH_METHOD=post."
 	// OldScriptMessage: the checkout's deploy script predates OIDC sign-in.
 	OldScriptMessage = "This checkout's deploy script does not support identity-provider sign-in yet: upgrade first (achilles-installer upgrade)."
 )
@@ -83,6 +85,7 @@ type loginScreen struct {
 	warnings                                        []string // loginOIDCConfirm
 	unreachable                                     bool     // loginOIDCConfirm is about an unreachable provider
 	post                                            bool     // the last check found a client_secret_post-only provider
+	basicOnly                                       bool     // the last check found a client_secret_basic-only provider
 	proceed                                         string   // loginOIDCConfirm: continue | back
 	checkGen                                        int      // the discovery check an answer must belong to
 	cancel                                          context.CancelFunc
@@ -177,8 +180,14 @@ func (l *loginScreen) switchHint() string {
 		other = signInClerk
 	}
 	t := l.s.theme
-	return t.Muted.Render("To change how people sign in on this install, run:") + "\n" +
-		"  " + t.Code.Render("achilles-installer auth set --mode "+other)
+	// Pasteable as it is, like Review's unattended equivalent: sudo and the
+	// binary's path (the binary is not on PATH).
+	out := t.Muted.Render("To change how people sign in on this install, run:")
+	bin := filepath.Join(l.s.deps.RepoRoot, "achilles-installer")
+	for _, line := range shellLines([]string{"sudo", bin, "auth", "set", "--mode", other}, l.s.width-4) {
+		out += "\n  " + t.Code.Render(line)
+	}
+	return out
 }
 
 func (l *loginScreen) Title() string { return "Login" }
@@ -395,7 +404,7 @@ func (l *loginScreen) toConfirm() tea.Cmd {
 // startCheck reads the discovery document off the UI thread.
 func (l *loginScreen) startCheck() tea.Cmd {
 	l.stopCheck()
-	l.problems, l.warnings, l.unreachable, l.post, l.caCopy = nil, nil, false, false, false
+	l.problems, l.warnings, l.unreachable, l.post, l.basicOnly, l.caCopy = nil, nil, false, false, false, false
 	l.checkGen++
 	l.step = loginOIDCCheck
 	ctx, cancel := context.WithCancel(context.Background())
@@ -440,7 +449,8 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 			return l.toOIDC()
 		}
 		l.warnings, l.post = r.Warnings, r.TokenAuthMethod == "post"
-		if len(l.warnings) == 0 && !l.post && !l.caCopy {
+		l.basicOnly = r.ListsBasic && !r.ListsPost
+		if len(l.warnings) == 0 && !l.post && !l.caCopy && !l.clearsPost() {
 			return done(l)
 		}
 		return l.toConfirm()
@@ -455,6 +465,10 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 	case errors.Is(err, sysprobe.ErrCAFile):
 		l.problems = []string{err.Error()}
 		return l.openOIDC(true)
+	case errors.As(err, new(*sysprobe.StatusError)):
+		var se *sysprobe.StatusError
+		errors.As(err, &se)
+		l.problems = []string{oidccheck.NoDocument(oidccheck.DiscoveryURL(l.issuer), se.Status)}
 	case errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		l.problems = []string{err.Error()}
 	case errors.Is(err, sysprobe.ErrUnreachable):
@@ -651,6 +665,9 @@ func (l *loginScreen) oidcView() string {
 		if l.post {
 			b.WriteString(t.ok(wrapAll(postOnlyProvider, w)) + "\n")
 		}
+		if l.clearsPost() {
+			b.WriteString(t.ok(wrapAll(postCleared, w)) + "\n")
+		}
 		b.WriteString("\n" + l.form.View())
 		return b.String()
 	}
@@ -716,23 +733,15 @@ func (l *loginScreen) Apply(c *config.Config) {
 			c.OIDCClientSecret = l.secret
 		}
 		c.OIDCRoleMap, c.OIDCCACertFile = l.roleMap, l.caFile
-		// A stored method belongs to its issuer, and only the last check
-		// counts: a "post" from another provider would break every sign-in
-		// at one that takes basic (the check says "" for basic-only and for
-		// both alike).
-		c.OIDCTokenAuthMethod = ""
-		if l.issuer == ex.OIDCIssuer {
-			c.OIDCTokenAuthMethod = ex.OIDCTokenAuthMethod
-		}
-		if l.post {
-			c.OIDCTokenAuthMethod = "post"
-		}
+		c.OIDCTokenAuthMethod = l.tokenMethod()
+		l.s.providerUnreachable = l.unreachable
 		if mode, ok := installedMode(l.s); ok && mode == signInOIDC {
 			carryOIDC(c, ex)
 		}
 		c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = ex.ClerkPublishableKey, ex.ClerkSecretKey, ex.AdminEmail
 		return
 	}
+	l.s.providerUnreachable = false
 	c.AuthMode = ""
 	if ex.AuthMode != "" {
 		c.AuthMode = "clerk"
@@ -740,6 +749,32 @@ func (l *loginScreen) Apply(c *config.Config) {
 	c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = l.pk, l.sk, l.admin
 	restoreOIDC(c, ex)
 }
+
+// storedMethod is the token method the existing config holds for this
+// issuer: a stored method belongs to its issuer, and a "post" from another
+// provider would break every sign-in at one that takes basic.
+func (l *loginScreen) storedMethod() string {
+	if l.s.existing != nil && l.issuer == l.s.existing.OIDCIssuer {
+		return l.s.existing.OIDCTokenAuthMethod
+	}
+	return ""
+}
+
+// tokenMethod is OIDC_TOKEN_AUTH_METHOD after the last check: post for a
+// post-only provider, never post for a basic-only one, else what is stored.
+func (l *loginScreen) tokenMethod() string {
+	switch m := l.storedMethod(); {
+	case l.post:
+		return "post"
+	case l.basicOnly && m == "post":
+		return ""
+	default:
+		return m
+	}
+}
+
+// clearsPost: the last check removes a stored post (one line says so).
+func (l *loginScreen) clearsPost() bool { return l.basicOnly && l.storedMethod() == "post" }
 
 // carryOIDC puts back the OIDC settings no screen asks for, from an OIDC
 // install's existing config: on Reconfigure they are there already, but Fresh

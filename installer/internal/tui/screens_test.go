@@ -1341,14 +1341,22 @@ func TestLoginOIDCReconfigureKeepsStoredSecret(t *testing.T) {
 // switchLine is the line above the form on an existing install: the wizard
 // does not switch its sign-in mode (achilles-installer auth does, after
 // checking the install's organization data).
+// The tests that look for it show RepoRoot /opt/projectachilles.
 func switchLine(mode string) string {
-	return "To change how people sign in on this install, run: achilles-installer auth set --mode " + mode
+	return "To change how people sign in on this install, run: sudo /opt/projectachilles/achilles-installer auth set --mode " + mode
+}
+
+// fixedRoot shows RepoRoot as /opt/projectachilles (the wizard still reads
+// the temp checkout).
+func fixedRoot(d Deps) Deps {
+	d.RepoRoot = "/opt/projectachilles"
+	return d
 }
 
 // A Reconfigure of an OIDC install offers no choice: the OIDC form, and how
 // to switch.
 func TestLoginReconfigureOIDCShowsOnlyOIDC(t *testing.T) {
-	d := startInstalled(t, testDeps(t), existingOIDC())
+	d := startInstalled(t, fixedRoot(testDeps(t)), existingOIDC())
 	d.forbid = secretParts("Hn4WqZ8xKc2PvT7rYb5m")
 	d.reconfigureToLogin()
 	d.focus("Provider name")
@@ -1407,7 +1415,7 @@ func TestLoginReconfigureClerkMismatchedKeyFrame(t *testing.T) {
 // a Reconfigure: only the install's mode, and no Clerk egress check for an
 // OIDC install.
 func TestLoginFreshOverOIDCShowsOnlyOIDC(t *testing.T) {
-	d := startInstalled(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
+	d := startInstalled(t, fixedRoot(oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil))), existingOIDC())
 	d.waitText("Fresh install")
 	d.down()
 	d.down()
@@ -1466,8 +1474,8 @@ func TestDoneOIDCNoAdminCall(t *testing.T) {
 	for _, tc := range []struct {
 		name, provider, roleMap, wantAdmin string
 	}{
-		{"named", "Example IdP", "admin=pa-admins,operator=pa-ops", "The first administrator is whoever holds the admin role value (pa-admins) at Example IdP."},
-		{"defaults", "", "", "The first administrator is whoever holds the admin role value (admin) at your identity provider."},
+		{"named", "Example IdP", "admin=pa-admins,operator=pa-ops", `The first administrator is whoever holds the admin role value (pa-admins) in the "roles" claim at Example IdP.`},
+		{"defaults", "", "", `The first administrator is whoever holds the admin role value (admin) in the "roles" claim at your identity provider.`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -1587,7 +1595,7 @@ func TestFramesOIDC(t *testing.T) {
 	for range 30 {
 		d.down()
 	}
-	checkGolden(t, "36-done-oidc", d.waitFlat("The first administrator is whoever holds the admin role value (admin) at Example IdP."))
+	checkGolden(t, "36-done-oidc", d.waitFlat(`The first administrator is whoever holds the admin role value (admin) in the "roles" claim at Example IdP.`))
 	d.enter()
 	a := d.final()
 	if adminCalls != 0 {
@@ -1895,7 +1903,7 @@ func TestLoginReconfigureOIDCLongProblemFits(t *testing.T) {
 	}
 	existing := existingOIDC()
 	existing.AchillesDomain, existing.OIDCIssuer = longHost, configured
-	deps := longHostDeps(t, answer(discoveryJSON(found, nil), nil, nil))
+	deps := fixedRoot(longHostDeps(t, answer(discoveryJSON(found, nil), nil, nil)))
 	d := startInstalled(t, deps, existing)
 	d.waitText("Reconfigure")
 	d.enter()

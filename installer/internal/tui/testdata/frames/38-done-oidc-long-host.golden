@@ -8,8 +8,8 @@
    1. Register this redirect URI at the provider:
  https://achilles-security-validation.eu-west-internal.corp.example.com/api/aut
  h/oidc/callback
-   2. The first administrator is whoever holds the admin role value (admin) at
-      your identity provider.
+   2. The first administrator is whoever holds the admin role value (admin) in
+      the "roles" claim at your identity provider.
    3. Register an agent version in the web UI before enrolling.
    4. Create an enrollment token in the web UI, then enroll each endpoint as
       shown above.

@@ -335,3 +335,22 @@ func TestNoCodeSkipsCertificateVerification(t *testing.T) {
 		t.Fatalf("only %d Go files scanned under %s", scanned, root)
 	}
 }
+
+// A non-200 answer carries its status, for a message that says what to do.
+func TestFetchJSONStatusError(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusInternalServerError, http.StatusFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if code == http.StatusFound {
+				http.Redirect(w, r, "/elsewhere", code)
+				return
+			}
+			w.WriteHeader(code)
+		}))
+		_, err := fetchJSON(context.Background(), srv.URL, "", testFetchTimeout)
+		srv.Close()
+		var se *StatusError
+		if !errors.Is(err, ErrBadAnswer) || !errors.As(err, &se) || se.Status != code {
+			t.Errorf("%d: want ErrBadAnswer with a StatusError, got %v", code, err)
+		}
+	}
+}

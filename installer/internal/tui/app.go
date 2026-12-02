@@ -145,6 +145,10 @@ type shared struct {
 	installed     bool   // an install has run here (backend/.env exists)
 	installedAs   string // its sign-in mode: signInClerk | signInOIDC
 	scriptHasOIDC bool   // the deploy script can set up OIDC sign-in
+
+	// providerUnreachable: Login went on (Continue anyway) without reaching
+	// the identity provider; Done says so.
+	providerUnreachable bool
 }
 
 // checkout is the directory the wizard reads the checkout from.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,7 +119,7 @@ func TestUnattendedOIDCInstallPrintsOIDCLinesAndNoClerk(t *testing.T) {
 	for _, want := range []string{
 		"ProjectAchilles is installed: https://achilles.corp.example.com\n",
 		"Register this redirect URI at the provider:\n" + oidccheck.RedirectURI("achilles.corp.example.com") + "\n",
-		"The first administrator is whoever holds the admin role value (admin) at Corp SSO.\n",
+		"The first administrator is whoever holds the admin role value (admin) in the \"roles\" claim at Corp SSO.\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout missing %q:\n%s", want, out)
@@ -421,5 +422,46 @@ func TestUnattendedOIDCCAFileMissingStops(t *testing.T) {
 	}
 	if len(*o.fetched) != 0 || len(*o.calls) != 0 {
 		t.Errorf("fetches %d, engine calls %d", len(*o.fetched), len(*o.calls))
+	}
+}
+
+// The first-administrator line names the role claim the config sets.
+func TestUnattendedOIDCFirstAdminNamesTheClaim(t *testing.T) {
+	cfg := oidcConfig(t, func(c *config.Config) { c.OIDCRoleClaim, c.OIDCRoleMap = "groups", "admin=/Security Team" })
+	o := runOIDC(t, cfg, oidcRepo(t, ""), answer(discovery(`["client_secret_basic"]`)))
+	const want = "The first administrator is whoever holds the admin role value (/Security Team) in the \"groups\" claim at Corp SSO.\n"
+	if o.code != 0 || !strings.Contains(o.bufs.out.String(), want) {
+		t.Fatalf("exit %d, stdout lacks %q:\n%s", o.code, want, o.all())
+	}
+}
+
+// A basic-only provider and a config that says post: stop, with what to
+// remove. Both methods listed, or none: the config's post stands.
+func TestUnattendedOIDCPostAgainstBasicOnly(t *testing.T) {
+	post := func(c *config.Config) { c.OIDCTokenAuthMethod = "post" }
+	o := runOIDC(t, oidcConfig(t, post), oidcRepo(t, ""), answer(discovery(`["client_secret_basic"]`)))
+	const want = "This provider does not accept the client secret in the request body. Remove OIDC_TOKEN_AUTH_METHOD=post from the config. Nothing was changed."
+	if o.code != 1 || !strings.Contains(o.bufs.err.String(), want) {
+		t.Fatalf("exit %d, stderr lacks %q:\n%s", o.code, want, o.all())
+	}
+	if len(*o.calls) != 0 {
+		t.Error("the engine started")
+	}
+	for _, methods := range []string{`["client_secret_basic","client_secret_post"]`, `null`} {
+		o = runOIDC(t, oidcConfig(t, post), oidcRepo(t, ""), answer(discovery(methods)))
+		if o.code != 0 {
+			t.Errorf("%s: exit %d: %s", methods, o.code, o.all())
+		}
+	}
+}
+
+// A discovery URL that answers 404 says what to check.
+func TestUnattendedOIDCNoDocumentSaysWhatToCheck(t *testing.T) {
+	err := fmt.Errorf("%w: %w", sysprobe.ErrBadAnswer, &sysprobe.StatusError{Status: 404})
+	o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, ""), fail(err))
+	want := "The provider did not answer with a discovery document at " + goodIssuer +
+		"/.well-known/openid-configuration (HTTP 404). Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end. Nothing was changed."
+	if o.code != 1 || !strings.Contains(o.bufs.err.String(), want) {
+		t.Fatalf("exit %d, stderr lacks %q:\n%s", o.code, want, o.all())
 	}
 }

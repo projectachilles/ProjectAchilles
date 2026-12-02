@@ -58,6 +58,14 @@ var (
 	ErrHostOnlyTrust = errors.New("this server trusts the provider through a certificate authority installed on this server, which the console does not use")
 )
 
+// StatusError is a non-200 answer's status; it comes with ErrBadAnswer.
+type StatusError struct {
+	Status int
+	text   string
+}
+
+func (e *StatusError) Error() string { return e.text }
+
 // anchorDir is a place where an administrator adds a CA to this host's
 // store.
 type anchorDir struct {
@@ -428,9 +436,11 @@ func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) (
 
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return nil, fmt.Errorf("%w: it answered HTTP %d, a redirect to %s, which is not followed", ErrBadAnswer, resp.StatusCode, redirectTarget(resp))
+		return nil, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{resp.StatusCode,
+			fmt.Sprintf("it answered HTTP %d, a redirect to %s, which is not followed", resp.StatusCode, redirectTarget(resp))})
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("%w: it answered HTTP %d %s", ErrBadAnswer, resp.StatusCode, http.StatusText(resp.StatusCode))
+		return nil, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{resp.StatusCode,
+			fmt.Sprintf("it answered HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))})
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody+1))

@@ -4,6 +4,7 @@ package tui
 // file, the installed sign-in mode and the texts an operator acts on.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -509,6 +510,129 @@ func TestLoginOIDCCAFileMissingBlocks(t *testing.T) {
 	d.focus("Private CA file")
 	if urls, _ := rec.calls(); len(urls) != 0 {
 		t.Errorf("fetched: %v", urls)
+	}
+	d.quit()
+}
+
+// ---------------------------------------------------------------------------
+// I: texts an operator acts on
+// ---------------------------------------------------------------------------
+
+const postClearedText = "This provider does not accept the client secret in the request body; the installer removed OIDC_TOKEN_AUTH_METHOD=post."
+
+// A basic-only provider clears a stored post (same issuer) and says so in
+// one line; both methods listed, or none, keep it.
+func TestLoginOIDCBasicOnlyClearsStoredPost(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods any
+		want    string
+		note    bool
+	}{
+		{"basic only", []string{"client_secret_basic"}, "", true},
+		{"both", []string{"client_secret_basic", "client_secret_post"}, "post", false},
+		{"absent", nil, "post", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := existingOIDC()
+			existing.OIDCTokenAuthMethod = "post"
+			doc := discoveryJSON(oidcIssuer, map[string]any{"token_endpoint_auth_methods_supported": tc.methods})
+			d := startInstalled(t, oidcDeps(t, answer(doc, nil, nil)), existing)
+			d.reconfigureToOIDCForm()
+			for range 6 { // every answer as stored
+				d.enter()
+			}
+			if tc.note {
+				d.waitFlat(postClearedText, "Continue")
+				d.enter()
+			}
+			f := d.waitText("Where should Elasticsearch run?")
+			if !tc.note && strings.Contains(flatText(f), "removed OIDC_TOKEN_AUTH_METHOD") {
+				t.Errorf("note shown:\n%s", f)
+			}
+			if c := d.quit().cfg; c.OIDCTokenAuthMethod != tc.want {
+				t.Fatalf("OIDC_TOKEN_AUTH_METHOD = %q, want %q", c.OIDCTokenAuthMethod, tc.want)
+			}
+		})
+	}
+}
+
+// A discovery URL that answers 404 says what to check.
+func TestLoginOIDCNoDocumentSaysWhatToCheck(t *testing.T) {
+	err := fmt.Errorf("%w: %w", sysprobe.ErrBadAnswer, &sysprobe.StatusError{Status: 404})
+	d := start(t, oidcDeps(t, answer(nil, err, nil)), nil)
+	d.toLoginChoice()
+	d.chooseOIDC()
+	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+	want := "The provider did not answer with a discovery document at " + oidcIssuer +
+		"/.well-known/openid-configuration (HTTP 404). Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end."
+	// Word wrap may break it after a hyphen: compared without whitespace.
+	d.waitFor("the no-document text", func(f string) bool { return strings.Contains(squashed(f), squashed(want)) })
+	d.quit()
+}
+
+// After Continue anyway, Done and the terminal summary say that nobody can
+// sign in until the server reaches the provider.
+func TestDoneSaysProviderWasUnreachable(t *testing.T) {
+	deps := oidcDeps(t, answer(nil, fmt.Errorf("%w: dial tcp: i/o timeout", sysprobe.ErrUnreachable), nil))
+	mkCA(t, deps, "corp.example.com", false)
+	deps.Runner = (&fakeEngine{runs: []fakeRun{okRun()}}).runner
+	d := start(t, deps, nil)
+	d.toLoginChoice()
+	d.chooseOIDC()
+	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+	d.waitFlat(unreachableText)
+	d.enter() // Continue anyway
+	d.passAnalyticsSelf()
+	d.passOrg("Acme Corp", "")
+	d.waitText("Review", "Yes, install")
+	d.enter()
+	d.waitText("Install complete")
+	d.enter()
+	const line = "During the install this server could not reach the provider. Nobody can sign in until it can reach " + oidcIssuer + "."
+	d.waitFlat(line)
+	d.enter()
+	if sum := flatText(d.final().Outcome().Summary); !strings.Contains(sum, line) {
+		t.Errorf("summary lacks the line:\n%s", sum)
+	}
+}
+
+// A reachable provider: no such line.
+func TestDoneNoUnreachableLineWhenReached(t *testing.T) {
+	s := &shared{deps: Deps{RepoRoot: "/opt/projectachilles", CADir: DefaultCADir}, theme: newTheme(true), width: 100, height: 40,
+		cfg: &config.Config{TLSMode: "acme-http", AchillesDomain: testHost, AuthMode: "oidc", OIDCIssuer: oidcIssuer}}
+	dn := newDone(s)
+	dn.Init()
+	if strings.Contains(dn.plain(), "could not reach the provider") {
+		t.Errorf("Done:\n%s", dn.plain())
+	}
+}
+
+// The switch hint is a command that pastes as it is: sudo and the binary's
+// path, like Review's unattended equivalent.
+func TestLoginSwitchHintIsPasteable(t *testing.T) {
+	deps := testDeps(t)
+	deps.RepoRoot = "/opt/projectachilles"
+	d := startInstalled(t, deps, existingOIDC())
+	d.reconfigureToLogin()
+	d.focus("Provider name")
+	d.waitText("To change how people sign in on this install, run:", "  sudo /opt/projectachilles/achilles-installer auth set --mode clerk")
+	d.quit()
+}
+
+// Going back to the choice clears the form's problems.
+func TestLoginBackToChoiceClearsProblems(t *testing.T) {
+	d := start(t, oidcDeps(t, answer(discoveryJSON("https://idp.example.org/realms/other", nil), nil, nil)), nil)
+	d.toLoginChoice()
+	d.chooseOIDC()
+	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
+	d.waitFlat("does not match the issuer")
+	d.esc()
+	d.waitText("Login", oidcChoice)
+	d.enter() // OIDC again
+	d.focus("Provider name")
+	if f := d.waitText("Provider name"); strings.Contains(flatText(f), "does not match") {
+		t.Fatalf("an old problem is shown:\n%s", f)
 	}
 	d.quit()
 }
