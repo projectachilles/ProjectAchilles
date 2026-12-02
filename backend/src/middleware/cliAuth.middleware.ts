@@ -119,11 +119,11 @@ function describeError(err: unknown, token: string): string {
  * provider still vouches for the token's user. `ok`: the principal, with the
  * role, name and email of the user's row as the check leaves it and the
  * install's organization (OIDC_ORG_ID, never the token's), as for a cookie
- * session (no `session` flag: a CLI token is not a browser session). A refusal: no principal. The
- * provider could not be asked past the grace period, or the check threw: no
- * principal, `res.locals.authUnavailable` (the guards answer 503) and
- * `res.locals.cliUnverified` (the rate limiter's user). Always ends in
- * next(), never next(err).
+ * session (no `session` flag: a CLI token is not a browser session). A
+ * refusal: no principal. The provider could not be asked past the grace
+ * period, or the check threw: no principal, `res.locals.authUnavailable`
+ * (the guards answer 503) and `res.locals.cliUnverified` (the rate limiter's
+ * user). Always ends in next(), never next(err).
  */
 export function acceptCliAuth(config: AuthConfig): RequestHandler {
   if (config.mode === 'oidc') return acceptOidcCliAuth(config);

@@ -74,12 +74,14 @@ describe('local directory: the user behind a CLI session', () => {
 
   it('ends the CLI sessions of a user whose sign-in could not be confirmed (expired), 401 with a sign-in-again sentence', async () => {
     addCliSession('ou_1');
+    addCliSession('ou_2');
     ensureValidated.mockResolvedValue({ ok: false, reason: 'expired' });
     await expect(localDirectory.loadActiveCliUser('ou_1', null)).rejects.toMatchObject({
       statusCode: 401, message: 'Your sign-in could not be confirmed. Sign in to the console again, then run achilles login.',
     });
     expect(cliSessions('ou_1')).toBe(0);
     expect(revoked('ou_1')).toBeDefined();
+    expect(cliSessions('ou_2')).toBe(1);
   });
 
   it('answers a check that throws as an unreachable provider (503), ends nothing, and logs no message text', async () => {
