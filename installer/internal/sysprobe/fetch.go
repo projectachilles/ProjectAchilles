@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -20,6 +22,10 @@ const (
 	fetchTimeout = 10 * time.Second
 	// maxFetchBody is the largest body FetchJSON returns.
 	maxFetchBody = 1 << 20
+	// maxShownHost and maxShownTransport cap, in characters, the server's
+	// text an error shows: a redirect's host, a transport error.
+	maxShownHost      = 255
+	maxShownTransport = 512
 )
 
 // FetchJSON errors. Every error it returns wraps exactly one of
@@ -106,17 +112,64 @@ func certificateRefused(err error) bool {
 	return errors.As(err, &cve) || errors.As(err, &ua) || errors.As(err, &he) || errors.As(err, &ci)
 }
 
-// unreachable wraps a transport error, adding ErrUntrustedCertificate when
-// the certificate check failed.
-func unreachable(err error) error {
-	if certificateRefused(err) {
-		return fmt.Errorf("%w: %w: %v", ErrUnreachable, ErrUntrustedCertificate, err)
+// capRunes cuts s after max characters, never inside one (an invalid byte
+// counts as one), and reports whether it cut.
+func capRunes(s string, max int) (string, bool) {
+	i := 0
+	for n := 0; i < len(s); n++ {
+		if n == max {
+			return s[:i], true
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
 	}
-	return fmt.Errorf("%w: %v", ErrUnreachable, err)
+	return s, false
+}
+
+// asciiOnly makes server-controlled text safe to print on a terminal: capped
+// at max characters, and every character outside printable ASCII written as
+// a Go escape (\x1b, \u202e, \U0001f600; an invalid byte as \xff). Unlike
+// strconv.QuoteToASCII it adds no quotes and leaves " and \ alone, so a
+// whole error message stays readable.
+func asciiOnly(s string, max int) string {
+	s, cut := capRunes(s, max)
+	var b strings.Builder
+	for len(s) > 0 {
+		r, w := utf8.DecodeRuneInString(s)
+		switch {
+		case r == utf8.RuneError && w == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[0])
+		case r >= 0x20 && r < 0x7f:
+			b.WriteRune(r)
+		case r < 0x10000:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			fmt.Fprintf(&b, `\U%08x`, r)
+		}
+		s = s[w:]
+	}
+	if cut {
+		b.WriteString("...")
+	}
+	return b.String()
+}
+
+// unreachable wraps a transport error, adding ErrUntrustedCertificate when
+// the certificate check failed. The transport's text can quote the server
+// (a certificate's names, a malformed header line), so it goes through
+// asciiOnly; the sentinels stay testable with errors.Is.
+func unreachable(err error) error {
+	text := asciiOnly(err.Error(), maxShownTransport)
+	if certificateRefused(err) {
+		return fmt.Errorf("%w: %w: %s", ErrUnreachable, ErrUntrustedCertificate, text)
+	}
+	return fmt.Errorf("%w: %s", ErrUnreachable, text)
 }
 
 // redirectTarget names the host a redirect points at, never its path or
-// query.
+// query. The host is the server's text (url.Parse refuses only ASCII
+// control bytes in it, and decodes percent-escapes), so it is capped by
+// characters and quoted with every non-ASCII character escaped.
 func redirectTarget(resp *http.Response) string {
 	loc := resp.Header.Get("Location")
 	if loc == "" {
@@ -126,11 +179,12 @@ func redirectTarget(resp *http.Response) string {
 	if err != nil || u.Host == "" {
 		return "an unreadable address"
 	}
-	h := u.Host
-	if len(h) > 255 {
-		h = h[:255] + "..."
+	h, cut := capRunes(u.Host, maxShownHost)
+	q := strconv.QuoteToASCII(h)
+	if cut {
+		q += "..."
 	}
-	return h
+	return q
 }
 
 // fetchJSON GETs raw within timeout (body included) and returns at most
