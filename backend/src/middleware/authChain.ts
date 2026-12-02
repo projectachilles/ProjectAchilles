@@ -35,8 +35,8 @@ export async function buildSessionAuth(config: AuthConfig): Promise<RequestHandl
  * CLI token auth, mounted after the session chain and before the API key
  * middleware, in both modes. In OIDC mode every CLI request re-checks the
  * token's user with the provider (ensureValidated), as a cookie session does,
- * so a person disabled at the provider loses the CLI within the same hour as
- * the console.
+ * so a person disabled at the provider loses the CLI within the same re-check
+ * interval (OIDC_REVALIDATE_MINUTES) as the console.
  */
 export function buildCliAuth(config: AuthConfig): RequestHandler[] {
   // Rate-limit unverified Bearer tokens before acceptCliAuth runs jwt.verify

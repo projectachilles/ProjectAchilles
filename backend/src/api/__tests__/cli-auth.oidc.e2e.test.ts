@@ -332,7 +332,7 @@ describe('the CLI in OIDC mode', () => {
     expect(p.refreshRequests()).toBe(0);
   });
 
-  it('a CLI access token for a Clerk user id is no principal', async () => {
+  it('refuses a CLI access token for a Clerk user id (the id-prefix rule itself is held by the middleware unit test)', async () => {
     const token = jwt.sign({ sub: 'user_abc', org_id: 'default', role: 'admin', type: 'cli' }, CLI_SECRET, {
       algorithm: 'HS256', issuer: 'projectachilles', audience: cliTokenAudience(), expiresIn: 3600,
     });
