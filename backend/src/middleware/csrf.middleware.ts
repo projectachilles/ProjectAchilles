@@ -6,7 +6,7 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { OidcConfig } from '../services/auth/authConfig.js';
 import { csrfTokenMatches } from '../services/auth/sessions.js';
-import type { OidcRequestSession } from './oidcSession.middleware.js';
+import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.middleware.js';
 
 // The provider sends the browser back to the callback with a cross-site
 // navigation, and a sign-in link may be followed from anywhere. Both are
@@ -34,11 +34,15 @@ function pathOf(req: Request): string {
  * `null` included), a Sec-Fetch-Site other than same-origin or none, and a
  * method other than GET, HEAD or OPTIONS without the session's X-CSRF-Token.
  * A header sent twice never matches. Mounted right after the session
- * middleware, which sets `res.locals.oidcSession` only for a live session.
+ * middleware, which sets `res.locals.oidcSession` only for a live session, and
+ * `res.locals.oidcUnverified` for a live session the provider could not be
+ * asked about: that one is no principal, but it can still be signed out, so
+ * the same checks apply to it.
  */
 export function csrfGuard(config: OidcConfig): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const session = res.locals.oidcSession as OidcRequestSession | undefined;
+    const session = (res.locals.oidcSession ?? res.locals.oidcUnverified) as
+      OidcRequestSession | OidcUnverifiedSession | undefined;
     if (!session) {
       next();
       return;

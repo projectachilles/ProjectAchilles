@@ -100,6 +100,7 @@ if (!cluster.isWorker) {
   console.log(authConfig.mode === 'oidc' ? `Sign-in: OIDC (${authConfig.issuer})` : 'Sign-in: Clerk');
   if (authConfig.mode === 'oidc') {
     console.log(`Roles: ${describeRoleMap(authConfig.roleMap)}`);
+    console.log(`Revalidation: every ${authConfig.revalidateMinutes} min, ${authConfig.revalidateMinutes} min of grace`);
   } else {
     const ignored = ignoredOidcSettingsWarning(process.env);
     if (ignored) console.warn(`⚠ ${ignored}`);

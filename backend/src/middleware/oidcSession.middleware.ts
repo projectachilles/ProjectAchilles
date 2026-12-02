@@ -2,12 +2,13 @@
 // shape every route guard already reads (requireClerkAuth, requirePermission,
 // requireUserSession, getUserOrgId, ...). It never answers a request itself:
 // without a live session the request goes on with no principal and the
-// guards answer 401.
+// guards answer 401 (503 when the identity provider could not confirm it).
 
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { OidcConfig } from '../services/auth/authConfig.js';
 import { csrfTokenFor, findSession } from '../services/auth/sessions.js';
 import { getAuthUser } from '../services/auth/authUsers.js';
+import { ensureValidated } from '../services/auth/revalidation.js';
 import type { AppRole } from '../types/roles.js';
 
 /** What the session routes and the CSRF guard read from `res.locals.oidcSession`. */
@@ -17,6 +18,17 @@ export interface OidcRequestSession {
   expiresAt: string;
   user: { id: string; name: string; email: string };
   role: AppRole;
+}
+
+/**
+ * What sign-out reads from `res.locals.oidcUnverified`: a live session whose
+ * user the provider could not be asked about past the grace period. It is no
+ * principal; the CSRF guard and POST /logout use it so the session can still
+ * be ended, and only from the console.
+ */
+export interface OidcUnverifiedSession {
+  cookieValue: string;
+  csrfToken: string;
 }
 
 /**
@@ -75,17 +87,20 @@ function describeError(err: unknown, cookieValue: string): string {
 /**
  * Sets `req.auth` (callable, with the same fields on the function, like the
  * CLI and API key principals) and `res.locals.oidcSession` for a request that
- * carries a live OIDC session of an active user whose issuer is OIDC_ISSUER.
- * The role is the session's, set at sign-in and by the user's later sign-ins;
- * the name and email come from the user's row. Mounted first in
+ * carries a live OIDC session of an active user whose issuer is OIDC_ISSUER,
+ * once ensureValidated says the provider still vouches for that user. The
+ * role, name and email come from the user's row as that check leaves it.
+ * When the provider could not be asked past the grace period, the request
+ * has no principal and `res.locals.authUnavailable` (the guards answer 503)
+ * plus `res.locals.oidcUnverified` (so sign-out still works). Mounted first in
  * the chain, so a cookie session wins over a bearer sent in the same request
- * and the CSRF guard applies to it.
+ * and the CSRF guard applies to it. Always ends in next(), never next(err).
  */
 export function oidcSessionAuth(config: OidcConfig): RequestHandler {
   const cookieName = sessionCookieName(config);
   const life = { idleMinutes: config.sessionIdleMinutes, maxHours: config.sessionMaxHours };
 
-  return (req: Request, res: Response, next: NextFunction): void => {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const cookieValue = readCookie(req.headers.cookie, cookieName);
     if (cookieValue === undefined) {
       next();
@@ -93,24 +108,39 @@ export function oidcSessionAuth(config: OidcConfig): RequestHandler {
     }
 
     let current: OidcRequestSession | null = null;
+    let unverified: OidcUnverifiedSession | null = null;
     try {
       const session = findSession(cookieValue, life);
       const user = session ? getAuthUser(session.userId) : null;
       // An OIDC session of an active user of the configured issuer: a session
       // made under another OIDC_ISSUER ends when the setting changes.
       if (session && session.kind === 'oidc' && user && user.active && user.issuer === config.issuer) {
-        current = {
-          cookieValue,
-          csrfToken: csrfTokenFor(cookieValue),
-          expiresAt: session.expiresAt,
-          user: { id: user.id, name: user.name, email: user.email },
-          role: session.role,
-        };
+        // No cache here: ensureValidated's own fast path is one row read.
+        const v = await ensureValidated(user.id);
+        if (v.ok) {
+          current = {
+            cookieValue,
+            csrfToken: csrfTokenFor(cookieValue),
+            expiresAt: session.expiresAt,
+            user: { id: v.user.id, name: v.user.name, email: v.user.email },
+            role: v.user.role,
+          };
+        } else if (v.reason === 'unavailable') {
+          unverified = { cookieValue, csrfToken: csrfTokenFor(cookieValue) };
+        }
+        // unknown, inactive, expired: no principal, and the session row is
+        // left as it is (the check has already ended a deactivated user's sessions).
       }
     } catch (err) {
       // Fail closed: no principal, and the guards answer 401.
       console.error(`[sessions] Could not read the session; the request goes on signed out: ${describeError(err, cookieValue)}`);
       current = null;
+      unverified = null;
+    }
+
+    if (unverified) {
+      res.locals.authUnavailable = true;
+      res.locals.oidcUnverified = unverified;
     }
 
     if (current) {

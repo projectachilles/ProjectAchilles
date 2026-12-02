@@ -34,6 +34,7 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
 const { createAuthRouter } = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { createOidcClient } = await import('../../services/auth/oidcClient.js');
+const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
 
 let p: FakeProvider;
 let config: OidcConfig;
@@ -72,10 +73,13 @@ beforeEach(async () => {
   p = await startFakeProvider();
   p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['admin'] });
   config = configFor(p, { providerName: 'Contoso', roleMap: new Map([['admin', 'admin' as const]]) });
+  // The session middleware re-checks each user under the process's settings: these.
+  setAuthConfigForTests(config);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  setAuthConfigForTests(null);
   await p.close();
 });
 

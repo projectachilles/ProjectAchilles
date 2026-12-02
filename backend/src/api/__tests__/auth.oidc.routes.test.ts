@@ -78,6 +78,8 @@ beforeEach(async () => {
   p = await startFakeProvider();
   p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['admin'] });
   config = configFor(p);
+  // The session middleware re-checks each user under the process's settings: these.
+  setAuthConfigForTests(config);
   app = await buildApp(config);
   agent = request.agent(app);
   // The client logs one [oidc] line per failure; tests that read logs use the spy.
@@ -85,6 +87,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  setAuthConfigForTests(null);
   await p.close();
 });
 

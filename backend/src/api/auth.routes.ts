@@ -11,11 +11,14 @@ import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcC
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
 import { deactivateUserByIdentity, getStoredRoleByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
-import { createSession, revokeSession, revokeUserSessions, setUserSessionsRole } from '../services/auth/sessions.js';
+import {
+  createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
+} from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
-import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js';
+import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
+import { isAuthUnavailable, PROVIDER_UNREACHABLE } from '../middleware/providerUnreachable.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
 import { asyncHandler } from '../middleware/error.middleware.js';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
@@ -338,10 +341,16 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
   });
 
-  // The signed-in user, role and CSRF token, for the frontend.
+  // The signed-in user, role and CSRF token, for the frontend. A session the
+  // provider could not confirm is a 503, never "not signed in": the console
+  // would start a sign-in that fails at the same provider.
   router.get('/session', noStore, (_req: Request, res: Response) => {
     const s = res.locals.oidcSession as OidcRequestSession | undefined;
     if (!s) {
+      if (isAuthUnavailable(res)) {
+        res.status(503).json(PROVIDER_UNREACHABLE);
+        return;
+      }
       res.status(401).json({ success: false, error: 'Not signed in' });
       return;
     }
@@ -380,11 +389,20 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   });
 
   // Ends the session here; with OIDC_LOGOUT=provider the answer also names
-  // the provider's sign-out page for the browser to visit.
-  router.post('/logout', noStore, asyncHandler(async (_req: Request, res: Response) => {
-    const s = res.locals.oidcSession as OidcRequestSession | undefined;
+  // the provider's sign-out page for the browser to visit. A session the
+  // provider could not confirm can still be ended: it is no principal, so the
+  // handler checks the CSRF token itself (the guard has checked the origin).
+  router.post('/logout', noStore, asyncHandler(async (req: Request, res: Response) => {
+    const signedIn = res.locals.oidcSession as OidcRequestSession | undefined;
+    const unverified = isAuthUnavailable(res) ? res.locals.oidcUnverified as OidcUnverifiedSession | undefined : undefined;
+    const s = signedIn ?? unverified;
     if (!s) {
       res.status(401).json({ success: false, error: 'Not signed in' });
+      return;
+    }
+    if (!signedIn && !csrfTokenMatches(s.cookieValue, req.headers['x-csrf-token'])) {
+      console.warn(`[csrf] Refused ${req.method} /api/auth/logout: missing or wrong CSRF token`);
+      res.status(403).json({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
       return;
     }
     revokeSession(s.cookieValue);
