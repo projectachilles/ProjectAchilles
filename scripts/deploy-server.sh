@@ -96,6 +96,9 @@ c_err()   { printf '%serror:%s %s\n' "$C_RED" "$C_ERR_OFF" "$*" >&2; }
 # renders the event), so nothing is printed twice.
 CURRENT_PHASE="config"
 FAIL_REPORTED=0
+# Temporary files and folders still in use; on_exit removes them, so a run
+# that fails or is interrupted leaves none behind.
+TEMP_PATHS=()
 proto() {
   [ "$PROGRESS" = 1 ] || return 0
   local line="$*"
@@ -110,6 +113,7 @@ die()   { fail "$CURRENT_PHASE" "$*"; }
 # reports which phase it was in.
 on_exit() {
   local rc=$?
+  if [ "${#TEMP_PATHS[@]}" -gt 0 ]; then rm -rf -- "${TEMP_PATHS[@]}"; fi
   if [ "$rc" -ne 0 ] && [ "$FAIL_REPORTED" = 0 ]; then
     proto "::fail ${CURRENT_PHASE} exited with status ${rc}"
   fi
@@ -258,6 +262,49 @@ UNQUOTABLE_RULE="must not contain a single quote or a line break, or end in a ba
 # validate phase first (a failure here would land in the file being written).
 env_line() { printf "%s='%s'\n" "$1" "$2"; }
 
+# ca_cert_problem FILE: sets CA_PROBLEM to why FILE cannot be the provider
+# CA, or to nothing when it can. The backend's own rule (caCertProblem in
+# backend/src/services/auth/providerFetch.ts): no "PRIVATE KEY" anywhere; at
+# least one complete -----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----
+# block (the shortest span from a BEGIN to the next END, as its regex
+# matches); every such block parses. Text outside the blocks, and blocks of
+# other types, are ignored. The reason never quotes the file.
+CA_PROBLEM=""
+ca_cert_problem() {
+  local f="$1" dir n=0 block
+  CA_PROBLEM=""
+  if grep -qF 'PRIVATE KEY' "$f"; then
+    CA_PROBLEM="holds a private key. Give a file with certificates only."; return 0
+  fi
+  dir="$(mktemp -d)" || die "could not create a temporary folder to check OIDC_CA_CERT_FILE"
+  TEMP_PATHS+=("$dir")
+  awk -v dir="$dir" '
+    { text = text $0 "\n" }
+    END {
+      b = "-----BEGIN CERTIFICATE-----"; e = "-----END CERTIFICATE-----"
+      while ((i = index(text, b)) > 0) {
+        text = substr(text, i + length(b))
+        if ((j = index(text, e)) == 0) break
+        n++
+        printf "%s%s%s\n", b, substr(text, 1, j - 1), e > (dir "/" n ".pem")
+        close(dir "/" n ".pem")
+        text = substr(text, j + length(e))
+      }
+    }' "$f"
+  for block in "$dir"/*.pem; do
+    [ -e "$block" ] || continue
+    n=$((n + 1))
+    if ! openssl x509 -noout -in "$block" >/dev/null 2>&1; then
+      CA_PROBLEM="holds a certificate block that cannot be read."
+      break
+    fi
+  done
+  rm -rf -- "$dir"
+  if [ -z "$CA_PROBLEM" ] && [ "$n" -eq 0 ]; then
+    CA_PROBLEM="holds no certificate (no -----BEGIN CERTIFICATE----- block)."
+  fi
+}
+
 # The AUTH_MODE an earlier run wrote to backend/.env (quotes dropped), or
 # nothing. Read, never sourced.
 existing_auth_mode() {
@@ -370,17 +417,25 @@ if [ "$AUTH_MODE" = oidc ]; then
     *) die "Invalid OIDC_TOKEN_AUTH_METHOD (expected: basic | post)" ;;
   esac
   # A path on this server, absolute or relative to the repository root. The
-  # backend-env phase copies it to deploy/oidc/ca.pem for the container.
+  # backend-env phase copies it to deploy/oidc/ca.pem for the container. When
+  # the path is not there at all (a remote re-run from another machine, or a
+  # config naming the path inside the container), the copy an earlier run
+  # installed is used, if it is a regular file. Whatever file is used passes
+  # the backend's own check before anything is copied.
   if [ -n "${OIDC_CA_CERT_FILE:-}" ]; then
     case "$OIDC_CA_CERT_FILE" in
       /*) OIDC_CA_SRC="$OIDC_CA_CERT_FILE" ;;
       *)  OIDC_CA_SRC="${REPO_ROOT}/${OIDC_CA_CERT_FILE}" ;;
     esac
-    if [ ! -f "$OIDC_CA_SRC" ] || [ ! -r "$OIDC_CA_SRC" ]; then
-      die "OIDC_CA_CERT_FILE: ${OIDC_CA_SRC} is not a readable file."
+    if [ ! -e "$OIDC_CA_SRC" ] && [ -f "$OIDC_CA_COPY" ] && [ ! -L "$OIDC_CA_COPY" ]; then
+      warn "OIDC_CA_CERT_FILE (${OIDC_CA_SRC}) is not there; using the installed copy deploy/oidc/ca.pem."
+      OIDC_CA_SRC="$OIDC_CA_COPY"
     fi
-    grep -qF -- '-----BEGIN CERTIFICATE-----' "$OIDC_CA_SRC" \
-      || die "OIDC_CA_CERT_FILE: ${OIDC_CA_SRC} holds no PEM certificate (-----BEGIN CERTIFICATE-----)."
+    if [ ! -f "$OIDC_CA_SRC" ] || [ ! -r "$OIDC_CA_SRC" ]; then
+      die "OIDC_CA_CERT_FILE (${OIDC_CA_SRC}) is not a readable file."
+    fi
+    ca_cert_problem "$OIDC_CA_SRC"
+    [ -z "$CA_PROBLEM" ] || die "OIDC_CA_CERT_FILE (${OIDC_CA_SRC}) ${CA_PROBLEM}"
   fi
 else
   prompt_var CLERK_PUBLISHABLE_KEY "Clerk publishable key (pk_live_...)"
@@ -565,12 +620,13 @@ phase backend-env "Writing backend/.env"
 # The provider CA goes where compose mounts it on the backend. Written through
 # a temp file and a rename, so a symlink at deploy/oidc/ca.pem is replaced,
 # never written through. A copy left by an earlier run is never deleted: an
-# operator's OIDC_CA_CERT_FILE may be that very file.
+# operator's OIDC_CA_CERT_FILE may be that very file. The folder is created in
+# every mode (compose mounts it on the backend), so Docker never creates it.
+mkdir -p "$(dirname "$OIDC_CA_COPY")" || die "could not create $(dirname "$OIDC_CA_COPY")"
 if [ -n "$OIDC_CA_SRC" ]; then
-  if [ "$OIDC_CA_SRC" -ef "$OIDC_CA_COPY" ]; then
+  if [ ! -L "$OIDC_CA_COPY" ] && [ "$OIDC_CA_SRC" -ef "$OIDC_CA_COPY" ]; then
     c_ok "OIDC_CA_CERT_FILE is already deploy/oidc/ca.pem"
   else
-    mkdir -p "$(dirname "$OIDC_CA_COPY")" || die "could not create $(dirname "$OIDC_CA_COPY")"
     ca_tmp="$(mktemp "$(dirname "$OIDC_CA_COPY")/.ca.pem.XXXXXX")" || die "could not write in $(dirname "$OIDC_CA_COPY")"
     if ! { cp -- "$OIDC_CA_SRC" "$ca_tmp" && chmod 0644 "$ca_tmp" && mv -f -- "$ca_tmp" "$OIDC_CA_COPY"; }; then
       rm -f -- "$ca_tmp"

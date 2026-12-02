@@ -1299,9 +1299,10 @@ exit 0
 // OIDC sign-in mode (AUTH_MODE=oidc)
 // ---------------------------------------------------------------------------
 
-// testProviderCA stands in for an identity provider's private CA. The engine
-// only checks that the file holds a PEM certificate header.
-const testProviderCA = "-----BEGIN CERTIFICATE-----\nMIIBplaceholderNotARealCertificate\n-----END CERTIFICATE-----\n"
+// testProviderCA stands in for an identity provider's private CA: a real
+// certificate, generated once per test binary (the engine parses every
+// certificate block, as the backend does).
+var testProviderCA = testCertPEM("Test Provider CA")
 
 // newOIDCSandbox writes the config acme-http.env (which holds no Clerk key) +
 // configs/<name>.env + extra.
@@ -1499,7 +1500,7 @@ func TestEngineOIDCRefusals(t *testing.T) {
 		{name: "CA file without a certificate", extra: "OIDC_CA_CERT_FILE=certs/notes.pem\n",
 			files: map[string]string{"certs/notes.pem": "not a certificate\n"}, msg: "OIDC_CA_CERT_FILE"},
 		{name: "CA path is a folder", extra: "OIDC_CA_CERT_FILE=certs\n",
-			files: map[string]string{"certs/provider-ca.pem": testProviderCA}, msg: "OIDC_CA_CERT_FILE"},
+			files: map[string]string{"certs/provider-ca.pem": testProviderCA}, msg: "OIDC_CA_CERT_FILE (<root>/certs) is not a readable file."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1510,7 +1511,7 @@ func TestEngineOIDCRefusals(t *testing.T) {
 			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
 			e, ok := failEvent(t, r)
 			// The config path holds the test's name, which may name the key.
-			text := strings.ReplaceAll(e.text, s.cfg, "<config>")
+			text := strings.ReplaceAll(strings.ReplaceAll(e.text, s.cfg, "<config>"), s.root, "<root>")
 			if r.code == 0 || !ok || e.id != "validate" || !strings.Contains(text, c.msg) {
 				t.Fatalf("want ::fail validate mentioning %q\n%s", c.msg, r)
 			}

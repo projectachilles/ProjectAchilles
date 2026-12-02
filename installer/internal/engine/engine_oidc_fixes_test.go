@@ -1,0 +1,393 @@
+package engine
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+// ---------------------------------------------------------------------------
+// Clerk mode issues exactly the commands it issued before the OIDC fixes.
+// ---------------------------------------------------------------------------
+
+// clerkCommandLists are the stub logs of Clerk full runs, captured from the
+// script at f5753014 (before the OIDC fix wave), with the sandbox paths
+// replaced. The OIDC-only steps after `up` (the backend state check, Caddy's
+// restart) must never show up here.
+var clerkCommandLists = map[string]string{
+	"acme-http": `docker --version
+docker compose version
+env ACHILLES_GIT_COMMIT=
+docker info
+docker ps -a --filter label=com.docker.compose.project=achilles-server --format {{.Label "com.docker.compose.project.working_dir"}}
+docker compose -f <root>/docker-compose.server.yml up -d --build
+env ACHILLES_GIT_COMMIT=
+`,
+	"internal": `docker --version
+docker compose version
+env ACHILLES_GIT_COMMIT=
+docker info
+docker ps -a --filter label=com.docker.compose.project=achilles-server --format {{.Label "com.docker.compose.project.working_dir"}}
+docker compose -f <root>/docker-compose.server.yml up -d --build
+env ACHILLES_GIT_COMMIT=
+docker compose -f <root>/docker-compose.server.yml exec -T caddy test -f /data/caddy/pki/authorities/local/root.crt
+env ACHILLES_GIT_COMMIT=
+docker compose -f <root>/docker-compose.server.yml exec -T caddy cat /data/caddy/pki/authorities/local/root.crt
+env ACHILLES_GIT_COMMIT=
+`,
+	"achilles-ca": `docker --version
+docker compose version
+env ACHILLES_GIT_COMMIT=
+docker info
+docker ps -a --filter label=com.docker.compose.project=achilles-server --format {{.Label "com.docker.compose.project.working_dir"}}
+ufw status
+firewall-cmd --state
+docker compose -f <root>/docker-compose.server.yml up -d --build
+env ACHILLES_GIT_COMMIT=
+docker compose -f <root>/docker-compose.server.yml --project-directory <root> ps -q caddy
+env ACHILLES_GIT_COMMIT=
+install -d -o root -g root -m 0755 <lib>
+install -o root -g root -m 0755 <bin> <lib>/achilles-installer
+install -o root -g root -m 0755 <root>/scripts/ca-renew.sh <lib>/ca-renew.sh
+install -m 0644 <tmp>/achilles-ca-renew.service <root>/systemd/achilles-ca-renew.service
+install -m 0644 <tmp>/achilles-ca-renew.timer <root>/systemd/achilles-ca-renew.timer
+systemctl daemon-reload
+systemctl is-enabled --quiet achilles-ca-renew.timer
+systemctl enable --now achilles-ca-renew.timer
+`,
+}
+
+var mktempDirRe = regexp.MustCompile(`/tmp/tmp\.[A-Za-z0-9]+`)
+
+func normalizedStubLog(t *testing.T, s *sandbox, repl ...string) string {
+	t.Helper()
+	b, err := os.ReadFile(s.stubLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.NewReplacer(repl...).Replace(string(b))
+}
+
+func TestEngineClerkFullRunCommandsUnchanged(t *testing.T) {
+	for _, mode := range []string{"acme-http", "internal", "achilles-ca"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newSandbox(t, mode, "")
+			state := addFullRunStubs(t, s)
+			libDir := filepath.Join(t.TempDir(), "lib")
+			systemdDir := filepath.Join(s.root, "systemd")
+			if err := os.MkdirAll(systemdDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			s.mustRun(t, map[string]string{
+				"ACHILLES_RENDER_ONLY":      "",
+				"ACHILLES_PROGRESS":         "1",
+				"ACHILLES_SYSTEMD_DIR":      systemdDir,
+				"ACHILLES_LIB_DIR_OVERRIDE": libDir,
+				"SYSTEMCTL_STATE":           state,
+			})
+			got := normalizedStubLog(t, s, libDir, "<lib>", installerBin, "<bin>", s.root, "<root>")
+			got = mktempDirRe.ReplaceAllString(got, "<tmp>")
+			if want := clerkCommandLists[mode]; got != want {
+				t.Errorf("Clerk full run's commands changed\n--- got ---\n%s--- want ---\n%s", got, want)
+			}
+		})
+	}
+}
+
+// clerkOutputs are the human output (stdout, then stderr) of Clerk runs,
+// captured from the script at f5753014 like clerkCommandLists.
+var clerkOutputs = map[string]string{
+	"acme-http render-only": `==> Loading configuration
+  ✓ Loaded <root>/deploy.config.env
+==> Validating settings
+  ✓ Settings validated — domain=achilles.example.com, TLS=acme-http, ES=self
+==> Configuring Caddy TLS (acme-http)
+  ✓ Wrote <root>/deploy/caddy/rendered/{tls,global,sites-extra}.caddy
+==> Writing backend/.env
+  ✓ Wrote backend/.env (mode 600)
+==> Writing root .env
+  ✓ Wrote .env (mode 600)
+
+  ✓ Render-only run complete: config files written; Docker was not touched.
+--- stderr ---
+`,
+	"acme-http full": `==> Loading configuration
+  ✓ Loaded <root>/deploy.config.env
+==> Validating settings
+  ✓ Settings validated — domain=achilles.example.com, TLS=acme-http, ES=self
+==> Checking Docker
+  ✓ Docker present (Docker version 0.0.0-stub)
+==> Configuring Caddy TLS (acme-http)
+  ✓ Wrote <root>/deploy/caddy/rendered/{tls,global,sites-extra}.caddy
+==> Writing backend/.env
+  ✓ Wrote backend/.env (mode 600)
+==> Writing root .env
+  ✓ Wrote .env (mode 600)
+==> Building and starting the stack (this can take several minutes)
+==> Rebuilding the backend and frontend images: no commit for this checkout
+  ✓ Containers started
+
+  ✓ ProjectAchilles is deploying at https://achilles.example.com
+
+Next steps:
+  • DNS: ensure an A record points achilles.example.com at this server's IP.
+  • TLS: Caddy will fetch a Let's Encrypt cert once DNS + ports 80/443 are reachable.
+  • Logs:    docker compose -f docker-compose.server.yml logs -f
+  • Status:  docker compose -f docker-compose.server.yml ps
+  • Health:  curl -sk https://achilles.example.com/api/health
+--- stderr ---
+`,
+	"internal full": `==> Loading configuration
+  ✓ Loaded <root>/deploy.config.env
+==> Validating settings
+  ✓ Settings validated — domain=achilles.lan, TLS=internal, ES=self
+==> Checking Docker
+  ✓ Docker present (Docker version 0.0.0-stub)
+==> Configuring Caddy TLS (internal)
+  ✓ Wrote <root>/deploy/caddy/rendered/{tls,global,sites-extra}.caddy
+==> Writing backend/.env
+  ✓ Wrote backend/.env (mode 600)
+==> Writing root .env
+  ✓ Wrote .env (mode 600)
+==> Building and starting the stack (this can take several minutes)
+==> Rebuilding the backend and frontend images: no commit for this checkout
+  ✓ Containers started
+==> Exporting Caddy internal root CA for agents/browsers
+  ✓ Root CA written to <root>/deploy/caddy/certs/root-ca.crt
+  ! Root CA not exported yet — re-run after Caddy finishes starting: docker compose -f <root>/docker-compose.server.yml exec caddy cat /data/caddy/pki/authorities/local/root.crt
+
+  ✓ ProjectAchilles is deploying at https://achilles.lan
+
+Next steps:
+  • DNS: ensure an A record points achilles.lan at this server's IP.
+  • TLS: self-signed. Install deploy/caddy/certs/root-ca.crt in browsers, and in each
+         endpoint's OS trust store (Windows: LocalMachine\Root) BEFORE running the
+         agent with --enroll: enrollment trusts only the OS trust store.
+  • Logs:    docker compose -f docker-compose.server.yml logs -f
+  • Status:  docker compose -f docker-compose.server.yml ps
+  • Health:  curl -sk https://achilles.lan/api/health
+--- stderr ---
+`,
+}
+
+func TestEngineClerkOutputUnchanged(t *testing.T) {
+	for _, c := range []struct{ name, mode string; full bool }{
+		{"acme-http render-only", "acme-http", false},
+		{"acme-http full", "acme-http", true},
+		{"internal full", "internal", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newSandbox(t, c.mode, "")
+			ov := map[string]string{}
+			if c.full {
+				addFullRunStubs(t, s)
+				ov["ACHILLES_RENDER_ONLY"] = ""
+			}
+			r := s.mustRun(t, ov)
+			got := strings.NewReplacer(s.root, "<root>").Replace(r.stdout + "--- stderr ---\n" + r.stderr)
+			if want := clerkOutputs[c.name]; got != want {
+				t.Errorf("Clerk output changed\n--- got ---\n%s--- want ---\n%s", got, want)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// A. The private CA file is checked like the backend checks it
+// ---------------------------------------------------------------------------
+
+// testCertPEM returns a freshly generated self-signed certificate in PEM.
+func testCertPEM(cn string) string {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &k.PublicKey, k)
+	if err != nil {
+		panic(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// pemBlock is a PEM block of the given type holding made-up bytes.
+func pemBlock(typ string) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: []byte("made-up test bytes, not a key or a certificate")}))
+}
+
+// keyBlockType is assembled here so no file in the repository holds a
+// private-key header a secret scanner would flag.
+var keyBlockType = "PRIVATE" + " KEY"
+
+func TestEngineOIDCCACertChecks(t *testing.T) {
+	good, other := testCertPEM("Test Provider Root"), testCertPEM("Test Provider Intermediate")
+	cases := []struct {
+		name, content, msg string
+	}{
+		{"a key block with a certificate", good + pemBlock(keyBlockType), "holds a private key. Give a file with certificates only."},
+		{"a key block of another type", good + pemBlock("EC " + keyBlockType), "holds a private key. Give a file with certificates only."},
+		{"a BEGIN with no END", "-----BEGIN CERTIFICATE-----\n" + strings.Join(strings.Split(good, "\n")[1:4], "\n") + "\n", "holds no certificate (no -----BEGIN CERTIFICATE----- block)."},
+		{"a junk certificate block", pemBlock("CERTIFICATE"), "holds a certificate block that cannot be read."},
+		{"a good block, then a junk one", good + pemBlock("CERTIFICATE"), "holds a certificate block that cannot be read."},
+		{"only a non-certificate PEM block", pemBlock("PUBLIC KEY"), "holds no certificate (no -----BEGIN CERTIFICATE----- block)."},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/provider-ca.pem\n")
+			writeFile(t, s.path("certs", "provider-ca.pem"), c.content, 0o600)
+			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+			want := "OIDC_CA_CERT_FILE (" + s.path("certs", "provider-ca.pem") + ") " + c.msg
+			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "validate" || e.text != want {
+				t.Fatalf("want ::fail validate %s\n%s", want, r)
+			}
+			if strings.Contains(r.stdout+r.stderr, "made-up test bytes") || strings.Contains(r.stdout+r.stderr, "MII") {
+				t.Errorf("output shows the file's content\n%s", r)
+			}
+			if _, err := os.Stat(s.path("deploy", "oidc", "ca.pem")); err == nil {
+				t.Error("deploy/oidc/ca.pem written despite the refusal")
+			}
+		})
+	}
+
+	t.Run("a two-certificate bundle with text around the blocks", func(t *testing.T) {
+		bundle := "Provider root\n" + good + "\nIntermediate:\n" + other
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/provider-ca.pem\n")
+		writeFile(t, s.path("certs", "provider-ca.pem"), bundle, 0o600)
+		s.mustRun(t, nil)
+		if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != bundle {
+			t.Errorf("deploy/oidc/ca.pem = %q, want the bundle", got)
+		}
+	})
+}
+
+// A configured path that is not there falls back to the copy an earlier run
+// installed (a remote re-run keeps the server's copy; a config may name the
+// path inside the container), with a warning and the same checks.
+func TestEngineOIDCCACertFallback(t *testing.T) {
+	good := testCertPEM("Test Provider Root")
+	installed := func(t *testing.T, s *sandbox, content string) {
+		t.Helper()
+		writeFile(t, s.path("deploy", "oidc", "ca.pem"), content, 0o644)
+	}
+	for _, configured := range []string{"certs/gone.pem", "/etc/achilles/oidc/ca.pem"} {
+		t.Run("missing "+configured, func(t *testing.T) {
+			s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE="+configured+"\n")
+			installed(t, s, good)
+			r := s.mustRun(t, map[string]string{"ACHILLES_PROGRESS": "1"})
+			resolved := configured
+			if !strings.HasPrefix(resolved, "/") {
+				resolved = s.path(configured)
+			}
+			want := "::warn OIDC_CA_CERT_FILE (" + resolved + ") is not there; using the installed copy deploy/oidc/ca.pem."
+			if !strings.Contains(r.stdout, want+"\n") {
+				t.Errorf("output lacks %q\n%s", want, r)
+			}
+			if v, _ := envValue(readFile(t, s.path("backend", ".env")), "OIDC_CA_CERT_FILE"); v != "'/etc/achilles/oidc/ca.pem'" {
+				t.Errorf("OIDC_CA_CERT_FILE = %s", v)
+			}
+			if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != good {
+				t.Errorf("deploy/oidc/ca.pem changed: %q", got)
+			}
+		})
+	}
+
+	t.Run("the installed copy is checked too", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/gone.pem\n")
+		installed(t, s, good+pemBlock(keyBlockType))
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		want := "OIDC_CA_CERT_FILE (" + s.path("deploy", "oidc", "ca.pem") + ") holds a private key. Give a file with certificates only."
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.text != want {
+			t.Fatalf("want ::fail %s\n%s", want, r)
+		}
+	})
+
+	t.Run("not taken when the configured path is a folder", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs\n")
+		writeFile(t, s.path("certs", "provider-ca.pem"), good, 0o644)
+		installed(t, s, good)
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		want := "OIDC_CA_CERT_FILE (" + s.path("certs") + ") is not a readable file."
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.text != want {
+			t.Fatalf("want ::fail %s\n%s", want, r)
+		}
+	})
+
+	t.Run("not taken when the installed copy is a symlink", func(t *testing.T) {
+		s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/gone.pem\n")
+		target := filepath.Join(t.TempDir(), "elsewhere.pem")
+		writeFile(t, target, good, 0o644)
+		if err := os.MkdirAll(s.path("deploy", "oidc"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, s.path("deploy", "oidc", "ca.pem")); err != nil {
+			t.Fatal(err)
+		}
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		want := "OIDC_CA_CERT_FILE (" + s.path("certs", "gone.pem") + ") is not a readable file."
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.text != want {
+			t.Fatalf("want ::fail %s\n%s", want, r)
+		}
+	})
+}
+
+// A symlink at deploy/oidc/ca.pem is replaced by a real copy, even when it
+// points at the configured file (the "already that file" shortcut).
+func TestEngineOIDCCACertSymlinkAtDestination(t *testing.T) {
+	good := testCertPEM("Test Provider Root")
+	s := newOIDCSandbox(t, "oidc-minimal", "OIDC_CA_CERT_FILE=certs/provider-ca.pem\n")
+	writeFile(t, s.path("certs", "provider-ca.pem"), good, 0o644)
+	if err := os.MkdirAll(s.path("deploy", "oidc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(s.path("certs", "provider-ca.pem"), s.path("deploy", "oidc", "ca.pem")); err != nil {
+		t.Fatal(err)
+	}
+	s.mustRun(t, nil)
+	fi, err := os.Lstat(s.path("deploy", "oidc", "ca.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0o644 {
+		t.Errorf("deploy/oidc/ca.pem mode = %v, want a regular file, 644", fi.Mode())
+	}
+	if got := readFile(t, s.path("deploy", "oidc", "ca.pem")); got != good {
+		t.Errorf("deploy/oidc/ca.pem = %q", got)
+	}
+}
+
+// deploy/oidc is created in every mode, so Docker never creates the mount
+// source (root-owned).
+func TestEngineCreatesOIDCFolder(t *testing.T) {
+	s := newSandbox(t, "acme-http", "")
+	if _, err := os.Stat(s.path("deploy", "oidc")); err == nil {
+		t.Fatal("the sandbox already has deploy/oidc")
+	}
+	s.mustRun(t, nil)
+	if fi, err := os.Stat(s.path("deploy", "oidc")); err != nil || !fi.IsDir() {
+		t.Errorf("deploy/oidc not created (%v)", err)
+	}
+	if entries, _ := os.ReadDir(s.path("deploy", "oidc")); len(entries) != 0 {
+		t.Errorf("deploy/oidc holds %v in Clerk mode", entries)
+	}
+}
+
+// keep the imports used while the file grows
+var _ = regexp.MustCompile
