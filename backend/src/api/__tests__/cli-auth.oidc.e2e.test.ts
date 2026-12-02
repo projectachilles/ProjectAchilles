@@ -16,12 +16,12 @@ import type { OidcConfig } from '../../services/auth/authConfig.js';
 // The modules under test read the mode while they load: OIDC mode, and a
 // stray load of the Clerk SDK fails the test. The refresh token is sealed with
 // ENCRYPTION_SECRET, and CLI tokens are signed with CLI_AUTH_SECRET.
-const CLI_SECRET = 'cli-oidc-e2e-secret';
+const CLI_SECRET = 'c'.repeat(40);
 const saved = vi.hoisted(() => {
   const s = { secret: process.env.ENCRYPTION_SECRET, cli: process.env.CLI_AUTH_SECRET };
   process.env.AUTH_MODE = 'oidc';
   process.env.ENCRYPTION_SECRET = 'e'.repeat(40);
-  process.env.CLI_AUTH_SECRET = 'cli-oidc-e2e-secret';
+  process.env.CLI_AUTH_SECRET = 'c'.repeat(40);
   return s;
 });
 vi.mock('@clerk/express', () => { throw new Error('Clerk was loaded in OIDC mode'); });
