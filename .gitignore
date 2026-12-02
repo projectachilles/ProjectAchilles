@@ -16,6 +16,8 @@ backend/.env.tmp-*
 
 # Server deployment secrets / generated artifacts
 deploy.config.env
+# The previous file, kept by achilles-installer auth set (holds the same secrets)
+deploy.config.env.bak
 # achilles-installer's temporary copies of it (renamed into place; a crash
 # can leave one, holding the same secrets)
 .deploy.config.env.*

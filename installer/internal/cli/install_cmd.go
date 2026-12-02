@@ -197,8 +197,7 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		says = "oidc"
 	}
 	if mode, installed := config.InstalledMode(root); installed && mode != says {
-		return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. %s %s",
-			mode, path, says, tui.SwitchModeLead, strings.Join(tui.SwitchModeCommand(root, says), " ")))
+		return modeMismatch(root, path, mode, says)
 	}
 	// The engine always runs on <root>/deploy.config.env, so backup (and a
 	// restore elsewhere) finds the config the install really used.
@@ -216,8 +215,19 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		return exitWith(2, nil)
 	}
 	if c.IsOIDC() {
-		if err := checkProvider(ctx, sio, root, c); err != nil {
+		r, err := checkProvider(ctx, sio.system, sio.stderr, root, c, func() error {
+			fmt.Fprintln(sio.stderr, "Warning: this server could not reach the provider now. The install continues, but nobody can sign in until it can.")
+			return nil
+		})
+		if err != nil {
 			return err
+		}
+		// An unattended run must produce a working install or stop, so a
+		// provider that wants the client secret in the request body stops
+		// it until the config says so.
+		if r.TokenAuthMethod == "post" && c.OIDCTokenAuthMethod != "post" {
+			fmt.Fprintln(sio.stderr, "Note: this provider wants the client secret in the request body. Add OIDC_TOKEN_AUTH_METHOD=post to the config.")
+			return stopUnchanged("The config needs OIDC_TOKEN_AUTH_METHOD=post.")
 		}
 	}
 	if !same {
@@ -246,73 +256,82 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 	return nil
 }
 
-// checkProvider reads the provider's discovery document before anything is
-// copied or written. A problem, or an answer that cannot be used, stops the
-// install; a provider this server cannot reach only warns. An unattended run
-// must produce a working install or stop, so a provider that wants the client
-// secret in the request body stops it until the config says so.
-func checkProvider(ctx context.Context, sio installIO, root string, c config.Config) error {
-	stop := func(msg string) error {
-		return exitWith(1, errors.New(msg+" Nothing was changed."))
+// modeMismatch stops a command whose config names another sign-in mode than
+// the install has (backend/.env), with the command that switches it.
+func modeMismatch(root, path, mode, says string) error {
+	return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. %s %s",
+		mode, path, says, tui.SwitchModeLead, strings.Join(tui.SwitchModeCommand(root, says), " ")))
+}
+
+// stopUnchanged stops a command before anything was written, exit 1.
+func stopUnchanged(msg string) error {
+	return exitWith(1, errors.New(msg+" Nothing was changed."))
+}
+
+// sentence ends an error's text with one period.
+func sentence(err error) string {
+	if m := err.Error(); strings.HasSuffix(m, ".") {
+		return m
 	}
-	// sentence ends an error's text with one period.
-	sentence := func(err error) string {
-		if m := err.Error(); strings.HasSuffix(m, ".") {
-			return m
-		}
-		return err.Error() + "."
-	}
-	if sio.system == nil {
-		return stop("This installer cannot read the provider's discovery document.")
+	return err.Error() + "."
+}
+
+// checkProvider reads the provider's discovery document for c before
+// anything is copied or written, for the unattended install and auth set
+// alike. A problem, or an answer that cannot be used, stops the command; what
+// a provider this server cannot reach does is the caller's: unreachable is
+// called, and its error (nil goes on) returned. A provider that does not take
+// the client secret in the request body stops a config that says post. The
+// result is the caller's for the other client-secret method rule; it is empty
+// when the provider was not reached.
+func checkProvider(ctx context.Context, sys sysprobe.System, stderr io.Writer, root string, c config.Config, unreachable func() error) (oidccheck.Result, error) {
+	none := oidccheck.Result{}
+	if sys == nil {
+		return none, stopUnchanged("This installer cannot read the provider's discovery document.")
 	}
 	// Where the deploy script reads it: from the repository root, or the
 	// installed copy when the configured file is gone.
 	ca, usedCopy, err := sysprobe.ResolveCAFile(root, c.OIDCCACertFile)
 	if err != nil {
-		return stop(sentence(err))
+		return none, stopUnchanged(sentence(err))
 	}
 	if usedCopy {
-		fmt.Fprintln(sio.stderr, tui.CACopyNote(c.OIDCCACertFile))
+		fmt.Fprintln(stderr, tui.CACopyNote(c.OIDCCACertFile))
 	}
-	f, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
+	f, err := sys.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
 	switch {
 	case err == nil:
 	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
-		return stop(tui.HostOnlyTrustMessage)
+		return none, stopUnchanged(tui.HostOnlyTrustMessage)
 	case errors.As(err, new(*sysprobe.StatusError)):
 		var se *sysprobe.StatusError
 		errors.As(err, &se)
-		return stop(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status, se.Redirect))
+		return none, stopUnchanged(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status, se.Redirect))
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate), errors.Is(err, sysprobe.ErrCAFile),
 		errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
-		return stop(sentence(err))
+		return none, stopUnchanged(sentence(err))
 	case errors.Is(err, sysprobe.ErrUnreachable):
-		fmt.Fprintln(sio.stderr, "Warning: this server could not reach the provider now. The install continues, but nobody can sign in until it can.")
-		return nil
+		return none, unreachable()
 	default:
-		return stop(sentence(err))
+		return none, stopUnchanged(sentence(err))
 	}
 	r := oidccheck.Check(c.OIDCIssuer, f.Body)
 	if len(r.Problems) > 0 {
 		for _, p := range r.Problems {
-			fmt.Fprintln(sio.stderr, p)
+			fmt.Fprintln(stderr, p)
 		}
-		return stop(fmt.Sprintf("The provider's discovery document has %d problem(s).", len(r.Problems)))
+		return none, stopUnchanged(fmt.Sprintf("The provider's discovery document has %d problem(s).", len(r.Problems)))
 	}
 	if f.StoreUnknown {
-		fmt.Fprintln(sio.stderr, "Warning: "+tui.UnknownStoreMessage)
+		fmt.Fprintln(stderr, "Warning: "+tui.UnknownStoreMessage)
 	}
 	for _, w := range r.Warnings {
-		fmt.Fprintln(sio.stderr, "Warning: "+w)
+		fmt.Fprintln(stderr, "Warning: "+w)
 	}
 	if r.ListsBasic && !r.ListsPost && c.OIDCTokenAuthMethod == "post" {
-		return stop("This provider does not accept the client secret in the request body. Remove OIDC_TOKEN_AUTH_METHOD=post from the config.")
+		return none, stopUnchanged("This provider does not accept the client secret in the request body. Remove OIDC_TOKEN_AUTH_METHOD=post from the config.")
 	}
-	if r.TokenAuthMethod == "post" && c.OIDCTokenAuthMethod != "post" {
-		fmt.Fprintln(sio.stderr, "Note: this provider wants the client secret in the request body. Add OIDC_TOKEN_AUTH_METHOD=post to the config.")
-		return stop("The config needs OIDC_TOKEN_AUTH_METHOD=post.")
-	}
-	return nil
+	return r, nil
 }
 
 // firstAdmin invites (or promotes) ADMIN_EMAIL. The stack is already up, so a

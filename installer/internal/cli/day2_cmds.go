@@ -17,6 +17,7 @@ import (
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/day2"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
 )
 
 // day2IO is the day-2 handlers' view of the process; tests replace it.
@@ -27,14 +28,24 @@ type day2IO struct {
 	newRunner      func(root, cfgPath, caDir string) (engine.Starter, error)
 	tty            func() bool
 	isRoot         func() bool // nil: no check (tests)
+	// system reads the identity provider's discovery document (auth set);
+	// nil means this host cannot.
+	system sysprobe.System
+	// stdinTTY reports whether standard input is a terminal; readPassword
+	// reads one line from it with no echo (auth set's new client secret).
+	stdinTTY     func() bool
+	readPassword func() ([]byte, error)
 }
 
 func init() {
 	registerDay2(defaultRegistry, day2IO{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		cmd: day2.ExecCmd{}, newRunner: engineRunner,
-		tty:    func() bool { return term.IsTerminal(os.Stdout.Fd()) },
-		isRoot: func() bool { return os.Geteuid() == 0 },
+		tty:          func() bool { return term.IsTerminal(os.Stdout.Fd()) },
+		isRoot:       func() bool { return os.Geteuid() == 0 },
+		system:       hostSystem(),
+		stdinTTY:     func() bool { return term.IsTerminal(os.Stdin.Fd()) },
+		readPassword: func() ([]byte, error) { return term.ReadPassword(os.Stdin.Fd()) },
 	})
 }
 
@@ -71,10 +82,15 @@ func asRoot(dio day2IO, name string, h Handler) Handler {
 			return a == "-h" || a == "-help" || a == "--help"
 		})
 		if dio.isRoot != nil && !dio.isRoot() && !help {
-			return fmt.Errorf("needs root: sudo %s %s", os.Args[0], strings.Join(append([]string{name}, args...), " "))
+			return rootError(name, args)
 		}
 		return h(ctx, args)
 	}
+}
+
+// rootError says how to run the command again as root.
+func rootError(name string, args []string) error {
+	return fmt.Errorf("needs root: sudo %s %s", os.Args[0], strings.Join(append([]string{name}, args...), " "))
 }
 
 func registerDay2(r *Registry, dio day2IO) {
@@ -82,6 +98,7 @@ func registerDay2(r *Registry, dio day2IO) {
 	r.Register("upgrade", asRoot(dio, "upgrade", withSignals(upgradeCmd(r, dio))))
 	r.Register("backup", asRoot(dio, "backup", withSignals(backupCmd(dio))))
 	r.Register("restore", asRoot(dio, "restore", withSignals(restoreCmd(dio))))
+	registerAuth(r, dio)
 }
 
 // day2Deps builds the shared dependencies for the checkout at root. A missing
