@@ -6,8 +6,10 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -33,6 +35,24 @@ type Config struct {
 	ClerkPublishableKey string
 	ClerkSecretKey      string
 	AdminEmail          string // first admin: invited (or promoted) through the Clerk API
+
+	// Sign-in mode. AuthMode is "", "clerk" or "oidc"; the OIDC fields are
+	// written only when set, and kept (unvalidated) when the mode is Clerk.
+	AuthMode               string
+	OIDCIssuer             string
+	OIDCClientID           string
+	OIDCClientSecret       string
+	OIDCProviderName       string
+	OIDCScopes             string
+	OIDCRoleClaim          string
+	OIDCRoleMap            string
+	OIDCOrgID              string
+	OIDCSessionIdleMinutes string
+	OIDCSessionMaxHours    string
+	OIDCRevalidateMinutes  string
+	OIDCLogout             string
+	OIDCTokenAuthMethod    string
+	OIDCCACertFile         string
 
 	SessionSecret    string
 	EncryptionSecret string
@@ -76,10 +96,16 @@ type field struct {
 	key string
 	s   func(*Config) *string
 	b   func(*Config) *bool
+	// skipEmpty: an empty value writes no line (the sign-in keys, so a config
+	// that never sets them is written byte for byte as before they existed).
+	skipEmpty bool
 }
 
 func str(key string, f func(*Config) *string) field { return field{key: key, s: f} }
-func boo(key string, f func(*Config) *bool) field   { return field{key: key, b: f} }
+func opt(key string, f func(*Config) *string) field {
+	return field{key: key, s: f, skipEmpty: true}
+}
+func boo(key string, f func(*Config) *bool) field { return field{key: key, b: f} }
 
 // fields is the ONLY place keys map to struct fields. Order = the order of
 // deploy.config.env.example, which is the order Write emits.
@@ -100,6 +126,21 @@ var fields = []field{
 	str("CLERK_PUBLISHABLE_KEY", func(c *Config) *string { return &c.ClerkPublishableKey }),
 	str("CLERK_SECRET_KEY", func(c *Config) *string { return &c.ClerkSecretKey }),
 	str("ADMIN_EMAIL", func(c *Config) *string { return &c.AdminEmail }),
+	opt("AUTH_MODE", func(c *Config) *string { return &c.AuthMode }),
+	opt("OIDC_ISSUER", func(c *Config) *string { return &c.OIDCIssuer }),
+	opt("OIDC_CLIENT_ID", func(c *Config) *string { return &c.OIDCClientID }),
+	opt("OIDC_CLIENT_SECRET", func(c *Config) *string { return &c.OIDCClientSecret }),
+	opt("OIDC_PROVIDER_NAME", func(c *Config) *string { return &c.OIDCProviderName }),
+	opt("OIDC_SCOPES", func(c *Config) *string { return &c.OIDCScopes }),
+	opt("OIDC_ROLE_CLAIM", func(c *Config) *string { return &c.OIDCRoleClaim }),
+	opt("OIDC_ROLE_MAP", func(c *Config) *string { return &c.OIDCRoleMap }),
+	opt("OIDC_ORG_ID", func(c *Config) *string { return &c.OIDCOrgID }),
+	opt("OIDC_SESSION_IDLE_MINUTES", func(c *Config) *string { return &c.OIDCSessionIdleMinutes }),
+	opt("OIDC_SESSION_MAX_HOURS", func(c *Config) *string { return &c.OIDCSessionMaxHours }),
+	opt("OIDC_REVALIDATE_MINUTES", func(c *Config) *string { return &c.OIDCRevalidateMinutes }),
+	opt("OIDC_LOGOUT", func(c *Config) *string { return &c.OIDCLogout }),
+	opt("OIDC_TOKEN_AUTH_METHOD", func(c *Config) *string { return &c.OIDCTokenAuthMethod }),
+	opt("OIDC_CA_CERT_FILE", func(c *Config) *string { return &c.OIDCCACertFile }),
 	str("SESSION_SECRET", func(c *Config) *string { return &c.SessionSecret }),
 	str("ENCRYPTION_SECRET", func(c *Config) *string { return &c.EncryptionSecret }),
 	str("CLI_AUTH_SECRET", func(c *Config) *string { return &c.CLIAuthSecret }),
@@ -188,6 +229,9 @@ func (c Config) Write(path string) error {
 			v = "true"
 		} else {
 			v = "false"
+		}
+		if f.skipEmpty && v == "" {
+			continue
 		}
 		sb.WriteString(f.key + "=" + shQuote(v) + "\n")
 	}
@@ -333,8 +377,17 @@ func (c Config) Validate() []Problem {
 		}
 	}
 	req("ACHILLES_DOMAIN", c.AchillesDomain, "Public domain")
-	req("CLERK_PUBLISHABLE_KEY", c.ClerkPublishableKey, "Clerk publishable key")
-	req("CLERK_SECRET_KEY", c.ClerkSecretKey, "Clerk secret key")
+	switch c.AuthMode {
+	case "", "clerk", "oidc":
+	default:
+		ps = append(ps, Problem{"AUTH_MODE", `AUTH_MODE must be "clerk" or "oidc"`})
+	}
+	if c.IsOIDC() {
+		ps = append(ps, c.validateOIDC()...)
+	} else {
+		req("CLERK_PUBLISHABLE_KEY", c.ClerkPublishableKey, "Clerk publishable key")
+		req("CLERK_SECRET_KEY", c.ClerkSecretKey, "Clerk secret key")
+	}
 	if e := strings.TrimSpace(c.AdminEmail); e != "" && !strings.Contains(e, "@") {
 		ps = append(ps, Problem{"ADMIN_EMAIL", fmt.Sprintf("ADMIN_EMAIL %q is not an email address", e)})
 	}
@@ -374,4 +427,154 @@ func orDefault(v, d string) string {
 		return d
 	}
 	return v
+}
+
+// IsOIDC reports whether this install signs in with OIDC.
+func (c Config) IsOIDC() bool { return c.AuthMode == "oidc" }
+
+// unquotableRule is deploy-server.sh's UNQUOTABLE_RULE.
+const unquotableRule = "must not contain a single quote or a line break, or end in a backslash."
+
+// unquotable mirrors deploy-server.sh: such a value can't be written as
+// KEY='value' for Docker Compose's env-file parser.
+func unquotable(v string) bool {
+	return strings.ContainsAny(v, "'\n\r") || strings.HasSuffix(v, `\`)
+}
+
+// validateOIDC mirrors the OIDC part of deploy-server.sh section 2 (cheap
+// checks; the backend checks every setting when it starts) plus the ranges the
+// backend enforces. Messages never contain a value: one may be the secret.
+func (c Config) validateOIDC() []Problem {
+	var ps []Problem
+	add := func(key, msg string) { ps = append(ps, Problem{key, msg}) }
+	vals := []struct{ key, val string }{
+		{"OIDC_ISSUER", c.OIDCIssuer}, {"OIDC_CLIENT_ID", c.OIDCClientID}, {"OIDC_CLIENT_SECRET", c.OIDCClientSecret},
+		{"OIDC_PROVIDER_NAME", c.OIDCProviderName}, {"OIDC_SCOPES", c.OIDCScopes}, {"OIDC_ROLE_CLAIM", c.OIDCRoleClaim},
+		{"OIDC_ROLE_MAP", c.OIDCRoleMap}, {"OIDC_ORG_ID", c.OIDCOrgID}, {"OIDC_SESSION_IDLE_MINUTES", c.OIDCSessionIdleMinutes},
+		{"OIDC_SESSION_MAX_HOURS", c.OIDCSessionMaxHours}, {"OIDC_REVALIDATE_MINUTES", c.OIDCRevalidateMinutes},
+		{"OIDC_LOGOUT", c.OIDCLogout}, {"OIDC_TOKEN_AUTH_METHOD", c.OIDCTokenAuthMethod}, {"OIDC_CA_CERT_FILE", c.OIDCCACertFile},
+	}
+	bad := map[string]bool{}
+	for _, v := range vals {
+		if unquotable(v.val) {
+			add(v.key, v.key+" "+unquotableRule)
+			bad[v.key] = true
+		}
+	}
+	if strings.TrimSpace(c.OIDCIssuer) == "" {
+		add("OIDC_ISSUER", "OIDC issuer URL is required")
+	} else if !bad["OIDC_ISSUER"] {
+		if m := issuerProblem(c.OIDCIssuer); m != "" {
+			add("OIDC_ISSUER", m)
+		}
+	}
+	if strings.TrimSpace(c.OIDCClientID) == "" {
+		add("OIDC_CLIENT_ID", "OIDC client ID is required")
+	}
+	if strings.TrimSpace(c.OIDCClientSecret) == "" {
+		add("OIDC_CLIENT_SECRET", "OIDC client secret is required")
+	}
+	switch c.OIDCLogout {
+	case "", "local", "provider":
+	default:
+		add("OIDC_LOGOUT", "Invalid OIDC_LOGOUT (expected: local | provider)")
+	}
+	switch c.OIDCTokenAuthMethod {
+	case "", "basic", "post":
+	default:
+		add("OIDC_TOKEN_AUTH_METHOD", "Invalid OIDC_TOKEN_AUTH_METHOD (expected: basic | post)")
+	}
+	if strings.TrimSpace(c.OIDCRoleMap) != "" && !bad["OIDC_ROLE_MAP"] {
+		if _, err := ParseRoleMap(c.OIDCRoleMap); err != nil {
+			add("OIDC_ROLE_MAP", "OIDC_ROLE_MAP: "+err.Error())
+		}
+	}
+	idle, idleOK := wholeIn(&ps, "OIDC_SESSION_IDLE_MINUTES", c.OIDCSessionIdleMinutes, 120, 43200)
+	hours, hoursOK := wholeIn(&ps, "OIDC_SESSION_MAX_HOURS", c.OIDCSessionMaxHours, 12, 720)
+	wholeIn(&ps, "OIDC_REVALIDATE_MINUTES", c.OIDCRevalidateMinutes, 60, 1440)
+	if idleOK && hoursOK && idle > hours*60 {
+		add("OIDC_SESSION_IDLE_MINUTES", "OIDC_SESSION_IDLE_MINUTES must not exceed OIDC_SESSION_MAX_HOURS times 60")
+	}
+	return ps
+}
+
+// wholeIn checks one lifetime (empty = the backend's default) and returns its
+// effective value; ok is false when it was refused.
+func wholeIn(ps *[]Problem, key, raw string, def, max int) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return def, true
+	}
+	n, err := strconv.Atoi(raw)
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			err = fmt.Errorf("not a whole number")
+		}
+	}
+	if err != nil || n < 1 || n > max {
+		*ps = append(*ps, Problem{key, fmt.Sprintf("%s must be a whole number from 1 to %d", key, max)})
+		return def, false
+	}
+	return n, true
+}
+
+// issuerProblem mirrors the backend's OIDC_ISSUER rules ("" = fine).
+func issuerProblem(raw string) string {
+	const needHTTPS = "OIDC_ISSUER must be an https:// URL (http:// only for localhost, 127.0.0.1 or [::1])."
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return needHTTPS
+	}
+	host := strings.ToLower(u.Hostname())
+	switch u.Scheme {
+	case "https":
+	case "http":
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			return needHTTPS
+		}
+	default:
+		return needHTTPS
+	}
+	if u.User != nil || strings.ContainsAny(raw, "?#") || strings.Contains(strings.SplitN(strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://"), "/", 2)[0], "@") {
+		return "OIDC_ISSUER must not contain user info, a query string or a fragment."
+	}
+	if host == "login.microsoftonline.com" {
+		first := strings.ToLower(strings.SplitN(strings.TrimLeft(u.Path, "/"), "/", 2)[0])
+		switch first {
+		case "common", "organizations", "consumers":
+			return fmt.Sprintf("OIDC_ISSUER needs a tenant id: %q accepts accounts from any tenant.", first)
+		}
+	}
+	return ""
+}
+
+// ParseRoleMap parses OIDC_ROLE_MAP as the backend does: comma-separated
+// role=value pairs split on the first "=", each role one of admin, operator,
+// analyst or explorer; a role may list several values, a value maps to one
+// role. The result is keyed by the provider's value.
+func ParseRoleMap(s string) (map[string]string, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, fmt.Errorf("the role map is empty")
+	}
+	m := map[string]string{}
+	for _, raw := range strings.Split(s, ",") {
+		pair := strings.TrimSpace(raw)
+		role, value := pair, ""
+		if i := strings.Index(pair, "="); i >= 0 {
+			role, value = strings.TrimSpace(pair[:i]), strings.TrimSpace(pair[i+1:])
+		}
+		switch role {
+		case "admin", "operator", "analyst", "explorer":
+		default:
+			return nil, fmt.Errorf("%q is not an Achilles role (use admin, operator, analyst or explorer)", role)
+		}
+		if value == "" {
+			return nil, fmt.Errorf("the role %s has no provider value", role)
+		}
+		if prev, ok := m[value]; ok && prev != role {
+			return nil, fmt.Errorf("the provider value %q is mapped to two roles", value)
+		}
+		m[value] = role
+	}
+	return m, nil
 }
