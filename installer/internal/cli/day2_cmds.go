@@ -77,12 +77,18 @@ func withSignals(h Handler) Handler {
 // and the Docker socket are root-only, so as another user status reports a
 // healthy install as broken and the other commands fail half-way.
 func asRoot(dio day2IO, name string, h Handler) Handler {
+	return asRootShown(dio, name, func(args []string) error { return rootError(name, args) }, h)
+}
+
+// asRootShown is asRoot with refuse making the "needs root" error, for a
+// command whose arguments may not all be repeated (auth).
+func asRootShown(dio day2IO, name string, refuse func(args []string) error, h Handler) Handler {
 	return func(ctx context.Context, args []string) error {
 		help := slices.ContainsFunc(args, func(a string) bool {
 			return a == "-h" || a == "-help" || a == "--help"
 		})
 		if dio.isRoot != nil && !dio.isRoot() && !help {
-			return rootError(name, args)
+			return refuse(args)
 		}
 		return h(ctx, args)
 	}

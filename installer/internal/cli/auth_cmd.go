@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
@@ -62,18 +63,152 @@ const (
 func registerAuth(r *Registry, dio day2IO) {
 	r.Register("auth", authShowCmd(dio, "auth"))
 	r.Register("auth show", authShowCmd(dio, "auth show"))
-	r.Register("auth set", asRoot(dio, "auth set", withSignals(authSetCmd(dio))))
+	r.Register("auth set", asRootShown(dio, "auth set", func(args []string) error {
+		return authRootError("auth set", newAuthSetFlags(io.Discard).fset, args)
+	}, withSignals(authSetCmd(dio))))
+}
+
+// unknownFlagProblem: an argument that looks like a flag but is none of
+// the command's. It is not repeated: it may be a secret.
+const unknownFlagProblem = "An argument is not one of this command's flags. It is not repeated here, in case it is a secret."
+
+// authToken is one argument as the flag package reads it.
+type authToken struct {
+	flag     bool   // a flag (false: the flags end here, or "--")
+	bad      bool   // a dash token the flag package refuses ("---x", "--=x")
+	dashes   string // "-" or "--", as typed
+	name     string // the flag's name, up to "="
+	hasValue bool   // "=value" follows the name
+	value    string
+}
+
+func readAuthToken(t string) authToken {
+	if len(t) < 2 || t[0] != '-' {
+		return authToken{} // a word: the flags end
+	}
+	n := 1
+	if t[1] == '-' {
+		n = 2
+		if len(t) == 2 {
+			return authToken{} // "--": the flags end
+		}
+	}
+	name := t[n:]
+	if name == "" || name[0] == '-' || name[0] == '=' {
+		return authToken{bad: true}
+	}
+	tok := authToken{flag: true, dashes: t[:n], name: name}
+	if i := strings.IndexByte(name, '='); i >= 0 {
+		tok.name, tok.value, tok.hasValue = name[:i], name[i+1:], true
+	}
+	return tok
+}
+
+func isBoolFlag(f *flag.Flag) bool {
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && b.IsBoolFlag()
+}
+
+// checkAuthArgs reads args as the flag package will, before it does: the
+// flag package's own errors repeat a token that may be a secret (an
+// unknown "-<secret>" whole, a refused value of a flag that takes none).
+// It returns the problem, in words that name only a flag of the command,
+// or help when a help flag is reached.
+func checkAuthArgs(fset *flag.FlagSet, args []string) (problem string, help bool) {
+	for i := 0; i < len(args); i++ {
+		tok := readAuthToken(args[i])
+		switch {
+		case tok.bad:
+			return unknownFlagProblem, false
+		case !tok.flag:
+			return "", false // the rest is for parseAuthFlags' "no arguments"
+		}
+		f := fset.Lookup(tok.name)
+		switch {
+		case f == nil && (tok.name == "h" || tok.name == "help"):
+			return "", true
+		case f == nil:
+			return unknownFlagProblem, false
+		case isBoolFlag(f):
+			if _, err := strconv.ParseBool(tok.value); tok.hasValue && err != nil {
+				return "--" + tok.name + " takes no value.", false
+			}
+		case !tok.hasValue:
+			if i+1 == len(args) {
+				return "--" + tok.name + " needs a value.", false
+			}
+			i++ // its value, whatever it looks like
+		}
+	}
+	return "", false
+}
+
+// shownAuthArgs is what a message may repeat of args: the names of the
+// command's own flags as typed, never a value, a word or an unknown flag,
+// with "…" at the end when anything was left out.
+func shownAuthArgs(fset *flag.FlagSet, args []string) []string {
+	var out []string
+	cut := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			cut = true // every word after it is an argument
+			break
+		}
+		tok := readAuthToken(args[i])
+		f := fset.Lookup(tok.name)
+		help := tok.name == "h" || tok.name == "help"
+		if !tok.flag || (f == nil && !help) {
+			cut = true
+			continue
+		}
+		out = append(out, tok.dashes+tok.name)
+		switch {
+		case tok.hasValue:
+			cut = true
+		case f != nil && !isBoolFlag(f) && i+1 < len(args):
+			i++
+			cut = true
+		}
+	}
+	if cut {
+		out = append(out, "…")
+	}
+	return out
+}
+
+// authRootError is rootError for the auth commands: it repeats the command
+// and its flag names only, since an argument may be a secret.
+func authRootError(name string, fset *flag.FlagSet, args []string) error {
+	return fmt.Errorf("needs root: sudo %s %s", os.Args[0], strings.Join(append([]string{name}, shownAuthArgs(fset, args)...), " "))
 }
 
 // parseAuthFlags parses args. A flag error or a stray argument exits 2 with
 // the usage; a stray argument is not repeated, since it may be a secret
 // typed in the wrong place. A help request returns flag.ErrHelp.
 func parseAuthFlags(fset *flag.FlagSet, name string, args []string) error {
-	if err := fset.Parse(args); err != nil {
+	out := fset.Output()
+	problem, help := checkAuthArgs(fset, args)
+	switch {
+	case help:
+		fset.Usage()
+		return flag.ErrHelp
+	case problem != "":
+		fmt.Fprintf(out, "achilles-installer %s: %s\n", name, problem)
+		fset.Usage()
+		return exitWith(2, nil)
+	}
+	// The flag package's own error text could repeat a value: never shown.
+	fset.SetOutput(io.Discard)
+	err := fset.Parse(args)
+	fset.SetOutput(out)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			fset.Usage()
 			return err
 		}
-		return exitWith(2, nil) // flag has printed the error and the usage
+		fmt.Fprintf(out, "achilles-installer %s: the flags could not be read.\n", name)
+		fset.Usage()
+		return exitWith(2, nil)
 	}
 	if fset.NArg() > 0 {
 		fmt.Fprintf(fset.Output(), "achilles-installer %s takes no arguments, only flags.\n", name)
@@ -133,6 +268,10 @@ func authShowCmd(dio day2IO, name string) Handler {
 	return func(_ context.Context, args []string) error {
 		fset := newFlagSet(name, dio.stderr)
 		repo := fset.String("repo", "", repoFlagHelp)
+		fset.Usage = func() {
+			fmt.Fprintf(fset.Output(), "Usage: achilles-installer %s [--repo DIR]\n", name)
+			fset.PrintDefaults()
+		}
 		if err := parseAuthFlags(fset, name, args); err != nil {
 			return helpOK(err)
 		}
@@ -141,7 +280,7 @@ func authShowCmd(dio day2IO, name string) Handler {
 		// same requirement as the other day-2 commands.
 		if dio.isRoot != nil && !dio.isRoot() &&
 			(permissionDenied(filepath.Join(root, "deploy.config.env")) || permissionDenied(filepath.Join(root, "backend", ".env"))) {
-			return rootError(name, args)
+			return authRootError(name, fset, args)
 		}
 		c, _, err := loadAuthConfig(root)
 		if err != nil {
@@ -254,23 +393,39 @@ func authSetUsage(fset *flag.FlagSet) func() {
 	}
 }
 
+// authSetFlags are auth set's flags.
+type authSetFlags struct {
+	fset                            *flag.FlagSet
+	mode, repo, caDir               *string
+	vals                            map[string]*string
+	rotate, fromStdin, noCheck, yes *bool
+}
+
+// newAuthSetFlags defines auth set's flags on a new set writing to w.
+func newAuthSetFlags(w io.Writer) authSetFlags {
+	fset := newFlagSet("auth set", w)
+	fl := authSetFlags{fset: fset, vals: map[string]*string{}}
+	fl.mode = fset.String("mode", "", "switch the install's sign-in to oidc or clerk")
+	for _, s := range day2.AuthSettings {
+		if s.Flag != "" {
+			fl.vals[s.Flag] = fset.String(s.Flag, "", s.Help)
+		}
+	}
+	fl.rotate = fset.Bool("rotate-secret", false, "type a new client secret (asked twice, never shown)")
+	fl.fromStdin = fset.Bool("secret-stdin", false, "read a new client secret from one line of standard input")
+	fl.noCheck = fset.Bool("no-issuer-check", false, "do not read the provider's discovery document")
+	fl.yes = fset.Bool("yes", false, "do not ask for confirmation")
+	fl.repo = fset.String("repo", "", repoFlagHelp)
+	fl.caDir = fset.String("ca-dir", defaultCADir, "CA directory")
+	fset.Usage = authSetUsage(fset)
+	return fl
+}
+
 func authSetCmd(dio day2IO) Handler {
 	return func(ctx context.Context, args []string) error {
-		fset := newFlagSet("auth set", dio.stderr)
-		mode := fset.String("mode", "", "switch the install's sign-in to oidc or clerk")
-		vals := map[string]*string{}
-		for _, s := range day2.AuthSettings {
-			if s.Flag != "" {
-				vals[s.Flag] = fset.String(s.Flag, "", s.Help)
-			}
-		}
-		rotate := fset.Bool("rotate-secret", false, "type a new client secret (asked twice, never shown)")
-		fromStdin := fset.Bool("secret-stdin", false, "read a new client secret from one line of standard input")
-		noCheck := fset.Bool("no-issuer-check", false, "do not read the provider's discovery document")
-		yes := fset.Bool("yes", false, "do not ask for confirmation")
-		repo := fset.String("repo", "", repoFlagHelp)
-		caDir := fset.String("ca-dir", defaultCADir, "CA directory")
-		fset.Usage = authSetUsage(fset)
+		fl := newAuthSetFlags(dio.stderr)
+		fset, mode, vals, repo, caDir := fl.fset, fl.mode, fl.vals, fl.repo, fl.caDir
+		rotate, fromStdin, noCheck, yes := fl.rotate, fl.fromStdin, fl.noCheck, fl.yes
 		if err := parseAuthFlags(fset, "auth set", args); err != nil {
 			return helpOK(err)
 		}
