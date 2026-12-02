@@ -245,9 +245,17 @@ function totalsOf(cells: Record<string, Record<string, MatrixCell>>): RunMatrix[
  * stored the user id; resolve those for display (the snapshot itself
  * is never rewritten).
  */
+/**
+ * Who started the run, for display. Only the run's own `started_by` id is
+ * looked up in the directory (a run stored without a name, or with that id as
+ * its name). A stored name is otherwise shown as stored, even one shaped like
+ * a user id: a person can set their own name at the provider to another
+ * user's id.
+ */
 async function startedByName(row: CampaignRunRow, snap: RunSnapshot): Promise<string> {
-  const name = snap.started_by_name || row.started_by;
-  return isUserId(name) ? resolveUserLabel(name) : name;
+  const stored = snap.started_by_name;
+  if (stored && stored !== row.started_by) return stored;
+  return isUserId(row.started_by) ? resolveUserLabel(row.started_by) : row.started_by;
 }
 
 /** The matrix shows SentinelOne without "Singularity" (unchanged since campaigns shipped). */

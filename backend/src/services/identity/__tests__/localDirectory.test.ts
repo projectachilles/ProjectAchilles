@@ -72,7 +72,38 @@ describe('local directory: the user behind a CLI session', () => {
     });
   });
 
-  it.each(['unknown', 'inactive', 'expired'])('ends the CLI sessions of a user the provider no longer vouches for (%s), 401', async (reason) => {
+  it('ends the CLI sessions of a user whose sign-in could not be confirmed (expired), 401 with a sign-in-again sentence', async () => {
+    addCliSession('ou_1');
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'expired' });
+    await expect(localDirectory.loadActiveCliUser('ou_1', null)).rejects.toMatchObject({
+      statusCode: 401, message: 'Your sign-in could not be confirmed. Sign in to the console again, then run achilles login.',
+    });
+    expect(cliSessions('ou_1')).toBe(0);
+    expect(revoked('ou_1')).toBeDefined();
+  });
+
+  it('answers a check that throws as an unreachable provider (503), ends nothing, and logs no message text', async () => {
+    addCliSession('ou_1');
+    const err = Object.assign(new Error('database is locked while storing secret-refresh-token'), { code: 'SQLITE_BUSY' });
+    ensureValidated.mockRejectedValue(err);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(localDirectory.loadActiveCliUser('ou_1', null)).rejects.toMatchObject({
+        statusCode: 503, message: 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.',
+      });
+      expect(cliSessions('ou_1')).toBe(1);
+      expect(revoked('ou_1')).toBeUndefined();
+      const logged = error.mock.calls.map((c) => c.join(' ')).join('\n');
+      expect(logged).toContain('ou_1');
+      expect(logged).toContain('Error SQLITE_BUSY');
+      expect(logged).not.toContain('secret-refresh-token');
+      expect(logged).not.toContain('database is locked');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it.each(['unknown', 'inactive'])('ends the CLI sessions of a user the provider no longer vouches for (%s), 401', async (reason) => {
     addCliSession('ou_1');
     addCliSession('ou_2');
     ensureValidated.mockResolvedValue({ ok: false, reason });

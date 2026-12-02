@@ -11,6 +11,7 @@
  */
 
 import { Router } from 'express';
+import type { Request } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
@@ -89,6 +90,11 @@ function sessionEndMs(row: { session_expires_at: string | null; created_at: stri
  */
 function accessTokenTtlSeconds(sessionEnd: number, now: number): number {
   return Math.min(CLI_TOKEN_TTL_SECONDS, Math.floor((sessionEnd - now) / 1000));
+}
+
+/** True once the client's connection is closed: an answer would reach nobody. */
+function clientGone(req: Request): boolean {
+  return req.socket.destroyed;
 }
 
 function getCliSecret(): string {
@@ -236,6 +242,9 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
   // issued for the user as the identity directory has them now (Clerk, or in
   // OIDC mode the provider's re-check).
   const { role, email, displayName } = await getIdentityDirectory().loadActiveCliUser(code.user_id, code.org_id);
+  // The client left during the check: take nothing, so the approved code can
+  // still be collected by the next poll. Nobody is there to answer.
+  if (clientGone(req)) return;
 
   const secret = getCliSecret();
   const refreshToken = crypto.randomBytes(32).toString('hex');
@@ -354,6 +363,10 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   // Before extending the session, confirm the user still exists, still belongs
   // to the stored organization, and may sign in; take their role as it is now.
   const { role } = await getIdentityDirectory().loadActiveCliUser(stored.user_id, stored.org_id);
+  // The client left during the check (Ctrl-C on a slow check): swap nothing,
+  // so its refresh token still works. A new pair sent to a closed connection
+  // would end the sign-in.
+  if (clientGone(req)) return;
 
   const secret = getCliSecret();
   // The check above waits on the directory: the sign-in may have ended since.
