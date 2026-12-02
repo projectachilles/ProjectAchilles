@@ -32,7 +32,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 const { initializeTables } = await import('../../agent/database.js');
 const {
   upsertSignedInUser, takeRefreshClaim, newRefreshClaim, recordRefreshSuccess, recordRefreshFailure,
-  deactivateUserById, clearRefreshToken, releaseRefreshClaim,
+  deactivateUserById, clearRefreshToken, releaseRefreshClaim, readClaimedRefreshToken,
 } = await import('../authUsers.js');
 const { ensureValidated, CLAIM_STALE_MS, RETRY_AFTER_FAILURE_MS } = await import('../revalidation.js');
 const { createSession } = await import('../sessions.js');
@@ -90,7 +90,7 @@ describe('the refresh claim, across two connections to one database', () => {
     const mine = newRefreshClaim(now);
     const theirs = newRefreshClaim(now);
     expect(mine).not.toBe(theirs);
-    expect(as(first, () => takeRefreshClaim(id, mine, ...cutoffs(now)))).toMatchObject({ id, refreshClaimAt: mine });
+    expect(as(first, () => takeRefreshClaim(id, mine, ...cutoffs(now)))).toMatchObject({ user: { id, refreshClaimAt: mine } });
     expect(as(second, () => takeRefreshClaim(id, theirs, ...cutoffs(now)))).toBeNull();
     expect(row(second, id)).toMatchObject({ refresh_claim_at: mine });
   });
@@ -104,8 +104,48 @@ describe('the refresh claim, across two connections to one database', () => {
     }
     const later = at(62, 0, 1);
     const theirs = newRefreshClaim(later);
-    expect(as(second, () => takeRefreshClaim(id, theirs, ...cutoffs(later)))).toMatchObject({ refreshClaimAt: theirs });
+    expect(as(second, () => takeRefreshClaim(id, theirs, ...cutoffs(later)))).toMatchObject({ user: { refreshClaimAt: theirs } });
     expect(row(first, id)).toMatchObject({ refresh_claim_at: theirs });
+  });
+
+  it('a take-over records the earlier attempt as failed at the time of its claim, which does not hold back the take-over itself', () => {
+    const { id } = as(first, () => upsertSignedInUser(ana, 'admin', T0, 'token-1'));
+    const mine = newRefreshClaim(at(61));
+    expect(as(first, () => takeRefreshClaim(id, mine, ...cutoffs(at(61))))?.user?.refreshFailedAt).toBeNull();
+    // Just past the stale boundary: the failure time it records is 60.001 s old, past the 30 s back-off.
+    const later = at(62, 0, 1);
+    const taken = as(second, () => takeRefreshClaim(id, newRefreshClaim(later), ...cutoffs(later)));
+    expect(taken?.user).toMatchObject({ refreshFailedAt: at(61).toISOString() });
+    expect(row(first, id)).toMatchObject({ refresh_failed_at: at(61).toISOString() });
+  });
+
+  it('a claim taken when none was held records no failure, and a failure already recorded is kept', () => {
+    const { id } = as(first, () => upsertSignedInUser(ana, 'admin', T0, 'token-1'));
+    expect(as(first, () => takeRefreshClaim(id, newRefreshClaim(at(61)), ...cutoffs(at(61))))?.user?.refreshFailedAt).toBeNull();
+    // An older failure, and a stale claim on top of it.
+    first.prepare('UPDATE auth_users SET refresh_failed_at = ?, refresh_claim_at = ? WHERE id = ?')
+      .run(at(50).toISOString(), `${at(55).toISOString()}#0123456789abcdef`, id);
+    const taken = as(second, () => takeRefreshClaim(id, newRefreshClaim(at(61)), ...cutoffs(at(61))));
+    expect(taken?.user).toMatchObject({ refreshFailedAt: at(50).toISOString() });
+  });
+
+  it('the token is read only under the claim: a sign-in through the other connection after the claim leaves nothing to present', () => {
+    const { id } = as(first, () => upsertSignedInUser(ana, 'admin', T0, 'token-1'));
+    const mine = newRefreshClaim(at(61));
+    as(first, () => takeRefreshClaim(id, mine, ...cutoffs(at(61))));
+    expect(as(first, () => readClaimedRefreshToken(id, mine))).toEqual({ token: 'token-1' });
+    // The other process signs the user in: a new token, the claim cleared.
+    as(second, () => upsertSignedInUser(ana, 'admin', at(61, 1), 'token-of-the-sign-in'));
+    expect(as(first, () => readClaimedRefreshToken(id, mine))).toBeNull();
+  });
+
+  it('a claim taken on a row whose role is not one of the four is reported as taken, with no user', () => {
+    const { id } = as(first, () => upsertSignedInUser(ana, 'admin', T0, 'token-1'));
+    first.prepare("UPDATE auth_users SET role = 'superuser' WHERE id = ?").run(id);
+    const mine = newRefreshClaim(at(61));
+    expect(as(first, () => takeRefreshClaim(id, mine, ...cutoffs(at(61))))).toEqual({ user: null });
+    expect(row(second, id)).toMatchObject({ refresh_claim_at: mine });
+    expect(as(second, () => releaseRefreshClaim(id, mine))).toBe(true);
   });
 
   it('is not taken within 30 s of a failed attempt, by either connection', () => {

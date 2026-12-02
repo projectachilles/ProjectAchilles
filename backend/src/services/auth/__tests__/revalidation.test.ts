@@ -111,6 +111,16 @@ const cliTokenRevoked = (id: string) => isCliTokenRevoked(id, Math.floor(Date.no
 // attempts are counted at the client (the call goes through unchanged).
 const attempts = () => vi.spyOn(client, 'refresh');
 
+// A failure is stamped with the time of its write: the call's `now` plus the
+// real time the call took (milliseconds here, unless a test moves the clock).
+function expectWrittenAfter(value: string | null, start: Date, withinMs = 2_000): void {
+  expect(value).toEqual(expect.any(String));
+  const t = Date.parse(value!);
+  expect(t).toBeGreaterThanOrEqual(start.getTime());
+  expect(t).toBeLessThan(start.getTime() + withinMs);
+}
+const EPOCH = '1970-01-01T00:00:00.000Z';
+
 const lines = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.map((c) => c.map(String).join(' '));
 
 describe('constants', () => {
@@ -190,7 +200,9 @@ describe('the state of the row', () => {
     const { id } = await signIn();
     setColumn(id, 'refresh_claim_at', `${at(180, -5).toISOString()}#0123456789abcdef`);
     const before = raw(id);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    // The wait is measured on the monotonic clock (performance.now()); the
+    // wall clock (Date) is left real here, so a wait measured on it would not end.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     const read = vi.spyOn(testDb, 'prepare');
     let result: unknown = null;
     const pending = ensureValidated(id, at(180)).then((r) => { result = r; });
@@ -199,8 +211,8 @@ describe('the state of the row', () => {
     // It read the row again while waiting, about every 100 ms.
     expect(read.mock.calls.length).toBeGreaterThanOrEqual(40);
     await vi.advanceTimersByTimeAsync(200);
-    await pending;
     expect(result).toEqual({ ok: false, reason: 'unavailable' });
+    await pending;
     expect(vi.getTimerCount()).toBe(0);
     expect(raw(id)).toEqual(before);
     expect(p.refreshRequests()).toBe(0);
@@ -269,11 +281,11 @@ describe('an exchange with the provider', () => {
     // The provider spends the token, and the answer is cut off: our side sees `unavailable`.
     p.tamper({ refreshCutBody: true });
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true });
-    expect(raw(id).refresh_failed_at).toBe(at(61).toISOString());
+    expectWrittenAfter(raw(id).refresh_failed_at, at(61));
     // 31 s later the spent token is presented and refused.
     expect(await ensureValidated(id, at(61, 31))).toEqual({ ok: false, reason: 'expired' });
     expect(p.refreshRequests()).toBe(2);
-    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null, validated_at: T0.toISOString() });
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null, validated_at: EPOCH });
     expect(liveSessions(id)).toEqual([]);
     expect(cliRows(id)).toBe(0);
     expect(cliTokenRevoked(id)).toBe(true);
@@ -289,8 +301,9 @@ describe('an exchange with the provider', () => {
     const sealedBefore = raw(id).refresh_token_enc;
     const asked = attempts();
     p.down(true);
-    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { id, refreshFailedAt: at(61).toISOString(), refreshClaimAt: null } });
-    expect(raw(id)).toMatchObject({ refresh_failed_at: at(61).toISOString(), refresh_claim_at: null, validated_at: T0.toISOString() });
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { id, refreshClaimAt: null } });
+    expect(raw(id)).toMatchObject({ refresh_claim_at: null, validated_at: T0.toISOString() });
+    expectWrittenAfter(raw(id).refresh_failed_at, at(61));
     expect(raw(id).refresh_token_enc).toBe(sealedBefore);
     expect(readRefreshToken(id)).toBe(token);
     // Asked again after 30 s, still down: no second line for this user.
@@ -422,7 +435,9 @@ describe('ensureValidated', () => {
     p.down(true);
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true });
     p.down(false);
-    expect(await ensureValidated(id, at(61, 20))).toMatchObject({ ok: true, user: { refreshFailedAt: at(61).toISOString() } });
+    const failed = await ensureValidated(id, at(61, 20));
+    expect(failed).toMatchObject({ ok: true });
+    expectWrittenAfter(failed.ok ? failed.user.refreshFailedAt : null, at(61));
     expect(asked).toHaveBeenCalledTimes(1);
     expect(await ensureValidated(id, at(61, 31))).toMatchObject({
       ok: true, user: { validatedAt: at(61, 31).toISOString(), refreshFailedAt: null, refreshClaimAt: null },
@@ -452,7 +467,8 @@ describe('ensureValidated', () => {
     sessionsFor(id);
     // Per-request limits never fire here, so the 25 s overall limit is what ends the exchange.
     vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal);
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // performance too: the failure is stamped with the time of its write, 25 s after the call began.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
     p.tamper({ refreshDelayMs: 30_000 });
     let first: unknown = null;
     const pending = ensureValidated(id, at(61)).then((r) => { first = r; });
@@ -462,14 +478,19 @@ describe('ensureValidated', () => {
     await vi.advanceTimersByTimeAsync(200);
     await pending;
     expect(first).toMatchObject({ ok: true });
-    expect(raw(id)).toMatchObject({ refresh_failed_at: at(61).toISOString(), refresh_claim_at: null, active: 1 });
+    expect(raw(id)).toMatchObject({ refresh_claim_at: null, active: 1 });
+    expectWrittenAfter(raw(id).refresh_failed_at, at(61, 25), 1_000);
     // The provider's answer goes out at 30 s, to nobody.
     await vi.advanceTimersByTimeAsync(5_000);
     vi.useRealTimers();
 
-    expect(await ensureValidated(id, at(61, 31))).toEqual({ ok: false, reason: 'expired' });
+    // 31 s after the call began is only 6 s after the failure: not asked yet.
+    expect(await ensureValidated(id, at(61, 31))).toMatchObject({ ok: true });
+    expect(p.refreshRequests()).toBe(1);
+    // 30 s after the failure the spent token is presented and refused.
+    expect(await ensureValidated(id, at(61, 56))).toEqual({ ok: false, reason: 'expired' });
     expect(p.refreshRequests()).toBe(2);
-    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null });
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null, validated_at: EPOCH });
     expect(liveSessions(id)).toEqual([]);
     expect(cliRows(id)).toBe(0);
     expect(cliTokenRevoked(id)).toBe(true);
@@ -553,5 +574,248 @@ describe('ensureValidated', () => {
       expect(logged).not.toContain(s);
       expect(returned).not.toContain(s);
     }
+  });
+});
+
+// Wraps the shared client's refresh(): the real exchange runs, then `after`
+// runs before its outcome is handed back. The outcome is never changed.
+function afterExchange(after: () => Promise<void>) {
+  const original = client.refresh;
+  return vi.spyOn(client, 'refresh').mockImplementation(async (token, subject) => {
+    const outcome = await original(token, subject);
+    await after();
+    return outcome;
+  });
+}
+
+// SQLite triggers that make one kind of write fail, as a busy or broken database would.
+function failWritesOf(column: 'validated_at' | 'refresh_token_enc'): () => void {
+  testDb.exec(`CREATE TRIGGER fail_${column} BEFORE UPDATE OF ${column} ON auth_users
+    BEGIN SELECT RAISE(ABORT, 'database is locked'); END`);
+  return () => testDb.exec(`DROP TRIGGER fail_${column}`);
+}
+
+describe('an attempt that left no record', () => {
+  it('a take-over marks the earlier attempt as failed, so the refusal of its spent token ends in expired, not inactive', async () => {
+    const { info } = quiet();
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    // A's exchange reaches the provider, which rotates the token; its answer is held back.
+    p.tamper({ refreshDelayMs: 1_000 });
+    const first = ensureValidated(id, at(61));
+    await vi.waitFor(() => expect(p.refreshRequests()).toBe(1), { timeout: 5_000, interval: 5 });
+    const claimA = raw(id).refresh_claim_at!;
+    expect(claimA.slice(0, 24)).toBe(at(61).toISOString());
+    // Exactly 60 s after A's claim it is not stale yet: answered from the row, nothing written.
+    expect(await ensureValidated(id, at(62))).toMatchObject({ ok: true });
+    expect(p.refreshRequests()).toBe(1);
+    expect(raw(id)).toMatchObject({ refresh_claim_at: claimA, refresh_failed_at: null });
+    // One millisecond later B takes it over; the take-over records A's attempt
+    // as failed at the time of A's claim (older than 30 s, so B's own back-off does not stop it).
+    const markDuringB: (string | null)[] = [];
+    afterExchange(async () => { markDuringB.push(raw(id).refresh_failed_at); });
+    const b = await ensureValidated(id, new Date(at(62).getTime() + 1));
+    expect(p.refreshRequests()).toBe(2);
+    expect(markDuringB).toEqual([at(61).toISOString()]);
+    // B presented A's spent token and was refused: expired, still active.
+    expect(b).toEqual({ ok: false, reason: 'expired' });
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, refresh_claim_at: null, refresh_failed_at: null, validated_at: EPOCH });
+    expect(liveSessions(id)).toEqual([]);
+    expect(cliRows(id)).toBe(0);
+    expect(cliTokenRevoked(id)).toBe(true);
+    expect(lines(info).filter((l) => l.includes('was marked inactive'))).toEqual([]);
+    // A's late answer is discarded.
+    expect(await first).toEqual({ ok: false, reason: 'expired' });
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, validated_at: EPOCH });
+    // A new sign-in works.
+    await signIn(['admin'], at(63));
+    expect(await ensureValidated(id, at(64))).toMatchObject({ ok: true, user: { active: true, hasRefreshToken: true } });
+    expect(await ensureValidated(id, at(63 + 61))).toMatchObject({ ok: true, user: { validatedAt: at(63 + 61).toISOString() } });
+  });
+
+  it('the write of an answer fails after the provider rotated: the call rejects, the failure is recorded, and the next refusal is expired', async () => {
+    quiet();
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    const restore = failWritesOf('validated_at');
+    await expect(ensureValidated(id, at(61))).rejects.toThrow('database is locked');
+    restore();
+    expect(p.refreshRequests()).toBe(1);
+    expect(raw(id)).toMatchObject({ active: 1, refresh_claim_at: null, validated_at: T0.toISOString() });
+    expectWrittenAfter(raw(id).refresh_failed_at, at(61));
+    // The stored token is the one the provider spent.
+    expect(await ensureValidated(id, at(61, 31))).toEqual({ ok: false, reason: 'expired' });
+    expect(p.refreshRequests()).toBe(2);
+    expect(raw(id)).toMatchObject({ active: 1, refresh_token_enc: null, validated_at: EPOCH });
+    expect(liveSessions(id)).toEqual([]);
+  });
+
+  it('an error before the token is presented releases the claim and records no failure', async () => {
+    quiet();
+    const { id } = await signIn(['admin']);
+    // The stored value cannot be opened, and clearing it fails: the read throws before refresh() is called.
+    setColumn(id, 'refresh_token_enc', 'not-a-sealed-value');
+    const restore = failWritesOf('refresh_token_enc');
+    await expect(ensureValidated(id, at(61))).rejects.toThrow('database is locked');
+    restore();
+    expect(p.refreshRequests()).toBe(0);
+    expect(raw(id)).toMatchObject({ refresh_claim_at: null, refresh_failed_at: null, refresh_token_enc: 'not-a-sealed-value', active: 1 });
+  });
+});
+
+describe('a result that is discarded has no side effects', () => {
+  it.each([
+    ['refused with no failed attempt (would deactivate)', null],
+    ['refused after a failed attempt (would end the check)', '2026-12-01T10:30:00.000Z'],
+  ])('a sign-in during an exchange that is then %s: the user stays active with sessions and CLI', async (_name, failedAt) => {
+    quiet();
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    setColumn(id, 'refresh_failed_at', failedAt);
+    p.revokeRefreshTokens('sub-1');
+    let fresh: Awaited<ReturnType<typeof signIn>> | null = null;
+    afterExchange(async () => { fresh = await signIn(['admin'], at(61, 5)); });
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { active: true, validatedAt: at(61, 5).toISOString() } });
+    expect(raw(id)).toMatchObject({ active: 1, validated_at: at(61, 5).toISOString(), refresh_claim_at: null, refresh_failed_at: null });
+    expect(readRefreshToken(id)).toBe(fresh!.token);
+    expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
+    expect(cliRows(id)).toBe(1);
+    expect(cliTokenRevoked(id)).toBe(false);
+  });
+
+  it('a sign-in during an exchange that then answers with no mapped role: the user stays active with sessions and CLI', async () => {
+    quiet();
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    p.setUser({ sub: 'sub-1', roles: ['not-mapped'] });
+    afterExchange(async () => { await signIn(['admin'], at(61, 5)); });
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { active: true, role: 'admin' } });
+    expect(raw(id)).toMatchObject({ active: 1, validated_at: at(61, 5).toISOString() });
+    expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
+    expect(cliRows(id)).toBe(1);
+    expect(cliTokenRevoked(id)).toBe(false);
+  });
+
+  it("a take-over's first owner whose late answer carries another role leaves the sessions and the CLI alone", async () => {
+    await useProvider({ rotateRefreshTokens: false });
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    // A's answer will say analyst, and is held back.
+    p.setUser({ sub: 'sub-1', roles: ['analyst'] });
+    p.tamper({ refreshDelayMs: 1_000 });
+    const first = ensureValidated(id, at(61));
+    await vi.waitFor(() => expect(p.refreshRequests()).toBe(1), { timeout: 5_000, interval: 5 });
+    // B takes the stale claim over; the provider now says admin again: no role change.
+    p.setUser({ sub: 'sub-1', roles: ['admin'] });
+    expect(await ensureValidated(id, at(62, 1))).toMatchObject({ ok: true, user: { role: 'admin' } });
+    expect(await first).toMatchObject({ ok: true, user: { role: 'admin', validatedAt: at(62, 1).toISOString() } });
+    expect(raw(id)).toMatchObject({ role: 'admin', validated_at: at(62, 1).toISOString() });
+    expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
+    expect(cliRows(id)).toBe(1);
+    expect(cliTokenRevoked(id)).toBe(false);
+  });
+});
+
+describe('the end of a check after an inconclusive refusal', () => {
+  it('a waiter past the grace period gets expired, so does every later call, until a sign-in', async () => {
+    quiet();
+    const { id } = await signIn(['admin']);
+    sessionsFor(id);
+    setColumn(id, 'refresh_failed_at', at(100).toISOString());
+    p.revokeRefreshTokens('sub-1');
+    afterExchange(() => new Promise((r) => setTimeout(r, 300)));
+    const [owner, waiter] = await Promise.all([ensureValidated(id, at(180)), ensureValidated(id, at(180))]);
+    expect(owner).toEqual({ ok: false, reason: 'expired' });
+    expect(waiter).toEqual({ ok: false, reason: 'expired' });
+    expect(p.refreshRequests()).toBe(1);
+    expect(raw(id)).toMatchObject({ active: 1, validated_at: EPOCH, refresh_token_enc: null });
+    expect(await ensureValidated(id, at(181))).toEqual({ ok: false, reason: 'expired' });
+    await signIn(['admin'], at(182));
+    expect(await ensureValidated(id, at(183))).toMatchObject({ ok: true, user: { active: true } });
+  });
+});
+
+describe('the edges of the rules', () => {
+  it('a check exactly one interval old is due', async () => {
+    const { id } = await signIn();
+    expect(await ensureValidated(id, at(60))).toMatchObject({ ok: true, user: { validatedAt: at(60).toISOString() } });
+    expect(p.refreshRequests()).toBe(1);
+  });
+
+  it('a validated_at that does not parse: expired without a token; due with no grace with one', async () => {
+    quiet();
+    p.tamper({ noRefreshToken: true });
+    const plain = await signIn(['admin'], T0, 'sub-2');
+    testDb.prepare("UPDATE auth_users SET validated_at = 'not-a-time' WHERE id = ?").run(plain.id);
+    expect(await ensureValidated(plain.id, at(1))).toEqual({ ok: false, reason: 'expired' });
+
+    const { id } = await signIn();
+    testDb.prepare("UPDATE auth_users SET validated_at = 'not-a-time' WHERE id = ?").run(id);
+    const asked = attempts();
+    p.down(true);
+    expect(await ensureValidated(id, at(1))).toEqual({ ok: false, reason: 'unavailable' });
+    expect(asked).toHaveBeenCalledTimes(1);
+    p.down(false);
+    expect(await ensureValidated(id, at(2))).toMatchObject({ ok: true, user: { validatedAt: at(2).toISOString() } });
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  it('exactly 30 s after a failure the provider is not asked, and past the grace period the answer comes at once', async () => {
+    const { id } = await signIn();
+    setColumn(id, 'refresh_failed_at', at(180, -30).toISOString());
+    const started = Date.now();
+    expect(await ensureValidated(id, at(180))).toEqual({ ok: false, reason: 'unavailable' });
+    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(p.refreshRequests()).toBe(0);
+    expect(raw(id).refresh_claim_at).toBeNull();
+  }, 10_000);
+
+  it('past the grace period with no claim held after a refused claim, the answer comes at once (no wait for nobody)', async () => {
+    // A failure mark that does not parse (no process writes one) is the one
+    // state where the claim is refused while nobody holds it.
+    const { id } = await signIn();
+    setColumn(id, 'refresh_failed_at', 'not-a-time');
+    const started = Date.now();
+    expect(await ensureValidated(id, at(180))).toEqual({ ok: false, reason: 'unavailable' });
+    expect(Date.now() - started).toBeLessThan(WAIT_POLL_MS);
+    expect(p.refreshRequests()).toBe(0);
+  }, 10_000);
+
+  it('a live claim seen in the first read, within the grace period: one read, no claim attempt', async () => {
+    const { id } = await signIn();
+    setColumn(id, 'refresh_claim_at', `${at(61, -5).toISOString()}#0123456789abcdef`);
+    const statements = vi.spyOn(testDb, 'prepare');
+    expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true });
+    expect(statements.mock.calls.map((c) => String(c[0]).trim().split(/\s+/)[0])).toEqual(['SELECT']);
+  });
+
+  it('a waiter keeps waiting when the claim is taken over by another process, and gets its answer', async () => {
+    const { id } = await signIn(['admin']);
+    setColumn(id, 'refresh_claim_at', `${at(180, -5).toISOString()}#aaaaaaaaaaaaaaaa`);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    let result: unknown = null;
+    const pending = ensureValidated(id, at(180)).then((r) => { result = r; });
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Another process takes the claim over (and marks the earlier attempt failed).
+    testDb.prepare('UPDATE auth_users SET refresh_claim_at = ?, refresh_failed_at = ? WHERE id = ?')
+      .run(`${at(180, 1).toISOString()}#bbbbbbbbbbbbbbbb`, at(180, -5).toISOString(), id);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(result).toBeNull();
+    // Its exchange succeeds.
+    testDb.prepare("UPDATE auth_users SET refresh_claim_at = NULL, refresh_failed_at = NULL, validated_at = ?, role = 'operator' WHERE id = ?")
+      .run(at(180, 2).toISOString(), id);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(result).toMatchObject({ ok: true, user: { role: 'operator' } });
+    await pending;
+  });
+
+  it('past the grace period the unreachable line says requests are refused, with no time in the past', async () => {
+    const { warn } = quiet();
+    const { id } = await signIn();
+    p.down(true);
+    expect(await ensureValidated(id, at(180))).toEqual({ ok: false, reason: 'unavailable' });
+    expect(lines(warn).filter((l) => l.includes(id))).toEqual([
+      `[auth] The provider could not be reached to re-check user ${id}; requests are refused until it answers`,
+    ]);
   });
 });

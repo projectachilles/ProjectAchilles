@@ -172,15 +172,20 @@ export function upsertSignedInUser(
  * again; that user is then checked only when they sign in.
  */
 export function readRefreshToken(userId: string): string | null {
-  const db = getDatabase();
-  const row = db.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?')
+  const row = getDatabase().prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?')
     .get(userId) as { refresh_token_enc: string | null } | undefined;
   if (!row || row.refresh_token_enc === null) return null;
-  const token = unseal(refreshPurpose(userId), row.refresh_token_enc);
+  return openStoredToken(userId, row.refresh_token_enc);
+}
+
+// Unseals a stored value; one that does not open is cleared and logged (once
+// per process), and gives null.
+function openStoredToken(userId: string, stored: string): string | null {
+  const token = unseal(refreshPurpose(userId), stored);
   if (token !== null) return token;
   // Only the value that failed: a sign-in may have stored a new one meanwhile.
-  db.prepare('UPDATE auth_users SET refresh_token_enc = NULL WHERE id = ? AND refresh_token_enc = ?')
-    .run(userId, row.refresh_token_enc);
+  getDatabase().prepare('UPDATE auth_users SET refresh_token_enc = NULL WHERE id = ? AND refresh_token_enc = ?')
+    .run(userId, stored);
   if (!loggedUnopened) {
     loggedUnopened = true;
     console.warn(`[auth] The stored refresh token of user ${userId} could not be opened and was cleared: `
@@ -243,20 +248,47 @@ export function newRefreshClaim(now: Date): string {
 /**
  * Takes the refresh claim for an active user when nobody holds it (or the
  * holder's claim is older than `staleCutoffIso`) and no attempt failed after
- * `retryCutoffIso`. Returns the row as it is with the claim taken, or null
- * when the claim was not taken.
+ * `retryCutoffIso`. Returns null when the claim was not taken; otherwise the
+ * row as it is with the claim taken (`user` null when its stored role is not
+ * one of the four: the claim is taken all the same, and the caller releases it).
+ *
+ * Taking over a stale claim records the attempt that held it as failed, at
+ * the time of its claim, unless a failure is already recorded: that attempt
+ * may have presented the token and the provider may have spent it, and only a
+ * refusal with no failed attempt before it may deactivate a user. The WHERE
+ * clause and the SET expressions read the row as it was, so the back-off reads
+ * the old failure time, and the one recorded here (older than the stale
+ * period) never holds back the take-over itself. RETURNING gives the new row.
  */
 export function takeRefreshClaim(
   userId: string, claim: string, staleCutoffIso: string, retryCutoffIso: string,
-): AuthUser | null {
+): { user: AuthUser | null } | null {
   const row = getDatabase().prepare(`
-    UPDATE auth_users SET refresh_claim_at = @claim
+    UPDATE auth_users SET refresh_claim_at = @claim,
+      refresh_failed_at = CASE
+        WHEN refresh_claim_at IS NOT NULL AND refresh_failed_at IS NULL THEN substr(refresh_claim_at, 1, 24)
+        ELSE refresh_failed_at
+      END
     WHERE id = @id AND active = 1
       AND (refresh_claim_at IS NULL OR refresh_claim_at < @staleCutoff)
       AND (refresh_failed_at IS NULL OR refresh_failed_at < @retryCutoff)
     RETURNING ${COLUMNS}
   `).get({ id: userId, claim, staleCutoff: staleCutoffIso, retryCutoff: retryCutoffIso }) as AuthUserRow | undefined;
-  return row ? toAuthUser(row) : null;
+  return row ? { user: toAuthUser(row) } : null;
+}
+
+/**
+ * The refresh token, read only while this call holds the claim: null when it
+ * does not (a sign-in or a take-over came first, and its token is not this
+ * call's to present); otherwise the token, or `token: null` when none is
+ * stored or the stored value does not open (it is then cleared, as
+ * readRefreshToken does).
+ */
+export function readClaimedRefreshToken(userId: string, claim: string): { token: string | null } | null {
+  const row = getDatabase().prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ? AND refresh_claim_at = ?')
+    .get(userId, claim) as { refresh_token_enc: string | null } | undefined;
+  if (!row) return null;
+  return { token: row.refresh_token_enc === null ? null : openStoredToken(userId, row.refresh_token_enc) };
 }
 
 const OWNED = 'id = @id AND refresh_claim_at = @claim';
@@ -298,15 +330,20 @@ export function deactivateUserById(userId: string, claim: string): boolean {
     .run({ id: userId, claim }).changes > 0;
 }
 
+/** The validated_at of a user whose check ended without an answer: every judgement of the row is then `expired`. */
+export const NEVER_VALIDATED = '1970-01-01T00:00:00.000Z';
+
 /**
  * Ends the user's check without deactivating them: the refresh token, the
- * claim and the failure mark are cleared, `active` is left as it is. The
- * caller ends the user's sessions; the person signs in again.
+ * claim and the failure mark are cleared, validated_at is set to the epoch
+ * (so the row reads `expired` until a sign-in writes a fresh time), and
+ * `active` is left as it is. The caller ends the user's sessions; the person
+ * signs in again.
  */
 export function clearRefreshToken(userId: string, claim: string): boolean {
   return getDatabase().prepare(`UPDATE auth_users SET refresh_token_enc = NULL, refresh_claim_at = NULL,
-      refresh_failed_at = NULL WHERE ${OWNED}`)
-    .run({ id: userId, claim }).changes > 0;
+      refresh_failed_at = NULL, validated_at = @epoch WHERE ${OWNED}`)
+    .run({ id: userId, claim, epoch: NEVER_VALIDATED }).changes > 0;
 }
 
 /** Releases the claim without recording anything. */
