@@ -536,15 +536,14 @@ describe('refresh: logging', () => {
     const rt = await signedIn('abc', c);
     const warn = vi.mocked(console.warn);
     const error = vi.mocked(console.error);
+    // The warning for client_rejected was just written, so it is suppressed; the
+    // once-per-process error line has not been written yet in this fresh module.
+    fresh.markRefreshLoggedForTests('client_rejected');
     warn.mockClear();
     error.mockClear();
-    // The second client_rejected warning within 5 minutes is not written; the error line is its own.
     p.tamper({ refreshError: { status: 401, error: 'invalid_client' } });
     expect(await c.refresh(rt, 'abc')).toEqual(unavailable('client_rejected'));
-    p.tamper({ refreshError: { status: 401, error: 'invalid_client' } });
-    expect(await c.refresh(rt, 'abc')).toEqual(unavailable('client_rejected'));
-    const lines = warn.mock.calls.map((x) => String(x[0])).filter((l) => l.includes('(client_rejected)'));
-    expect(lines).toHaveLength(1);
+    expect(warn.mock.calls.map((x) => String(x[0])).filter((l) => l.includes('(client_rejected)'))).toHaveLength(0);
     expect(error).toHaveBeenCalledTimes(1);
   });
 

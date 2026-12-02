@@ -69,8 +69,8 @@ beforeEach(async () => {
   // Date alone is faked, so the 5-second deadline of a call that waits for
   // another process's exchange (measured on performance.now()) runs in real
   // time, while the times it compares come from this clock: a test whose
-  // claim overlaps another past the grace period would wait in real time, or
-  // hang if the clock is never moved. None here does.
+  // claim overlaps another past the grace period would wait the full 5
+  // seconds of real time and meet the test's own time limit. None here does.
   T0 = Date.now();
   vi.useFakeTimers({ toFake: ['Date'], now: T0 });
   vi.spyOn(console, 'warn').mockImplementation(() => {});

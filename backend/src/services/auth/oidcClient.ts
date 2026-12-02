@@ -271,6 +271,11 @@ export function resetRefreshLogForTests(): void {
   refreshLoggedAt.clear();
 }
 
+/** Lets a test arrange that a reason's warning was just written, so the next one is left out. */
+export function markRefreshLoggedForTests(why: string): void {
+  refreshLoggedAt.set(why, Date.now());
+}
+
 type RefreshOk = Extract<RefreshOutcome, { kind: 'ok' }>;
 // An exchange's result before it is logged: only the result that settles
 // refresh() is logged, so a late one leaves no line.

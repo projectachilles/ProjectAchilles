@@ -22,7 +22,7 @@ function recheckText(settings: SignInSettings): string | null {
   if (typeof revalidateMinutes !== 'number' || typeof refreshTokens !== 'object' || refreshTokens === null) return null;
   const { users, withToken } = refreshTokens;
   if (typeof users !== 'number' || typeof withToken !== 'number') return null;
-  if (users === 0) return `every ${revalidateMinutes} min · no users have signed in yet`;
+  if (users === 0) return `every ${revalidateMinutes} min · no active users`;
   if (withToken === 0) return `every ${revalidateMinutes} min · no refresh token issued, so users are checked only when they sign in`;
   return users === 1
     ? `every ${revalidateMinutes} min · 1 of 1 user has a refresh token`

@@ -143,7 +143,7 @@ describe('SignInTab', () => {
   it('says nobody has signed in yet on a new install', async () => {
     getSettings.mockResolvedValue(settings({ revalidateMinutes: 45, refreshTokens: { users: 0, withToken: 0 } }));
     render(<SignInTab />);
-    expect(await screen.findByText('every 45 min · no users have signed in yet')).toBeInTheDocument();
+    expect(await screen.findByText('every 45 min · no active users')).toBeInTheDocument();
     expect(screen.queryByText(/no refresh token issued/)).not.toBeInTheDocument();
   });
 
