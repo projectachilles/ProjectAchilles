@@ -1299,9 +1299,10 @@ exit 0
 // OIDC sign-in mode (AUTH_MODE=oidc)
 // ---------------------------------------------------------------------------
 
-// testProviderCA stands in for an identity provider's private CA. The engine
-// only checks that the file holds a PEM certificate header.
-const testProviderCA = "-----BEGIN CERTIFICATE-----\nMIIBplaceholderNotARealCertificate\n-----END CERTIFICATE-----\n"
+// testProviderCA stands in for an identity provider's private CA: a real
+// certificate, generated once per test binary (the engine parses every
+// certificate block, as the backend does).
+var testProviderCA = testCertPEM("Test Provider CA")
 
 // newOIDCSandbox writes the config acme-http.env (which holds no Clerk key) +
 // configs/<name>.env + extra.
@@ -1499,7 +1500,7 @@ func TestEngineOIDCRefusals(t *testing.T) {
 		{name: "CA file without a certificate", extra: "OIDC_CA_CERT_FILE=certs/notes.pem\n",
 			files: map[string]string{"certs/notes.pem": "not a certificate\n"}, msg: "OIDC_CA_CERT_FILE"},
 		{name: "CA path is a folder", extra: "OIDC_CA_CERT_FILE=certs\n",
-			files: map[string]string{"certs/provider-ca.pem": testProviderCA}, msg: "OIDC_CA_CERT_FILE"},
+			files: map[string]string{"certs/provider-ca.pem": testProviderCA}, msg: "OIDC_CA_CERT_FILE (<root>/certs) is not a readable file."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1510,7 +1511,7 @@ func TestEngineOIDCRefusals(t *testing.T) {
 			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
 			e, ok := failEvent(t, r)
 			// The config path holds the test's name, which may name the key.
-			text := strings.ReplaceAll(e.text, s.cfg, "<config>")
+			text := strings.ReplaceAll(strings.ReplaceAll(e.text, s.cfg, "<config>"), s.root, "<root>")
 			if r.code == 0 || !ok || e.id != "validate" || !strings.Contains(text, c.msg) {
 				t.Fatalf("want ::fail validate mentioning %q\n%s", c.msg, r)
 			}
@@ -1586,14 +1587,21 @@ func TestEngineOIDCCACertFile(t *testing.T) {
 // An install that signs in with OIDC is never switched back to Clerk by a
 // config that forgot AUTH_MODE, unless the caller says so.
 func TestEngineOIDCGuard(t *testing.T) {
-	for _, form := range []string{"AUTH_MODE='oidc'", "AUTH_MODE=oidc", `AUTH_MODE="oidc"`} {
+	// Every form Compose's env-file parser reads as AUTH_MODE=oidc; the last
+	// AUTH_MODE line wins.
+	for _, form := range []string{
+		"AUTH_MODE='oidc'", "AUTH_MODE=oidc", `AUTH_MODE="oidc"`,
+		"export AUTH_MODE=oidc", "  AUTH_MODE=oidc", "AUTH_MODE = oidc", "AUTH_MODE=oidc # sign-in",
+		"AUTH_MODE='oidc'\r", "AUTH_MODE=clerk\nAUTH_MODE=oidc", "# AUTH_MODE=clerk\nAUTH_MODE=oidc",
+	} {
 		t.Run(form, func(t *testing.T) {
 			s := newSandbox(t, "acme-http", "")
-			existing := "NODE_ENV=production\n" + form + "\nOIDC_ISSUER='https://login.example.com/realms/achilles'\n"
+			existing := "NODE_ENV=production\r\n" + form + "\nOIDC_ISSUER='https://login.example.com/realms/achilles'\n"
 			writeFile(t, s.path("backend", ".env"), existing, 0o600)
 			r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
 			want := "This install signs in with OIDC (backend/.env), but " + s.cfg +
-				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk."
+				" does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk." +
+				" To switch on purpose, run again with ACHILLES_SWITCH_AUTH_MODE=1."
 			e, ok := failEvent(t, r)
 			if r.code == 0 || !ok || e.id != "validate" || e.text != want {
 				t.Fatalf("want ::fail validate %s\n%s", want, r)
@@ -1613,11 +1621,15 @@ func TestEngineOIDCGuard(t *testing.T) {
 		}
 	})
 
-	t.Run("an install on Clerk re-runs", func(t *testing.T) {
-		s := newSandbox(t, "acme-http", "")
-		writeFile(t, s.path("backend", ".env"), "AUTH_MODE=clerk\n", 0o600)
-		s.mustRun(t, nil)
-	})
+	for _, existing := range []string{
+		"AUTH_MODE=clerk\n", "AUTH_MODE=oidc\nAUTH_MODE=clerk\n", "# AUTH_MODE=oidc\n", "AUTH_MODE_X=oidc\n", "AUTH_MODE=oidcx\n",
+	} {
+		t.Run("an install on Clerk re-runs: "+existing, func(t *testing.T) {
+			s := newSandbox(t, "acme-http", "")
+			writeFile(t, s.path("backend", ".env"), existing, 0o600)
+			s.mustRun(t, nil)
+		})
+	}
 
 	t.Run("an OIDC install re-runs in OIDC mode", func(t *testing.T) {
 		s := newOIDCSandbox(t, "oidc-minimal", "")
@@ -1769,6 +1781,7 @@ exec "$(dirname "$0")/docker-stub" "$@"
 			s := newOIDCSandbox(t, "oidc-minimal", "")
 			addFullRunStubs(t, s)
 			failingDocker(t, s, c.logs)
+			before := time.Now().UTC().Add(-time.Second)
 			r := s.run(t, full, s.cfg)
 			if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "up" {
 				t.Fatalf("want exit != 0 and ::fail up\n%s", r)
@@ -1784,10 +1797,9 @@ exec "$(dirname "$0")/docker-stub" "$@"
 					t.Errorf("output shows %q\n%s", n, r)
 				}
 			}
-			logs := strings.Join(stubLines(t, s, "docker"), "\n")
-			if !strings.Contains(logs, "docker compose -f "+s.path("docker-compose.server.yml")+" logs --no-color --no-log-prefix --tail 60 backend") {
-				t.Errorf("want the backend's last 60 log lines read, got:\n%s", logs)
-			}
+			// The last 60 lines since this run's `up` started, so an older
+			// container's refusal is never shown.
+			assertLogsSince(t, s, before)
 		})
 	}
 

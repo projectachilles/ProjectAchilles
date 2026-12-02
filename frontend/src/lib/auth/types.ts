@@ -45,6 +45,11 @@ export interface AuthImplementation {
   ProfileScreen: ComponentType;
   /** Called by the API client on a 401. Clerk: nothing. */
   onUnauthorized?(): void;
+  /**
+   * Called by the API client on a 403 whose body has no code: the backend
+   * refused a permission, so the role it holds may have changed. Clerk: nothing.
+   */
+  onForbidden?(): void;
   /** Called by the API client on a 403 with code 'csrf_token'. Resolves true when the request is worth repeating. */
   refreshCsrf?(): Promise<boolean>;
   /** Called by a page's "Sign in" button before it moves to /sign-in: the sign-in screen then starts at once. Clerk: nothing. */

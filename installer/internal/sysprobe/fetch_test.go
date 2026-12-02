@@ -18,6 +18,13 @@ import (
 
 const testFetchTimeout = 5 * time.Second
 
+// fetchJSON is fetchDocument's body, for the tests about everything but the
+// trust flag.
+func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) ([]byte, error) {
+	f, err := fetchDocument(ctx, raw, caFile, timeout)
+	return f.Body, err
+}
+
 func TestFetchJSONPlain(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -319,9 +326,12 @@ func TestNoCodeSkipsCertificateVerification(t *testing.T) {
 			return err
 		}
 		scanned++
-		if bytes.Contains(b, []byte("InsecureSkipVerify")) {
-			rel, _ := filepath.Rel(root, p)
-			t.Errorf("%s names InsecureSkipVerify", rel)
+		// A custom verifier can accept what the standard check refuses.
+		for _, name := range []string{"InsecureSkipVerify", "VerifyPeerCertificate", "VerifyConnection"} {
+			if bytes.Contains(b, []byte(name)) {
+				rel, _ := filepath.Rel(root, p)
+				t.Errorf("%s names %s", rel, name)
+			}
 		}
 		return nil
 	})
@@ -330,5 +340,34 @@ func TestNoCodeSkipsCertificateVerification(t *testing.T) {
 	}
 	if scanned < 20 {
 		t.Fatalf("only %d Go files scanned under %s", scanned, root)
+	}
+}
+
+// A non-200 answer carries its status, for a message that says what to do.
+func TestFetchJSONStatusError(t *testing.T) {
+	for _, code := range []int{http.StatusNotFound, http.StatusInternalServerError, http.StatusFound} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if code == http.StatusFound {
+				http.Redirect(w, r, "/elsewhere", code)
+				return
+			}
+			w.WriteHeader(code)
+		}))
+		_, err := fetchJSON(context.Background(), srv.URL, "", testFetchTimeout)
+		host := strings.TrimPrefix(srv.URL, "http://")
+		srv.Close()
+		var se *StatusError
+		if !errors.Is(err, ErrBadAnswer) || !errors.As(err, &se) || se.Status != code {
+			t.Errorf("%d: want ErrBadAnswer with a StatusError, got %v", code, err)
+			continue
+		}
+		// A redirect carries where it points, quoted: what the error says.
+		want := ""
+		if code == http.StatusFound {
+			want = `"` + host + `"`
+		}
+		if se.Redirect != want {
+			t.Errorf("%d: Redirect = %q, want %q", code, se.Redirect, want)
+		}
 	}
 }

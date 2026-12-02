@@ -29,8 +29,11 @@ const { mockCurrentFingerprintMap } = vi.hoisted(() => ({
   mockCurrentFingerprintMap: vi.fn(async (): Promise<Map<string, { fingerprint: string; commit: string | null }> | undefined> => undefined),
 }));
 vi.mock('../../browser/currentFingerprints.js', () => ({ currentFingerprintMap: mockCurrentFingerprintMap }));
-vi.mock('../../notices/userLabel.js', () => ({
-  resolveUserLabel: async (id: string) => (id === 'user_jane' ? 'Jane Doe (jane@x.io)' : id),
+const resolveUserLabel = vi.hoisted(() => vi.fn(async (id: string) =>
+  (id === 'user_jane' ? 'Jane Doe (jane@x.io)' : id === 'ou_ana' ? 'Ana (ana@x.io)' : id)));
+vi.mock('../../notices/userLabel.js', async (importOriginal) => ({
+  isUserId: (await importOriginal<typeof import('../../notices/userLabel.js')>()).isUserId,
+  resolveUserLabel,
 }));
 
 const { getRunMatrix, computeRunTotals, listRuns, listAllRuns, runMatrixCsv } = await import('../matrix.js');
@@ -40,13 +43,16 @@ const { insertNotice } = await import('../../notices/notices.repo.js');
 const ORG = 'org-1';
 let seq = 0;
 
-function insertRun(id: string, campaignId: string, snapshot: object, noticeId: string | null = null, org = ORG, startedAt = new Date().toISOString()) {
+function insertRun(
+  id: string, campaignId: string, snapshot: object, noticeId: string | null = null, org = ORG,
+  startedAt = new Date().toISOString(), startedBy = 'u1',
+) {
   testDb
     .prepare(
       `INSERT INTO campaign_runs (id, campaign_id, org_id, started_by, started_at, notice_id, snapshot, task_count)
-       VALUES (?, ?, ?, 'u1', ?, ?, ?, 1)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
     )
-    .run(id, campaignId, org, startedAt, noticeId, JSON.stringify(snapshot));
+    .run(id, campaignId, org, startedBy, startedAt, noticeId, JSON.stringify(snapshot));
 }
 
 function insertTask(o: {
@@ -296,8 +302,27 @@ describe('campaign run matrix', () => {
     expect((await listAllRuns(undefined, 25, 0)).total).toBe(6);
   });
 
+  it('a run started by an OIDC user (browser or CLI token) shows the name', async () => {
+    insertRun('r20', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'ou_ana' }, null, ORG, undefined, 'ou_ana');
+    expect((await getRunMatrix('r20', ORG)).run.started_by_name).toBe('Ana (ana@x.io)');
+  });
+
+  it('a stored name that looks like another user\'s id is shown as stored, and nobody is looked up', async () => {
+    resolveUserLabel.mockClear();
+    insertRun('r21', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'ou_ana' }, null, ORG, undefined, 'ou_mallory');
+    insertRun('r22', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'user_jane' }, null, ORG, undefined, 'user_mallory');
+    expect((await getRunMatrix('r21', ORG)).run.started_by_name).toBe('ou_ana');
+    expect((await getRunMatrix('r22', ORG)).run.started_by_name).toBe('user_jane');
+    expect(resolveUserLabel).not.toHaveBeenCalled();
+  });
+
+  it('a run with no stored name resolves its own starter id', async () => {
+    insertRun('r23', 'c1', snap(['t1'], ['a1']), null, ORG, undefined, 'ou_ana');
+    expect((await getRunMatrix('r23', ORG)).run.started_by_name).toBe('Ana (ana@x.io)');
+  });
+
   it('started_by_name stored as a Clerk user id is resolved for display', async () => {
-    insertRun('r19', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'user_jane' });
+    insertRun('r19', 'c1', { ...snap(['t1'], ['a1']), started_by_name: 'user_jane' }, null, ORG, undefined, 'user_jane');
     expect((await getRunMatrix('r19', ORG)).run.started_by_name).toBe('Jane Doe (jane@x.io)');
     expect((await listRuns('c1', ORG, 25, 0)).items[0].started_by_name).toBe('Jane Doe (jane@x.io)');
   });

@@ -117,8 +117,8 @@ func (d *doneScreen) adminStep(url string) string {
 func OIDCSteps(c *config.Config) []string {
 	return []string{
 		"Register this redirect URI at the provider:", // the URI follows on its own line
-		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) at %s.",
-			adminRoleValues(c.OIDCRoleMap), orDefault(c.OIDCProviderName, "your identity provider")),
+		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) in the \"%s\" claim at %s.",
+			adminRoleValues(c.OIDCRoleMap), shownValue(orDefault(c.OIDCRoleClaim, "roles")), orDefault(c.OIDCProviderName, "your identity provider")),
 	}
 }
 
@@ -161,6 +161,10 @@ func (d *doneScreen) build(whole bool) []string {
 	add("  " + t.Muted.Render("URL     ") + t.Code.Render(url))
 	if ip := strings.Trim(c.CaddyBindIP, "[]"); ip != "" {
 		add("  " + t.Muted.Render("IP      ") + ip)
+	}
+	if c.IsOIDC() && d.s.providerUnreachable {
+		// The operator chose Continue anyway on Login.
+		para(t.warn("During the install this server could not reach the provider. Nobody can sign in until it can reach "+shownValue(c.OIDCIssuer)+"."), "")
 	}
 	add("")
 

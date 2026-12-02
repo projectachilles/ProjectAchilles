@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -507,6 +508,13 @@ func (c Config) validateOIDC() []Problem {
 	default:
 		add("OIDC_TOKEN_AUTH_METHOD", "Invalid OIDC_TOKEN_AUTH_METHOD (expected: basic | post)")
 	}
+	// The backend's rules (authConfig.ts), on the value as it reads it (trimmed).
+	if strings.TrimSpace(c.OIDCOrgID) == "default" {
+		add("OIDC_ORG_ID", `OIDC_ORG_ID cannot be "default"`)
+	}
+	if sc := strings.TrimSpace(c.OIDCScopes); sc != "" && !slices.Contains(strings.Fields(sc), "openid") {
+		add("OIDC_SCOPES", "OIDC_SCOPES must include openid")
+	}
 	if strings.TrimSpace(c.OIDCRoleMap) != "" && !bad["OIDC_ROLE_MAP"] {
 		if _, err := ParseRoleMap(c.OIDCRoleMap); err != nil {
 			add("OIDC_ROLE_MAP", "OIDC_ROLE_MAP: "+err.Error())
@@ -547,6 +555,12 @@ func issuerProblem(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Hostname() == "" {
 		return needHTTPS
+	}
+	// The backend's URL parser refuses a port above 65535.
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n > 65535 {
+			return "OIDC_ISSUER must be a URL: its port is above 65535."
+		}
 	}
 	host := strings.ToLower(u.Hostname())
 	switch u.Scheme {

@@ -14,8 +14,8 @@ func TestRealSystemFetchJSON(t *testing.T) {
 	defer srv.Close()
 
 	var s System = RealSystem{}
-	body, err := s.FetchJSON(context.Background(), srv.URL, "")
-	if err != nil || string(body) != `{"issuer":"x"}` {
-		t.Fatalf("FetchJSON = %q, %v", body, err)
+	f, err := s.FetchJSON(context.Background(), srv.URL, "")
+	if err != nil || string(f.Body) != `{"issuer":"x"}` || f.StoreUnknown {
+		t.Fatalf("FetchJSON = %+v, %v", f, err)
 	}
 }

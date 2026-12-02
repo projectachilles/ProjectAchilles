@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -135,15 +136,34 @@ func (r *reviewScreen) rows() []string {
 		row("Sign-in", "Your identity provider (OIDC) · "+orDefault(c.OIDCProviderName, "your organization"))
 		row("", "issuer "+c.OIDCIssuer)
 		row("", "client ID "+c.OIDCClientID)
-		row("", "client secret "+mask(c.OIDCClientSecret))
-		if c.OIDCTokenAuthMethod == "post" {
+		row("", "client secret "+maskOIDCSecret(c.OIDCClientSecret))
+		switch c.OIDCTokenAuthMethod {
+		case "":
+		case "post":
 			row("", "token auth method post (secret in the request body)")
+		default:
+			row("", "token auth method "+shownValue(c.OIDCTokenAuthMethod))
 		}
 		row("", "redirect URI to register at the provider:")
 		// From column 0, never cut: the admin types it into the provider.
 		out = append(out, hardBreak(oidccheck.RedirectURI(c.AchillesDomain), r.s.width)...)
 		if c.OIDCCACertFile != "" {
 			row("", "CA file "+c.OIDCCACertFile)
+		}
+		// The role map, broken after a comma (never inside a pair, never cut)
+		// to the value column's width.
+		for _, part := range breakAfterCommas("role map ", shownValue(orDefault(c.OIDCRoleMap, config.DefaultOIDCRoleMap)), max(r.s.width-labelW, 10)) {
+			row("", part)
+		}
+		// The settings no screen asks for, when set.
+		for _, s := range [][2]string{
+			{"organization id", c.OIDCOrgID}, {"role claim", c.OIDCRoleClaim}, {"scopes", c.OIDCScopes},
+			{"logout", c.OIDCLogout}, {"session idle minutes", c.OIDCSessionIdleMinutes},
+			{"session max hours", c.OIDCSessionMaxHours}, {"revalidate minutes", c.OIDCRevalidateMinutes},
+		} {
+			if s[1] != "" {
+				row("", s[0]+" "+shownValue(s[1]))
+			}
 		}
 	} else {
 		clerk := "(not set)"
@@ -195,15 +215,87 @@ func (r *reviewScreen) rows() []string {
 	return out
 }
 
+// offScreenKeys are the settings no wizard screen asks for.
+var offScreenKeys = map[string]bool{
+	"OIDC_SCOPES": true, "OIDC_ROLE_CLAIM": true, "OIDC_ORG_ID": true, "OIDC_LOGOUT": true,
+	"OIDC_SESSION_IDLE_MINUTES": true, "OIDC_SESSION_MAX_HOURS": true, "OIDC_REVALIDATE_MINUTES": true,
+	"OIDC_TOKEN_AUTH_METHOD": true,
+}
+
+// offScreenFix says how to fix a problem in an offScreenKeys setting.
+const offScreenFix = "This setting is not on any screen: edit deploy.config.env, or after installing use achilles-installer auth set."
+
+// shownValue makes a value read from deploy.config.env safe to print: every
+// character outside printable ASCII written as a Go escape, capped.
+// breakAfterCommas lays out prefix + a comma-separated list (the role map)
+// in lines of at most width characters: a line breaks after a comma (or
+// after prefix) when the next pair does not fit, never inside a pair; only
+// a pair longer than a whole line is broken, where the line ends, at
+// character boundaries (hardBreak). Nothing is added or cut: the lines join
+// back to the text.
+func breakAfterCommas(prefix, value string, width int) []string {
+	width = max(width, 1)
+	words := []string{prefix}
+	for i, pair := range strings.Split(value, ",") {
+		if i > 0 {
+			words[len(words)-1] += ","
+		}
+		words = append(words, pair)
+	}
+	var out []string
+	cur := ""
+	for _, w := range words {
+		switch {
+		case lipgloss.Width(cur+w) <= width:
+			cur += w
+		case lipgloss.Width(w) <= width:
+			out, cur = append(out, cur), w
+		default: // longer than a line: broken where the line ends, never cut
+			parts := hardBreak(cur+w, width)
+			out, cur = append(out, parts[:len(parts)-1]...), parts[len(parts)-1]
+		}
+	}
+	return append(out, cur)
+}
+
+func shownValue(v string) string {
+	r, cut := []rune(v), false
+	if len(r) > 200 {
+		r, cut = r[:200], true
+	}
+	q := strconv.QuoteToASCII(string(r))
+	q = q[1 : len(q)-1]
+	if cut {
+		q += "..."
+	}
+	return q
+}
+
 // fixed is the body text below the scrolled rows.
 func (r *reviewScreen) fixed() string {
 	t := r.s.theme
 	w := r.s.width - 2
 	var b strings.Builder
 	if len(r.problems) > 0 {
-		b.WriteString(t.bad("These settings are incomplete; go back (esc) and fix them:") + "\n")
+		var onScreen, offScreen []config.Problem
 		for _, p := range r.problems {
-			b.WriteString("  " + t.Fail.Render(p.Key) + ": " + p.Message + "\n")
+			if offScreenKeys[p.Key] {
+				offScreen = append(offScreen, p)
+			} else {
+				onScreen = append(onScreen, p)
+			}
+		}
+		if len(onScreen) > 0 {
+			b.WriteString(t.bad("These settings are incomplete; go back (esc) and fix them:") + "\n")
+			for _, p := range onScreen {
+				b.WriteString("  " + t.Fail.Render(p.Key) + ": " + p.Message + "\n")
+			}
+		}
+		if len(offScreen) > 0 {
+			b.WriteString(t.bad(wrap(offScreenFix, w)) + "\n")
+			for _, p := range offScreen {
+				b.WriteString("  " + t.Fail.Render(p.Key) + ": " + p.Message + "\n")
+			}
 		}
 		return strings.TrimRight(b.String(), "\n")
 	}

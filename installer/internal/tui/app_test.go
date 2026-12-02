@@ -61,6 +61,8 @@ type fakeSys struct {
 	unreachable map[string]bool // URLs whose HTTPReachable fails
 	// fetch answers FetchJSON; nil = an error.
 	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
+	// storeUnknown is FetchJSON's flag on a successful answer.
+	storeUnknown bool
 }
 
 func (f fakeSys) MemTotalBytes() (uint64, error) {
@@ -77,11 +79,15 @@ func (f fakeSys) HTTPReachable(_ context.Context, url string) error {
 	}
 	return nil
 }
-func (f fakeSys) FetchJSON(ctx context.Context, url, caFile string) ([]byte, error) {
+func (f fakeSys) FetchJSON(ctx context.Context, url, caFile string) (sysprobe.Fetched, error) {
 	if f.fetch == nil {
-		return nil, errors.New("fakeSys: FetchJSON not set")
+		return sysprobe.Fetched{}, errors.New("fakeSys: FetchJSON not set")
 	}
-	return f.fetch(ctx, url, caFile)
+	b, err := f.fetch(ctx, url, caFile)
+	if err != nil {
+		return sysprobe.Fetched{}, err
+	}
+	return sysprobe.Fetched{Body: b, StoreUnknown: f.storeUnknown}, nil
 }
 func (fakeSys) DockerVersion() (string, error)     { return "27.3.1", nil }
 func (fakeSys) TimeSynced() (bool, error)          { return true, nil }
@@ -112,12 +118,22 @@ func (r fakeResolver) LookupHost(_ context.Context, host string) ([]string, erro
 	return nil, notFound(host)
 }
 
+// testScript stands in for scripts/deploy-server.sh: only its OIDC marker is
+// read (never run).
+const testScript = "#!/usr/bin/env bash\n# test stand-in\nOIDC_KEYS=(OIDC_ISSUER OIDC_CLIENT_ID)\n"
+
+// testDeps is a new install's dependencies: a temp checkout (CheckoutDir and
+// RepoRoot) with a deploy script that supports OIDC and no backend/.env.
+// Tests that pin a path on screen set RepoRoot to a fixed name; the wizard
+// still reads the temp checkout.
 func testDeps(t *testing.T) Deps {
 	t.Helper()
 	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "scripts", "deploy-server.sh"), testScript)
 	return Deps{
-		System:   fakeSys{},
-		Resolver: fakeResolver{ns: map[string]bool{"example.com": true}, hosts: map[string][]string{testHost: {testIP}}},
+		CheckoutDir: root,
+		System:      fakeSys{},
+		Resolver:    fakeResolver{ns: map[string]bool{"example.com": true}, hosts: map[string][]string{testHost: {testIP}}},
 		Interfaces: func() []sysprobe.Iface {
 			return []sysprobe.Iface{{Name: "ens18", IP: testIP, CIDR: "10.0.5.0/24", Default: true}}
 		},
@@ -126,6 +142,40 @@ func testDeps(t *testing.T) Deps {
 		CADir:      filepath.Join(t.TempDir(), "ca"),
 		Now:        func() time.Time { return testNow },
 	}
+}
+
+func writeTestFile(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// installAs makes deps' checkout an install in mode, as the deploy script
+// leaves it: a backend/.env (a test stand-in, no secrets) whose AUTH_MODE
+// line is written for OIDC only.
+func installAs(t *testing.T, deps Deps, mode string) {
+	t.Helper()
+	env := "NODE_ENV=production\nPORT=3000\n"
+	if mode == "oidc" {
+		env += "AUTH_MODE='oidc'\nOIDC_ISSUER='https://idp.example.org/realms/main'\n"
+	}
+	writeTestFile(t, filepath.Join(deps.CheckoutDir, "backend", ".env"), env)
+}
+
+// startInstalled starts the wizard over an existing install whose mode is
+// existing's.
+func startInstalled(t *testing.T, deps Deps, existing *config.Config) *driver {
+	t.Helper()
+	mode := "clerk"
+	if existing.IsOIDC() {
+		mode = "oidc"
+	}
+	installAs(t, deps, mode)
+	return start(t, deps, existing)
 }
 
 // ---------------------------------------------------------------------------
@@ -644,7 +694,7 @@ func existingConfig() *config.Config {
 }
 
 func TestWelcomeExistingOffersActions(t *testing.T) {
-	d := start(t, testDeps(t), existingConfig())
+	d := startInstalled(t, testDeps(t), existingConfig())
 	f := d.waitText("Reconfigure", "Upgrade", "Status", "Fresh install")
 	if !strings.Contains(f, testHost) {
 		t.Errorf("existing install not named:\n%s", f)
@@ -657,7 +707,7 @@ func TestWelcomeExistingOffersActions(t *testing.T) {
 }
 
 func TestFreshInstallRequiresTypedHostname(t *testing.T) {
-	d := start(t, testDeps(t), existingConfig())
+	d := startInstalled(t, testDeps(t), existingConfig())
 	d.waitText("Fresh install")
 	d.down()
 	d.down()
@@ -682,7 +732,7 @@ func TestFreshInstallRequiresTypedHostname(t *testing.T) {
 }
 
 func TestReconfigureWarnsOnTLSModeChange(t *testing.T) {
-	d := start(t, testDeps(t), existingConfig())
+	d := startInstalled(t, testDeps(t), existingConfig())
 	d.waitText("Reconfigure")
 	d.enter() // Reconfigure
 	d.passPreflight()
@@ -924,7 +974,7 @@ func TestFramesExistingAndBlocked(t *testing.T) {
 	deps := testDeps(t)
 	deps.System = fakeSys{busyPorts: map[int]bool{443: true}}
 	deps.ConfigPath = "/opt/projectachilles/deploy.config.env" // shown on the frame
-	d := start(t, deps, existingConfig())
+	d := startInstalled(t, deps, existingConfig())
 	checkGolden(t, "10-welcome-existing", d.waitText("Fresh install"))
 	d.quit()
 

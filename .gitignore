@@ -9,9 +9,17 @@ build/
 .env
 .env.local
 .env.*.local
+# Temporary env files of deploy-server.sh (mode 600, hold secrets) that a
+# killed run left behind; the next run removes them.
+.env.tmp-*
+backend/.env.tmp-*
 
 # Server deployment secrets / generated artifacts
 deploy.config.env
+# achilles-installer's temporary copies of it (renamed into place; a crash
+# can leave one, holding the same secrets)
+.deploy.config.env.*
+.deploy.config.env-*
 deploy/caddy/certs/*.crt
 deploy/caddy/certs/*.pem
 deploy/caddy/certs/*.key

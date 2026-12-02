@@ -59,8 +59,12 @@ export async function main(argv: string[]): Promise<void> {
       if (isJson) {
         console.error(JSON.stringify({ error: err.message, code: 'AUTH_ERROR' }));
       } else {
-        console.error(`\n  ${colors.brightRed('✗')} ${err.message}`);
-        console.error(`    Run ${colors.cyan('achilles login')} to authenticate.\n`);
+        if (err.suggestLogin) {
+          console.error(`\n  ${colors.brightRed('✗')} ${err.message}`);
+          console.error(`    Run ${colors.cyan('achilles login')} to authenticate.\n`);
+        } else {
+          console.error(`\n  ${colors.brightRed('✗')} ${err.message}\n`);
+        }
       }
       process.exit(1);
     }

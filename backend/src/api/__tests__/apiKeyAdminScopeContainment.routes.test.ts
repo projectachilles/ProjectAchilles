@@ -65,7 +65,7 @@ function makeApp(auth?: Record<string, unknown>) {
       next();
     });
   }
-  app.use(acceptCliAuth());
+  app.use(acceptCliAuth({ mode: 'clerk' }));
   app.use(acceptApiKey());
   app.use('/api/api-keys', apiKeysRouter);
   app.use('/api/users', usersRouter);

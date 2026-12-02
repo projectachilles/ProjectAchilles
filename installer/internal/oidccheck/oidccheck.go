@@ -7,6 +7,7 @@ package oidccheck
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -20,6 +21,10 @@ type Result struct {
 	// client_secret_post of the two client-secret methods (OIDC_TOKEN_AUTH
 	// must then say so), otherwise empty (client_secret_basic, the default).
 	TokenAuthMethod string
+	// ListsBasic and ListsPost report which of the two client-secret methods
+	// token_endpoint_auth_methods_supported lists; both are false when the
+	// member is absent (or not a list).
+	ListsBasic, ListsPost bool
 }
 
 // maxShown caps how much of a document string a message shows, in runes.
@@ -109,6 +114,7 @@ func Check(issuer string, body []byte) Result {
 
 	if methods, ok := list(doc, "token_endpoint_auth_methods_supported"); ok {
 		post, basic := has(methods, "client_secret_post"), has(methods, "client_secret_basic")
+		r.ListsBasic, r.ListsPost = basic, post
 		switch {
 		case post && !basic:
 			r.TokenAuthMethod = "post"
@@ -137,7 +143,36 @@ func DiscoveryURL(issuer string) string {
 }
 
 // RedirectURI is the console's sign-in callback for an install's domain,
-// the address to register with the provider.
+// the address to register with the provider. The host is lower-cased: the
+// backend sends the lower-cased origin, and providers compare exactly.
 func RedirectURI(domain string) string {
-	return "https://" + domain + "/api/auth/oidc/callback"
+	return "https://" + strings.ToLower(domain) + "/api/auth/oidc/callback"
+}
+
+// NoDocument says what to do when the discovery URL answers with a status
+// other than 200: the issuer is usually not the exact issuer. redirect, for
+// a 3xx, is where it points as sysprobe.StatusError.Redirect gives it
+// (already escaped and quoted); "" otherwise.
+func NoDocument(discoveryURL string, status int, redirect string) string {
+	answer := fmt.Sprintf("HTTP %d", status)
+	if redirect != "" {
+		answer += ", a redirect to " + redirect + ", which is not followed"
+	}
+	return fmt.Sprintf("The provider did not answer with a discovery document at %s (%s). "+
+		"Check the issuer URL: it must be the exact issuer, without /.well-known/… at the end.", escaped(discoveryURL), answer)
+}
+
+// escaped is shown without the quotes: capped at maxShown runes, every
+// character outside printable ASCII written as a Go escape.
+func escaped(s string) string {
+	r, cut := []rune(s), false
+	if len(r) > maxShown {
+		r, cut = r[:maxShown], true
+	}
+	q := strconv.QuoteToASCII(string(r))
+	q = q[1 : len(q)-1]
+	if cut {
+		q += "..."
+	}
+	return q
 }

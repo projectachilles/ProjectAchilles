@@ -152,7 +152,7 @@ func TestReconfigureKeepsHTTP01WithoutWarning(t *testing.T) {
 		ClerkPublishableKey: "pk_test_x", ClerkSecretKey: "sk_test_x",
 		SessionSecret: "s1", EncryptionSecret: "e1", CLIAuthSecret: "c1",
 	}
-	d := start(t, cloudDeps(t), existing)
+	d := startInstalled(t, cloudDeps(t), existing)
 	d.waitText("Reconfigure")
 	d.enter()
 	d.passPreflight()

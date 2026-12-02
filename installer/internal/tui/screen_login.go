@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -40,9 +41,19 @@ const (
 
 // Texts of the OIDC discovery check.
 const (
-	untrustedProvider   = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give its CA file below."
+	untrustedProvider = "The provider's certificate is not trusted by this server. If it uses a private certificate authority, give that CA's certificate as the private CA file."
+	// HostOnlyTrustMessage is the wizard's and the unattended install's
+	// answer to sysprobe.ErrHostOnlyTrust.
+	HostOnlyTrustMessage = "This server trusts the provider through a certificate authority installed on this server, which the console does not use. Give that CA's certificate as the private CA file."
+	// UnknownStoreMessage is the wizard's and the unattended install's line
+	// for sysprobe.Fetched.StoreUnknown.
+	UnknownStoreMessage = "This server's certificate store layout is not known to the installer, so it could not check that the console will trust the provider's certificate. If the provider uses a private certificate authority, give its certificate as the private CA file."
+	caFileDescription   = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
 	unreachableProvider = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
 	postOnlyProvider    = "This provider wants the client secret in the request body; the installer set that."
+	postCleared         = "This provider does not accept the client secret in the request body; the installer removed OIDC_TOKEN_AUTH_METHOD=post."
+	// OldScriptMessage: the checkout's deploy script predates OIDC sign-in.
+	OldScriptMessage = "This checkout's deploy script does not support identity-provider sign-in yet: upgrade first (achilles-installer upgrade)."
 )
 
 // loginScreen asks how people sign in: Clerk or the organization's own
@@ -73,9 +84,11 @@ type loginScreen struct {
 	// OIDC answers. secret stays empty when the stored one is kept.
 	name, issuer, clientID, secret, roleMap, caFile string
 	problems                                        []string // blocking, shown under the form
+	caCopy                                          bool     // the last check read the installed CA copy
 	warnings                                        []string // loginOIDCConfirm
 	unreachable                                     bool     // loginOIDCConfirm is about an unreachable provider
 	post                                            bool     // the last check found a client_secret_post-only provider
+	basicOnly                                       bool     // the last check found a client_secret_basic-only provider
 	proceed                                         string   // loginOIDCConfirm: continue | back
 	checkGen                                        int      // the discovery check an answer must belong to
 	cancel                                          context.CancelFunc
@@ -87,27 +100,77 @@ type clerkProbeMsg struct {
 }
 
 // discoveryMsg is a discovery check's answer; gen ties it to the check.
+// usedCopy: the configured CA file was not there and the installed copy
+// was read (sysprobe.ResolveCAFile). storeUnknown: whether the console
+// trusts the provider's certificate could not be checked.
 type discoveryMsg struct {
-	gen  int
-	body []byte
-	err  error
+	gen          int
+	body         []byte
+	err          error
+	usedCopy     bool
+	storeUnknown bool
+}
+
+// CACopyNote is the line the wizard and the unattended install show when
+// sysprobe.ResolveCAFile used the installed copy.
+func CACopyNote(configured string) string {
+	return "The configured CA file " + shownValue(configured) + " is not there; using the installed copy deploy/oidc/ca.pem."
 }
 
 func newLogin(s *shared) *loginScreen { return &loginScreen{s: s} }
 
-// installedMode is the sign-in mode of an existing install (no AUTH_MODE =
-// Clerk), and false for a new one. The wizard never switches it: a switch
-// is achilles-installer auth's job, which first checks the install's
+// installedMode is the sign-in mode of the install in the checkout, read from
+// its backend/.env (config.InstalledMode), and false when no install has run
+// there, even when a deploy.config.env exists (a first install stopped
+// before the engine ran leaves one). The wizard never switches the mode: a
+// switch is achilles-installer auth's job, which first checks the install's
 // organization data. Fresh install keeps the old backend/.env and data, so
 // it counts as an existing install too.
 func installedMode(s *shared) (string, bool) {
-	if s.existing == nil {
+	if !s.installed {
 		return "", false
 	}
-	if s.existing.IsOIDC() {
-		return signInOIDC, true
+	return s.installedAs, true
+}
+
+// configMode is the sign-in mode deploy.config.env names ("" without one).
+func configMode(s *shared) string {
+	switch {
+	case s.existing == nil:
+		return ""
+	case s.existing.IsOIDC():
+		return signInOIDC
+	default:
+		return signInClerk
 	}
-	return signInClerk, true
+}
+
+// modeName is how a sign-in mode is named on screen.
+func modeName(mode string) string {
+	if mode == signInOIDC {
+		return "your identity provider (OIDC)"
+	}
+	return "Clerk"
+}
+
+// choiceOffered: a new install whose deploy script can set up OIDC.
+func (l *loginScreen) choiceOffered() bool {
+	_, ok := installedMode(l.s)
+	return !ok && l.s.scriptHasOIDC
+}
+
+// modeNote is the line above the form when the form is not the one the
+// operator might expect: the config names another mode than the install
+// has, or the checkout's script cannot set up OIDC. "" otherwise.
+func (l *loginScreen) modeNote() string {
+	mode, ok := installedMode(l.s)
+	switch cm := configMode(l.s); {
+	case ok && cm != "" && cm != mode:
+		return fmt.Sprintf("This install signs in with %s, but deploy.config.env says %s: this screen follows the install.", modeName(mode), modeName(cm))
+	case !ok && !l.s.scriptHasOIDC:
+		return OldScriptMessage
+	}
+	return ""
 }
 
 // switchHint tells how to change an existing install's sign-in mode; "" on
@@ -122,8 +185,22 @@ func (l *loginScreen) switchHint() string {
 		other = signInClerk
 	}
 	t := l.s.theme
-	return t.Muted.Render("To change how people sign in on this install, run:") + "\n" +
-		"  " + t.Code.Render("achilles-installer auth set --mode "+other)
+	out := t.Muted.Render(SwitchModeLead)
+	for _, line := range shellLines(SwitchModeCommand(l.s.deps.RepoRoot, other), l.s.width-4) {
+		out += "\n  " + t.Code.Render(line)
+	}
+	return out
+}
+
+// SwitchModeLead introduces SwitchModeCommand, in the wizard and the
+// unattended install alike.
+const SwitchModeLead = "To change how people sign in on this install, run:"
+
+// SwitchModeCommand is the command that switches the install in repoRoot to
+// mode, as words. Pasteable as it is, like Review's unattended equivalent:
+// sudo and the binary's path (the binary is not on PATH).
+func SwitchModeCommand(repoRoot, mode string) []string {
+	return []string{"sudo", filepath.Join(repoRoot, "achilles-installer"), "auth", "set", "--mode", mode}
 }
 
 func (l *loginScreen) Title() string { return "Login" }
@@ -159,6 +236,10 @@ func (l *loginScreen) Init() tea.Cmd {
 		if mode == signInOIDC {
 			return l.toOIDC()
 		}
+		return l.toKeys()
+	}
+	if !l.s.scriptHasOIDC {
+		l.mode = signInClerk
 		return l.toKeys()
 	}
 	return l.toMode()
@@ -253,7 +334,13 @@ func oidcRule(key string) func(string) error {
 // keepsSecret reports whether an empty secret entry keeps a stored one.
 func (l *loginScreen) keepsSecret() bool { return l.s.cfg.OIDCClientSecret != "" }
 
-func (l *loginScreen) toOIDC() tea.Cmd {
+// oidcCAField is the Private CA file field's position in the OIDC form.
+const oidcCAField = 5
+
+// toOIDC opens the OIDC form; focusCA opens it on the Private CA file field.
+func (l *loginScreen) toOIDC() tea.Cmd { return l.openOIDC(false) }
+
+func (l *loginScreen) openOIDC(focusCA bool) tea.Cmd {
 	l.step = loginOIDC
 	secret := huh.NewInput().
 		Title("Client secret").
@@ -292,11 +379,20 @@ func (l *loginScreen) toOIDC() tea.Cmd {
 			Validate(oidcRule("OIDC_ROLE_MAP")),
 		huh.NewInput().
 			Title("Private CA file (optional)").
-			Description("a PEM file on this server, only for a provider with a private certificate authority").
+			Description(caFileDescription).
 			Value(&l.caFile).
 			Validate(oidcRule("OIDC_CA_CERT_FILE")),
 	))
-	return cmd
+	if !focusCA {
+		return cmd
+	}
+	// The problem names the CA file: open the form there. Every earlier
+	// answer passed its check when the form was submitted.
+	cmds := []tea.Cmd{cmd}
+	for range oidcCAField {
+		cmds = append(cmds, l.form.NextField())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (l *loginScreen) toConfirm() tea.Cmd {
@@ -321,18 +417,23 @@ func (l *loginScreen) toConfirm() tea.Cmd {
 // startCheck reads the discovery document off the UI thread.
 func (l *loginScreen) startCheck() tea.Cmd {
 	l.stopCheck()
-	l.problems, l.warnings, l.unreachable, l.post = nil, nil, false, false
+	l.problems, l.warnings, l.unreachable, l.post, l.basicOnly, l.caCopy = nil, nil, false, false, false, false
 	l.checkGen++
 	l.step = loginOIDCCheck
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
-	gen, url, ca, sys := l.checkGen, oidccheck.DiscoveryURL(l.issuer), l.caFile, l.s.deps.System
+	gen, url, ca, sys, root := l.checkGen, oidccheck.DiscoveryURL(l.issuer), l.caFile, l.s.deps.System, l.s.checkout()
 	return func() tea.Msg {
 		if sys == nil {
 			return discoveryMsg{gen: gen, err: errors.New("this installer cannot read the provider's discovery document")}
 		}
-		body, err := sys.FetchJSON(ctx, url, ca)
-		return discoveryMsg{gen: gen, body: body, err: err}
+		// Where the deploy script reads it: from the repository root.
+		path, usedCopy, err := sysprobe.ResolveCAFile(root, ca)
+		if err != nil {
+			return discoveryMsg{gen: gen, err: err}
+		}
+		f, err := sys.FetchJSON(ctx, url, path)
+		return discoveryMsg{gen: gen, body: f.Body, err: err, usedCopy: usedCopy, storeUnknown: f.StoreUnknown}
 	}
 }
 
@@ -352,6 +453,7 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 		l.cancel()
 		l.cancel = nil
 	}
+	l.caCopy = m.usedCopy
 	switch err := m.err; {
 	case err == nil:
 		r := oidccheck.Check(l.issuer, m.body)
@@ -360,14 +462,30 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 			return l.toOIDC()
 		}
 		l.warnings, l.post = r.Warnings, r.TokenAuthMethod == "post"
-		if len(l.warnings) == 0 && !l.post {
+		if m.storeUnknown {
+			l.warnings = append([]string{UnknownStoreMessage}, l.warnings...)
+		}
+		l.basicOnly = r.ListsBasic && !r.ListsPost
+		if len(l.warnings) == 0 && !l.post && !l.caCopy && !l.clearsPost() {
 			return done(l)
 		}
 		return l.toConfirm()
+	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
+		// Trust the console does not have fails at sign-in.
+		l.problems = []string{HostOnlyTrustMessage}
+		return l.openOIDC(true)
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate):
 		// A certificate this server does not trust fails at sign-in too.
 		l.problems = []string{untrustedProvider}
-	case errors.Is(err, sysprobe.ErrCAFile), errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
+		return l.openOIDC(true)
+	case errors.Is(err, sysprobe.ErrCAFile):
+		l.problems = []string{err.Error()}
+		return l.openOIDC(true)
+	case errors.As(err, new(*sysprobe.StatusError)):
+		var se *sysprobe.StatusError
+		errors.As(err, &se)
+		l.problems = []string{oidccheck.NoDocument(oidccheck.DiscoveryURL(l.issuer), se.Status, se.Redirect)}
+	case errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
 		l.problems = []string{err.Error()}
 	case errors.Is(err, sysprobe.ErrUnreachable):
 		l.unreachable = true
@@ -427,9 +545,10 @@ func (l *loginScreen) maybeProbe() tea.Cmd {
 func (l *loginScreen) Back() (bool, tea.Cmd) {
 	switch l.step {
 	case loginKeys, loginOIDC:
-		if _, ok := installedMode(l.s); ok {
+		if !l.choiceOffered() {
 			return false, nil // no choice to go back to
 		}
+		l.problems = nil // they were about the form left
 		return true, l.toMode()
 	case loginDNS:
 		return true, l.toKeys()
@@ -510,6 +629,9 @@ func (l *loginScreen) View() tea.View {
 	}
 	// No switch hint here: a Clerk install's frames stay as they were, and at
 	// 80x24 a blocking finding needs every line.
+	if n := l.modeNote(); n != "" {
+		b.WriteString(t.warn(wrap(n, w)) + "\n\n")
+	}
 	b.WriteString(t.Muted.Render(wrap(l.helpText(), l.s.width)) + "\n\n")
 	b.WriteString(l.form.View() + "\n\n")
 	if line := l.probeLine(); line != "" {
@@ -530,9 +652,12 @@ func (l *loginScreen) oidcView() string {
 	t := l.s.theme
 	w := l.s.width - 2
 	top := ""
+	if n := l.modeNote(); n != "" && len(l.problems) == 0 {
+		top = t.warn(wrap(n, w)) + "\n\n"
+	}
 	// The hint gives way to a problem or a warning: they must be read whole.
 	if hint := l.switchHint(); hint != "" && len(l.problems) == 0 && l.step != loginOIDCConfirm {
-		top = hint + "\n\n"
+		top += hint + "\n\n"
 	}
 	top += t.Muted.Render("Redirect URI to register at the provider:") + "\n"
 	for _, part := range hardBreak(oidccheck.RedirectURI(l.s.cfg.AchillesDomain), l.s.width) {
@@ -544,6 +669,9 @@ func (l *loginScreen) oidcView() string {
 	case loginOIDCConfirm:
 		var b strings.Builder
 		b.WriteString(top + "\n")
+		if l.caCopy {
+			b.WriteString(t.warn(wrapAll(CACopyNote(l.caFile), w)) + "\n")
+		}
 		if l.unreachable {
 			b.WriteString(t.warn(wrapAll(unreachableProvider, w)) + "\n")
 		}
@@ -552,6 +680,9 @@ func (l *loginScreen) oidcView() string {
 		}
 		if l.post {
 			b.WriteString(t.ok(wrapAll(postOnlyProvider, w)) + "\n")
+		}
+		if l.clearsPost() {
+			b.WriteString(t.ok(wrapAll(postCleared, w)) + "\n")
 		}
 		b.WriteString("\n" + l.form.View())
 		return b.String()
@@ -604,7 +735,7 @@ func (l *loginScreen) probeLine() string {
 // Apply stores the chosen mode's answers. The other mode's settings go back
 // to what the existing config held (blank without one): the wizard never
 // writes answers of a mode the operator left, and never clears what the
-// existing config held. A Clerk install over a file with no AUTH_MODE
+// existing config held, on Reconfigure and Fresh alike (carryOIDC). A Clerk install over a file with no AUTH_MODE
 // writes none (the file stays as it was before the choice existed).
 func (l *loginScreen) Apply(c *config.Config) {
 	var ex config.Config
@@ -618,26 +749,57 @@ func (l *loginScreen) Apply(c *config.Config) {
 			c.OIDCClientSecret = l.secret
 		}
 		c.OIDCRoleMap, c.OIDCCACertFile = l.roleMap, l.caFile
-		// A stored method belongs to its issuer, and only the last check
-		// counts: a "post" from another provider would break every sign-in
-		// at one that takes basic (the check says "" for basic-only and for
-		// both alike).
-		c.OIDCTokenAuthMethod = ""
-		if l.issuer == ex.OIDCIssuer {
-			c.OIDCTokenAuthMethod = ex.OIDCTokenAuthMethod
-		}
-		if l.post {
-			c.OIDCTokenAuthMethod = "post"
+		c.OIDCTokenAuthMethod = l.tokenMethod()
+		l.s.providerUnreachable = l.unreachable
+		if mode, ok := installedMode(l.s); ok && mode == signInOIDC {
+			carryOIDC(c, ex)
 		}
 		c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = ex.ClerkPublishableKey, ex.ClerkSecretKey, ex.AdminEmail
 		return
 	}
+	l.s.providerUnreachable = false
 	c.AuthMode = ""
 	if ex.AuthMode != "" {
 		c.AuthMode = "clerk"
 	}
 	c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = l.pk, l.sk, l.admin
 	restoreOIDC(c, ex)
+}
+
+// storedMethod is the token method the existing config holds for this
+// issuer: a stored method belongs to its issuer, and a "post" from another
+// provider would break every sign-in at one that takes basic.
+func (l *loginScreen) storedMethod() string {
+	if l.s.existing != nil && l.issuer == l.s.existing.OIDCIssuer {
+		return l.s.existing.OIDCTokenAuthMethod
+	}
+	return ""
+}
+
+// tokenMethod is OIDC_TOKEN_AUTH_METHOD after the last check: post for a
+// post-only provider, never post for a basic-only one, else what is stored.
+func (l *loginScreen) tokenMethod() string {
+	switch m := l.storedMethod(); {
+	case l.post:
+		return "post"
+	case l.basicOnly && m == "post":
+		return ""
+	default:
+		return m
+	}
+}
+
+// clearsPost: the last check removes a stored post (one line says so).
+func (l *loginScreen) clearsPost() bool { return l.basicOnly && l.storedMethod() == "post" }
+
+// carryOIDC puts back the OIDC settings no screen asks for, from an OIDC
+// install's existing config: on Reconfigure they are there already, but Fresh
+// starts from blank, and without OIDC_ORG_ID the backend refuses to start,
+// without OIDC_ROLE_CLAIM nobody maps to a role. The token method has its own
+// rule (Apply).
+func carryOIDC(c *config.Config, ex config.Config) {
+	c.OIDCScopes, c.OIDCRoleClaim, c.OIDCOrgID, c.OIDCLogout = ex.OIDCScopes, ex.OIDCRoleClaim, ex.OIDCOrgID, ex.OIDCLogout
+	c.OIDCSessionIdleMinutes, c.OIDCSessionMaxHours, c.OIDCRevalidateMinutes = ex.OIDCSessionIdleMinutes, ex.OIDCSessionMaxHours, ex.OIDCRevalidateMinutes
 }
 
 // restoreOIDC puts every OIDC setting back to ex's.

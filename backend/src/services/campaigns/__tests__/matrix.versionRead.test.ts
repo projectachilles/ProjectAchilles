@@ -25,7 +25,7 @@ vi.mock('../../integrations/settings.js', () => ({
     isSophosConfigured() { return false; }
   },
 }));
-vi.mock('../../notices/userLabel.js', () => ({ resolveUserLabel: async (id: string) => id }));
+vi.mock('../../notices/userLabel.js', () => ({ isUserId: () => false, resolveUserLabel: async (id: string) => id }));
 
 const { getRunMatrix, runMatrixCsv } = await import('../matrix.js');
 const { setTestVersionsService } = await import('../../browser/testVersions.service.js');

@@ -19,6 +19,16 @@ export const USER_AGENT = `achilles-cli/${VERSION}`;
 /** Token refresh margin — refresh 5 minutes before expiry */
 export const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
+/**
+ * The server caps the last access token of a sign-in at the sign-in's end, so
+ * every token it can issue then is inside TOKEN_REFRESH_MARGIN_MS. A token
+ * that ends within LAST_TOKEN_SLACK_MS of the sign-in is that last token: it
+ * is used until LAST_TOKEN_MARGIN_MS before it expires, and after that the
+ * sign-in has ended.
+ */
+export const LAST_TOKEN_SLACK_MS = 2000;
+export const LAST_TOKEN_MARGIN_MS = 5000;
+
 /** Device flow poll interval in milliseconds */
 export const DEVICE_POLL_INTERVAL_MS = 2000;
 

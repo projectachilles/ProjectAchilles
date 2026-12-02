@@ -2,16 +2,23 @@ import { createHash } from 'crypto';
 import { Router } from 'express';
 import type { CookieOptions, NextFunction, Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
+import { getAuthConfig } from '../services/auth/authConfig.js';
 import type { AuthConfig, OidcConfig } from '../services/auth/authConfig.js';
-import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../services/auth/oidcClient.js';
+import {
+  createOidcClient, getSharedOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS,
+} from '../services/auth/oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
-import { deactivateUserByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
-import { createSession, revokeSession, revokeUserSessions, setUserSessionsRole } from '../services/auth/sessions.js';
+import { countUsers, deactivateUserByIdentity, getStoredRoleByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
+import {
+  createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
+} from '../services/auth/sessions.js';
+import { revokeCliSessions } from '../services/cliSessions.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
-import type { OidcRequestSession } from '../middleware/oidcSession.middleware.js';
+import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
+import { isAuthUnavailable, PROVIDER_UNREACHABLE } from '../middleware/providerUnreachable.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
 import { asyncHandler } from '../middleware/error.middleware.js';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
@@ -34,6 +41,15 @@ export const TX_COOKIE_BYTE_BUDGET = 4096;
 export const MAX_OTHER_TX_COOKIES = 3;
 
 type Failure = SignInFailure | 'expired';
+
+// Logged once per process: a provider that issues no refresh token does so
+// for every sign-in.
+let loggedNoRefreshToken = false;
+
+/** Lets a test see the once-per-process lines again. */
+export function resetSignInNoticesForTests(): void {
+  loggedNoRefreshToken = false;
+}
 
 // The base of the transaction cookies' names. Each sign-in has its own cookie,
 // named by txCookieName, so two sign-ins in one browser do not overwrite each
@@ -139,6 +155,16 @@ function queryOf(originalUrl: string): string {
   return q < 0 ? '' : originalUrl.slice(q);
 }
 
+// True when these are the settings the process runs with (not a test's own).
+function isProcessConfig(config: AuthConfig): boolean {
+  try {
+    return getAuthConfig() === config;
+  } catch {
+    // The environment's settings do not load, so these are not them.
+    return false;
+  }
+}
+
 /**
  * Routes under /api/auth. No sign-in needed: the frontend reads
  * GET /api/auth/config before it knows how to sign anyone in. In OIDC mode
@@ -160,7 +186,9 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
 
   if (config.mode !== 'oidc') return router;
 
-  const client = deps?.client ?? createOidcClient(config);
+  // The process's own settings get the process's one client; a router built
+  // from other settings (tests) gets its own.
+  const client = deps?.client ?? (isProcessConfig(config) ? getSharedOidcClient() : createOidcClient(config));
   const txBase = txCookieBase(config);
   // The only names a transaction cookie can have. Any other name that starts
   // like one is not ours and is left alone: it may not even be a valid cookie
@@ -264,11 +292,16 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       // The provider's answer is the person's current standing, so it applies
       // to every session they hold. The writes are one transaction: a failure
       // part way leaves nothing changed.
+      // A changed standing also ends the person's CLI sessions (revokeCliSessions
+      // runs its own transaction, a savepoint inside this one).
       const db = getDatabase();
       if (!role) {
         db.transaction(() => {
           const userId = deactivateUserByIdentity(identity.issuer, identity.subject);
-          if (userId !== null) revokeUserSessions(userId);
+          if (userId !== null) {
+            revokeUserSessions(userId);
+            revokeCliSessions(userId);
+          }
           if (carried !== undefined) revokeSession(carried);
         })();
         // The subject and the claim's name only, never the values it held.
@@ -280,12 +313,26 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         return;
       }
 
+      if (identity.refreshToken === null && !loggedNoRefreshToken) {
+        loggedNoRefreshToken = true;
+        console.warn('[auth] The provider issued no refresh token: users are checked only when they sign in');
+      }
+      // Write lock first (immediate): this transaction reads before it
+      // writes, and SQLite does not wait for a lock when a read transaction
+      // turns into a write one, so another process writing in between would
+      // fail the sign-in at once (SQLITE_BUSY) instead of waiting for it.
       const session = db.transaction(() => {
-        const user = upsertSignedInUser(identity, role);
+        // The role stored before this sign-in, as text. A first sign-in has
+        // none, and an unchanged role leaves the CLI sessions alone (an
+        // inactive person's were ended when they became inactive). A stored
+        // role that is not one of the four counts as changed.
+        const before = getStoredRoleByIdentity(identity.issuer, identity.subject);
+        const user = upsertSignedInUser(identity, role, new Date(), identity.refreshToken);
+        if (before !== null && before.role !== role) revokeCliSessions(user.id);
         setUserSessionsRole(user.id, role);
         if (carried !== undefined) revokeSession(carried);
         return createSession({ userId: user.id, role, kind: 'oidc' }, lifetimes);
-      })();
+      }).immediate();
       res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: config.sessionMaxHours * 3_600_000 });
       res.redirect(302, safeReturnTo(tx.returnTo));
     } catch (err) {
@@ -298,10 +345,16 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
   });
 
-  // The signed-in user, role and CSRF token, for the frontend.
+  // The signed-in user, role and CSRF token, for the frontend. A session the
+  // provider could not confirm is a 503, never "not signed in": the console
+  // would start a sign-in that fails at the same provider.
   router.get('/session', noStore, (_req: Request, res: Response) => {
     const s = res.locals.oidcSession as OidcRequestSession | undefined;
     if (!s) {
+      if (isAuthUnavailable(res)) {
+        res.status(503).json(PROVIDER_UNREACHABLE);
+        return;
+      }
       res.status(401).json({ success: false, error: 'Not signed in' });
       return;
     }
@@ -320,12 +373,14 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   router.get('/settings', noStore, requireClerkAuth(), requireUserSession(), requirePermission('settings:users:manage'), (_req: Request, res: Response) => {
     const roleMap = Object.fromEntries(VALID_ROLES.map((r) => [r, [] as string[]])) as Record<AppRole, string[]>;
     for (const [providerValue, role] of config.roleMap) roleMap[role].push(providerValue);
+    const users = countUsers();
     res.json({
       success: true,
       data: {
         providerName: config.providerName,
         issuer: config.issuer,
         clientId: config.clientId,
+        tokenAuthMethod: config.tokenAuthMethod,
         redirectUri: config.redirectUri,
         scopes: config.scopes,
         roleClaim: config.roleClaim,
@@ -335,21 +390,35 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         logout: config.logout,
         privateCa: !!config.caCertFile,
         organizationId: config.orgId ?? null,
+        revalidateMinutes: config.revalidateMinutes,
+        refreshTokens: { users: users.active, withToken: users.withRefreshToken },
       },
     });
   });
 
   // Ends the session here; with OIDC_LOGOUT=provider the answer also names
-  // the provider's sign-out page for the browser to visit.
-  router.post('/logout', noStore, asyncHandler(async (_req: Request, res: Response) => {
-    const s = res.locals.oidcSession as OidcRequestSession | undefined;
+  // the provider's sign-out page for the browser to visit. A session the
+  // provider could not confirm can still be ended: it is no principal, so the
+  // handler checks the CSRF token itself (the guard has checked the origin).
+  router.post('/logout', noStore, asyncHandler(async (req: Request, res: Response) => {
+    const signedIn = res.locals.oidcSession as OidcRequestSession | undefined;
+    const unverified = isAuthUnavailable(res) ? res.locals.oidcUnverified as OidcUnverifiedSession | undefined : undefined;
+    const s = signedIn ?? unverified;
     if (!s) {
       res.status(401).json({ success: false, error: 'Not signed in' });
       return;
     }
+    if (!signedIn && !csrfTokenMatches(s.cookieValue, req.headers['x-csrf-token'])) {
+      console.warn(`[csrf] Refused ${req.method} /api/auth/logout: missing or wrong CSRF token`);
+      res.status(403).json({ success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' });
+      return;
+    }
     revokeSession(s.cookieValue);
     res.clearCookie(sessionName, flags);
-    const logoutUrl = config.logout === 'provider' ? await client.endSessionUrl() : null;
+    // An unconfirmed session means the provider could not be reached: asking
+    // it for its sign-out page could take up to 10 s, past the console's own
+    // limit, and the console would report a sign-out that succeeded as failed.
+    const logoutUrl = config.logout === 'provider' && signedIn ? await client.endSessionUrl() : null;
     res.json({ success: true, logoutUrl });
   }));
 

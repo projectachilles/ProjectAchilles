@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
@@ -185,6 +186,20 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		}
 		return exitWith(1, fmt.Errorf("%s: %d setting(s) need fixing; nothing was changed", path, len(ps)))
 	}
+	if c.IsOIDC() && !config.ScriptSupportsOIDC(root) {
+		return exitWith(1, errors.New(tui.OldScriptMessage))
+	}
+	// The install's mode is the install's (backend/.env): a config of the
+	// other mode would replace <root>/deploy.config.env and then stop at the
+	// deploy script's guard. A switch is achilles-installer auth's job.
+	says := "clerk"
+	if c.IsOIDC() {
+		says = "oidc"
+	}
+	if mode, installed := config.InstalledMode(root); installed && mode != says {
+		return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. %s %s",
+			mode, path, says, tui.SwitchModeLead, strings.Join(tui.SwitchModeCommand(root, says), " ")))
+	}
 	// The engine always runs on <root>/deploy.config.env, so backup (and a
 	// restore elsewhere) finds the config the install really used.
 	inRepo := filepath.Join(root, "deploy.config.env")
@@ -240,34 +255,58 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	stop := func(msg string) error {
 		return exitWith(1, errors.New(msg+" Nothing was changed."))
 	}
+	// sentence ends an error's text with one period.
+	sentence := func(err error) string {
+		if m := err.Error(); strings.HasSuffix(m, ".") {
+			return m
+		}
+		return err.Error() + "."
+	}
 	if sio.system == nil {
 		return stop("This installer cannot read the provider's discovery document.")
 	}
-	ca := c.OIDCCACertFile
-	if ca != "" && !filepath.IsAbs(ca) {
-		ca = filepath.Join(root, ca)
+	// Where the deploy script reads it: from the repository root, or the
+	// installed copy when the configured file is gone.
+	ca, usedCopy, err := sysprobe.ResolveCAFile(root, c.OIDCCACertFile)
+	if err != nil {
+		return stop(sentence(err))
 	}
-	body, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
+	if usedCopy {
+		fmt.Fprintln(sio.stderr, tui.CACopyNote(c.OIDCCACertFile))
+	}
+	f, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
 	switch {
 	case err == nil:
+	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
+		return stop(tui.HostOnlyTrustMessage)
+	case errors.As(err, new(*sysprobe.StatusError)):
+		var se *sysprobe.StatusError
+		errors.As(err, &se)
+		return stop(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status, se.Redirect))
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate), errors.Is(err, sysprobe.ErrCAFile),
 		errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
-		return stop(err.Error() + ".")
+		return stop(sentence(err))
 	case errors.Is(err, sysprobe.ErrUnreachable):
 		fmt.Fprintln(sio.stderr, "Warning: this server could not reach the provider now. The install continues, but nobody can sign in until it can.")
 		return nil
 	default:
-		return stop(err.Error() + ".")
+		return stop(sentence(err))
 	}
-	r := oidccheck.Check(c.OIDCIssuer, body)
+	r := oidccheck.Check(c.OIDCIssuer, f.Body)
 	if len(r.Problems) > 0 {
 		for _, p := range r.Problems {
 			fmt.Fprintln(sio.stderr, p)
 		}
 		return stop(fmt.Sprintf("The provider's discovery document has %d problem(s).", len(r.Problems)))
 	}
+	if f.StoreUnknown {
+		fmt.Fprintln(sio.stderr, "Warning: "+tui.UnknownStoreMessage)
+	}
 	for _, w := range r.Warnings {
 		fmt.Fprintln(sio.stderr, "Warning: "+w)
+	}
+	if r.ListsBasic && !r.ListsPost && c.OIDCTokenAuthMethod == "post" {
+		return stop("This provider does not accept the client secret in the request body. Remove OIDC_TOKEN_AUTH_METHOD=post from the config.")
 	}
 	if r.TokenAuthMethod == "post" && c.OIDCTokenAuthMethod != "post" {
 		fmt.Fprintln(sio.stderr, "Note: this provider wants the client secret in the request body. Add OIDC_TOKEN_AUTH_METHOD=post to the config.")
