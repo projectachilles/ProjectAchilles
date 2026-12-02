@@ -11,7 +11,7 @@
  */
 
 import { getServerUrl } from '../config/store.js';
-import { getAccessToken, loadTokens, saveTokens, isTokenExpired } from '../auth/token-store.js';
+import { getAccessToken, loadTokens, saveTokens, isTokenExpired, type StoredTokens } from '../auth/token-store.js';
 import { USER_AGENT } from '../config/constants.js';
 
 export class ApiError extends Error {
@@ -29,6 +29,17 @@ export class AuthError extends ApiError {
   constructor(message = 'Not authenticated. Run `achilles login` first.') {
     super(message, 401);
     this.name = 'AuthError';
+  }
+}
+
+/**
+ * The server could not confirm the sign-in (a 5xx or no answer on refresh).
+ * The stored tokens are untouched; running `achilles login` would not help.
+ */
+export class SignInUnconfirmedError extends Error {
+  constructor(message = 'The server could not confirm your sign-in. Try again.') {
+    super(message);
+    this.name = 'SignInUnconfirmedError';
   }
 }
 
@@ -78,7 +89,7 @@ class HttpClient {
       // Try refresh
       const stored = loadTokens();
       if (stored && stored.refresh_token && isTokenExpired(stored)) {
-        const refreshed = await this.refreshToken(stored.refresh_token);
+        const refreshed = await this.refreshToken(stored);
         if (refreshed) return { Authorization: `Bearer ${refreshed}` };
       }
       throw new AuthError();
@@ -86,31 +97,58 @@ class HttpClient {
     return { Authorization: `Bearer ${token}` };
   }
 
-  private async refreshToken(refreshToken: string): Promise<string | null> {
+  /**
+   * Swap the stored refresh token for a new pair and save it before the new
+   * access token is used. Returns null when the server refused the token (the
+   * caller raises AuthError); throws SignInUnconfirmedError when the server
+   * could not answer, with the stored tokens untouched.
+   */
+  private async refreshToken(stored: StoredTokens): Promise<string | null> {
+    let resp: Response;
+    type Answer = {
+      success: boolean;
+      data?: { access_token: string; refresh_token?: string; expires_at: string; session_expires_at?: string };
+    };
+    let data = null as Answer | null;
     try {
-      const resp = await fetch(this.buildUrl('/api/cli/auth/refresh'), {
+      resp = await fetch(this.buildUrl('/api/cli/auth/refresh'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'User-Agent': USER_AGENT },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+        body: JSON.stringify({ refresh_token: stored.refresh_token }),
       });
-      if (!resp.ok) return null;
-      const data = (await resp.json()) as {
-        success: boolean;
-        data: { access_token: string; expires_at: string };
-      };
-      if (!data.success) return null;
-      const stored = loadTokens();
-      if (stored) {
-        saveTokens({
-          ...stored,
-          access_token: data.data.access_token,
-          expires_at: data.data.expires_at,
-        });
+      if (resp.status >= 500) throw new SignInUnconfirmedError();
+      if (resp.ok) data = (await resp.json()) as Answer;
+    } catch (err) {
+      if (err instanceof SignInUnconfirmedError) throw err;
+      throw new SignInUnconfirmedError();
+    }
+
+    if (resp.status === 401) {
+      // Another terminal may have won the race for this refresh token and
+      // already saved its new pair: use that one instead of failing.
+      const current = loadTokens();
+      if (
+        current &&
+        !isTokenExpired(current) &&
+        (current.refresh_token !== stored.refresh_token ||
+          new Date(current.expires_at).getTime() > new Date(stored.expires_at).getTime())
+      ) {
+        return current.access_token;
       }
-      return data.data.access_token;
-    } catch {
       return null;
     }
+
+    if (!data?.success || !data.data?.access_token) return null;
+    const fresh = data.data;
+    const base = loadTokens() ?? stored;
+    saveTokens({
+      ...base,
+      access_token: fresh.access_token,
+      refresh_token: fresh.refresh_token ?? base.refresh_token,
+      expires_at: fresh.expires_at,
+      ...(fresh.session_expires_at ? { session_expires_at: fresh.session_expires_at } : {}),
+    });
+    return fresh.access_token;
   }
 
   private async request<T>(method: HttpMethod, path: string, opts: RequestOptions = {}): Promise<T> {

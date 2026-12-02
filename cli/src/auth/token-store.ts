@@ -11,6 +11,8 @@ export interface StoredTokens {
   access_token: string;
   refresh_token?: string;
   expires_at: string;
+  /** When the sign-in itself ends (refreshing cannot extend it). Absent from older servers. */
+  session_expires_at?: string;
   user_id: string;
   org_id: string;
   role?: string;

@@ -67,6 +67,7 @@ registerCommand({
     // Step 3: Poll for verification
     const deadline = new Date(expiresAt).getTime();
     let authorized = false;
+    let saidUnconfirmed = false;
 
     while (Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, DEVICE_POLL_INTERVAL_MS));
@@ -84,6 +85,16 @@ registerCommand({
           continue;
         }
 
+        if (response.status === 503) {
+          // The server cannot check the user with the identity provider right
+          // now: keep waiting until the device code's own deadline.
+          if (!saidUnconfirmed) {
+            saidUnconfirmed = true;
+            ctx.output.raw('\n  The server cannot confirm sign-ins right now. Still waiting…');
+          }
+          continue;
+        }
+
         if (response.ok) {
           const data = (await response.json()) as {
             success: boolean;
@@ -91,6 +102,7 @@ registerCommand({
               access_token: string;
               refresh_token?: string;
               expires_at: string;
+              session_expires_at?: string;
               user_id: string;
               org_id: string;
               role?: string;
@@ -103,6 +115,7 @@ registerCommand({
               access_token: data.data.access_token,
               refresh_token: data.data.refresh_token,
               expires_at: data.data.expires_at,
+              session_expires_at: data.data.session_expires_at,
               user_id: data.data.user_id,
               org_id: data.data.org_id,
               role: data.data.role,
