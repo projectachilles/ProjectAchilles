@@ -38,6 +38,14 @@ describe('auth seam over Clerk', () => {
     expect(user).toEqual({ id: 'user_1', name: 'Ada Lovelace', email: 'ada@example.com' });
     expect(role).toBe('operator');
   });
+  it('a Clerk session is always a user session, with no end the seam knows', () => {
+    clerk.user = { id: 'user_1', fullName: 'Ada', publicMetadata: { role: 'admin' }, reload: vi.fn() };
+    const cur = renderHook(() => useCurrentUser()).result.current;
+    expect(cur.sessionKind).toBe('user');
+    expect(cur.sessionExpiresAt).toBeUndefined();
+    clerk.user = null;
+    expect(renderHook(() => useCurrentUser()).result.current.sessionKind).toBe('user');
+  });
   it('a user with no name and no email has empty strings, and an unknown role is no role', () => {
     clerk.user = { id: 'user_2', publicMetadata: { role: 'owner' }, reload: vi.fn() };
     const { user, role } = renderHook(() => useCurrentUser()).result.current;

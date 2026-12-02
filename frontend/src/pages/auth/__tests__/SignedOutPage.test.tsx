@@ -59,6 +59,24 @@ describe('SignedOutPage', () => {
     if (reason) expect(screen.getByRole('main').textContent).not.toContain(reason);
   });
 
+  it('the signed-out page explains a refused link', async () => {
+    vi.useFakeTimers();
+    renderAt('/signed-out?reason=break-glass');
+    const heading = screen.getByRole('heading', {
+      name: 'This break-glass link can no longer be used. Links work once and for 10 minutes. '
+        + 'Make a new one on the server with: achilles-installer break-glass',
+    });
+    // The command is shown as code.
+    const command = heading.querySelector('code');
+    expect(command).toHaveTextContent(/^achilles-installer break-glass$/);
+    // No sign-in starts by itself: the person reached this page from a link, not from a sign-in.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    window.dispatchEvent(new Event('focus'));
+    expect(assign).not.toHaveBeenCalled();
+    expect(noteSignInClick).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=break-glass');
+  });
+
   it('puts the focus on the Sign in button', () => {
     renderAt('/signed-out');
     expect(screen.getByRole('button', { name: 'Sign in' })).toHaveFocus();

@@ -21,6 +21,8 @@ const stalledBody = () =>
   new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200, headers: { 'content-type': 'application/json' } });
 
 const body = { user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', csrfToken: 'tok', expiresAt: '2026-12-02T10:00:00.000Z' };
+// What the store holds for that answer: an answer without a kind is a user's session.
+const held = { ...body, kind: 'oidc' };
 
 beforeEach(() => {
   resetSessionForTests();
@@ -39,7 +41,7 @@ describe('OIDC session store', () => {
     fetchMock.mockResolvedValue(json(200, body));
     expect(getSnapshot()).toEqual({ status: 'loading', session: null });
     expect(await loadSession()).toBe('signedIn');
-    expect(getSnapshot()).toEqual({ status: 'signedIn', session: body });
+    expect(getSnapshot()).toEqual({ status: 'signedIn', session: held });
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/session', expect.objectContaining({ credentials: 'same-origin' }));
   });
 
@@ -95,7 +97,45 @@ describe('OIDC session store', () => {
   it('accepts a user with an empty name and email, and keeps only the known fields', async () => {
     fetchMock.mockResolvedValue(json(200, { ...body, user: { id: 'ou_2', name: '', email: '', extra: 1 }, extra: true }));
     await loadSession();
-    expect(getSnapshot().session).toEqual({ ...body, user: { id: 'ou_2', name: '', email: '' } });
+    expect(getSnapshot().session).toEqual({ ...held, user: { id: 'ou_2', name: '', email: '' } });
+  });
+
+  it('parseSession keeps the kind and defaults it', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind: 'break_glass' }));
+    expect(await loadSession()).toBe('signedIn');
+    expect(getSnapshot().session?.kind).toBe('break_glass');
+
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind: 'oidc' }));
+    await loadSession();
+    expect(getSnapshot().session?.kind).toBe('oidc');
+
+    // An answer without a kind is a user's session, as before the field existed.
+    fetchMock.mockResolvedValueOnce(json(200, body));
+    await loadSession();
+    expect(getSnapshot().session?.kind).toBe('oidc');
+  });
+
+  it.each([
+    ['an unknown kind', 'root'],
+    ['an empty kind', ''],
+    ['a kind that is not a string', 1],
+    ['a null kind', null],
+  ])('an answer with %s is not a session', async (_n, kind) => {
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind }));
+    expect(await loadSession()).toBe('unknown');
+    expect(getSnapshot()).toEqual({ status: 'unknown', session: null });
+  });
+
+  it('a change of kind alone is a change: subscribers are told', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind: 'oidc' }));
+    await loadSession();
+    const listener = vi.fn();
+    const stop = subscribe(listener);
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind: 'break_glass' }));
+    await loadSession();
+    stop();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(getSnapshot().session?.kind).toBe('break_glass');
   });
 
   it('treats a request that does not answer in 10 seconds as a network error', async () => {
@@ -222,7 +262,7 @@ describe('OIDC session store', () => {
       method: 'POST', credentials: 'same-origin', cache: 'no-store',
       headers: expect.objectContaining({ 'X-CSRF-Token': 'tok', Accept: 'application/json' }),
     }));
-    expect(getSnapshot()).toEqual({ status: 'leaving', session: body });
+    expect(getSnapshot()).toEqual({ status: 'leaving', session: held });
     expect(localStorage.getItem(SIGNED_OUT_KEY)).toMatch(/^\d+$/);
   });
 
@@ -369,7 +409,7 @@ describe('OIDC session store', () => {
     expect(getSnapshot().status).toBe('leaving');
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toEqual({ ok: false });
-    expect(getSnapshot()).toEqual({ status: 'signedIn', session: body });
+    expect(getSnapshot()).toEqual({ status: 'signedIn', session: held });
   });
 
   it('a load in flight when sign-out starts does not sign the user back in', async () => {

@@ -38,6 +38,7 @@ function setup(config: AuthConfigInfo = { mode: 'oidc', providerName: 'Contoso' 
       isLoaded: true,
       user: currentId ? { id: currentId, name: 'Me', email: 'me@example.org' } : null,
       role: 'admin',
+      sessionKind: 'user',
       reload: async () => {},
     }),
   });

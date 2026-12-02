@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { noteSignInClick, useAuthConfig } from '@/lib/auth';
 import { AuthCard } from '@/components/auth/AuthCard';
@@ -12,8 +13,18 @@ const REASONS: Readonly<Record<string, string>> = {
   sign_in_failed: GENERIC,
 };
 
-function sentenceFor(reason: string | null): string {
+// A break-glass link the backend refused (spent, expired or unknown). The
+// command is code the person types on the server.
+const BREAK_GLASS_REFUSED = (
+  <>
+    {'This break-glass link can no longer be used. Links work once and for 10 minutes. Make a new one on the server with: '}
+    <code className="font-mono">achilles-installer break-glass</code>
+  </>
+);
+
+function sentenceFor(reason: string | null): ReactNode {
   if (reason === null) return SIGNED_OUT;
+  if (reason === 'break-glass') return BREAK_GLASS_REFUSED;
   return Object.prototype.hasOwnProperty.call(REASONS, reason) ? REASONS[reason] : GENERIC;
 }
 

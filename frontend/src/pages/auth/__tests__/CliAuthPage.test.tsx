@@ -13,6 +13,8 @@ const auth = vi.hoisted(() => ({
 
 vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => auth,
+  // The page asks the seam for the session kind (a Clerk session is always a user's).
+  useUser: () => ({ user: null, isLoaded: true, isSignedIn: false }),
 }));
 
 // The API base comes from the environment; pin it.
@@ -282,6 +284,25 @@ describe('CliAuthPage in OIDC mode', () => {
     await user.type(screen.getByLabelText('Device Code'), 'ABCD-2345');
     await user.click(screen.getByRole('button', { name: 'Authorize CLI' }));
     expect(await screen.findByText(/identity provider cannot be reached/)).toBeInTheDocument();
+  });
+});
+
+describe('CliAuthPage in a break-glass session', () => {
+  it('the CLI approval page says the same', async () => {
+    setAuthImplementation({
+      ...clerkAuth,
+      config: { mode: 'oidc', providerName: 'Contoso' },
+      useAuthState: () => ({ isLoaded: true, isSignedIn: true, userId: 'break-glass' }),
+      useCurrentUser: () => ({
+        isLoaded: true, user: { id: 'break-glass', name: 'Break-glass (host)', email: '' }, role: 'admin',
+        sessionKind: 'break_glass', reload: async () => {},
+      }),
+    });
+    render(<Page />);
+    expect(screen.getByText('Not available in a break-glass session.')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Device Code')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Authorize CLI' })).not.toBeInTheDocument();
+    await waitFor(() => expect(adapter).not.toHaveBeenCalled());
   });
 });
 
