@@ -22,10 +22,16 @@ const testSecret = "s3cr3t-Zk9Qw-not-for-output"
 // fetchSys is a sysprobe.System whose FetchJSON is scripted.
 type fetchSys struct {
 	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
+	// storeUnknown is FetchJSON's flag on a successful answer.
+	storeUnknown bool
 }
 
-func (f fetchSys) FetchJSON(ctx context.Context, url, ca string) ([]byte, error) {
-	return f.fetch(ctx, url, ca)
+func (f fetchSys) FetchJSON(ctx context.Context, url, ca string) (sysprobe.Fetched, error) {
+	b, err := f.fetch(ctx, url, ca)
+	if err != nil {
+		return sysprobe.Fetched{}, err
+	}
+	return sysprobe.Fetched{Body: b, StoreUnknown: f.storeUnknown}, nil
 }
 func (fetchSys) MemTotalBytes() (uint64, error)              { return 8 << 30, nil }
 func (fetchSys) DiskFreeBytes(string) (uint64, error)        { return 100 << 30, nil }
@@ -72,6 +78,12 @@ type oidcRun struct {
 
 func runOIDC(t *testing.T, cfg, repo string, fetch func(ctx context.Context, url, ca string) ([]byte, error), args ...string) oidcRun {
 	t.Helper()
+	return runOIDCStore(t, cfg, repo, fetch, false, args...)
+}
+
+// runOIDCStore is runOIDC with FetchJSON's store flag set to storeUnknown.
+func runOIDCStore(t *testing.T, cfg, repo string, fetch func(ctx context.Context, url, ca string) ([]byte, error), storeUnknown bool, args ...string) oidcRun {
+	t.Helper()
 	r, b := NewRegistry("dev"), &ioBufs{}
 	var calls []runnerCall
 	var fetched [][2]string
@@ -87,7 +99,7 @@ func runOIDC(t *testing.T, cfg, repo string, fetch func(ctx context.Context, url
 			admin++
 			return clerkadmin.Result{}, nil
 		},
-		system: fetchSys{fetch: func(ctx context.Context, u, ca string) ([]byte, error) {
+		system: fetchSys{storeUnknown: storeUnknown, fetch: func(ctx context.Context, u, ca string) ([]byte, error) {
 			fetched = append(fetched, [2]string{u, ca})
 			return fetch(ctx, u, ca)
 		}},

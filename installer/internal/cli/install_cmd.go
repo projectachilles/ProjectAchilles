@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
@@ -254,6 +255,13 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	stop := func(msg string) error {
 		return exitWith(1, errors.New(msg+" Nothing was changed."))
 	}
+	// sentence ends an error's text with one period.
+	sentence := func(err error) string {
+		if m := err.Error(); strings.HasSuffix(m, ".") {
+			return m
+		}
+		return err.Error() + "."
+	}
 	if sio.system == nil {
 		return stop("This installer cannot read the provider's discovery document.")
 	}
@@ -261,12 +269,12 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	// installed copy when the configured file is gone.
 	ca, usedCopy, err := sysprobe.ResolveCAFile(root, c.OIDCCACertFile)
 	if err != nil {
-		return stop(err.Error() + ".")
+		return stop(sentence(err))
 	}
 	if usedCopy {
 		fmt.Fprintln(sio.stderr, tui.CACopyNote(c.OIDCCACertFile))
 	}
-	body, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
+	f, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
 	switch {
 	case err == nil:
 	case errors.Is(err, sysprobe.ErrHostOnlyTrust):
@@ -277,19 +285,22 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 		return stop(oidccheck.NoDocument(oidccheck.DiscoveryURL(c.OIDCIssuer), se.Status))
 	case errors.Is(err, sysprobe.ErrUntrustedCertificate), errors.Is(err, sysprobe.ErrCAFile),
 		errors.Is(err, sysprobe.ErrBadAnswer), errors.Is(err, sysprobe.ErrURLNotAllowed):
-		return stop(err.Error() + ".")
+		return stop(sentence(err))
 	case errors.Is(err, sysprobe.ErrUnreachable):
 		fmt.Fprintln(sio.stderr, "Warning: this server could not reach the provider now. The install continues, but nobody can sign in until it can.")
 		return nil
 	default:
-		return stop(err.Error() + ".")
+		return stop(sentence(err))
 	}
-	r := oidccheck.Check(c.OIDCIssuer, body)
+	r := oidccheck.Check(c.OIDCIssuer, f.Body)
 	if len(r.Problems) > 0 {
 		for _, p := range r.Problems {
 			fmt.Fprintln(sio.stderr, p)
 		}
 		return stop(fmt.Sprintf("The provider's discovery document has %d problem(s).", len(r.Problems)))
+	}
+	if f.StoreUnknown {
+		fmt.Fprintln(sio.stderr, "Warning: "+tui.UnknownStoreMessage)
 	}
 	for _, w := range r.Warnings {
 		fmt.Fprintln(sio.stderr, "Warning: "+w)

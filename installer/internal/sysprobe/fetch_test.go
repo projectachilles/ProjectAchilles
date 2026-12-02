@@ -18,6 +18,13 @@ import (
 
 const testFetchTimeout = 5 * time.Second
 
+// fetchJSON is fetchDocument's body, for the tests about everything but the
+// trust flag.
+func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) ([]byte, error) {
+	f, err := fetchDocument(ctx, raw, caFile, timeout)
+	return f.Body, err
+}
+
 func TestFetchJSONPlain(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

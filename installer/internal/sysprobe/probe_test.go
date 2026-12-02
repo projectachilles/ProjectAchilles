@@ -30,11 +30,12 @@ func (f *fakeSys) DiskFreeBytes(p string) (uint64, error)          { f.diskPath 
 func (f *fakeSys) DirExists(string) bool                           { return f.dockerDir }
 func (f *fakeSys) PortFree(p int) bool                             { return !f.busy[p] }
 func (f *fakeSys) HTTPReachable(_ context.Context, u string) error { return f.httpErr[u] }
-func (f *fakeSys) FetchJSON(ctx context.Context, u, caFile string) ([]byte, error) {
+func (f *fakeSys) FetchJSON(ctx context.Context, u, caFile string) (Fetched, error) {
 	if f.fetch == nil {
-		return nil, errors.New("fakeSys: FetchJSON not set")
+		return Fetched{}, errors.New("fakeSys: FetchJSON not set")
 	}
-	return f.fetch(ctx, u, caFile)
+	b, err := f.fetch(ctx, u, caFile)
+	return Fetched{Body: b}, err
 }
 func (f *fakeSys) DockerVersion() (string, error)     { return "27.1", f.dockerErr }
 func (f *fakeSys) TimeSynced() (bool, error)          { return f.synced, f.syncErr }

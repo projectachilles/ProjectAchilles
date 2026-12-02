@@ -45,10 +45,13 @@ const (
 	// HostOnlyTrustMessage is the wizard's and the unattended install's
 	// answer to sysprobe.ErrHostOnlyTrust.
 	HostOnlyTrustMessage = "This server trusts the provider through a certificate authority installed on this server, which the console does not use. Give that CA's certificate as the private CA file."
-	caFileDescription    = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
-	unreachableProvider  = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
-	postOnlyProvider     = "This provider wants the client secret in the request body; the installer set that."
-	postCleared          = "This provider does not accept the client secret in the request body; the installer removed OIDC_TOKEN_AUTH_METHOD=post."
+	// UnknownStoreMessage is the wizard's and the unattended install's line
+	// for sysprobe.Fetched.StoreUnknown.
+	UnknownStoreMessage = "This server's certificate store layout is not known to the installer, so it could not check that the console will trust the provider's certificate. If the provider uses a private certificate authority, give its certificate as the private CA file."
+	caFileDescription   = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
+	unreachableProvider = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
+	postOnlyProvider    = "This provider wants the client secret in the request body; the installer set that."
+	postCleared         = "This provider does not accept the client secret in the request body; the installer removed OIDC_TOKEN_AUTH_METHOD=post."
 	// OldScriptMessage: the checkout's deploy script predates OIDC sign-in.
 	OldScriptMessage = "This checkout's deploy script does not support identity-provider sign-in yet: upgrade first (achilles-installer upgrade)."
 )
@@ -98,12 +101,14 @@ type clerkProbeMsg struct {
 
 // discoveryMsg is a discovery check's answer; gen ties it to the check.
 // usedCopy: the configured CA file was not there and the installed copy
-// was read (sysprobe.ResolveCAFile).
+// was read (sysprobe.ResolveCAFile). storeUnknown: whether the console
+// trusts the provider's certificate could not be checked.
 type discoveryMsg struct {
-	gen      int
-	body     []byte
-	err      error
-	usedCopy bool
+	gen          int
+	body         []byte
+	err          error
+	usedCopy     bool
+	storeUnknown bool
 }
 
 // CACopyNote is the line the wizard and the unattended install show when
@@ -419,8 +424,8 @@ func (l *loginScreen) startCheck() tea.Cmd {
 		if err != nil {
 			return discoveryMsg{gen: gen, err: err}
 		}
-		body, err := sys.FetchJSON(ctx, url, path)
-		return discoveryMsg{gen: gen, body: body, err: err, usedCopy: usedCopy}
+		f, err := sys.FetchJSON(ctx, url, path)
+		return discoveryMsg{gen: gen, body: f.Body, err: err, usedCopy: usedCopy, storeUnknown: f.StoreUnknown}
 	}
 }
 
@@ -449,6 +454,9 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 			return l.toOIDC()
 		}
 		l.warnings, l.post = r.Warnings, r.TokenAuthMethod == "post"
+		if m.storeUnknown {
+			l.warnings = append([]string{UnknownStoreMessage}, l.warnings...)
+		}
 		l.basicOnly = r.ListsBasic && !r.ListsPost
 		if len(l.warnings) == 0 && !l.post && !l.caCopy && !l.clearsPost() {
 			return done(l)

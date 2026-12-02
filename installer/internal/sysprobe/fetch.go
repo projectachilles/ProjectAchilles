@@ -39,8 +39,9 @@ var (
 	// ErrURLNotAllowed: the URL is not https:// (http:// only for
 	// localhost, 127.0.0.1 or [::1]). Nothing was sent.
 	ErrURLNotAllowed = errors.New("only an https:// address can be read (http:// only for localhost, 127.0.0.1 or [::1])")
-	// ErrCAFile: the CA file could not be read or holds no certificate.
-	// Nothing was sent.
+	// ErrCAFile: the CA file could not be read or holds no certificate
+	// (nothing was sent), or it holds the provider's issuing intermediate
+	// without the root that issued it (found once the handshake verified).
 	ErrCAFile = errors.New("the CA file cannot be used")
 	// ErrUnreachable: no answer came back (name lookup, refused connection,
 	// time limit, TLS failure).
@@ -52,9 +53,11 @@ var (
 	// ErrBadAnswer: the server answered, but not with a usable document
 	// (a status other than 200, a redirect, a body over 1 MiB).
 	ErrBadAnswer = errors.New("the server's answer cannot be used")
-	// ErrHostOnlyTrust: the certificate verified, but only through a CA
-	// this host's administrators added to its store (see localAnchorDirs),
-	// which the console does not use. It stands alone: callers test it first.
+	// ErrHostOnlyTrust: the certificate verified, but no verified chain ends
+	// in a root the console trusts (a certificate the distribution ships, or
+	// a self-issued certificate of the CA file): this server trusts the
+	// provider through something the console does not have. It stands
+	// alone: callers test it first.
 	ErrHostOnlyTrust = errors.New("this server trusts the provider through a certificate authority installed on this server, which the console does not use")
 )
 
@@ -66,118 +69,84 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return e.text }
 
-// anchorDir is a place where an administrator adds a CA to this host's
-// store.
-type anchorDir struct {
-	path      string
-	recursive bool   // read sub-directories too
-	suffix    string // only files with this suffix ("" = every file)
+// Fetched is FetchJSON's answer.
+type Fetched struct {
+	Body []byte
+	// StoreUnknown: the provider's certificate verified, but no shipped-set
+	// place gave a certificate (an unknown distribution, a minimal
+	// container), so whether the console trusts it could not be checked.
+	// Callers show one warning line.
+	StoreUnknown bool
 }
 
-// localAnchorDirs are where Debian/Ubuntu (update-ca-certificates),
-// RHEL/Fedora, Arch and SUSE (p11-kit) keep the CAs an administrator added;
-// SSL_CERT_FILE and SSL_CERT_DIR count too (localAnchors). A certificate
-// that verifies only through one of these is trusted by this host and not by
-// the console, whose backend trusts Node's public roots plus
-// OIDC_CA_CERT_FILE. The list is short on purpose: the public roots a
-// distribution ships live elsewhere, so a public provider is never refused.
-// The accepted cost: on a host whose administrator also copied a public root
-// into one of these places, a provider under that root is refused until its
-// CA is given as the CA file.
-var localAnchorDirs = []anchorDir{
-	{path: "/usr/local/share/ca-certificates", recursive: true, suffix: ".crt"},
-	{path: "/etc/pki/ca-trust/source/anchors"},
-	{path: "/etc/ca-certificates/trust-source/anchors"},
-	{path: "/usr/share/pki/trust/anchors"},
-	{path: "/etc/pki/trust/anchors"},
+// shippedPlaces hold the public roots a distribution ships, which are what
+// the console trusts (Node's bundled Mozilla roots); patterns for
+// filepath.Glob, replaced in tests. The merged store
+// (/etc/ssl/certs/ca-certificates.crt) is not one: it holds the roots an
+// administrator added too. SSL_CERT_FILE and SSL_CERT_DIR are not read:
+// they replace the store, they say nothing about what is public.
+var shippedPlaces = []string{
+	"/usr/share/ca-certificates/mozilla/*.crt",                      // Debian, Ubuntu
+	"/usr/share/pki/ca-trust-source/ca-bundle.trust.p11-kit",        // RHEL, Fedora and relatives
+	"/usr/share/ca-certificates/trust-source/mozilla.trust.p11-kit", // Arch
+	"/usr/share/pki/trust/ca-certificates-mozilla.trust.p11-kit",    // openSUSE
 }
 
 // systemRoots is this host's certificate store (replaced in tests).
 var systemRoots = x509.SystemCertPool
 
-// maxAnchorFile caps how much of one anchor file is read.
-const maxAnchorFile = 1 << 20
+// maxShippedFile caps one shipped-set file; a larger one is skipped.
+const maxShippedFile = 16 << 20
 
-// certsIn returns the DER bytes of every certificate in a PEM file, or the
-// whole file when it holds no PEM block (a DER certificate).
-func certsIn(b []byte) [][]byte {
+// readRegular returns a regular file's bytes (symlinks followed), or nil
+// when it is not one, cannot be read or is larger than limit. Checked
+// before opening, so a FIFO or a device never blocks the read.
+func readRegular(p string, limit int64) []byte {
+	fi, err := os.Stat(p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > limit {
+		return nil
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) > limit {
+		return nil
+	}
+	return b
+}
+
+// pemCerts returns the DER bytes of every CERTIFICATE block in b, wherever
+// they sit among other lines (a p11-kit trust file).
+func pemCerts(b []byte) [][]byte {
 	var out [][]byte
-	rest := b
 	for {
 		var blk *pem.Block
-		blk, rest = pem.Decode(rest)
+		blk, b = pem.Decode(b)
 		if blk == nil {
-			break
+			return out
 		}
 		if blk.Type == "CERTIFICATE" {
 			out = append(out, blk.Bytes)
 		}
 	}
-	if len(out) == 0 && len(b) > 0 {
-		out = append(out, b)
-	}
-	return out
 }
 
-// readAnchorFile returns the certificates of one anchor file; a file that
-// cannot be read, or is too large, contributes nothing.
-func readAnchorFile(p string) [][]byte {
-	fi, err := os.Stat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxAnchorFile {
-		return nil
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return nil
-	}
-	return certsIn(b)
-}
-
-// readAnchorDir returns the certificates of the files in d; read errors are
-// ignored.
-func readAnchorDir(d anchorDir) [][]byte {
-	var out [][]byte
-	ents, err := os.ReadDir(d.path)
-	if err != nil {
-		return nil
-	}
-	for _, e := range ents {
-		p := filepath.Join(d.path, e.Name())
-		isDir := e.IsDir()
-		if e.Type()&fs.ModeSymlink != 0 { // ca-certificates links certs in
-			if fi, err := os.Stat(p); err == nil {
-				isDir = fi.IsDir()
-			}
-		}
-		switch {
-		case isDir && d.recursive:
-			out = append(out, readAnchorDir(anchorDir{path: p, recursive: true, suffix: d.suffix})...)
-		case isDir:
-		case d.suffix == "" || strings.HasSuffix(e.Name(), d.suffix):
-			out = append(out, readAnchorFile(p)...)
-		}
-	}
-	return out
-}
-
-// localAnchors are the certificates an administrator added to this host's
-// store (localAnchorDirs, SSL_CERT_FILE, SSL_CERT_DIR).
-func localAnchors() [][]byte {
-	var out [][]byte
-	for _, d := range localAnchorDirs {
-		out = append(out, readAnchorDir(d)...)
-	}
-	if f := os.Getenv("SSL_CERT_FILE"); f != "" {
-		out = append(out, readAnchorFile(f)...)
-	}
-	if ds := os.Getenv("SSL_CERT_DIR"); ds != "" {
-		for _, d := range filepath.SplitList(ds) {
-			if d != "" {
-				out = append(out, readAnchorDir(anchorDir{path: d})...)
+// shippedSet is the distribution's shipped public roots, by raw bytes;
+// empty when no place gives one.
+func shippedSet() map[string]bool {
+	set := map[string]bool{}
+	for _, pat := range shippedPlaces {
+		paths, _ := filepath.Glob(pat)
+		for _, p := range paths {
+			for _, der := range pemCerts(readRegular(p, maxShippedFile)) {
+				set[string(der)] = true
 			}
 		}
 	}
-	return out
+	return set
 }
 
 func holds(set [][]byte, raw []byte) bool {
@@ -189,24 +158,50 @@ func holds(set [][]byte, raw []byte) bool {
 	return false
 }
 
-// hostOnlyTrust reports whether every chain the handshake verified ends in a
-// local anchor of this host that the CA file does not hold: a path the
-// console cannot take. Certificates are compared by their raw bytes.
-func hostOnlyTrust(cs *tls.ConnectionState, caCerts [][]byte) bool {
-	if cs == nil || len(cs.VerifiedChains) == 0 {
-		return false
+func selfIssued(c *x509.Certificate) bool { return bytes.Equal(c.RawSubject, c.RawIssuer) }
+
+// judgeTrust passes when at least one chain the handshake verified ends in a
+// root the console trusts: a self-issued certificate of the CA file, or a
+// certificate of the distribution's shipped set. Otherwise: ErrCAFile when a
+// chain ends in a CA-file certificate that is not self-issued (an
+// intermediate: Go takes it as an anchor, the backend's TLS library does
+// not), else ErrHostOnlyTrust. With no shipped set to compare with, it
+// passes with storeUnknown, unless every chain ends in such an
+// intermediate. No TLS state (http:// on loopback): nothing to judge.
+func judgeTrust(cs *tls.ConnectionState, caFile string, caCerts [][]byte) (storeUnknown bool, err error) {
+	if cs == nil {
+		return false, nil
 	}
-	anchors := localAnchors()
+	var roots []*x509.Certificate
 	for _, chain := range cs.VerifiedChains {
-		if len(chain) == 0 {
-			return false
-		}
-		root := chain[len(chain)-1].Raw
-		if holds(caCerts, root) || !holds(anchors, root) {
-			return false // the console has this path
+		if len(chain) > 0 {
+			roots = append(roots, chain[len(chain)-1])
 		}
 	}
-	return true
+	if len(roots) == 0 {
+		return false, nil
+	}
+	caIntermediate := func(c *x509.Certificate) bool { return holds(caCerts, c.Raw) && !selfIssued(c) }
+	for _, r := range roots {
+		if holds(caCerts, r.Raw) && selfIssued(r) {
+			return false, nil
+		}
+	}
+	shipped := shippedSet()
+	for _, r := range roots {
+		switch {
+		case len(shipped) == 0 && !caIntermediate(r):
+			return true, nil
+		case shipped[string(r.Raw)]:
+			return false, nil
+		}
+	}
+	for _, r := range roots {
+		if caIntermediate(r) {
+			return false, fmt.Errorf("%w: %s holds an intermediate certificate but not the root that issued it. Give the root certificate (the file may hold both).", ErrCAFile, caFile)
+		}
+	}
+	return false, ErrHostOnlyTrust
 }
 
 // userInfo is the backend's test for user info in the raw text (issuerHasExtras).
@@ -395,16 +390,16 @@ func redirectTarget(resp *http.Response) string {
 	return q
 }
 
-// fetchJSON GETs raw within timeout (body included) and returns at most
+// fetchDocument GETs raw within timeout (body included) and returns at most
 // maxFetchBody bytes. It follows no redirect and sends only Accept and a
 // generic User-Agent. Errors never include the response body.
-func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) ([]byte, error) {
+func fetchDocument(ctx context.Context, raw, caFile string, timeout time.Duration) (Fetched, error) {
 	if err := checkFetchURL(raw); err != nil {
-		return nil, err
+		return Fetched{}, err
 	}
 	tr, caCerts, err := transportFor(caFile)
 	if err != nil {
-		return nil, err
+		return Fetched{}, err
 	}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{
@@ -418,39 +413,40 @@ func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) (
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, ErrURLNotAllowed
+		return Fetched{}, ErrURLNotAllowed
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "achilles-installer")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, unreachable(err)
+		return Fetched{}, unreachable(err)
 	}
 	defer resp.Body.Close()
 	// Trust first: an answer over a path the console cannot take proves
-	// nothing. (http:// on loopback has no TLS state.)
-	if hostOnlyTrust(resp.TLS, caCerts) {
-		return nil, ErrHostOnlyTrust
+	// nothing.
+	storeUnknown, err := judgeTrust(resp.TLS, caFile, caCerts)
+	if err != nil {
+		return Fetched{}, err
 	}
 
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		return nil, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{resp.StatusCode,
-			fmt.Sprintf("it answered HTTP %d, a redirect to %s, which is not followed", resp.StatusCode, redirectTarget(resp))})
+		return Fetched{}, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{Status: resp.StatusCode,
+			text: fmt.Sprintf("it answered HTTP %d, a redirect to %s, which is not followed", resp.StatusCode, redirectTarget(resp))})
 	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{resp.StatusCode,
-			fmt.Sprintf("it answered HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))})
+		return Fetched{}, fmt.Errorf("%w: %w", ErrBadAnswer, &StatusError{Status: resp.StatusCode,
+			text: fmt.Sprintf("it answered HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))})
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBody+1))
 	if err != nil {
-		return nil, unreachable(err)
+		return Fetched{}, unreachable(err)
 	}
 	if len(body) > maxFetchBody {
-		return nil, fmt.Errorf("%w: its answer is larger than 1 MiB", ErrBadAnswer)
+		return Fetched{}, fmt.Errorf("%w: its answer is larger than 1 MiB", ErrBadAnswer)
 	}
-	return body, nil
+	return Fetched{Body: body, StoreUnknown: storeUnknown}, nil
 }
 
 // installedCAFile is where the deploy script copies OIDC_CA_CERT_FILE, under
