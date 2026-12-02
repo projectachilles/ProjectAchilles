@@ -5,6 +5,8 @@ export interface SignInSettings {
   providerName: string;
   issuer: string;
   clientId: string;
+  /** Where the client secret goes at the token endpoint: the Authorization header or the request body. */
+  tokenAuthMethod: 'basic' | 'post';
   redirectUri: string;
   /** One space-separated string. */
   scopes: string;
@@ -15,6 +17,10 @@ export interface SignInSettings {
   logout: 'local' | 'provider';
   privateCa: boolean;
   organizationId: string | null;
+  /** How often each user is checked again with the provider, in minutes. */
+  revalidateMinutes: number;
+  /** Active users, and how many of them have a refresh token (the ones the re-check can reach). */
+  refreshTokens: { users: number; withToken: number };
 }
 
 export const authSettingsApi = {

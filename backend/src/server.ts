@@ -3,6 +3,7 @@ import cluster from 'node:cluster';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { cspDirectives } from './middleware/securityHeaders.js';
 import morgan from 'morgan';
 import { esTimingMiddleware } from './services/analytics/esTiming.js';
 import rateLimit from 'express-rate-limit';
@@ -16,13 +17,13 @@ import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/relea
 
 import { buildSessionAuth, buildCliAuth, buildCliRoutes } from './middleware/authChain.js';
 import { corsOptions } from './middleware/corsOptions.js';
-import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
+import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning, revalidationNotes } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
 import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
-import { createOidcClient } from './services/auth/oidcClient.js';
+import { getSharedOidcClient } from './services/auth/oidcClient.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -43,6 +44,7 @@ import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
 import { deleteExpiredSessions } from './services/auth/sessions.js';
+import { deleteExpiredCliRows } from './services/cliSessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
 import type { TestSource } from './types/test.js';
@@ -100,6 +102,8 @@ if (!cluster.isWorker) {
   console.log(authConfig.mode === 'oidc' ? `Sign-in: OIDC (${authConfig.issuer})` : 'Sign-in: Clerk');
   if (authConfig.mode === 'oidc') {
     console.log(`Roles: ${describeRoleMap(authConfig.roleMap)}`);
+    console.log(`Revalidation: every ${authConfig.revalidateMinutes} min, ${authConfig.revalidateMinutes} min of grace`);
+    for (const note of revalidationNotes(authConfig)) console.warn(`⚠ ${note}`);
   } else {
     const ignored = ignoredOidcSettingsWarning(process.env);
     if (ignored) console.warn(`⚠ ${ignored}`);
@@ -135,27 +139,11 @@ app.set('trust proxy', parseInt(process.env.TRUST_PROXY_HOPS || '1', 10));
 
 // ============ MIDDLEWARE ============
 
-// Security headers with Content Security Policy
-// PA-012: unsafe-inline required for scriptSrc (Clerk SDK v5 injects inline scripts
-// for session init/token refresh — no nonce support as of 2026-03). Mitigated by
-// restricting all other directives and adding form-action/frame-ancestors.
+// Security headers with Content Security Policy (the directives, by sign-in
+// mode, are in middleware/securityHeaders.ts)
 app.use(helmet({
   contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      scriptSrc: ["'self'", "'unsafe-inline'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", "data:", "https:", "blob:"],
-      connectSrc: ["'self'", "https://*.clerk.com", "https://*.clerk.accounts.dev"],
-      frameSrc: ["'self'", "blob:"],
-      fontSrc: ["'self'", "data:"],
-      objectSrc: ["'none'"],
-      baseUri: ["'self'"],
-      formAction: ["'self'"],
-      frameAncestors: ["'self'"],
-      workerSrc: ["'self'", "blob:"],
-      upgradeInsecureRequests: [],
-    },
+    directives: cspDirectives(authConfig.mode),
   },
   crossOriginEmbedderPolicy: false,
 }));
@@ -187,8 +175,8 @@ app.use(express.urlencoded({ extended: true }));
 const sessionAuth = await buildSessionAuth(authConfig);
 if (sessionAuth.length > 0) app.use(sessionAuth);
 
-// CLI token auth (Clerk mode only): a limiter for unverified Bearer tokens,
-// then the CLI JWT check. See buildCliAuth.
+// CLI token auth: a limiter for unverified Bearer tokens, then the CLI JWT
+// check (in OIDC mode with the re-check of its user). See buildCliAuth.
 const cliAuth = buildCliAuth(authConfig);
 if (cliAuth.length > 0) app.use(cliAuth);
 
@@ -214,7 +202,7 @@ const apiKeyAuthLimiter = rateLimit({
 app.use(apiKeyAuthLimiter);
 
 // API key auth — accepts `Authorization: Bearer pa_…` and synthesises req.auth.
-// Runs after the CLI token auth (Clerk mode) so Clerk/CLI tokens take precedence.
+// Runs after the CLI token auth so session and CLI tokens take precedence.
 app.use(acceptApiKey());
 
 // Global API rate limiter (dashboard/UI traffic only).
@@ -480,10 +468,8 @@ async function startServer() {
   // Compliance reports (SB-PC-2026-001 etc.) - read-only ES projections
   app.use('/api/reports', reportsRoutes);
 
-  // CLI auth - device flow for headless CLI authentication (Clerk mode only,
-  // see buildCliRoutes)
-  const cliRoutes = buildCliRoutes(authConfig);
-  if (cliRoutes) app.use('/api/cli/auth', cliRoutes);
+  // CLI auth - device flow for headless CLI authentication (see buildCliRoutes)
+  app.use('/api/cli/auth', buildCliRoutes(authConfig));
 
   app.use('/api/api-keys', apiKeysRoutes);
 
@@ -495,10 +481,11 @@ async function startServer() {
 
   // Sign-in: which mode the install runs (public, read before sign-in); in
   // OIDC mode also sign-in, the session and sign-out. The client loads the
-  // openid-client library on first use, so Clerk mode never loads it.
+  // openid-client library on first use, so Clerk mode never loads it. The
+  // process's one client: sign-ins and refreshes share its discovery.
   app.use('/api/auth', createAuthRouter(
     authConfig,
-    authConfig.mode === 'oidc' ? { client: createOidcClient(authConfig) } : undefined,
+    authConfig.mode === 'oidc' ? { client: getSharedOidcClient() } : undefined,
   ));
 
   // ============ ERROR HANDLING ============
@@ -588,6 +575,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       deleteExpiredSessions();
     } catch (err) {
       console.error('[sessions] Expired session cleanup failed:', err);
+    }
+    try {
+      deleteExpiredCliRows();
+    } catch (err) {
+      console.error('[cli-auth] Expired CLI row cleanup failed:', err);
     }
   }, 60 * 60 * 1000);
 

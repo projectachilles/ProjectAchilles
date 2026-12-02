@@ -3,13 +3,15 @@
  *
  * Implements a device code grant for headless CLI authentication:
  * 1. CLI requests device code → backend generates code + verification URL
- * 2. User opens URL in browser, logs in via Clerk, enters code
+ * 2. User opens URL in browser, signs in to the console (Clerk or the OIDC
+ *    provider, by the install's sign-in mode), enters code
  * 3. CLI polls until code is verified → receives JWT session token
  *
  * Device codes are stored in SQLite `cli_auth_codes` table with short TTL.
  */
 
 import { Router } from 'express';
+import type { Request } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
@@ -21,7 +23,9 @@ import { validate } from '../middleware/validation.js';
 import { VerifyCodeSchema, PollDeviceCodeSchema, RefreshTokenSchema } from '../schemas/cli.schemas.js';
 import { getDatabase } from '../services/agent/database.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
+import { getAuthConfig } from '../services/auth/authConfig.js';
 import { CLI_TOKEN_ISSUER, cliTokenAudience } from '../middleware/cliAuth.middleware.js';
+import { parseSqliteUtc } from '../services/edr/agent-kill-evidence.js';
 
 const router = Router();
 
@@ -51,10 +55,47 @@ const refreshLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const logoutLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  message: { success: false, error: 'Too many logout requests. Try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 // ─── Constants ──────────────────────────────────────────────────────────────
 
 const DEVICE_CODE_TTL_SECONDS = 600; // 10 minutes
 const CLI_TOKEN_TTL_SECONDS = 60 * 60; // 1 hour (refresh token extends the session)
+/**
+ * How long a CLI sign-in lasts, counted from the poll that collects it. Every
+ * refresh keeps this end; after it the user signs in again.
+ */
+export const CLI_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/**
+ * When the sign-in of a stored refresh row ends, in ms (NaN when unreadable).
+ * A row written before `session_expires_at` existed ends 7 days after its
+ * `created_at` (SQLite's datetime('now'): UTC, no zone).
+ */
+function sessionEndMs(row: { session_expires_at: string | null; created_at: string }): number {
+  if (row.session_expires_at != null) return Date.parse(row.session_expires_at);
+  return parseSqliteUtc(row.created_at) + CLI_SESSION_TTL_SECONDS * 1000;
+}
+
+/**
+ * Seconds an access token issued now may live: one hour, but never past the
+ * end of the sign-in. Below 1 (or NaN, for an unreadable end) the sign-in has
+ * ended.
+ */
+function accessTokenTtlSeconds(sessionEnd: number, now: number): number {
+  return Math.min(CLI_TOKEN_TTL_SECONDS, Math.floor((sessionEnd - now) / 1000));
+}
+
+/** True once the client's connection is closed: an answer would reach nobody. */
+function clientGone(req: Request): boolean {
+  return req.socket.destroyed;
+}
 
 function getCliSecret(): string {
   const secret = process.env.CLI_AUTH_SECRET;
@@ -94,8 +135,11 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
     VALUES (?, ?, ?)
   `).run(deviceCodeHash, userCode, expiresAt);
 
-  // Build verification URL from the frontend origin or fallback
-  const frontendUrl = process.env.CORS_ORIGIN || 'http://localhost:5173';
+  // The address the CLI prints. In OIDC mode the console's one public address
+  // (PUBLIC_APP_URL, an origin with no trailing slash), which that mode needs
+  // and CORS_ORIGIN may not hold; in Clerk mode the frontend origin as before.
+  const config = getAuthConfig();
+  const frontendUrl = config.mode === 'oidc' ? config.publicUrl : process.env.CORS_ORIGIN || 'http://localhost:5173';
   const verificationUrl = `${frontendUrl}/cli-auth`;
 
   res.json({
@@ -112,8 +156,9 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
 
 /**
  * POST /api/cli/auth/verify
- * Called from the browser after user logs in via Clerk and enters the code.
- * Requires a real Clerk browser session; CLI and API-key credentials cannot approve.
+ * Called from the browser after the user signs in to the console and enters
+ * the code. Requires a browser session (Clerk, or an OIDC session cookie with
+ * its CSRF token); CLI and API-key credentials cannot approve.
  */
 router.post('/verify', requireClerkAuth(), requireUserSession(), validate(VerifyCodeSchema), asyncHandler(async (req, res) => {
   const { user_code } = req.body;
@@ -194,42 +239,25 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
 
   // Verified. The role stored on the code is the one the user had when they
   // approved it; they may have been removed or demoted since, so the token is
-  // issued for the user as Clerk has them now.
+  // issued for the user as the identity directory has them now (Clerk, or in
+  // OIDC mode the provider's re-check).
   const { role, email, displayName } = await getIdentityDirectory().loadActiveCliUser(code.user_id, code.org_id);
+  // The client left during the check: take nothing, so the approved code can
+  // still be collected by the next poll. Nobody is there to answer.
+  if (clientGone(req)) return;
 
   const secret = getCliSecret();
   const refreshToken = crypto.randomBytes(32).toString('hex');
-  const expiresAt = new Date(Date.now() + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  const now = Date.now();
+  const sessionEnd = now + CLI_SESSION_TTL_SECONDS * 1000;
+  // The refresh token is good until the sign-in ends.
+  const sessionExpiresAt = new Date(sessionEnd).toISOString();
+  // Capped like a refresh's, though a new sign-in always has an hour left.
+  const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
+  const expiresAt = new Date(now + ttlSeconds * 1000).toISOString();
 
-  // A device code is good for one sign-in. The check above waits on Clerk, so
-  // by now another poll of this code may have used it, or the user's CLI
-  // sessions may have been ended (which deletes it). Take the code and store
-  // the refresh token in one step, and issue nothing unless this request is
-  // the one that took it.
-  const userId = code.user_id;
-  const claimed = db.transaction(() => {
-    const taken = db.prepare(`
-      DELETE FROM cli_auth_codes
-      WHERE device_code_hash = ? AND user_id = ? AND verified_at IS NOT NULL
-    `).run(deviceCodeHash, userId);
-    if (taken.changes !== 1) return false;
-    db.prepare(`
-      INSERT OR REPLACE INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      crypto.createHash('sha256').update(refreshToken).digest('hex'),
-      userId,
-      code.org_id,
-      role,
-      expiresAt,
-    );
-    return true;
-  })();
-  if (!claimed) {
-    // Same answer as any later poll of a code that is gone.
-    throw new AppError('Unknown device code', 404);
-  }
-
+  // Signed before the code is taken, so the token's iat is never later than
+  // a revocation that lands after the swap; discarded if the swap fails.
   const accessToken = jwt.sign(
     {
       sub: code.user_id,
@@ -239,11 +267,41 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     },
     secret,
     {
-      expiresIn: CLI_TOKEN_TTL_SECONDS,
+      expiresIn: ttlSeconds,
       issuer: CLI_TOKEN_ISSUER,
       audience: cliTokenAudience(),
     },
   );
+
+  // A device code is good for one sign-in. The check above waits on the
+  // identity directory, so by now another poll of this code may have used it,
+  // or the user's CLI sessions may have been ended (which deletes it). Take
+  // the code and store the refresh token in one step, and issue nothing
+  // unless this request is the one that took it.
+  const userId = code.user_id;
+  const claimed = db.transaction(() => {
+    const taken = db.prepare(`
+      DELETE FROM cli_auth_codes
+      WHERE device_code_hash = ? AND user_id = ? AND verified_at IS NOT NULL
+    `).run(deviceCodeHash, userId);
+    if (taken.changes !== 1) return false;
+    db.prepare(`
+      INSERT OR REPLACE INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.createHash('sha256').update(refreshToken).digest('hex'),
+      userId,
+      code.org_id,
+      role,
+      sessionExpiresAt,
+      sessionExpiresAt,
+    );
+    return true;
+  })();
+  if (!claimed) {
+    // Same answer as any later poll of a code that is gone.
+    throw new AppError('Unknown device code', 404);
+  }
 
   res.json({
     success: true,
@@ -251,6 +309,7 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
       access_token: accessToken,
       refresh_token: refreshToken,
       expires_at: expiresAt,
+      session_expires_at: sessionExpiresAt,
       user_id: code.user_id,
       org_id: code.org_id,
       role,
@@ -270,28 +329,54 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   const tokenHash = crypto.createHash('sha256').update(refresh_token).digest('hex');
   const db = getDatabase();
 
-  // expires_at is a JS ISO string: compare it with one, not datetime('now').
   const stored = db.prepare(`
-    SELECT * FROM cli_refresh_tokens
-    WHERE token_hash = ? AND expires_at > ?
-  `).get(tokenHash, new Date().toISOString()) as {
+    SELECT * FROM cli_refresh_tokens WHERE token_hash = ?
+  `).get(tokenHash) as {
     user_id: string;
     org_id: string;
     role: string | null;
     expires_at: string;
+    session_expires_at: string | null;
+    created_at: string;
   } | undefined;
 
   if (!stored) {
     throw new AppError('Invalid or expired refresh token', 401);
   }
 
+  // expires_at is a JS ISO string, never datetime('now'). A row whose expiry
+  // has passed, or whose sign-in has less than a second left for a token (an
+  // unreadable time counts as passed), is of no more use.
+  const sessionEnd = sessionEndMs(stored);
+  const ended = (at: number) =>
+    !(Date.parse(stored.expires_at) > at) || !(accessTokenTtlSeconds(sessionEnd, at) >= 1);
+  const refuseEnded = (): never => {
+    db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    throw new AppError('Invalid or expired refresh token', 401);
+  };
+  if (ended(Date.now())) refuseEnded();
+  // Carried over unchanged: no refresh moves the end of the sign-in.
+  const sessionExpiresAt = stored.session_expires_at != null
+    ? stored.session_expires_at
+    : new Date(sessionEnd).toISOString();
+
   // Before extending the session, confirm the user still exists, still belongs
   // to the stored organization, and may sign in; take their role as it is now.
   const { role } = await getIdentityDirectory().loadActiveCliUser(stored.user_id, stored.org_id);
+  // The client left during the check (Ctrl-C on a slow check): swap nothing,
+  // so its refresh token still works. A new pair sent to a closed connection
+  // would end the sign-in.
+  if (clientGone(req)) return;
 
-  // Issue new access token
   const secret = getCliSecret();
-  const newExpiresAt = new Date(Date.now() + CLI_TOKEN_TTL_SECONDS * 1000).toISOString();
+  // The check above waits on the directory: the sign-in may have ended since.
+  const now = Date.now();
+  if (ended(now)) refuseEnded();
+  // The last token of a sign-in ends with it.
+  const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
+  const newExpiresAt = new Date(now + ttlSeconds * 1000).toISOString();
+  // Signed before the swap, so the token's iat is never later than a
+  // revocation that lands after it; discarded if the swap fails.
   const accessToken = jwt.sign(
     {
       sub: stored.user_id,
@@ -301,25 +386,38 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     },
     secret,
     {
-      expiresIn: CLI_TOKEN_TTL_SECONDS,
+      expiresIn: ttlSeconds,
       issuer: CLI_TOKEN_ISSUER,
       audience: cliTokenAudience(),
     },
   );
 
-  // Rotate refresh token
+  // A refresh token is good for one refresh. The check above waits on the
+  // identity directory, so by now another refresh of this token may have used
+  // it, or the user's CLI sessions may have been ended (which deletes it).
+  // Take the old row and store the new one in one step, and issue nothing
+  // unless this request is the one that took it.
   const newRefreshToken = crypto.randomBytes(32).toString('hex');
-  db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
-  db.prepare(`
-    INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(
-    crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
-    stored.user_id,
-    stored.org_id,
-    role,
-    newExpiresAt,
-  );
+  const rotated = db.transaction(() => {
+    const taken = db.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+    if (taken.changes !== 1) return false;
+    db.prepare(`
+      INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      crypto.createHash('sha256').update(newRefreshToken).digest('hex'),
+      stored.user_id,
+      stored.org_id,
+      role,
+      sessionExpiresAt,
+      sessionExpiresAt,
+    );
+    return true;
+  })();
+  if (!rotated) {
+    // Same answer as a refresh token that is gone.
+    throw new AppError('Invalid or expired refresh token', 401);
+  }
 
   res.json({
     success: true,
@@ -327,8 +425,25 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
       access_token: accessToken,
       refresh_token: newRefreshToken,
       expires_at: newExpiresAt,
+      session_expires_at: sessionExpiresAt,
     },
   });
 }));
+
+/**
+ * POST /api/cli/auth/logout
+ * End one CLI sign-in: the one the given refresh token belongs to. Holding the
+ * refresh token is the proof, as for /refresh. The answer is the same whether
+ * or not the token was stored, so it cannot be used to tell which are live.
+ * The user's other CLI sign-ins are untouched (cli_session_revocations would
+ * end them all), so an access token already issued for this sign-in stays
+ * valid until it expires, at most an hour.
+ */
+router.post('/logout', logoutLimiter, validate(RefreshTokenSchema), (req, res) => {
+  const { refresh_token } = req.body as { refresh_token: string };
+  const tokenHash = crypto.createHash('sha256').update(refresh_token).digest('hex');
+  getDatabase().prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(tokenHash);
+  res.json({ success: true });
+});
 
 export default router;

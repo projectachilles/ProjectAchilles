@@ -2,7 +2,7 @@ import { AppError } from '../../middleware/error.middleware.js';
 import { getDatabase } from '../agent/database.js';
 import { getNoticeRecord, getNoticeSummaries } from '../notices/notices.repo.js';
 import { csvCell } from '../notices/render.js';
-import { resolveUserLabel } from '../notices/userLabel.js';
+import { isUserId, resolveUserLabel } from '../notices/userLabel.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import type { NoticeRecord, NoticeScope, NoticeSummary } from '../notices/types.js';
 import type { TaskStatus } from '../../types/agent.js';
@@ -241,13 +241,16 @@ function totalsOf(cells: Record<string, Record<string, MatrixCell>>): RunMatrix[
 }
 
 /**
- * The snapshot's display name. Runs launched before names were looked up
- * stored the Clerk user id; resolve those for display (the snapshot itself
- * is never rewritten).
+ * Who started the run, for display. Only the run's own `started_by` id is
+ * looked up in the directory (a run stored without a name, or with that id as
+ * its name; the snapshot itself is never rewritten). A stored name is
+ * otherwise shown as stored, even one shaped like a user id: a person can
+ * set their own name at the provider to another user's id.
  */
 async function startedByName(row: CampaignRunRow, snap: RunSnapshot): Promise<string> {
-  const name = snap.started_by_name || row.started_by;
-  return name.startsWith('user_') ? resolveUserLabel(name) : name;
+  const stored = snap.started_by_name;
+  if (stored && stored !== row.started_by) return stored;
+  return isUserId(row.started_by) ? resolveUserLabel(row.started_by) : row.started_by;
 }
 
 /** The matrix shows SentinelOne without "Singularity" (unchanged since campaigns shipped). */

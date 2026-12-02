@@ -18,6 +18,7 @@ function settings(over: Partial<SignInSettings> = {}): SignInSettings {
     providerName: 'Contoso',
     issuer: 'https://login.example.org/tenant-1/v2.0',
     clientId: '6f1c0d2e-aaaa-bbbb-cccc-123456789012',
+    tokenAuthMethod: 'basic',
     redirectUri: 'https://console.example.org/api/auth/oidc/callback',
     scopes: 'openid profile email offline_access',
     roleClaim: 'groups',
@@ -27,6 +28,8 @@ function settings(over: Partial<SignInSettings> = {}): SignInSettings {
     logout: 'local',
     privateCa: false,
     organizationId: null,
+    revalidateMinutes: 60,
+    refreshTokens: { users: 5, withToken: 4 },
     ...over,
   };
 }
@@ -61,6 +64,28 @@ describe('SignInTab', () => {
     expect(screen.getByText(
       'These settings decide who can become an administrator, so they can only be changed on the server that runs the console, not from this page.',
     )).toBeInTheDocument();
+  });
+
+  it('says on the client id row how the secret is sent', async () => {
+    getSettings.mockResolvedValue(settings());
+    const { unmount } = render(<SignInTab />);
+    expect(await screen.findByText('· secret sent in the header')).toBeInTheDocument();
+    expect(screen.getByText('6f1c0d2e-aaaa-bbbb-cccc-123456789012').closest('dd')).toHaveTextContent(
+      '6f1c0d2e-aaaa-bbbb-cccc-123456789012 · secret sent in the header',
+    );
+    unmount();
+    getSettings.mockResolvedValue(settings({ tokenAuthMethod: 'post' }));
+    render(<SignInTab />);
+    expect(await screen.findByText('· secret sent in the request body')).toBeInTheDocument();
+  });
+
+  it('says nothing of the secret when the server does not report the method', async () => {
+    const old: Partial<SignInSettings> = settings();
+    delete old.tokenAuthMethod;
+    getSettings.mockResolvedValue(old);
+    render(<SignInTab />);
+    await screen.findByText('6f1c0d2e-aaaa-bbbb-cccc-123456789012');
+    expect(screen.queryByText(/secret sent/)).not.toBeInTheDocument();
   });
 
   it('lists each role with its provider values, in order, and (none) for an empty one', async () => {
@@ -107,6 +132,53 @@ describe('SignInTab', () => {
     getSettings.mockResolvedValue(settings({ sessionIdleMinutes: 90, sessionMaxHours: 8 }));
     render(<SignInTab />);
     expect(await screen.findByText('8 h at most · 90 min idle')).toBeInTheDocument();
+  });
+
+  it('says how often users are re-checked and how many have a refresh token, right after the sessions row', async () => {
+    getSettings.mockResolvedValue(settings());
+    render(<SignInTab />);
+    const row = await screen.findByText('every 60 min · 4 of 5 users have a refresh token');
+    expect(row.previousElementSibling?.textContent).toBe('re-check');
+    const labels = [...document.querySelectorAll('dt')].map((dt) => dt.textContent);
+    expect(labels.indexOf('re-check')).toBe(labels.indexOf('sessions') + 1);
+  });
+
+  it('says users are checked only when they sign in when no refresh token was issued', async () => {
+    getSettings.mockResolvedValue(settings({ revalidateMinutes: 30, refreshTokens: { users: 3, withToken: 0 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText(
+      'every 30 min · no refresh token issued, so users are checked only when they sign in',
+    )).toBeInTheDocument();
+  });
+
+  it('says one user in the singular', async () => {
+    getSettings.mockResolvedValue(settings({ refreshTokens: { users: 1, withToken: 1 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 60 min · 1 of 1 user has a refresh token')).toBeInTheDocument();
+  });
+
+  it('keeps the plural for one token among several users', async () => {
+    getSettings.mockResolvedValue(settings({ refreshTokens: { users: 2, withToken: 1 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 60 min · 1 of 2 users have a refresh token')).toBeInTheDocument();
+  });
+
+  it('says nobody has signed in yet on a new install', async () => {
+    getSettings.mockResolvedValue(settings({ revalidateMinutes: 45, refreshTokens: { users: 0, withToken: 0 } }));
+    render(<SignInTab />);
+    expect(await screen.findByText('every 45 min · no active users')).toBeInTheDocument();
+    expect(screen.queryByText(/no refresh token issued/)).not.toBeInTheDocument();
+  });
+
+  it('leaves the re-check row out when an older server does not send it', async () => {
+    const old = settings() as Partial<SignInSettings>;
+    delete old.revalidateMinutes;
+    delete old.refreshTokens;
+    getSettings.mockResolvedValue(old);
+    render(<SignInTab />);
+    expect(await screen.findByText('12 h at most · 2 h idle')).toBeInTheDocument();
+    expect(screen.queryByText('re-check')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^every /)).not.toBeInTheDocument();
   });
 
   it('names the provider when sign-out also signs out there', async () => {

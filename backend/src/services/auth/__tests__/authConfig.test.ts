@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import forge from 'node-forge';
 import { describe, it, expect, afterEach, afterAll, beforeAll } from 'vitest';
 import {
-  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning,
+  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning, revalidationNotes,
   type OidcConfig,
 } from '../authConfig.js';
 
@@ -60,6 +60,9 @@ describe('loadAuthConfig', () => {
     [{ OIDC_ROLE_MAP: 'admin=A,boss=B' }, 'OIDC_ROLE_MAP'],
     [{ OIDC_SCOPES: 'profile email' }, 'openid'],
     [{ OIDC_LOGOUT: 'everywhere' }, 'OIDC_LOGOUT'],
+    [{ OIDC_TOKEN_AUTH_METHOD: 'Basic' }, 'OIDC_TOKEN_AUTH_METHOD'],
+    [{ OIDC_TOKEN_AUTH_METHOD: 'none' }, 'OIDC_TOKEN_AUTH_METHOD'],
+    [{ OIDC_TOKEN_AUTH_METHOD: 'POST' }, 'OIDC_TOKEN_AUTH_METHOD'],
     [{ OIDC_SESSION_IDLE_MINUTES: '0' }, 'OIDC_SESSION_IDLE_MINUTES'],
     [{ OIDC_SESSION_MAX_HOURS: '1.5' }, 'OIDC_SESSION_MAX_HOURS'],
     [{ OIDC_REVALIDATE_MINUTES: 'soon' }, 'OIDC_REVALIDATE_MINUTES'],
@@ -81,6 +84,21 @@ describe('loadAuthConfig', () => {
 
   it('allows REQUIRE_ORG_ISOLATION with OIDC_ORG_ID', () =>
     expect((loadAuthConfig({ ...base, REQUIRE_ORG_ISOLATION: 'true', OIDC_ORG_ID: 'org_1' }) as OidcConfig).orgId).toBe('org_1'));
+
+  it('chooses how the client authenticates: basic by default, post when asked', () => {
+    expect((loadAuthConfig(base) as OidcConfig).tokenAuthMethod).toBe('basic');
+    expect((loadAuthConfig({ ...base, OIDC_TOKEN_AUTH_METHOD: '' }) as OidcConfig).tokenAuthMethod).toBe('basic');
+    expect((loadAuthConfig({ ...base, OIDC_TOKEN_AUTH_METHOD: 'basic' }) as OidcConfig).tokenAuthMethod).toBe('basic');
+    expect((loadAuthConfig({ ...base, OIDC_TOKEN_AUTH_METHOD: 'post' }) as OidcConfig).tokenAuthMethod).toBe('post');
+  });
+
+  it('names the setting\'s two values in the problem, with the others', () => {
+    try { loadAuthConfig({ ...base, OIDC_TOKEN_AUTH_METHOD: 'none', OIDC_LOGOUT: 'x' }); expect.unreachable(); } catch (e) {
+      const p = (e as AuthConfigError).problems;
+      expect(p).toContain('OIDC_TOKEN_AUTH_METHOD must be "basic" or "post"');
+      expect(p.some((x) => x.startsWith('OIDC_LOGOUT'))).toBe(true);
+    }
+  });
 
   it('never puts the client secret in an error', () => {
     expect.assertions(2);
@@ -235,6 +253,28 @@ describe('OIDC_CA_CERT_FILE', () => {
     expect(problems[0]).not.toContain('SECRET-CONTENT');
     expect(problems[0]).not.toContain('U0VDUkVULUNPTlRFTlQ');
     expect(problems[0]).not.toContain(KEY_TEXT);
+  });
+});
+
+describe('revalidationNotes', () => {
+  const note = 'OIDC_SCOPES has no offline_access: the provider may issue no refresh token, or one that ends with its own session. '
+    + 'Users may then be signed out when their hourly re-check is refused.';
+  const withScopes = (scopes: string) => loadAuthConfig({ ...base, OIDC_SCOPES: scopes }) as OidcConfig;
+
+  it('says nothing when offline_access is requested (the default)', () => {
+    expect(revalidationNotes(loadAuthConfig(base) as OidcConfig)).toEqual([]);
+    expect(revalidationNotes(withScopes('offline_access openid'))).toEqual([]);
+    expect(revalidationNotes(withScopes('openid   offline_access\temail'))).toEqual([]);
+  });
+
+  it('warns when offline_access is not requested', () => {
+    expect(revalidationNotes(withScopes('openid profile email'))).toEqual([note]);
+  });
+
+  it('counts the word only: offline_accessx, xoffline_access or another case is not it', () => {
+    expect(revalidationNotes(withScopes('openid offline_accessx'))).toEqual([note]);
+    expect(revalidationNotes(withScopes('openid xoffline_access'))).toEqual([note]);
+    expect(revalidationNotes(withScopes('openid OFFLINE_ACCESS'))).toEqual([note]);
   });
 });
 

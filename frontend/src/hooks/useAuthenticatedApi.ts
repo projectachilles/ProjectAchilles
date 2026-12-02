@@ -4,7 +4,7 @@ import type { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { apiBaseUrl } from '@/lib/apiBaseUrl';
 import { useAuthHeaders } from '@/lib/auth';
 import type { AuthHeaders } from '@/lib/auth';
-import { notifyUnauthorized, refreshCsrf } from '@/lib/auth/implementation';
+import { notifyForbidden, notifyUnauthorized, refreshCsrf } from '@/lib/auth/implementation';
 
 // Create axios instance
 export const apiClient = axios.create({
@@ -60,6 +60,20 @@ apiClient.interceptors.response.use(undefined, (error) => {
   return Promise.reject(error);
 });
 
+const AUTH_REDIRECT_CODE = 'ERR_AUTH_REDIRECT';
+
+/**
+ * The sentence this client put in place of the error's own text, or null:
+ * the fixed sentence of a CSRF-guard refusal, or the one for an answer that
+ * is not JSON (an auth redirect). A page that shows errors prefers it to the
+ * backend's text.
+ */
+export function clientErrorSentence(error: unknown): string | null {
+  if (!axios.isAxiosError(error)) return null;
+  if (error.code === AUTH_REDIRECT_CODE) return error.message;
+  return refusalSentence(error.response?.status, error.response?.data);
+}
+
 // Response interceptor: catch auth redirects (302) that axios follows silently.
 // When Clerk returns a redirect, the final response is often HTML — detect this
 // and throw a clear error instead of letting callers parse undefined fields.
@@ -73,7 +87,7 @@ apiClient.interceptors.response.use((response) => {
   if (response.config.responseType !== 'blob' && !ct.includes('application/json') && response.config.url) {
     throw new axios.AxiosError(
       'Session expired or authentication failed',
-      'ERR_AUTH_REDIRECT',
+      AUTH_REDIRECT_CODE,
       response.config,
       response.request,
       response,
@@ -94,6 +108,13 @@ function isCsrfRefusal(error: AxiosError): boolean {
   return typeof body === 'object' && body !== null && (body as { code?: unknown }).code === 'csrf_token';
 }
 
+/** True for a 403 whose body is not an object with a string code: a refused permission, not a guard's refusal. */
+function isPermissionRefusal(error: AxiosError): boolean {
+  if (error.response?.status !== 403) return false;
+  const body: unknown = error.response.data;
+  return typeof body !== 'object' || body === null || typeof (body as { code?: unknown }).code !== 'string';
+}
+
 /**
  * True when the request can be sent a second time: not aborted, and its body
  * can be read again. A string, FormData, Blob or ArrayBuffer can; a stream is
@@ -109,6 +130,9 @@ function canRepeat(config: RepeatableConfig): boolean {
 // above, so the error it sees already carries the backend's message.
 // - A 401 may mean the session ended: the mode is told (OIDC reads the
 //   session route again), and the error is rejected as before.
+// - A 403 without a code means a permission was refused: the role the
+//   console shows may be out of date (OIDC re-reads the session), and the
+//   error is rejected as before. Never repeated.
 // - A 403 with code 'csrf_token' means the CSRF token went stale: the mode
 //   fetches a new one, and when it says so the same request is sent once more,
 //   without the old token. The request interceptor runs again and sets the
@@ -121,6 +145,10 @@ apiClient.interceptors.response.use(undefined, async (error: unknown) => {
     } catch {
       // The caller must still get the 401, whatever the mode did with it.
     }
+    return Promise.reject(error);
+  }
+  if (isPermissionRefusal(error)) {
+    notifyForbidden();
     return Promise.reject(error);
   }
   const config = error.config as RepeatableConfig | undefined;

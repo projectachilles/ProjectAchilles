@@ -5,6 +5,14 @@
 # (comma-separated name=commit pairs), or from an earlier `tag SRC DST` (kept
 # in $STUB_LOG.tags), or fails like a missing image. Compose calls also log
 # the ACHILLES_GIT_COMMIT they see, on an "env ..." line.
+# The steps after `up` in OIDC mode: `compose ... ps -a -q backend` prints
+# backendcid (without -a, like the real CLI, only a container that is not
+# exited or dead: nothing when the first of STUB_BACKEND_STATES is one),
+# whose `inspect` prints the next of STUB_BACKEND_STATES
+# ("|"-separated "<status> <health> <restarts>", the last one repeats;
+# default "running healthy 0"); `compose ... logs` prints the file
+# STUB_BACKEND_LOG; `compose ... ps -q caddy` prints STUB_CADDY_CID, whose
+# `inspect` prints STUB_CADDY_STARTED.
 [ -n "${STUB_LOG:-}" ] && echo "docker $*" >> "$STUB_LOG"
 case "$1" in
   --version) echo "Docker version 0.0.0-stub" ;;
@@ -12,7 +20,29 @@ case "$1" in
   # sudo (the sudo stub sets STUB_VIA_SUDO=1).
   info) [ "${STUB_DOCKER_NO_DAEMON:-}" = 1 ] && [ "${STUB_VIA_SUDO:-}" != 1 ] && exit 1 ;;
   ps) [ -n "${STUB_DOCKER_PS:-}" ] && printf '%s\n' "$STUB_DOCKER_PS" ;;
-  compose) [ -n "${STUB_LOG:-}" ] && echo "env ACHILLES_GIT_COMMIT=${ACHILLES_GIT_COMMIT:-}" >> "$STUB_LOG" ;;
+  compose)
+    [ -n "${STUB_LOG:-}" ] && echo "env ACHILLES_GIT_COMMIT=${ACHILLES_GIT_COMMIT:-}" >> "$STUB_LOG"
+    case "$*" in
+      *" ps -a -q backend") echo backendcid ;;
+      *" ps -q backend")
+        case "${STUB_BACKEND_STATES:-running}" in exited*|dead*) ;; *) echo backendcid ;; esac ;;
+      *" ps -q caddy") [ -n "${STUB_CADDY_CID:-}" ] && echo "$STUB_CADDY_CID" ;;
+      *" logs "*) [ -n "${STUB_BACKEND_LOG:-}" ] && cat "$STUB_BACKEND_LOG" ;;
+    esac
+    ;;
+  inspect)
+    for cid do :; done # the last argument is the container
+    if [ "$cid" = backendcid ]; then
+      states="${STUB_BACKEND_STATES:-running healthy 0}"
+      n=1
+      [ -n "${STUB_LOG:-}" ] && n=$(( $(cat "$STUB_LOG.inspects" 2>/dev/null || echo 0) + 1 )) && echo "$n" > "$STUB_LOG.inspects"
+      state=$(printf '%s\n' "$states" | tr '|' '\n' | sed -n "${n}p")
+      [ -n "$state" ] || state=$(printf '%s\n' "$states" | tr '|' '\n' | tail -n 1)
+      printf '%s\n' "$state"
+    elif [ -n "${STUB_CADDY_CID:-}" ] && [ "$cid" = "$STUB_CADDY_CID" ]; then
+      printf '%s\n' "${STUB_CADDY_STARTED:-}"
+    fi
+    ;;
   tag)
     [ "${STUB_DOCKER_NO_DAEMON:-}" = 1 ] && [ "${STUB_VIA_SUDO:-}" != 1 ] && exit 1
     # Give DST the commit SRC has (now), like a real tag of the same image.

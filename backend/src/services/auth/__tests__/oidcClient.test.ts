@@ -3,7 +3,10 @@ import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
-import { createOidcClient, safeReturnTo, SignInError, TX_LIFETIME_MS } from '../oidcClient.js';
+import { setAuthConfigForTests } from '../authConfig.js';
+import {
+  createOidcClient, getSharedOidcClient, safeReturnTo, setSharedOidcClientForTests, SignInError, TX_LIFETIME_MS,
+} from '../oidcClient.js';
 import type { OidcClient, SignInFailure, SignInTx } from '../oidcClient.js';
 
 let p: FakeProvider;
@@ -220,6 +223,28 @@ describe('createOidcClient', () => {
     expect((await client.completeSignIn(new URL(await p.authorize(url)), tx)).refreshToken).toBeNull();
   });
 
+  it('never hands back an empty refresh token: the library refuses a token answer that holds one', async () => {
+    const warn = quiet();
+    const { url, tx } = await client.beginSignIn('/');
+    const callback = new URL(await p.authorize(url));
+    // The token endpoint's answer with refresh_token set to "" (the client
+    // uses the global fetch when no CA is configured).
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const res = await realFetch(input, init);
+      const href = input instanceof Request ? input.url : String(input);
+      if (!href.endsWith('/token')) return res;
+      const body = { ...(await res.json()) as Record<string, unknown>, refresh_token: '' };
+      return new Response(JSON.stringify(body), { status: res.status, headers: res.headers });
+    });
+    // openid-client (oauth4webapi) rejects the answer ("refresh_token" must not
+    // be empty), so "" never reaches the callback. completeSignIn still maps ""
+    // to null, should a later library let it through.
+    await fails('sign_in_failed', () => client.completeSignIn(callback, tx));
+    expect(globalThis.fetch).toHaveBeenCalled();
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/refresh_token\W* property must not be empty/);
+  });
+
   it('says the provider is unreachable, and recovers without a new client', async () => {
     quiet();
     p.down(true);
@@ -314,6 +339,51 @@ describe('createOidcClient', () => {
     }
     p.down(true);
     expect(await client.endSessionUrl()).toBeNull();
+  });
+});
+
+describe('getSharedOidcClient', () => {
+  afterEach(() => {
+    setSharedOidcClientForTests(null);
+    setAuthConfigForTests(null);
+  });
+
+  it('builds one client from the process\'s settings and returns it every time', async () => {
+    setAuthConfigForTests(configFor(p));
+    setSharedOidcClientForTests(null);
+    const shared = getSharedOidcClient();
+    expect(getSharedOidcClient()).toBe(shared);
+    // It is the provider's client: it signs in there.
+    const { tx, callback } = await signIn(shared);
+    const who = await shared.completeSignIn(callback, tx);
+    expect(who.issuer).toBe(p.issuer);
+  });
+
+  it('serves a sign-in and a refresh with one discovery', async () => {
+    setAuthConfigForTests(configFor(p));
+    setSharedOidcClientForTests(null);
+    const { tx, callback } = await signIn(getSharedOidcClient());
+    const who = await getSharedOidcClient().completeSignIn(callback, tx);
+    expect(await getSharedOidcClient().refresh(who.refreshToken!, who.subject)).toMatchObject({ kind: 'ok' });
+    expect(p.discoveryRequests()).toBe(1);
+  });
+
+  it('throws outside OIDC mode, and builds nothing', () => {
+    setAuthConfigForTests({ mode: 'clerk' });
+    setSharedOidcClientForTests(null);
+    expect(() => getSharedOidcClient()).toThrow(Error);
+    setAuthConfigForTests(configFor(p));
+    // The failed call kept nothing: in OIDC mode it now builds a client.
+    expect(getSharedOidcClient()).toEqual(expect.objectContaining({ refresh: expect.any(Function) }));
+  });
+
+  it('can be replaced and cleared for tests', () => {
+    setAuthConfigForTests(configFor(p));
+    const replacement = createOidcClient(configFor(p));
+    setSharedOidcClientForTests(replacement);
+    expect(getSharedOidcClient()).toBe(replacement);
+    setSharedOidcClientForTests(null);
+    expect(getSharedOidcClient()).not.toBe(replacement);
   });
 });
 

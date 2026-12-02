@@ -26,6 +26,7 @@ const { safeClerkAuth } = await import('../clerkAuthHelpers.js');
 const { createSession } = await import('../../services/auth/sessions.js');
 const { upsertSignedInUser } = await import('../../services/auth/authUsers.js');
 const { generateApiKey } = await import('../../services/apiKeys/apiKeys.service.js');
+const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
 
 const config = loadAuthConfig({
   AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
@@ -70,6 +71,8 @@ let warn: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   testDb = createTestDatabase();
+  // The session middleware re-checks each user under the process's settings: these.
+  setAuthConfigForTests(config);
   const user = upsertSignedInUser(ana, 'admin');
   userId = user.id;
   s = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, life);
@@ -78,7 +81,10 @@ beforeEach(() => {
   other = createSession({ userId: boUser.id, role: 'admin', kind: 'oidc' }, life);
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
-afterEach(() => { vi.restoreAllMocks(); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  setAuthConfigForTests(null);
+});
 
 const post = (h: Record<string, string> = {}) => request(app).post('/w').set('Cookie', cookie).set(h);
 
@@ -170,6 +176,25 @@ describe('csrfGuard', () => {
       expect(next).not.toHaveBeenCalled();
       expect(status).toHaveBeenCalledWith(403);
       expect(json).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('refuses a cross-site request on a session the provider could not confirm, as on a confirmed one', () => {
+    const guard = csrfGuard(config);
+    const unverified = { cookieValue: s.cookieValue, csrfToken: s.csrfToken, userId };
+    for (const method of ['GET', 'POST']) {
+      const req = {
+        method, originalUrl: method === 'GET' ? '/r' : '/api/auth/logout',
+        headers: { 'sec-fetch-site': 'cross-site', 'x-csrf-token': s.csrfToken },
+      } as unknown as Request;
+      const status = vi.fn();
+      const json = vi.fn();
+      const res = { locals: { authUnavailable: true, oidcUnverified: unverified }, status: status.mockReturnValue({ json }) } as unknown as Response;
+      const next = vi.fn();
+      guard(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(status).toHaveBeenCalledWith(403);
+      expect(json).toHaveBeenCalledWith({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
     }
   });
 

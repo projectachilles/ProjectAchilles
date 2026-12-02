@@ -557,6 +557,8 @@ describe('a column another process adds between the check and the ALTER', () => 
     ['agents', 'key_rotation_initiated_at', 1],
     ['schedules', 'agent_next_runs', 1],
     ['agent_versions', 'signer_fingerprint', 1],
+    ['auth_users', 'refresh_claim_at', 1],
+    ['auth_users', 'refresh_failed_at', 1],
   ] as const)('%s.%s does not stop the start', (table, column, nthRead) => {
     const first = openFile();
     initializeTables(first);

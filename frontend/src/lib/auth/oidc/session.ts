@@ -225,6 +225,27 @@ export function loadSession({ fresh = false }: { fresh?: boolean } = {}): Promis
   return inFlight;
 }
 
+// A refused permission (a 403 with no code) re-reads the session at most
+// once per this many milliseconds per page: a page that fires many requests
+// the lowered role no longer allows must not flood the session route.
+const FORBIDDEN_RECHECK_MS = 30_000;
+// When the last refused permission sent a re-read; null when none has.
+let forbiddenRecheckAt: number | null = null;
+
+/**
+ * Reads the session again after the backend refused a permission: the role
+ * may have been lowered by the backend's re-check with the provider, and the
+ * session route then answers the new one (subscribers are notified when it
+ * differs). At most once per 30 seconds; a read already in flight may have
+ * been sent before the change, so this one starts after it. A clock that went
+ * back does not hold the next read back.
+ */
+export function recheckAfterForbidden(now: number = Date.now()): void {
+  if (forbiddenRecheckAt !== null && now >= forbiddenRecheckAt && now - forbiddenRecheckAt < FORBIDDEN_RECHECK_MS) return;
+  forbiddenRecheckAt = now;
+  void loadSession({ fresh: true });
+}
+
 /**
  * Ends the session in this tab: no user, no token. A load in flight is
  * dropped. Does nothing while leaving. Only the store itself and tests call
@@ -349,5 +370,6 @@ export function resetSessionForTests(): void {
   freshAfter = null;
   leaving = null;
   confirmedSignOut = false;
+  forbiddenRecheckAt = null;
   snapshot = LOADING;
 }

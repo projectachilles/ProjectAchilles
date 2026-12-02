@@ -1,9 +1,20 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type Database from 'better-sqlite3';
+import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+
+let testDb: Database.Database;
+vi.mock('../../agent/database.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../agent/database.js')>()),
+  getDatabase: () => testDb,
+}));
 
 const { mockGetUser } = vi.hoisted(() => ({ mockGetUser: vi.fn() }));
 vi.mock('@clerk/express', () => ({ clerkClient: { users: { getUser: mockGetUser } } }));
 
-const { resolveUserLabel, formatUserLabel, resetUserLabelCache } = await import('../userLabel.js');
+const { resolveUserLabel, formatUserLabel, resetUserLabelCache, isUserId } = await import('../userLabel.js');
+const { upsertSignedInUser } = await import('../../auth/authUsers.js');
+const { localDirectory } = await import('../../identity/localDirectory.js');
+const { setIdentityDirectoryForTests } = await import('../../identity/directory.js');
 
 const jane = {
   firstName: 'Jane',
@@ -72,5 +83,40 @@ describe('resolveUserLabel', () => {
     expect(await resolveUserLabel('alice')).toBe('alice');
     expect(await resolveUserLabel('')).toBe('');
     expect(mockGetUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('isUserId', () => {
+  it('accepts Clerk and OIDC user ids and nothing else', () => {
+    expect(isUserId('user_1')).toBe(true);
+    expect(isUserId('ou_1')).toBe(true);
+    for (const id of ['ak_1', 'system', 'jane@x.io', '', 'alice']) expect(isUserId(id)).toBe(false);
+  });
+});
+
+describe('resolveUserLabel for OIDC users', () => {
+  const who = { issuer: 'https://idp', subject: 's1', name: 'Ana', email: 'ana@example.org', oid: null, tid: null };
+  const t0 = new Date('2026-12-01T10:00:00.000Z');
+  beforeEach(() => {
+    testDb = createTestDatabase();
+    setIdentityDirectoryForTests(localDirectory);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => { setIdentityDirectoryForTests(null); vi.restoreAllMocks(); });
+
+  it('shows the name (with the email) of an ou_ user', async () => {
+    const u = upsertSignedInUser(who, 'admin', t0);
+    expect(u.id.startsWith('ou_')).toBe(true);
+    expect(await resolveUserLabel(u.id)).toBe('Ana (ana@example.org)');
+  });
+  it('shows the email when the name is empty', async () => {
+    const u = upsertSignedInUser({ ...who, name: '' }, 'admin', t0);
+    expect(await resolveUserLabel(u.id)).toBe('ana@example.org');
+  });
+  it('shows the id of an unknown ou_ user', async () => {
+    expect(await resolveUserLabel('ou_missing')).toBe('ou_missing');
+  });
+  it('still does not look up other ids', async () => {
+    expect(await resolveUserLabel('ak_key')).toBe('ak_key');
   });
 });

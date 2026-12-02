@@ -4,7 +4,7 @@
 // so OIDC mode never loads the Clerk SDK. The CLI modules imported here load
 // no Clerk module in OIDC mode (the middleware and directory they use load
 // Clerk only in Clerk mode). The CLI's device-flow routes are reached only
-// through buildCliRoutes below.
+// through buildCliRoutes below, in both modes.
 
 import rateLimit from 'express-rate-limit';
 import type { RequestHandler, Router } from 'express';
@@ -33,13 +33,12 @@ export async function buildSessionAuth(config: AuthConfig): Promise<RequestHandl
 
 /**
  * CLI token auth, mounted after the session chain and before the API key
- * middleware. The CLI is off in OIDC mode: its tokens need an hourly re-check
- * of the user with the provider, which that mode does not have yet, so the
- * chain is empty there and a CLI token is no principal.
+ * middleware, in both modes. In OIDC mode every CLI request re-checks the
+ * token's user with the provider (ensureValidated), as a cookie session does,
+ * so a person disabled at the provider loses the CLI within the same re-check
+ * interval (OIDC_REVALIDATE_MINUTES) as the console.
  */
 export function buildCliAuth(config: AuthConfig): RequestHandler[] {
-  if (config.mode !== 'clerk') return [];
-
   // Rate-limit unverified Bearer tokens before acceptCliAuth runs jwt.verify
   // on them. HMAC is fast and not crackable in band, but defense-in-depth
   // against an attacker hammering the CLI JWT verifier (e.g. probing for
@@ -54,18 +53,17 @@ export function buildCliAuth(config: AuthConfig): RequestHandler[] {
     skip: cliBearerLimiterSkip,
   });
 
-  // CLI token auth — if a valid CLI JWT is present and Clerk didn't parse anything,
-  // inject a Clerk-compatible req.auth so downstream requireClerkAuth() works.
-  return [cliBearerAuthLimiter, acceptCliAuth()];
+  // CLI token auth: if a valid CLI JWT is present and the session chain set no
+  // principal, inject a Clerk-compatible req.auth so downstream
+  // requireClerkAuth() works.
+  return [cliBearerAuthLimiter, acceptCliAuth(config)];
 }
 
 /**
- * The CLI device-flow routes (/api/cli/auth), or null when they must not be
- * mounted. The CLI is off in OIDC mode: a CLI token is renewed every hour
- * without the user, and that renewal needs a re-check of the user with the
- * identity provider, which OIDC mode does not have yet. So in OIDC mode there
- * are no device-flow routes and (buildCliAuth) no CLI principal.
+ * The CLI device-flow routes (/api/cli/auth), mounted in both modes. Each
+ * token they issue is for the user as the identity directory has them then
+ * (Clerk, or in OIDC mode the provider's re-check).
  */
-export function buildCliRoutes(config: AuthConfig): Router | null {
-  return config.mode === 'clerk' ? cliAuthRoutes : null;
+export function buildCliRoutes(_config: AuthConfig): Router {
+  return cliAuthRoutes;
 }

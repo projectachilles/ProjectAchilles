@@ -1,5 +1,5 @@
 // Who asked for a task, for the task views ("Requested by"). tasks.created_by
-// is a Clerk user id (Run now, retry, or the creator of the schedule that ran
+// is a user id (Run now, retry, or the creator of the schedule that ran
 // it) or `apikey:<id>` for API-key callers; show a name, never the raw id.
 //
 // Callers decide who may see emails (see withoutEmail) and must only resolve
@@ -23,7 +23,7 @@ export async function resolveRequesterLabel(createdBy: string | null | undefined
     if (orgId && row.org_id && row.org_id !== orgId) return 'API key';
     return `API key · ${row.name}`;
   }
-  // Clerk lookups are cached for an hour and never throw (falls back to the id).
+  // Directory lookups are cached for an hour and never throw (falls back to the id).
   return resolveUserLabel(createdBy);
 }
 
