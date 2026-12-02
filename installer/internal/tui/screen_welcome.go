@@ -55,8 +55,29 @@ func authModeProblem(c *config.Config) string {
 	return fmt.Sprintf(`deploy.config.env has AUTH_MODE='%s', which is not "clerk" or "oidc". Fix that line and start again.`, q)
 }
 
+// InstalledOIDCMessage stops the wizard on an OIDC install whose
+// deploy.config.env does not say OIDC (or that has none): the settings no
+// screen asks for (OIDC_ORG_ID, OIDC_ROLE_CLAIM, the scopes) would be lost
+// when the deploy script rewrites backend/.env. The unattended install
+// refuses the same case.
+const InstalledOIDCMessage = "This install signs in with OIDC, but deploy.config.env does not say so. Add AUTH_MODE=oidc and the OIDC_* settings to it (the installed values are in backend/.env), then start again."
+
+// problem is why the wizard cannot go on, or "": an unknown AUTH_MODE, or an
+// OIDC install whose config does not say OIDC. The reverse (a Clerk install,
+// a config that says OIDC) goes on: Login shows the install's Clerk form and
+// says so.
+func (w *welcomeScreen) problem() string {
+	if p := authModeProblem(w.s.existing); p != "" {
+		return p
+	}
+	if mode, ok := installedMode(w.s); ok && mode == signInOIDC && configMode(w.s) != signInOIDC {
+		return InstalledOIDCMessage
+	}
+	return ""
+}
+
 func (w *welcomeScreen) Help() string {
-	if authModeProblem(w.s.existing) != "" {
+	if w.problem() != "" {
 		return "ctrl+c quit"
 	}
 	if w.s.existing == nil {
@@ -81,7 +102,7 @@ func (w *welcomeScreen) installedName() string {
 
 func (w *welcomeScreen) Init() tea.Cmd {
 	w.confirm = false
-	if w.s.existing == nil || authModeProblem(w.s.existing) != "" {
+	if w.s.existing == nil || w.problem() != "" {
 		w.form = nil
 		return nil
 	}
@@ -108,7 +129,7 @@ func (w *welcomeScreen) Back() (bool, tea.Cmd) {
 }
 
 func (w *welcomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	if authModeProblem(w.s.existing) != "" {
+	if w.problem() != "" {
 		return w, nil // nothing to do but fix the file
 	}
 	if w.s.existing == nil {
@@ -154,6 +175,9 @@ func (w *welcomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (w *welcomeScreen) View() tea.View {
 	t := w.s.theme
+	if p := w.problem(); p != "" {
+		return tea.NewView(t.bad(wrap(p, w.s.width-2)))
+	}
 	var b strings.Builder
 	if w.s.existing == nil {
 		b.WriteString(wrap("This wizard sets up ProjectAchilles on this server (LAN or cloud).", w.s.width) + "\n\n")
@@ -171,9 +195,6 @@ func (w *welcomeScreen) View() tea.View {
 		return tea.NewView(b.String())
 	}
 
-	if p := authModeProblem(w.s.existing); p != "" {
-		return tea.NewView(t.bad(wrap(p, w.s.width-2)))
-	}
 	e := w.s.existing
 	mode := e.TLSMode
 	if mode == "" {

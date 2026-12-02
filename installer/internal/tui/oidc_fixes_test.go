@@ -129,24 +129,6 @@ func TestWelcomeStopsOnUnknownAuthMode(t *testing.T) {
 	}
 }
 
-// The config says Clerk (or nothing), the install says OIDC: the form is the
-// install's, one line says so, and the answers applied say OIDC.
-func TestLoginFollowsInstalledOIDCOverClerkConfig(t *testing.T) {
-	deps := oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil))
-	installAs(t, deps, "oidc")
-	existing := existingConfig() // AUTH_MODE unset
-	d := start(t, deps, existing)
-	d.forbid = secretParts(oidcSecret)
-	d.reconfigureToLogin()
-	d.focus("Provider name")
-	d.waitFlat(modeMismatchOIDC)
-	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
-	d.waitText("Where should Elasticsearch run?")
-	if c := d.quit().cfg; c.AuthMode != "oidc" || c.OIDCClientSecret != oidcSecret {
-		t.Fatalf("applied: %+v", c)
-	}
-}
-
 // The reverse: the config says OIDC, the install is Clerk.
 func TestLoginFollowsInstalledClerkOverOIDCConfig(t *testing.T) {
 	deps := testDeps(t)
@@ -169,12 +151,20 @@ func TestLoginFollowsInstalledClerkOverOIDCConfig(t *testing.T) {
 func TestPreflightClerkCheckFollowsInstall(t *testing.T) {
 	deps := testDeps(t)
 	installAs(t, deps, "oidc")
-	d := start(t, deps, existingConfig()) // config says Clerk
+	d := start(t, deps, existingOIDC())
 	d.waitText("Reconfigure")
 	d.enter()
 	if f := d.waitText("Preflight", "0 failed"); strings.Contains(f, "Clerk API reachable") {
 		t.Fatalf("Clerk check on an OIDC install:\n%s", f)
 	}
+	d.quit()
+
+	deps = testDeps(t)
+	installAs(t, deps, "clerk")
+	d = start(t, deps, existingOIDC()) // config says OIDC, the install is Clerk
+	d.waitText("Reconfigure")
+	d.enter()
+	d.waitText("Preflight", "0 failed", "Clerk API reachable")
 	d.quit()
 
 	d = start(t, testDeps(t), existingOIDC()) // an OIDC config, no install
