@@ -37,6 +37,11 @@ func (r *Registry) Register(name string, h Handler) { r.handlers[name] = h }
 // Run dispatches args and returns the process exit code.
 // No args means "install". Unknown commands exit 2 with usage.
 func (r *Registry) Run(args []string, stdout, stderr io.Writer) int {
+	return r.runCtx(context.Background(), args, stdout, stderr)
+}
+
+// runCtx is Run with the handlers' context (tests cancel it).
+func (r *Registry) runCtx(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		args = []string{"install"}
 	}
@@ -60,7 +65,7 @@ func (r *Registry) Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "achilles-installer: %q is not implemented yet\n", name)
 		return 1
 	}
-	if err := h(context.Background(), rest); err != nil {
+	if err := h(ctx, rest); err != nil {
 		var ee *exitError
 		if errors.As(err, &ee) {
 			if ee.err != nil {

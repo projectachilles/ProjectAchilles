@@ -329,7 +329,7 @@ func printAuth(w io.Writer, root string, c config.Config) {
 		rows = append(rows, [2]string{s.Label, shown})
 		switch s.Key {
 		case "OIDC_CLIENT_SECRET":
-			rows = append(rows, [2]string{"redirect URI", oidccheck.RedirectURI(c.AchillesDomain)})
+			rows = append(rows, [2]string{"redirect URI", tui.ShownValue(oidccheck.RedirectURI(c.AchillesDomain))})
 		case "OIDC_REVALIDATE_MINUTES":
 			n := v
 			if n == "" {
@@ -506,6 +506,9 @@ func authSetCmd(dio day2IO) Handler {
 			if err != nil {
 				return err
 			}
+			if err := interrupted(ctx); err != nil {
+				return err
+			}
 			if p := config.OIDCFieldProblem("OIDC_CLIENT_SECRET", secret); p != "" {
 				fmt.Fprintf(dio.stderr, "OIDC_CLIENT_SECRET: %s\n", p)
 				return stopUnchanged("The new client secret cannot be used.")
@@ -554,7 +557,11 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			fmt.Fprintln(dio.stdout, switchSignOutLine)
 		}
-		if !authConfirmed(dio, *yes) {
+		ok := authConfirmed(dio, *yes)
+		if err := interrupted(ctx); err != nil {
+			return err
+		}
+		if !ok {
 			fmt.Fprintln(dio.stdout, authNothingChanged)
 			return nil
 		}
@@ -570,7 +577,7 @@ func authSetCmd(dio day2IO) Handler {
 		}
 		if switching || old.OIDCIssuer != nw.OIDCIssuer || old.OIDCRoleMap != nw.OIDCRoleMap || old.AchillesDomain != nw.AchillesDomain {
 			steps := tui.OIDCSteps(&nw)
-			fmt.Fprintf(dio.stdout, "%s\n%s\n%s\n", steps[0], oidccheck.RedirectURI(nw.AchillesDomain), steps[1])
+			fmt.Fprintf(dio.stdout, "%s\n%s\n%s\n", steps[0], tui.ShownValue(oidccheck.RedirectURI(nw.AchillesDomain)), steps[1])
 		} else {
 			fmt.Fprintln(dio.stdout, authUpdated)
 		}
@@ -616,7 +623,11 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 	}
 	printAuthSummary(dio.stdout, old, nw, "sign-in: OIDC → Clerk", nil)
 	fmt.Fprintln(dio.stdout, switchSignOutLine)
-	if !authConfirmed(dio, yes) {
+	ok := authConfirmed(dio, yes)
+	if err := interrupted(ctx); err != nil {
+		return err
+	}
+	if !ok {
 		fmt.Fprintln(dio.stdout, authNothingChanged)
 		return nil
 	}
@@ -689,24 +700,57 @@ func authConfirmed(dio day2IO, yes bool) bool {
 	return a == "y" || a == "yes"
 }
 
+// interrupted stops a command cancelled (Ctrl-C) before anything was
+// written: while the secret was typed or the confirmation asked, the cancel
+// is seen only after Enter.
+func interrupted(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return exitWith(130, errors.New("Interrupted. Nothing was changed."))
+	}
+	return nil
+}
+
 // writeAndRunAuth writes nw (the previous file kept as .bak) and re-runs
-// the deploy script with env added to that run. On a failed run it says how
-// to go back, and also how to go back to Clerk after a switch to OIDC.
+// the deploy script with env added to that run. When the run does not end
+// well it says why and how to go back (and, after a switch to OIDC, how to
+// go back to Clerk): the script ran and failed (its own lines are printed
+// above, exit 1); it could not be started (the cause, exit 1); or it was
+// interrupted (exit 130).
 func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, toOIDC bool, env ...string) error {
+	if err := interrupted(ctx); err != nil {
+		return err
+	}
 	if err := day2.WriteAuthConfig(cfgPath, nw); err != nil {
 		return fmt.Errorf("writing %s: %w", cfgPath, err)
 	}
-	if err := runEngine(dio, root, caDir, env...)(ctx); err != nil {
-		bin := filepath.Join(root, "achilles-installer")
-		msg := "The deploy script failed. The settings in deploy.config.env are the new ones; " +
-			"the previous file is deploy.config.env.bak. To go back: copy it over deploy.config.env and run " +
-			fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
-		if toOIDC {
-			msg += " To go back to Clerk: " + strings.Join(tui.SwitchModeCommand(root, "clerk"), " ")
-		}
-		return exitWith(1, errors.New(msg))
+	err := runEngine(dio, root, caDir, env...)(ctx)
+	if err == nil {
+		return nil
 	}
-	return nil
+	bin := filepath.Join(root, "achilles-installer")
+	back := " To go back: copy it over deploy.config.env and run " +
+		fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
+	if toOIDC {
+		back += " To go back to Clerk: " + strings.Join(tui.SwitchModeCommand(root, "clerk"), " ")
+	}
+	const newSettings = "The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak."
+	var ee *exitError
+	switch {
+	case ctx.Err() != nil || (errors.As(err, &ee) && ee.code == 130):
+		return exitWith(130, errors.New("Interrupted. The settings in deploy.config.env are the new ones and the console has not been restarted with them; "+
+			"the previous file is deploy.config.env.bak."+back))
+	case errors.As(err, &ee):
+		// The script ran: its failure is in the lines printed above.
+		return exitWith(1, errors.New("The deploy script failed. "+newSettings+back))
+	default:
+		// It never started: the runner could not be made or the script
+		// could not be launched.
+		cause := tui.ShownValue(err.Error())
+		if !strings.HasSuffix(cause, ".") {
+			cause += "."
+		}
+		return exitWith(1, errors.New(cause+" "+newSettings+back))
+	}
 }
 
 // orgReportRefusal is auth set's answer when the organization report gave

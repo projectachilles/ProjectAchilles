@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,6 +37,15 @@ type authOpts struct {
 	ps        *string
 	report    *string
 	reportErr error
+	// ctx is the command's context (default: never cancelled).
+	ctx context.Context
+	// runnerErr fails making the engine run; startErr fails starting it;
+	// onStart runs as it starts.
+	runnerErr, startErr error
+	onStart             func()
+	// onPassword runs at every no-echo read; stdinReader replaces stdin.
+	onPassword  func()
+	stdinReader io.Reader
 }
 
 type authResult struct {
@@ -124,13 +134,24 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 	if o.fetch == nil {
 		o.fetch = basicOK()
 	}
+	var stdin io.Reader = strings.NewReader(o.stdin)
+	if o.stdinReader != nil {
+		stdin = o.stdinReader
+	}
 	dio := day2IO{
-		stdin: strings.NewReader(o.stdin), stdout: &out, stderr: &errb, cmd: authCmd{&res, &o},
+		stdin: stdin, stdout: &out, stderr: &errb, cmd: authCmd{&res, &o},
 		newRunner: func(root, cfgPath, _ string) (engine.Starter, error) {
 			res.engineRuns++
 			b, _ := os.ReadFile(cfgPath)
 			res.engineCfg = string(b)
-			return envRun{scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}, err: o.engineErr}, &res}, nil
+			if o.runnerErr != nil {
+				return nil, o.runnerErr
+			}
+			run := envRun{scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}, err: o.engineErr}, &res}
+			if o.onStart != nil || o.startErr != nil {
+				return hookRun{run, o.onStart, o.startErr}, nil
+			}
+			return run, nil
 		},
 		system: fetchSys{fetch: func(ctx context.Context, u, ca string) ([]byte, error) {
 			res.fetches++
@@ -138,6 +159,9 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 		}},
 		stdinTTY: func() bool { return o.stdinTTY },
 		readPassword: func() ([]byte, error) {
+			if o.onPassword != nil {
+				o.onPassword()
+			}
 			if len(pw) == 0 {
 				return nil, errors.New("no more input")
 			}
@@ -152,7 +176,11 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 	r := NewRegistry("test")
 	registerDay2(r, dio)
 	full := append(append([]string{}, args...), "--repo", repo)
-	res.code = r.Run(full, &out, &errb)
+	ctx := o.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res.code = r.runCtx(ctx, full, &out, &errb)
 	res.out, res.err = out.String(), errb.String()
 	for _, s := range []string{testSecret, newSecret, reportMarker} {
 		if strings.Contains(res.all(), s) {
