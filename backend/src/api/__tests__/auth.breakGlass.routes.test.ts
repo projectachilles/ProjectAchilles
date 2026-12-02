@@ -148,13 +148,13 @@ describe('GET /api/auth/break-glass: a page with a button, nothing spent', () =>
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toMatch(/^text\/html; charset=utf-8/);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(res.headers['referrer-policy']).toBe('strict-origin');
     expect(res.headers['x-robots-tag']).toBe('noindex');
     expect(setCookies(res)).toHaveLength(0);
-    expect(res.text).toContain('<meta name="referrer" content="no-referrer">');
+    expect(res.text).toContain('<meta name="referrer" content="strict-origin">');
     expect(res.text).toContain('<title>Break-glass session</title>');
     expect(res.text).toContain('This opens a 60-minute administrator session on localhost:5173. The link works once.');
-    expect(res.text).toContain('<form method="post" action="/api/auth/break-glass" rel="noreferrer">');
+    expect(res.text).toContain('<form method="post" action="/api/auth/break-glass">');
     expect(res.text).toContain(`<input type="hidden" name="t" value="${t}">`);
     expect(res.text).toContain('<button type="submit">Open the break-glass session</button>');
     expect(res.text).not.toContain('This link is not complete');
@@ -167,6 +167,19 @@ describe('GET /api/auth/break-glass: a page with a button, nothing spent', () =>
     // Opened twice (a scanner, then the person): the link still works.
     await request(app).get(link(t));
     expect((await open(t)).headers.location).toBe('/');
+  });
+
+  // By the Fetch standard a form POST (a non-CORS request) sends `Origin: null`
+  // when its referrer policy is no-referrer, and the CSRF guard refuses null:
+  // the button did nothing in a real browser. strict-origin sends the console's
+  // origin as Origin and as Referer, never the path or query (the token).
+  it('lets the browser send its origin: strict-origin in the header and the meta, no rel="noreferrer"', async () => {
+    const res = await request(app).get(link(fresh()));
+    expect(res.headers['referrer-policy']).toBe('strict-origin');
+    const metas = res.text.match(/<meta name="referrer" content="[^"]*">/g);
+    expect(metas).toEqual(['<meta name="referrer" content="strict-origin">']);
+    expect(res.text).not.toMatch(/noreferrer|no-referrer/i);
+    expect(res.text).not.toMatch(/\brel=/);
   });
 
   it('its own Content-Security-Policy allows the form and nothing else', async () => {
@@ -185,7 +198,7 @@ describe('GET /api/auth/break-glass: a page with a button, nothing spent', () =>
       const res = await request(app).get(url);
       expect(res.status).toBe(200);
       expect(res.headers['cache-control']).toBe('no-store');
-      expect(res.headers['referrer-policy']).toBe('no-referrer');
+      expect(res.headers['referrer-policy']).toBe('strict-origin');
       expect(res.headers['x-robots-tag']).toBe('noindex');
       expect(res.text).toContain('This link is not complete. Copy the whole link from the server.');
       expect(res.text).not.toContain('<form');

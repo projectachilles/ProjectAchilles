@@ -22,10 +22,12 @@
 # The break-glass link (GET /api/auth/break-glass?t=<one-time token>) is
 # asked too, with a 43-character base64url marker as the token, then its
 # page's button (POST /api/auth/break-glass, the marker in the body) with the
-# link as its Referer, as a browser that ignored the page's no-referrer policy
-# would send it; the marker must be in no log, and both requests must still be
-# logged. nginx must answer the break-glass path with Referrer-Policy
-# no-referrer and keep the server's other security headers there.
+# link as its Referer, as a browser that ignored the page's strict-origin
+# policy would send it; the marker must be in no log, and both requests must
+# still be logged. nginx must answer the break-glass path with Referrer-Policy
+# strict-origin (never no-referrer, under which the button's POST would carry
+# `Origin: null` and be refused) and keep the server's other security headers
+# there.
 # Requests: the callback with test values SECRET1, SECRET2, SECRET3 and an
 # `iss` of idp.example, then an ordinary request, /api/health?probe=VISIBLE.
 # A proxy fails when its log holds any test value or `idp.example`, when the
@@ -188,17 +190,17 @@ check_log() {
 check_headers() {
   local label="$1" headers h
   headers="$(docker exec "$2" wget -S -q -T 5 -O /dev/null "$3" 2>&1 | tr -d '\r' || true)"
-  for h in 'Referrer-Policy: no-referrer' 'X-Frame-Options: SAMEORIGIN' 'X-Content-Type-Options: nosniff'; do
+  for h in 'Referrer-Policy: strict-origin' 'X-Frame-Options: SAMEORIGIN' 'X-Content-Type-Options: nosniff'; do
     if printf '%s\n' "$headers" | grep -qi -- "^ *${h}$"; then
       pass "${label}: ${h}"
     else
       fail "${label}: no ${h}"
     fi
   done
-  if printf '%s\n' "$headers" | grep -qi 'strict-origin-when-cross-origin'; then
-    fail "${label}: the server's Referrer-Policy is sent on the break-glass path too"
+  if printf '%s\n' "$headers" | grep -qiE 'strict-origin-when-cross-origin|no-referrer'; then
+    fail "${label}: another Referrer-Policy is sent on the break-glass path too"
   else
-    pass "${label}: only no-referrer"
+    pass "${label}: only strict-origin"
   fi
 }
 

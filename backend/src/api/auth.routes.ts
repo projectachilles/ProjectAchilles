@@ -175,12 +175,18 @@ function escapeHtml(text: string): string {
  * mail scanner or a chat preview that fetches the link cannot use it up. With
  * no token (a link cut short) the page has no form. Plain HTML: no script, no
  * style, nothing loaded from anywhere.
+ *
+ * Its referrer policy is strict-origin (BREAK_GLASS_PAGE_REFERRER), never
+ * no-referrer: by the Fetch standard a form POST (a non-CORS request) whose
+ * referrer policy is no-referrer sends `Origin: null`, which the CSRF guard
+ * refuses, so the button would do nothing. strict-origin sends the console's
+ * origin as Origin and Referer, never the path or query, so never the token.
  */
 export function breakGlassPage(host: string, token: string | null): string {
   const action = token === null
     ? '<p>This link is not complete. Copy the whole link from the server.</p>'
     : [
-      '<form method="post" action="/api/auth/break-glass" rel="noreferrer">',
+      '<form method="post" action="/api/auth/break-glass">',
       `<input type="hidden" name="t" value="${escapeHtml(token)}">`,
       '<button type="submit">Open the break-glass session</button>',
       '</form>',
@@ -190,7 +196,7 @@ export function breakGlassPage(host: string, token: string | null): string {
     '<html lang="en">',
     '<head>',
     '<meta charset="utf-8">',
-    '<meta name="referrer" content="no-referrer">',
+    `<meta name="referrer" content="${BREAK_GLASS_PAGE_REFERRER}">`,
     '<meta name="robots" content="noindex">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     '<title>Break-glass session</title>',
@@ -204,6 +210,9 @@ export function breakGlassPage(host: string, token: string | null): string {
     '',
   ].join('\n');
 }
+
+// The break-glass page's referrer policy: see breakGlassPage. Not no-referrer.
+const BREAK_GLASS_PAGE_REFERRER = 'strict-origin';
 
 // The page's own policy, stricter than the API's: nothing may load, and the
 // form may post only to this origin.
@@ -413,7 +422,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   // the session. The page reads nothing and writes nothing.
   const publicHost = new URL(config.publicUrl).host;
   router.get('/break-glass', noStore, signInLimiter, (req: Request, res: Response) => {
-    res.set('Referrer-Policy', 'no-referrer');
+    res.set('Referrer-Policy', BREAK_GLASS_PAGE_REFERRER);
     res.set('X-Robots-Tag', 'noindex');
     res.set('Content-Security-Policy', BREAK_GLASS_PAGE_CSP);
     const token = isBreakGlassTokenShape(req.query.t) ? req.query.t : null;
