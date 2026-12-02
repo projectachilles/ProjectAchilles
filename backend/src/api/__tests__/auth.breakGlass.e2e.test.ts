@@ -136,6 +136,7 @@ async function useConfig(next: OidcConfig): Promise<void> {
   setSharedOidcClientForTests(client);
   app = express();
   app.use(express.json());
+  app.use(express.urlencoded({ extended: true }));
   app.use(await buildSessionAuth(config));
   app.use(buildCliAuth(config));
   app.use(acceptApiKey());
@@ -170,10 +171,14 @@ async function signIn(): Promise<Signed> {
   return { cookie, csrf: me.body.csrfToken, value: cookie.slice('achilles_session='.length) };
 }
 
-// Opens a break-glass session through a one-time link, as a person on the server host would.
+// Opens a break-glass session through a one-time link, as a person on the
+// server host would: the link's page, then its button (a POST from the console's origin).
 async function breakGlass(): Promise<Signed> {
   const { token } = createBreakGlassToken(testDb);
-  const res = await request(app).get(`/api/auth/break-glass?t=${token}`);
+  const page = await request(app).get(`/api/auth/break-glass?t=${token}`);
+  expect(page.status).toBe(200);
+  const res = await request(app).post('/api/auth/break-glass').type('form')
+    .set('Origin', config.publicUrl).send(`t=${token}`);
   expect(res.status).toBe(303);
   expect(res.headers.location).toBe('/');
   const line = setCookies(res).find((l) => l.startsWith('achilles_session='));

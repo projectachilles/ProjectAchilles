@@ -15,7 +15,9 @@ import {
   createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
 } from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
-import { BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, redeemBreakGlassToken } from '../services/auth/breakGlass.js';
+import {
+  BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, isBreakGlassTokenShape, redeemBreakGlassToken,
+} from '../services/auth/breakGlass.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
 import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
@@ -87,15 +89,18 @@ export function txCookiesToEvict(
   return evicted;
 }
 
-// Login, callback and break-glass answer GET only. Without this, Express would run the GET
-// handler for a HEAD request.
-function getOnly(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === 'GET') {
-    next();
-    return;
-  }
-  res.set('Allow', 'GET');
-  res.status(405).json({ success: false, error: 'Method not allowed' });
+// Login and callback answer GET only, break-glass GET and POST. Without this,
+// Express would run the GET handler for a HEAD request.
+function onlyMethods(...methods: string[]) {
+  const allow = methods.join(', ');
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (methods.includes(req.method)) {
+      next();
+      return;
+    }
+    res.set('Allow', allow);
+    res.status(405).json({ success: false, error: 'Method not allowed' });
+  };
 }
 
 function noStore(_req: Request, res: Response, next: NextFunction): void {
@@ -151,6 +156,54 @@ export function logSafeUrl(url: string): string {
   const path = url.slice(0, q);
   return /^\/api\/auth\/(?:oidc\/callback|break-glass)\/?$/i.test(path) ? `${path}?[redacted]` : url;
 }
+
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+}
+
+/**
+ * The page a break-glass link opens: what it does, and a form whose button
+ * sends the token in a POST. A page that only answers GET spends nothing, so a
+ * mail scanner or a chat preview that fetches the link cannot use it up. With
+ * no token (a link cut short) the page has no form. Plain HTML: no script, no
+ * style, nothing loaded from anywhere.
+ */
+export function breakGlassPage(host: string, token: string | null): string {
+  const action = token === null
+    ? '<p>This link is not complete. Copy the whole link from the server.</p>'
+    : [
+      '<form method="post" action="/api/auth/break-glass" rel="noreferrer">',
+      `<input type="hidden" name="t" value="${escapeHtml(token)}">`,
+      '<button type="submit">Open the break-glass session</button>',
+      '</form>',
+    ].join('\n');
+  return [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="referrer" content="no-referrer">',
+    '<meta name="robots" content="noindex">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>Break-glass session</title>',
+    '</head>',
+    '<body>',
+    '<h1>Break-glass session</h1>',
+    `<p>This opens a 60-minute administrator session on ${escapeHtml(host)}. The link works once.</p>`,
+    action,
+    '</body>',
+    '</html>',
+    '',
+  ].join('\n');
+}
+
+// The page's own policy, stricter than the API's: nothing may load, and the
+// form may post only to this origin.
+const BREAK_GLASS_PAGE_CSP = "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 function queryOf(originalUrl: string): string {
   const q = originalUrl.indexOf('?');
@@ -235,7 +288,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     return [...stale, ...txCookiesToEvict(readable, newSize)];
   }
 
-  router.all(['/oidc/login', '/oidc/callback', '/break-glass'], getOnly);
+  router.all(['/oidc/login', '/oidc/callback'], onlyMethods('GET'));
+  router.all('/break-glass', onlyMethods('GET', 'POST'));
 
   // Starts a sign-in: the transaction (state, nonce, PKCE verifier, where to
   // return) goes into a sealed cookie of its own, and the browser goes to the
@@ -349,14 +403,30 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   });
 
   // A one-time link made on the server host opens an administrator session of
-  // 60 minutes, for when the provider is down or everyone is locked out. A
-  // refused link (unknown, expired or used) changes nothing and is told apart
-  // from no other: the browser goes to the signed-out page. A database error is
-  // not a refusal and reaches the error handler. The token never reaches a log.
-  router.get('/break-glass', noStore, signInLimiter, asyncHandler(async (req: Request, res: Response) => {
+  // 60 minutes, for when the provider is down or everyone is locked out. The
+  // link itself (GET) only shows a page with a button: mail scanners and chat
+  // previews fetch links on their own, and must not spend the token or get
+  // the session. The page reads nothing and writes nothing.
+  const publicHost = new URL(config.publicUrl).host;
+  router.get('/break-glass', noStore, signInLimiter, (req: Request, res: Response) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    res.set('X-Robots-Tag', 'noindex');
+    res.set('Content-Security-Policy', BREAK_GLASS_PAGE_CSP);
+    const token = isBreakGlassTokenShape(req.query.t) ? req.query.t : null;
+    res.status(200).type('html').send(breakGlassPage(publicHost, token));
+  });
+
+  // The page's button. The CSRF guard has checked that the POST comes from the
+  // console's own page (Origin, Sec-Fetch-Site); it needs no CSRF token, since
+  // the person may hold no session. A refused link (unknown, expired or used)
+  // changes nothing and is told apart from no other: the browser goes to the
+  // signed-out page. A database error is not a refusal and reaches the error
+  // handler. The token never reaches a log.
+  router.post('/break-glass', noStore, signInLimiter, asyncHandler(async (req: Request, res: Response) => {
     res.set('Referrer-Policy', 'no-referrer');
     const from = ipLimiterKey(req);
-    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const t = (req.body as Record<string, unknown> | undefined)?.t;
+    const token = typeof t === 'string' ? t : '';
     const result = redeemBreakGlassToken(token);
     if (!result.ok) {
       console.warn(`[auth] Break-glass link refused (${result.reason}) from ${from}`);

@@ -11,13 +11,19 @@ import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.mi
 // The provider sends the browser back to the callback with a cross-site
 // navigation, and a sign-in link may be followed from anywhere. Both are
 // protected by the sign-in transaction instead (state and PKCE, bound to the
-// transaction cookie). A break-glass link is followed from a note or a mail,
-// and its one-time token is its protection. GET only, matched exactly: no
+// transaction cookie). A break-glass link is followed from a note or a mail;
+// its GET only shows a page and spends nothing. GET only, matched exactly: no
 // other spelling is exempt. The session middleware does not check the session
 // on these either.
 export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set([
   '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/break-glass',
 ]);
+// POSTs that skip only the CSRF token check: the break-glass page's button,
+// sent by a person who may hold no session (or one whose token the page does
+// not have). The Origin and Sec-Fetch-Site checks apply to them whether or not
+// a session is carried, and the Origin must be present. The session
+// middleware does not check a carried session on these either.
+export const TOKEN_EXEMPT_POST_PATHS: ReadonlySet<string> = new Set(['/api/auth/break-glass']);
 // Absent is allowed too: older browsers do not send the header.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(['same-origin', 'none']);
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -39,6 +45,8 @@ export function pathOf(req: Request): string {
  * this order: an Origin that is not exactly the console's (the literal
  * `null` included), a Sec-Fetch-Site other than same-origin or none, and a
  * method other than GET, HEAD or OPTIONS without the session's X-CSRF-Token.
+ * A POST of TOKEN_EXEMPT_POST_PATHS gets the first two checks with or without
+ * a session, needs an Origin, and needs no token.
  * A header sent twice never matches. Mounted right after the session
  * middleware, which sets `res.locals.oidcSession` only for a live session, and
  * `res.locals.oidcUnverified` for a live session the provider could not be
@@ -49,12 +57,13 @@ export function csrfGuard(config: OidcConfig): RequestHandler {
   return (req: Request, res: Response, next: NextFunction): void => {
     const session = (res.locals.oidcSession ?? res.locals.oidcUnverified) as
       OidcRequestSession | OidcUnverifiedSession | undefined;
-    if (!session) {
+    const path = pathOf(req);
+    const tokenExempt = req.method === 'POST' && TOKEN_EXEMPT_POST_PATHS.has(path);
+    if (!session && !tokenExempt) {
       next();
       return;
     }
 
-    const path = pathOf(req);
     if (req.method === 'GET' && EXEMPT_GET_PATHS.has(path)) {
       next();
       return;
@@ -67,7 +76,7 @@ export function csrfGuard(config: OidcConfig): RequestHandler {
     };
 
     const origin = req.headers.origin;
-    if (origin !== undefined && origin !== config.publicUrl) {
+    if ((origin !== undefined || tokenExempt) && origin !== config.publicUrl) {
       refuse(CROSS_SITE, 'Origin is not the console address');
       return;
     }
@@ -78,7 +87,7 @@ export function csrfGuard(config: OidcConfig): RequestHandler {
       return;
     }
 
-    if (!SAFE_METHODS.has(req.method)) {
+    if (!SAFE_METHODS.has(req.method) && !tokenExempt && session) {
       // The cookie value is the one the session middleware accepted, so its shape is already checked.
       if (!csrfTokenMatches(session.cookieValue, req.headers['x-csrf-token'])) {
         refuse(BAD_TOKEN, 'missing or wrong CSRF token');

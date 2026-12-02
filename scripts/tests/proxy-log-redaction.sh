@@ -20,8 +20,12 @@
 #     VITE_API_URL set, which deletes the /api/ and /ws blocks), each checked
 #     with `nginx -t` and asked the same two requests directly.
 # The break-glass link (GET /api/auth/break-glass?t=<one-time token>) is
-# asked too, with a 43-character base64url marker as the token; the marker
-# must be in no log, and the path must still be logged.
+# asked too, with a 43-character base64url marker as the token, then its
+# page's button (POST /api/auth/break-glass, the marker in the body) with the
+# link as its Referer, as a browser that ignored the page's no-referrer policy
+# would send it; the marker must be in no log, and both requests must still be
+# logged. nginx must answer the break-glass path with Referrer-Policy
+# no-referrer and keep the server's other security headers there.
 # Requests: the callback with test values SECRET1, SECRET2, SECRET3 and an
 # `iss` of idp.example, then an ordinary request, /api/health?probe=VISIBLE.
 # A proxy fails when its log holds any test value or `idp.example`, when the
@@ -113,6 +117,15 @@ start_nginx() {
 # get CONTAINER URL: one request from inside the container, answer discarded.
 get() { docker exec "$1" wget -q -T 5 -O /dev/null "$2" >/dev/null 2>&1 || true; }
 
+# post_bg CONTAINER BASE: the break-glass page's button, the token in the
+# body and the link it came from as the Referer.
+post_bg() {
+  docker exec "$1" wget -q -T 5 -O /dev/null \
+    --header "Referer: $2${BREAKGLASS}" \
+    --header 'Content-Type: application/x-www-form-urlencoded' \
+    --post-data "t=${BG_MARKER}" "$2/api/auth/break-glass" >/dev/null 2>&1 || true
+}
+
 wait_ready() {
   local name="$1" url="$2" _
   for _ in $(seq 1 50); do
@@ -129,10 +142,10 @@ FAILED=0
 pass() { echo "  PASS $*"; }
 fail() { echo "  FAIL $*"; FAILED=1; }
 
-# check LABEL CONTAINER CALLBACK_PATTERN BREAKGLASS_PATTERN: the container's
-# whole log, judged.
+# check LABEL CONTAINER CALLBACK_PATTERN BREAKGLASS_PATTERN POST_PATTERN: the
+# container's whole log, judged.
 check_log() {
-  local label="$1" name="$2" logged_pattern="$3" bg_pattern="$4" log
+  local label="$1" name="$2" logged_pattern="$3" bg_pattern="$4" post_pattern="$5" log
   # Give the last request's log line time to be written.
   sleep 0.5
   log="$(docker logs "$name" 2>&1)"
@@ -160,6 +173,30 @@ check_log() {
     pass "${label}: the break-glass request is logged, redacted"
   else
     fail "${label}: no redacted break-glass line (/${bg_pattern}/)"
+  fi
+  if printf '%s\n' "$log" | grep -qE -- "$post_pattern"; then
+    pass "${label}: the break-glass POST is logged"
+  else
+    fail "${label}: no break-glass POST line (/${post_pattern}/)"
+  fi
+}
+
+# check_headers LABEL CONTAINER URL: the security headers nginx sends on the
+# break-glass path (wget -S prints the answer's headers).
+check_headers() {
+  local label="$1" headers h
+  headers="$(docker exec "$2" wget -S -q -T 5 -O /dev/null "$3" 2>&1 | tr -d '\r' || true)"
+  for h in 'Referrer-Policy: no-referrer' 'X-Frame-Options: SAMEORIGIN' 'X-Content-Type-Options: nosniff'; do
+    if printf '%s\n' "$headers" | grep -qi -- "^ *${h}$"; then
+      pass "${label}: ${h}"
+    else
+      fail "${label}: no ${h}"
+    fi
+  done
+  if printf '%s\n' "$headers" | grep -qi 'strict-origin-when-cross-origin'; then
+    fail "${label}: the server's Referrer-Policy is sent on the break-glass path too"
+  else
+    pass "${label}: only no-referrer"
   fi
 }
 
@@ -202,18 +239,26 @@ for path in "$CALLBACK" "$BREAKGLASS" "$ORDINARY"; do
   get "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${path}"
   get "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80${path}"
 done
+post_bg "${RUN_ID}-caddy" "http://127.0.0.1:8080"
+post_bg "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80"
+post_bg "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80"
 
 # Caddy keeps the line's format and replaces the four parameters' values.
 check_log "caddy" "${RUN_ID}-caddy" '/api/auth/oidc/callback\?[^ "]*code=REDACTED' \
-  '/api/auth/break-glass\?t=REDACTED'
-# nginx drops the callback's and the break-glass link's whole query.
+  '/api/auth/break-glass\?t=REDACTED' '"method": ?"POST".*"uri": ?"/api/auth/break-glass"'
+# nginx drops the callback's and the break-glass link's whole query, in the
+# request line and in the Referer.
 NGINX_REDACTED='"GET /api/auth/oidc/callback\?\[redacted\] HTTP/1\.1"'
 NGINX_BG_REDACTED='"GET /api/auth/break-glass\?\[redacted\] HTTP/1\.1"'
-check_log "nginx (default mode, behind Caddy)" "${RUN_ID}-frontend" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
+NGINX_POST='"POST /api/auth/break-glass HTTP/1\.1" [0-9]+ [0-9]+ "http://127\.0\.0\.1(:80)?/api/auth/break-glass\?\[redacted\]"'
+check_log "nginx (default mode, behind Caddy)" "${RUN_ID}-frontend" "$NGINX_REDACTED" "$NGINX_BG_REDACTED" \
+  '"POST /api/auth/break-glass HTTP/1\.1" [0-9]+ [0-9]+ "http://127\.0\.0\.1:8080/api/auth/break-glass\?\[redacted\]"'
 check_config "nginx (default mode)" "${RUN_ID}-frontend"
-check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
+check_headers "nginx (default mode)" "${RUN_ID}-frontend" "http://127.0.0.1:80${BREAKGLASS}"
+check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_REDACTED" "$NGINX_BG_REDACTED" "$NGINX_POST"
 check_config "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host"
-check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
+check_headers "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${BREAKGLASS}"
+check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED" "$NGINX_BG_REDACTED" "$NGINX_POST"
 check_config "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors"
 
 # Upstream unreachable: the proxies' error logs must not carry the secrets

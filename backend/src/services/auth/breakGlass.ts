@@ -8,6 +8,11 @@ export const BREAK_GLASS_TOKEN_MINUTES = 10;
 export const BREAK_GLASS_SESSION_MINUTES = 60;
 
 const TOKEN_SHAPE = /^[A-Za-z0-9_-]{43}$/;
+
+/** True for a value shaped like a token this module makes: 43 base64url characters. */
+export function isBreakGlassTokenShape(value: unknown): value is string {
+  return typeof value === 'string' && TOKEN_SHAPE.test(value);
+}
 const KEEP_AFTER_EXPIRY_MS = 24 * 3_600_000;
 
 /** The table does not exist yet: the console has not started on this database. */
@@ -45,7 +50,7 @@ export function redeemBreakGlassToken(
   token: string,
   now: Date = new Date(),
 ): { ok: true; createdAt: string } | { ok: false; reason: 'unknown' | 'expired' | 'used' } {
-  if (typeof token !== 'string' || !TOKEN_SHAPE.test(token)) return { ok: false, reason: 'unknown' };
+  if (!isBreakGlassTokenShape(token)) return { ok: false, reason: 'unknown' };
   const db = getDatabase();
   const hash = hashToken(token);
   const stamp = now.toISOString();

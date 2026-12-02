@@ -83,7 +83,7 @@ function withRoutes(app: express.Express): express.Express {
     res.json({ called: raw ? raw() : null, fields: raw ? { ...raw } : null });
   });
   // The sign-in routes and the session route, as paths only: what the middleware left for them.
-  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session'], (req, res) => {
+  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session', '/api/auth/break-glass'], (req, res) => {
     const raw = (req as unknown as { auth?: unknown }).auth;
     res.json({
       principal: raw !== undefined,
@@ -342,7 +342,16 @@ describe('oidcSessionAuth', () => {
       expect(ensureValidated).not.toHaveBeenCalled();
     });
 
+  it.each(['GET', 'POST'])('does not check the session, and sets no principal and no flag, for %s /api/auth/break-glass', async (method) => {
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    const req = method === 'POST' ? request(app()).post('/api/auth/break-glass') : request(app()).get('/api/auth/break-glass');
+    const res = await req.set('Cookie', cookie);
+    expect(res.body).toEqual({ principal: false, session: null, unavailable: null, unverified: null });
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+
   it.each([
+    ['PUT', '/api/auth/break-glass'],
     ['POST', '/api/auth/config'],
     ['POST', '/api/auth/oidc/login'],
     ['POST', '/api/auth/oidc/callback'],
@@ -351,7 +360,7 @@ describe('oidcSessionAuth', () => {
     ['GET', '/api/auth/oidc/login/'],
     ['GET', '/API/auth/config'],
   ])('still checks the session for %s %s', async (method, path) => {
-    const req = method === 'POST' ? request(app()).post(path) : request(app()).get(path);
+    const req = method === 'POST' ? request(app()).post(path) : method === 'PUT' ? request(app()).put(path) : request(app()).get(path);
     const res = await req.set('Cookie', cookie);
     expect(ensureValidated).toHaveBeenCalledTimes(1);
     expect(res.body).toMatchObject({ principal: true, session: { user: { id: user.id } } });

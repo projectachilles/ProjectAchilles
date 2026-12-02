@@ -16,7 +16,7 @@ import {
 } from '../services/auth/breakGlass.js';
 import type { AppRole } from '../types/roles.js';
 import { ADMIN_API_KEY_PERMISSIONS } from './apiKeyAuth.middleware.js';
-import { EXEMPT_GET_PATHS, pathOf } from './csrf.middleware.js';
+import { EXEMPT_GET_PATHS, TOKEN_EXEMPT_POST_PATHS, pathOf } from './csrf.middleware.js';
 
 /** What the session routes and the CSRF guard read from `res.locals.oidcSession`. */
 export interface OidcRequestSession {
@@ -49,6 +49,15 @@ export interface OidcUnverifiedSession {
 // old cookie would exchange (and could end) the session it is about to
 // replace. The callback reads the cookie itself.
 const UNCHECKED_GET_PATHS: ReadonlySet<string> = new Set([...EXEMPT_GET_PATHS, '/api/auth/config']);
+
+// The break-glass page's POST is not checked either: it is used when the
+// provider is down, and it ends the session the browser carried (the route
+// reads the cookie itself). The CSRF guard still checks where it came from.
+function unchecked(req: Request): boolean {
+  const path = pathOf(req);
+  return (req.method === 'GET' && UNCHECKED_GET_PATHS.has(path))
+    || (req.method === 'POST' && TOKEN_EXEMPT_POST_PATHS.has(path));
+}
 
 /**
  * The session cookie's name. Over https it carries the `__Host-` prefix, which
@@ -143,8 +152,9 @@ function setBreakGlassPrincipal(req: Request, res: Response, config: OidcConfig,
  * When the provider could not be asked past the grace period, or the check
  * threw, the request has no principal and `res.locals.authUnavailable` (the
  * guards answer 503) plus `res.locals.oidcUnverified` (so sign-out still
- * works). A GET of a public sign-in route (UNCHECKED_GET_PATHS) is not
- * checked and gets neither a principal nor a flag. A break-glass session
+ * works). A GET of a public sign-in route (UNCHECKED_GET_PATHS), and the
+ * break-glass page's POST, are not checked and get neither a principal nor a
+ * flag. A break-glass session
  * (user `break-glass`, at most 60 minutes from its opening) is neither looked
  * up in auth_users nor checked with the provider: it works while the provider
  * is down, and never carries the provider-unreachable flag. Mounted first in
@@ -157,7 +167,7 @@ export function oidcSessionAuth(config: OidcConfig): RequestHandler {
 
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     const cookieValue = readCookie(req.headers.cookie, cookieName);
-    if (cookieValue === undefined || (req.method === 'GET' && UNCHECKED_GET_PATHS.has(pathOf(req)))) {
+    if (cookieValue === undefined || unchecked(req)) {
       next();
       return;
     }
