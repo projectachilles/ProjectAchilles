@@ -9,17 +9,23 @@
 import { useState } from 'react';
 import { isAxiosError } from 'axios';
 import { useAuthConfig, useAuthState } from '@/lib/auth';
-import { apiClient } from '@/hooks/useAuthenticatedApi';
+import { apiClient, clientErrorSentence } from '@/hooks/useAuthenticatedApi';
 import { useConsoleIdentity } from '@/hooks/useConsoleIdentity';
 import { IdentityChipFromContext } from '@/components/layout/ConsoleIdentity';
 
-/** The backend's own error text when the answer has one, else the generic message. */
+/**
+ * The API client's own sentence when it wrote one (a CSRF refusal, an answer
+ * that is not JSON), else the backend's error text, else the generic message.
+ * Never axios's own text ("Request failed with status code 400").
+ */
 function failureMessage(err: unknown): string {
+  const sentence = clientErrorSentence(err);
+  if (sentence) return sentence;
   if (isAxiosError(err) && err.response) {
     const text = (err.response.data as { error?: unknown } | null)?.error;
-    return typeof text === 'string' && text ? text : 'Verification failed';
+    if (typeof text === 'string' && text) return text;
   }
-  return err instanceof Error ? err.message : 'Network error';
+  return 'Verification failed';
 }
 
 export default function CliAuthPage() {
@@ -141,8 +147,7 @@ export default function CliAuthPage() {
               </button>
 
               <p className="text-xs text-center text-muted-foreground">
-                This grants the CLI access to your ProjectAchilles account.
-                {lifetime}
+                {`This grants the CLI access to your ProjectAchilles account. ${lifetime}`}
               </p>
             </div>
           )}

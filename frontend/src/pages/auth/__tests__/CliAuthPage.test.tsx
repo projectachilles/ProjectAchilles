@@ -85,6 +85,36 @@ describe('CliAuthPage in Clerk mode', () => {
     expect(screen.queryByText(/up to 7 days/)).not.toBeInTheDocument();
   });
 
+  it('reads the grant and lifetime sentences as one paragraph, with a space between them', () => {
+    render(<Page />);
+    expect(screen.getByText(/This grants the CLI access/).textContent).toBe(
+      'This grants the CLI access to your ProjectAchilles account. The CLI stays signed in for 7 days. '
+      + 'Your account is checked again about every hour while you use it.',
+    );
+  });
+
+  it('shows the client\'s own sentence for an answer that is not JSON', async () => {
+    adapter.mockImplementation(async (config) => ({
+      data: '<html>sign in</html>', status: 200, statusText: 'OK', headers: { 'content-type': 'text/html' }, config,
+    }));
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.type(screen.getByLabelText('Device Code'), 'ABCD-2345');
+    await user.click(screen.getByRole('button', { name: 'Authorize CLI' }));
+    expect(await screen.findByText('Session expired or authentication failed')).toBeInTheDocument();
+    expect(screen.queryByText('Verification failed')).not.toBeInTheDocument();
+  });
+
+  it('shows the generic message for a refusal with no body, never axios\'s own text', async () => {
+    adapter.mockImplementation(answer(502, null));
+    const user = userEvent.setup();
+    render(<Page />);
+    await user.type(screen.getByLabelText('Device Code'), 'ABCD-2345');
+    await user.click(screen.getByRole('button', { name: 'Authorize CLI' }));
+    expect(await screen.findByText('Verification failed')).toBeInTheDocument();
+    expect(screen.queryByText(/Request failed with status code/)).not.toBeInTheDocument();
+  });
+
   it('ignores a device code supplied by an untrusted verification link', () => {
     window.history.replaceState({}, '', '/cli-auth?code=EVIL-2345');
     render(<Page />);
@@ -152,6 +182,32 @@ describe('CliAuthPage in OIDC mode', () => {
       { exact: false },
     )).toBeInTheDocument();
     expect(screen.queryByText(CLERK_SENTENCE)).not.toBeInTheDocument();
+  });
+
+  it('reads the grant and lifetime sentences as one paragraph, with a space between them', () => {
+    setAuthImplementation({ ...clerkAuth, config: { mode: 'oidc', providerName: 'Contoso' } });
+    render(<Page />);
+    expect(screen.getByText(/This grants the CLI access/).textContent).toBe(
+      'This grants the CLI access to your ProjectAchilles account. The CLI stays signed in for up to 7 days, '
+      + 'or until your account can no longer be confirmed with Contoso.',
+    );
+  });
+
+  it('shows the client\'s fixed sentence when the CSRF token is refused a second time', async () => {
+    fetchMock.mockImplementation(async () => json(200, {
+      user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', csrfToken: 'tok', expiresAt: '2099-12-02T10:00:00.000Z',
+    }));
+    adapter.mockImplementation(answer(403, { success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' }));
+    useOidc('Contoso');
+    const user = userEvent.setup();
+    render(<AuthProvider><Page /></AuthProvider>);
+
+    await user.type(await screen.findByLabelText('Device Code'), 'ABCD-2345');
+    await user.click(screen.getByRole('button', { name: 'Authorize CLI' }));
+
+    expect(await screen.findByText('Your session changed. Reload the page and try again.')).toBeInTheDocument();
+    expect(screen.queryByText('Missing or invalid CSRF token')).not.toBeInTheDocument();
+    expect(adapter).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to "your identity provider" when the provider has no name', () => {
