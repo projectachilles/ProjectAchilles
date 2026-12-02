@@ -103,6 +103,13 @@ describe('CLI device authorization approval', () => {
     expect(res.body.data.verification_url).not.toContain(res.body.data.user_code);
   });
 
+  it('in Clerk mode, with CORS_ORIGIN unset, the address is the local default as before', async () => {
+    delete process.env.CORS_ORIGIN;
+    const res = await request(await makeApp()).post('/api/cli/auth/device-code').send();
+    expect(res.status).toBe(200);
+    expect(res.body.data.verification_url).toBe('http://localhost:5173/cli-auth');
+  });
+
   it.each([
     ['CLI token', callableAuth({ userId: 'user_1' })],
     ['API key', callableAuth({ userId: 'apikey:key_1', apiKeyPermissions: new Set<string>() })],
@@ -468,6 +475,62 @@ describe('POST /api/cli/auth/poll (a verified device code)', () => {
     expect(res.status).toBe(404);
     expect(res.body.data).toBeUndefined();
     expect(tokenCount()).toBe(0);
+  });
+});
+
+// An app that keeps the request it is serving, so a test can drop the
+// client's connection while the user is being checked.
+async function appKeepingRequest(): Promise<{ app: express.Express; current: () => express.Request }> {
+  const router = (await import('../cli-auth.routes.js')).default;
+  let last: express.Request | undefined;
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { last = req; next(); });
+  app.use('/api/cli/auth', router);
+  return { app, current: () => last! };
+}
+
+// Lets the server finish the request it was serving once the client is gone.
+const settle = () => new Promise<void>((resolve) => { setTimeout(resolve, 20); });
+
+describe('a client that leaves while the user is being checked keeps its sign-in (both modes: the routes are shared)', () => {
+  const activeUser = { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+
+  it('/refresh (Clerk mode, same route in OIDC mode): the old refresh token is not spent and still works once', async () => {
+    const { app, current } = await appKeepingRequest();
+    getUser.mockImplementationOnce(async () => {
+      current().socket.destroy();
+      return activeUser;
+    });
+    const token = storeRefreshToken();
+    await expect(request(app).post('/api/cli/auth/refresh').send({ refresh_token: token })).rejects.toThrow();
+    await settle();
+    expect(tokenCount()).toBe(1);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_refresh_tokens WHERE token_hash = ?').get(sha256(token))).toEqual({ n: 1 });
+
+    const again = await refresh(token);
+    expect(again.status).toBe(200);
+    expect(again.body.data.refresh_token).toEqual(expect.any(String));
+    expect((await refresh(token)).status).toBe(401);
+  });
+
+  it('/poll (Clerk mode, same route in OIDC mode): the approved code is not taken and can still be collected', async () => {
+    const { app, current } = await appKeepingRequest();
+    getUser.mockImplementationOnce(async () => {
+      current().socket.destroy();
+      return activeUser;
+    });
+    const deviceCode = storeVerifiedCode();
+    await expect(request(app).post('/api/cli/auth/poll').send({ device_code: deviceCode })).rejects.toThrow();
+    await settle();
+    expect(codeCount()).toBe(1);
+    expect(tokenCount()).toBe(0);
+
+    const res = await poll(deviceCode);
+    expect(res.status).toBe(200);
+    expect(res.body.data.access_token).toEqual(expect.any(String));
+    expect(codeCount()).toBe(0);
+    expect(tokenCount()).toBe(1);
   });
 });
 

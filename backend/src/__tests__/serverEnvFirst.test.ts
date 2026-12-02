@@ -21,7 +21,7 @@ describe('server.ts environment loading', () => {
 });
 
 // server.ts cannot be imported in a test (it starts the server), so the rule
-// that the CLI is off in OIDC mode is checked in its text.
+// that the CLI is wired only through authChain.ts is checked in its text.
 describe('server.ts CLI wiring', () => {
   const lines = src.split('\n');
 

@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
+import type { OidcConfig } from '../../services/auth/authConfig.js';
 
 let testDb: Database.Database;
 vi.mock('../../services/agent/database.js', async (importOriginal) => {
@@ -10,12 +11,25 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => {
   return { ...actual, getDatabase: () => testDb };
 });
 
+// In OIDC mode the token's user is checked with the provider; each test says what that check answers.
+const ensureValidated = vi.hoisted(() => vi.fn());
+vi.mock('../../services/auth/revalidation.js', () => ({ ensureValidated }));
+
 const { acceptCliAuth } = await import('../cliAuth.middleware.js');
-const { getUserOrgId } = await import('../clerk.middleware.js');
+const { getUserOrgId, getUserDisplayName } = await import('../clerk.middleware.js');
 const { revokeCliSessions } = await import('../../services/cliSessions.js');
+const { loadAuthConfig } = await import('../../services/auth/authConfig.js');
+
+const CLERK = { mode: 'clerk' } as const;
+const OIDC = loadAuthConfig({
+  AUTH_MODE: 'oidc', OIDC_ISSUER: 'https://login.example.org/t/v2.0', OIDC_CLIENT_ID: 'cid',
+  OIDC_CLIENT_SECRET: 'sec', CORS_ORIGIN: 'https://achilles.example.org',
+  ENCRYPTION_SECRET: 'x'.repeat(32),
+}) as OidcConfig;
 
 beforeEach(() => {
   testDb = createTestDatabase();
+  ensureValidated.mockReset();
 });
 
 const SECRET = 'test-cli-secret';
@@ -28,7 +42,7 @@ const authOf = (req: Request) => (req.auth as unknown as () => Record<string, un
 function run(req: Partial<Request>): { next: ReturnType<typeof vi.fn>; req: Request } {
   const reqAny = req as Request;
   const next = vi.fn();
-  acceptCliAuth()(reqAny, {} as Response, next as unknown as NextFunction);
+  acceptCliAuth(CLERK)(reqAny, {} as Response, next as unknown as NextFunction);
   return { next, req: reqAny };
 }
 
@@ -156,5 +170,165 @@ describe('acceptCliAuth()', () => {
       expect(next).toHaveBeenCalledOnce();
       expect(req.auth).toBeUndefined();
     });
+  });
+});
+
+describe('the user id of a CLI token must be of the sign-in mode', () => {
+  beforeAll(() => {
+    process.env.CLI_AUTH_SECRET = SECRET;
+  });
+  const tokenFor = (sub: string) =>
+    jwt.sign({ sub, org_id: 'default', role: 'admin', type: 'cli' }, SECRET, { algorithm: 'HS256', issuer: 'projectachilles', audience: AUDIENCE });
+
+  it('in Clerk mode, a token for an ou_ user is no principal', () => {
+    const { next, req } = run({ headers: { authorization: `Bearer ${tokenFor('ou_1')}` } } as Partial<Request>);
+    expect(next).toHaveBeenCalledOnce();
+    expect(req.auth).toBeUndefined();
+  });
+
+  it('in OIDC mode, a token for a user_ user is no principal, and the provider is not asked', async () => {
+    const { next, req, res } = await runOidc(`Bearer ${tokenFor('user_1')}`);
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    expect(req.auth).toBeUndefined();
+    expect(res.locals).toEqual({});
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+
+  it('in OIDC mode, a token whose user id only contains ou_ is no principal', async () => {
+    const { req } = await runOidc(`Bearer ${tokenFor('user_ou_1')}`);
+    expect(req.auth).toBeUndefined();
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+});
+
+// The OIDC mode runner: an async handler, a response with locals.
+async function runOidc(authorization: string | undefined, auth?: unknown, config = OIDC) {
+  const req = { headers: authorization ? { authorization } : {}, ...(auth ? { auth } : {}) } as unknown as Request;
+  const res = { locals: {} } as unknown as Response;
+  const next = vi.fn();
+  await acceptCliAuth(config)(req, res, next as unknown as NextFunction);
+  return { next, req, res };
+}
+
+const userRow = (over: Record<string, unknown> = {}) => ({
+  id: 'ou_1', issuer: 'https://login.example.org/t/v2.0', subject: 's1', name: 'Ana', email: 'ana@example.org',
+  role: 'analyst', active: true, validatedAt: '2026-12-01T10:00:00.000Z', firstSeenAt: '2026-12-01T10:00:00.000Z',
+  lastSeenAt: '2026-12-01T10:00:00.000Z', hasRefreshToken: true, refreshClaimAt: null, refreshFailedAt: null, ...over,
+});
+
+describe('acceptCliAuth() in OIDC mode', () => {
+  beforeAll(() => {
+    process.env.CLI_AUTH_SECRET = SECRET;
+  });
+  const oidcToken = (org_id: string | null = 'default', role = 'admin') =>
+    jwt.sign({ sub: 'ou_1', org_id, role, type: 'cli' }, SECRET, { algorithm: 'HS256', issuer: 'projectachilles', audience: AUDIENCE });
+
+  it("checks the token's user with the provider and acts with the role, name and email of their row", async () => {
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow() });
+    const { next, req, res } = await runOidc(`Bearer ${oidcToken()}`);
+    expect(ensureValidated).toHaveBeenCalledExactlyOnceWith('ou_1');
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    // The row's role, not the token's; no session flag: a CLI token is not a browser session.
+    expect(authOf(req)).toEqual({
+      userId: 'ou_1',
+      orgId: undefined,
+      sessionClaims: { org_id: undefined, metadata: { role: 'analyst' }, name: 'Ana', email: 'ana@example.org' },
+    });
+    expect((req.auth as unknown as Record<string, unknown>).userId).toBe('ou_1');
+    expect(getUserDisplayName(authOf(req))).toBe('Ana');
+    expect(res.locals).toEqual({});
+  });
+
+  it("takes the install's configured organization, never the token's, as a cookie session does", async () => {
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow() });
+    const { req } = await runOidc(`Bearer ${oidcToken('org_abc')}`, undefined, { ...OIDC, orgId: 'org_install' });
+    expect(getUserOrgId(authOf(req))).toBe('org_install');
+    expect(authOf(req)).toMatchObject({ orgId: 'org_install', sessionClaims: { org_id: 'org_install' } });
+    expect(getUserOrgId(req.auth)).toBe('org_install');
+  });
+
+  it('carries no organization when the install has none configured, whatever the token says', async () => {
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow() });
+    const { req } = await runOidc(`Bearer ${oidcToken('org_abc')}`);
+    expect(getUserOrgId(authOf(req))).toBeUndefined();
+    expect(authOf(req)).toMatchObject({ orgId: undefined, sessionClaims: { org_id: undefined } });
+  });
+
+  it('leaves out a name or email the row does not have', async () => {
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow({ name: '', email: 'ana@example.org' }) });
+    const first = await runOidc(`Bearer ${oidcToken()}`);
+    expect(authOf(first.req).sessionClaims).toEqual({ org_id: undefined, metadata: { role: 'analyst' }, email: 'ana@example.org' });
+    expect(getUserDisplayName(authOf(first.req))).toBe('ana@example.org');
+    ensureValidated.mockResolvedValue({ ok: true, user: userRow({ name: '', email: '' }) });
+    const second = await runOidc(`Bearer ${oidcToken()}`);
+    expect(authOf(second.req).sessionClaims).toEqual({ org_id: undefined, metadata: { role: 'analyst' } });
+  });
+
+  it.each(['unknown', 'inactive', 'expired'])('a user the provider no longer vouches for (%s) is no principal, with no flag', async (reason) => {
+    ensureValidated.mockResolvedValue({ ok: false, reason });
+    const { next, req, res } = await runOidc(`Bearer ${oidcToken()}`);
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    expect(req.auth).toBeUndefined();
+    expect(res.locals).toEqual({});
+  });
+
+  it('a provider that cannot be asked past the grace period: no principal, the 503 flag and the user for the rate limiter', async () => {
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    const { next, req, res } = await runOidc(`Bearer ${oidcToken()}`);
+    expect(next).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledWith();
+    expect(req.auth).toBeUndefined();
+    // Never oidcUnverified: that one makes the CSRF guard apply, and a CLI request is a bearer request.
+    expect(res.locals).toEqual({ authUnavailable: true, cliUnverified: { userId: 'ou_1' } });
+  });
+
+  it('a check that throws is answered as an unreachable provider, and the log has no token', async () => {
+    const token = oidcToken();
+    ensureValidated.mockRejectedValue(new Error(`database is locked near ${token}`));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { next, req, res } = await runOidc(`Bearer ${token}`);
+      expect(next).toHaveBeenCalledOnce();
+      expect(next).toHaveBeenCalledWith();
+      expect(req.auth).toBeUndefined();
+      expect(res.locals).toEqual({ authUnavailable: true, cliUnverified: { userId: 'ou_1' } });
+      const logged = error.mock.calls.map((c) => c.join(' ')).join('\n');
+      expect(logged).toContain('ou_1');
+      expect(logged).not.toContain(token);
+      expect(logged).not.toContain(token.split('.')[2]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('skips the check when a cookie session already set the principal', async () => {
+    const session = Object.assign(() => ({ userId: 'ou_2' }), { userId: 'ou_2' });
+    const { next, req, res } = await runOidc(`Bearer ${oidcToken()}`, session);
+    expect(next).toHaveBeenCalledOnce();
+    expect(req.auth).toBe(session);
+    expect(res.locals).toEqual({});
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+
+  it('does not ask the provider about a token that does not verify', async () => {
+    const forged = jwt.sign({ sub: 'ou_1', org_id: 'default', role: 'admin', type: 'cli' }, 'another-secret', {
+      algorithm: 'HS256', issuer: 'projectachilles', audience: AUDIENCE,
+    });
+    const { req, res } = await runOidc(`Bearer ${forged}`);
+    expect(req.auth).toBeUndefined();
+    expect(res.locals).toEqual({});
+    expect(ensureValidated).not.toHaveBeenCalled();
+  });
+
+  it('a revoked token is no principal, and the provider is not asked', async () => {
+    const token = jwt.sign({ sub: 'ou_1', org_id: 'default', role: 'admin', type: 'cli', iat: Math.floor(Date.now() / 1000) - 60 },
+      SECRET, { algorithm: 'HS256', issuer: 'projectachilles', audience: AUDIENCE });
+    revokeCliSessions('ou_1');
+    const { req } = await runOidc(`Bearer ${token}`);
+    expect(req.auth).toBeUndefined();
+    expect(ensureValidated).not.toHaveBeenCalled();
   });
 });

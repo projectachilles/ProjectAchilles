@@ -8,6 +8,7 @@ import { inspect } from 'node:util';
 import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
+import { storedRefreshToken } from '../../__tests__/helpers/storedRefreshToken.js';
 import { configFor, startFakeProvider } from '../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider } from '../../__tests__/helpers/fakeOidcProvider.js';
 import type { OidcConfig } from '../../services/auth/authConfig.js';
@@ -43,7 +44,7 @@ const { requireClerkAuth, requirePermission } = await import('../../middleware/c
 const { acceptApiKey } = await import('../../middleware/apiKeyAuth.middleware.js');
 const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
 const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
-const { listAuthUsers, readRefreshToken } = await import('../../services/auth/authUsers.js');
+const { listAuthUsers } = await import('../../services/auth/authUsers.js');
 const { isCliTokenRevoked } = await import('../../services/cliSessions.js');
 const { localDirectory } = await import('../../services/identity/localDirectory.js');
 const { seal } = await import('../../services/auth/sealed.js');
@@ -749,7 +750,7 @@ describe('sign-in routes (OIDC mode)', () => {
     await signIn(agent);
     const [user] = listAuthUsers();
     expect(user.hasRefreshToken).toBe(true);
-    const token = readRefreshToken(user.id);
+    const token = storedRefreshToken(testDb, user.id);
     expect(token).toEqual(expect.any(String));
     const stored = (testDb.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?').get(user.id) as { refresh_token_enc: string }).refresh_token_enc;
     expect(stored).not.toContain(token!);
@@ -757,17 +758,17 @@ describe('sign-in routes (OIDC mode)', () => {
     p.tamper({ noRefreshToken: true });
     expect((await signIn(agent)).headers.location).toBe('/tests');
     expect(listAuthUsers().map((u) => [u.id, u.hasRefreshToken])).toEqual([[user.id, false]]);
-    expect(readRefreshToken(user.id)).toBeNull();
+    expect(storedRefreshToken(testDb, user.id)).toBeNull();
   });
 
   it('a sign-in refused for no mapped role leaves no refresh token on the row', async () => {
     await signIn(agent);
     const [user] = listAuthUsers();
-    expect(readRefreshToken(user.id)).toEqual(expect.any(String));
+    expect(storedRefreshToken(testDb, user.id)).toEqual(expect.any(String));
     p.setUser({ sub: 's1', roles: ['Everyone'] });
     expect((await signIn(request.agent(app))).headers.location).toBe('/no-access');
     expect(listAuthUsers().map((u) => [u.id, u.active, u.hasRefreshToken])).toEqual([[user.id, false, false]]);
-    expect(readRefreshToken(user.id)).toBeNull();
+    expect(storedRefreshToken(testDb, user.id)).toBeNull();
   });
 
   it('logs once that the provider issued no refresh token, for two such sign-ins', async () => {
@@ -852,7 +853,7 @@ describe('sign-in routes (OIDC mode)', () => {
     const done = await agent.get(cb.pathname + cb.search);
     const session = sessionCookieOf(done)!;
     const userId = listAuthUsers()[0].id;
-    const refresh = readRefreshToken(userId)!;
+    const refresh = storedRefreshToken(testDb, userId)!;
     const sealedRefresh = (testDb.prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?').get(userId) as { refresh_token_enc: string }).refresh_token_enc;
     const me = await agent.get('/api/auth/session');
     await agent.post('/api/auth/logout').set('X-CSRF-Token', me.body.csrfToken);

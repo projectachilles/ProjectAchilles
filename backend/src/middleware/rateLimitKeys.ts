@@ -3,6 +3,7 @@ import { ipKeyGenerator } from 'express-rate-limit';
 import { isAgentDevicePath } from './agentDevicePath.js';
 import { safeClerkAuth } from './clerkAuthHelpers.js';
 import type { OidcUnverifiedSession } from './oidcSession.middleware.js';
+import type { CliUnverified } from './cliAuth.middleware.js';
 
 /**
  * Shared keyGenerators for the inbound rate limiters.
@@ -67,13 +68,17 @@ export function agentFailedAuthKey(req: Request): string {
  * it is keyed on that user, so an office's tabs retrying while the provider
  * is down do not use up the address's bucket for colleagues signing in. The
  * response is the second argument express-rate-limit passes to a key
- * generator; it is optional for callers that have none.
+ * generator; it is optional for callers that have none. A CLI token whose
+ * user could not be confirmed is keyed the same way, from
+ * `res.locals.cliUnverified` (set by the CLI token check), after the session.
  */
 export function uiLimiterKey(req: Request, res?: Response): string {
   const userId = safeClerkAuth(req)?.userId;
   if (userId) return `user:${userId}`;
   const unverified = res?.locals?.oidcUnverified as Partial<OidcUnverifiedSession> | undefined;
   if (typeof unverified?.userId === 'string' && unverified.userId !== '') return `user:${unverified.userId}`;
+  const cli = res?.locals?.cliUnverified as Partial<CliUnverified> | undefined;
+  if (typeof cli?.userId === 'string' && cli.userId !== '') return `user:${cli.userId}`;
   return `ip:${normalizedIp(req)}`;
 }
 

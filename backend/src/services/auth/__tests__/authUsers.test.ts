@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+import { storedRefreshToken } from '../../../__tests__/helpers/storedRefreshToken.js';
 
 let testDb: Database.Database;
 vi.mock('../../agent/database.js', async (importOriginal) => ({
@@ -10,7 +11,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 }));
 const {
   upsertSignedInUser, getAuthUser, listAuthUsers, deactivateUserByIdentity,
-  readRefreshToken, REFRESH_TOKEN_MAX_BYTES, resetRefreshTokenNoticesForTests, getStoredRoleByIdentity,
+  REFRESH_TOKEN_MAX_BYTES, resetRefreshTokenNoticesForTests, getStoredRoleByIdentity,
 } = await import('../authUsers.js');
 
 const ana = { issuer: 'https://idp', subject: 's1', name: 'Ana', email: 'ana@example.org', oid: null, tid: null };
@@ -133,14 +134,14 @@ describe('the refresh token on the user row', () => {
     expect(value).not.toContain(TOKEN);
     expect(a.hasRefreshToken).toBe(true);
     expect(getAuthUser(a.id)?.hasRefreshToken).toBe(true);
-    expect(readRefreshToken(a.id)).toBe(TOKEN);
+    expect(storedRefreshToken(testDb, a.id)).toBe(TOKEN);
   });
 
   it('keeps the id of an existing row and seals for it on a second sign-in', () => {
     const a = upsertSignedInUser(ana, 'admin', t0, 'first-token');
     const b = upsertSignedInUser(ana, 'admin', t1, 'second-token');
     expect(b.id).toBe(a.id);
-    expect(readRefreshToken(a.id)).toBe('second-token');
+    expect(storedRefreshToken(testDb, a.id)).toBe('second-token');
   });
 
   it('a sign-in with no refresh token clears the stored one', () => {
@@ -148,43 +149,7 @@ describe('the refresh token on the user row', () => {
     const b = upsertSignedInUser(ana, 'admin', t1);
     expect(b.hasRefreshToken).toBe(false);
     expect(stored(a.id)).toBeNull();
-    expect(readRefreshToken(a.id)).toBeNull();
-  });
-
-  it('reads null for an unknown user and for a user with no token', () => {
-    expect(readRefreshToken('ou_missing')).toBeNull();
-    const a = upsertSignedInUser(ana, 'admin', t0);
-    expect(readRefreshToken(a.id)).toBeNull();
-    expect(logged()).toBe('');
-  });
-
-  it('reads a value sealed for another user as null, clears it, and logs the user id once', () => {
-    const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
-    const b = upsertSignedInUser({ ...ana, subject: 's2' }, 'admin', t0, 'bo-token');
-    testDb.prepare('UPDATE auth_users SET refresh_token_enc = ? WHERE id = ?').run(stored(b.id), a.id);
-    expect(readRefreshToken(a.id)).toBeNull();
-    expect(stored(a.id)).toBeNull();
-    expect(getAuthUser(a.id)?.hasRefreshToken).toBe(false);
-    expect(readRefreshToken(b.id)).toBe('bo-token');
-    // Garbage too; the line is written once per process.
-    testDb.prepare("UPDATE auth_users SET refresh_token_enc = 'not-sealed' WHERE id = ?").run(a.id);
-    expect(readRefreshToken(a.id)).toBeNull();
-    expect(stored(a.id)).toBeNull();
-    const lines = warn.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('could not be opened'));
-    expect(lines).toHaveLength(1);
-    // It names the user, and says a changed secret would hit every user and that later failures go unlogged.
-    expect(lines[0]).toBe(`[auth] The stored refresh token of user ${a.id} could not be opened and was cleared: `
-      + 'that user is checked again only when they sign in. If ENCRYPTION_SECRET changed, this applies to every user. '
-      + 'Further failures in this process are not logged.');
-    expect(logged()).not.toContain(TOKEN);
-    expect(logged()).not.toContain('bo-token');
-  });
-
-  it('reads null after ENCRYPTION_SECRET changes, and clears the value', () => {
-    const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
-    process.env.ENCRYPTION_SECRET = 's'.repeat(40);
-    expect(readRefreshToken(a.id)).toBeNull();
-    expect(stored(a.id)).toBeNull();
+    expect(storedRefreshToken(testDb, a.id)).toBeNull();
   });
 
   it('does not store a token longer than 6000 bytes, clears an older one, and logs once without the token', () => {
@@ -200,7 +165,7 @@ describe('the refresh token on the user row', () => {
     expect(logged()).not.toContain(long.slice(0, 100));
     // 6000 ASCII characters (6000 bytes) exactly is stored and read back.
     const c = upsertSignedInUser({ ...ana, subject: 's3' }, 'admin', t1, 'x'.repeat(6000));
-    expect(readRefreshToken(c.id)).toBe('x'.repeat(6000));
+    expect(storedRefreshToken(testDb, c.id)).toBe('x'.repeat(6000));
   });
 
   it('counts UTF-8 bytes: 2001 three-byte characters (6003 bytes) are not stored, and say so', () => {
@@ -220,11 +185,11 @@ describe('the refresh token on the user row', () => {
     testDb.prepare('UPDATE auth_users SET refresh_claim_at = ?, refresh_failed_at = ?')
       .run(t0.toISOString(), t0.toISOString());
     expect(deactivateUserByIdentity(ana.issuer, ana.subject)).toBe(a.id);
-    expect(readRefreshToken(a.id)).toBeNull();
+    expect(storedRefreshToken(testDb, a.id)).toBeNull();
     expect(getAuthUser(a.id)).toMatchObject({ active: false, hasRefreshToken: false, refreshClaimAt: null, refreshFailedAt: null });
     expect(stored(a.id)).toBeNull();
     // Another user's row is untouched.
-    expect(readRefreshToken(b.id)).toBe('bo-token');
+    expect(storedRefreshToken(testDb, b.id)).toBe('bo-token');
     expect(getAuthUser(b.id)).toMatchObject({ refreshClaimAt: t0.toISOString(), refreshFailedAt: t0.toISOString() });
   });
 

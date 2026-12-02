@@ -19,7 +19,7 @@ export interface AuthUser {
   validatedAt: string;
   firstSeenAt: string;
   lastSeenAt: string;
-  /** A refresh token is stored for this user. The token itself is read only by readRefreshToken. */
+  /** A refresh token is stored for this user. The token itself is read only by readClaimedRefreshToken. */
   hasRefreshToken: boolean;
   refreshClaimAt: string | null;
   refreshFailedAt: string | null;
@@ -69,7 +69,7 @@ function toAuthUser(row: AuthUserRow): AuthUser | null {
 }
 
 // The general read. It says whether a refresh token is stored, never what it
-// is: only readRefreshToken selects refresh_token_enc.
+// is: only readClaimedRefreshToken selects refresh_token_enc.
 const COLUMNS = 'id, issuer, subject, name, email, role, active, validated_at, first_seen_at, last_seen_at, '
   + 'refresh_token_enc IS NOT NULL AS has_refresh_token, refresh_claim_at, refresh_failed_at';
 
@@ -86,12 +86,10 @@ const refreshPurpose = (userId: string) => `oidc-refresh-v1:${userId}`;
 
 // Lines logged once per process.
 let loggedTooLong = false;
-let loggedUnopened = false;
 
 /** Lets a test see the once-per-process lines again. */
 export function resetRefreshTokenNoticesForTests(): void {
   loggedTooLong = false;
-  loggedUnopened = false;
 }
 
 // The column's value for this sign-in: the sealed token, or null when there is
@@ -163,37 +161,6 @@ export function upsertSignedInUser(
     db.prepare('UPDATE auth_users SET refresh_token_enc = ? WHERE id = ?').run(sealed, user.id);
     return { ...user, hasRefreshToken: sealed !== null };
   })();
-}
-
-/**
- * The user's refresh token, unsealed, or null when none is stored. A stored
- * value that does not open (sealed for another user, a changed
- * ENCRYPTION_SECRET, damaged) is null too, and is cleared so it is not tried
- * again. Not keyed on the refresh claim: the re-check reads the token with
- * readClaimedRefreshToken, which ends the check for a value that does not open.
- */
-export function readRefreshToken(userId: string): string | null {
-  const row = getDatabase().prepare('SELECT refresh_token_enc FROM auth_users WHERE id = ?')
-    .get(userId) as { refresh_token_enc: string | null } | undefined;
-  if (!row || row.refresh_token_enc === null) return null;
-  return openStoredToken(userId, row.refresh_token_enc);
-}
-
-// Unseals a stored value for readRefreshToken; one that does not open is
-// cleared and logged (once per process), and gives null.
-function openStoredToken(userId: string, stored: string): string | null {
-  const token = unseal(refreshPurpose(userId), stored);
-  if (token !== null) return token;
-  // Only the value that failed: a sign-in may have stored a new one meanwhile.
-  getDatabase().prepare('UPDATE auth_users SET refresh_token_enc = NULL WHERE id = ? AND refresh_token_enc = ?')
-    .run(userId, stored);
-  if (!loggedUnopened) {
-    loggedUnopened = true;
-    console.warn(`[auth] The stored refresh token of user ${userId} could not be opened and was cleared: `
-      + 'that user is checked again only when they sign in. If ENCRYPTION_SECRET changed, this applies to every user. '
-      + 'Further failures in this process are not logged.');
-  }
-  return null;
 }
 
 /**

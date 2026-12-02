@@ -57,10 +57,21 @@ describe('OIDC mode', () => {
     expect(dir.getIdentityDirectory().userAdmin).toBeNull();
     await expect(dir.getIdentityDirectory().listUsers()).resolves.toEqual([]);
     await expect(dir.getIdentityDirectory().getUser('user_1')).rejects.toThrow(Error);
-    await expect(dir.getIdentityDirectory().loadActiveCliUser('user_1', null)).rejects.toMatchObject({
-      statusCode: 503,
-      message: 'CLI sign-in is not available in this sign-in mode',
-    });
+    // The CLI user is checked with the provider: an id with no row is no user, 401.
+    const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
+    setAuthConfigForTests(oidcConfig);
+    try {
+      await expect(dir.getIdentityDirectory().loadActiveCliUser('user_1', null)).rejects.toMatchObject({
+        statusCode: 401,
+        message: 'This account can no longer sign in',
+      });
+    } finally {
+      setAuthConfigForTests(null);
+    }
+    // The CLI token check and the device-flow routes are there too, still without Clerk.
+    const { buildCliAuth, buildCliRoutes } = await import('../authChain.js');
+    expect(buildCliAuth(oidcConfig)).toHaveLength(2);
+    expect(typeof buildCliRoutes(oidcConfig)).toBe('function');
     expect(typeof mw.getUserRole).toBe('function');
     expect(loads.n).toBe(0);
   });

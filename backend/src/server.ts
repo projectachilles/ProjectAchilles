@@ -175,8 +175,8 @@ app.use(express.urlencoded({ extended: true }));
 const sessionAuth = await buildSessionAuth(authConfig);
 if (sessionAuth.length > 0) app.use(sessionAuth);
 
-// CLI token auth (Clerk mode only): a limiter for unverified Bearer tokens,
-// then the CLI JWT check. See buildCliAuth.
+// CLI token auth: a limiter for unverified Bearer tokens, then the CLI JWT
+// check (in OIDC mode with the re-check of its user). See buildCliAuth.
 const cliAuth = buildCliAuth(authConfig);
 if (cliAuth.length > 0) app.use(cliAuth);
 
@@ -202,7 +202,7 @@ const apiKeyAuthLimiter = rateLimit({
 app.use(apiKeyAuthLimiter);
 
 // API key auth — accepts `Authorization: Bearer pa_…` and synthesises req.auth.
-// Runs after the CLI token auth (Clerk mode) so Clerk/CLI tokens take precedence.
+// Runs after the CLI token auth so session and CLI tokens take precedence.
 app.use(acceptApiKey());
 
 // Global API rate limiter (dashboard/UI traffic only).
@@ -468,10 +468,8 @@ async function startServer() {
   // Compliance reports (SB-PC-2026-001 etc.) - read-only ES projections
   app.use('/api/reports', reportsRoutes);
 
-  // CLI auth - device flow for headless CLI authentication (Clerk mode only,
-  // see buildCliRoutes)
-  const cliRoutes = buildCliRoutes(authConfig);
-  if (cliRoutes) app.use('/api/cli/auth', cliRoutes);
+  // CLI auth - device flow for headless CLI authentication (see buildCliRoutes)
+  app.use('/api/cli/auth', buildCliRoutes(authConfig));
 
   app.use('/api/api-keys', apiKeysRoutes);
 
