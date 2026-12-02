@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import crypto from 'crypto';
@@ -33,6 +33,8 @@ vi.mock('express-rate-limit', () => ({
 }));
 
 const SECRET = 'test-cli-secret';
+// The real signer, kept before any test spies on it.
+const jwtSign = jwt.sign.bind(jwt) as typeof jwt.sign;
 const sha256 = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
 const callableAuth = <T extends Record<string, unknown>>(value: T): T & (() => T) =>
   Object.assign(() => value, value);
@@ -249,6 +251,72 @@ describe('POST /api/cli/auth/refresh', () => {
   });
 });
 
+describe('POST /api/cli/auth/logout', () => {
+  const logout = async (body: unknown) =>
+    request(await makeApp()).post('/api/cli/auth/logout').send(body as object);
+
+  it('deletes the sign-in, after which a refresh with that token answers 401', async () => {
+    const token = storeRefreshToken();
+    const res = await logout({ refresh_token: token });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(tokenCount()).toBe(0);
+
+    const later = await refresh(token);
+    expect(later.status).toBe(401);
+    expect(later.body.data).toBeUndefined();
+  });
+
+  it('answers the same 200 for an unknown token and changes nothing', async () => {
+    storeRefreshToken();
+    const before = testDb.prepare('SELECT * FROM cli_refresh_tokens').all();
+    const res = await logout({ refresh_token: 'not-a-stored-token' });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true });
+    expect(testDb.prepare('SELECT * FROM cli_refresh_tokens').all()).toEqual(before);
+  });
+
+  it('leaves another sign-in of the same user untouched', async () => {
+    const here = storeRefreshToken();
+    const elsewhere = storeRefreshToken();
+    expect((await logout({ refresh_token: here })).status).toBe(200);
+    expect(tokenCount()).toBe(1);
+    expect(testDb.prepare('SELECT token_hash FROM cli_refresh_tokens').get())
+      .toEqual({ token_hash: sha256(elsewhere) });
+    expect((await refresh(elsewhere)).status).toBe(200);
+  });
+
+  it('does not end every CLI sign-in of the user', async () => {
+    await logout({ refresh_token: storeRefreshToken() });
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_session_revocations').get()).toEqual({ n: 0 });
+  });
+
+  it('answers 400 to a body without the field, as /refresh does', async () => {
+    const token = storeRefreshToken();
+    const res = await logout({});
+    const ref = await request(await makeApp()).post('/api/cli/auth/refresh').send({});
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual(ref.body);
+    expect(tokenCount()).toBe(1);
+    expect(token).toBeTruthy();
+  });
+
+  it('needs no Authorization header and asks no identity directory', async () => {
+    const token = storeRefreshToken();
+    const router = (await import('../cli-auth.routes.js')).default;
+    const app = express();
+    app.use(express.json());
+    let authorization: string | undefined = 'not seen';
+    app.use((req, _res, next) => { authorization = req.headers.authorization; next(); });
+    app.use('/api/cli/auth', router);
+    const res = await request(app).post('/api/cli/auth/logout').send({ refresh_token: token });
+    expect(res.status).toBe(200);
+    expect(authorization).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(tokenCount()).toBe(0);
+  });
+});
+
 function storeVerifiedCode(opts: {
   deviceCode?: string;
   userId?: string;
@@ -400,5 +468,270 @@ describe('POST /api/cli/auth/poll (a verified device code)', () => {
     expect(res.status).toBe(404);
     expect(res.body.data).toBeUndefined();
     expect(tokenCount()).toBe(0);
+  });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const T0 = Date.parse('2026-12-01T12:00:00.000Z');
+
+const rowsFor = (userId = 'user_1') =>
+  testDb.prepare('SELECT * FROM cli_refresh_tokens WHERE user_id = ?').all(userId) as {
+    token_hash: string;
+    expires_at: string;
+    session_expires_at: string | null;
+  }[];
+
+describe('a CLI sign-in lasts 7 days, and each refresh token is used once', () => {
+  beforeEach(() => {
+    // Only Date: supertest and Express need real timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('two refreshes of one token at once: one succeeds, the other gets 401', async () => {
+    // Both refreshes read the row, then wait on the user check at the same time.
+    let release!: () => void;
+    const bothWaiting = new Promise<void>((resolve) => { release = resolve; });
+    let waiting = 0;
+    getUser.mockImplementation(async () => {
+      if (++waiting === 2) release();
+      await bothWaiting;
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+
+    const token = storeRefreshToken();
+    const [a, b] = await Promise.all([refresh(token), refresh(token)]);
+
+    expect(getUser).toHaveBeenCalledTimes(2);
+    expect([a.status, b.status].sort()).toEqual([200, 401]);
+    const loser = [a, b].find((r) => r.status === 401)!;
+    expect(loser.body.data).toBeUndefined();
+    const winner = [a, b].find((r) => r.status === 200)!;
+    expect(rowsFor('user_1')).toHaveLength(1);
+    expect(rowsFor('user_1')[0].token_hash).toBe(sha256(winner.body.data.refresh_token));
+  });
+
+  it('issues nothing when the sessions are ended while the user is being checked', async () => {
+    const { revokeCliSessions } = await import('../../services/cliSessions.js');
+    getUser.mockImplementation(async () => {
+      revokeCliSessions('user_1');
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(storeRefreshToken());
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  it('a refresh keeps the end of the sign-in where the approval put it', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    expect(first.status).toBe(200);
+    expect(first.body.data.session_expires_at).toBe(new Date(T0 + 7 * DAY).toISOString());
+    // The access token still lives one hour.
+    expect(first.body.data.expires_at).toBe(new Date(T0 + 60 * 60 * 1000).toISOString());
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      expires_at: first.body.data.session_expires_at,
+      session_expires_at: first.body.data.session_expires_at,
+    })]);
+
+    vi.setSystemTime(T0 + 3 * DAY);
+    const second = await refresh(first.body.data.refresh_token);
+    expect(second.status).toBe(200);
+    expect(second.body.data.session_expires_at).toBe(first.body.data.session_expires_at);
+    expect(second.body.data.expires_at).toBe(new Date(T0 + 3 * DAY + 60 * 60 * 1000).toISOString());
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      token_hash: sha256(second.body.data.refresh_token),
+      expires_at: first.body.data.session_expires_at,
+      session_expires_at: first.body.data.session_expires_at,
+    })]);
+  });
+
+  it('refuses a refresh after 7 days and removes the row', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    vi.setSystemTime(T0 + 6 * DAY);
+    const second = await refresh(first.body.data.refresh_token);
+    expect(second.status).toBe(200);
+    getUser.mockClear();
+
+    vi.setSystemTime(T0 + 7 * DAY + 1000);
+    const third = await refresh(second.body.data.refresh_token);
+    expect(third.status).toBe(401);
+    expect(third.body.data).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  it('a row written before this change ends 7 days after it was created', async () => {
+    // created_at has no zone and is UTC. Read as local time it would be off by
+    // the machine's offset, which a UTC machine (CI) would not show: run this
+    // test in a zone that is not UTC.
+    const savedTz = process.env.TZ;
+    process.env.TZ = 'America/Santo_Domingo';
+    try {
+      expect(new Date('2026-01-01 00:00:00').getTimezoneOffset()).not.toBe(0);
+      await oldRowEndsSevenDaysAfterCreation();
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ;
+      else process.env.TZ = savedTz;
+    }
+  });
+
+  async function oldRowEndsSevenDaysAfterCreation() {
+    // Written by the previous release: no session_expires_at, a one-hour
+    // expires_at, and created_at in SQLite's own form (UTC, no zone).
+    const insertOld = (token: string, createdAt: string) => testDb.prepare(`
+      INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, created_at)
+      VALUES (?, 'user_1', 'default', 'admin', ?, ?)
+    `).run(sha256(token), new Date(T0 + 30 * 60 * 1000).toISOString(), createdAt);
+
+    insertOld('old-token', '2026-12-01 11:30:00');
+    const res = await refresh('old-token');
+    expect(res.status).toBe(200);
+    expect(res.body.data.session_expires_at).toBe('2026-12-08T11:30:00.000Z');
+    expect(rowsFor('user_1')).toEqual([expect.objectContaining({
+      expires_at: '2026-12-08T11:30:00.000Z',
+      session_expires_at: '2026-12-08T11:30:00.000Z',
+    })]);
+
+    // One created more than 7 days ago has ended, whatever its expires_at says.
+    testDb.prepare('DELETE FROM cli_refresh_tokens').run();
+    insertOld('older-token', '2026-11-24 11:59:59');
+    const late = await refresh('older-token');
+    expect(late.status).toBe(401);
+    expect(rowsFor('user_1')).toHaveLength(0);
+  }
+
+  it('the last access token of a sign-in ends with the sign-in', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const end = T0 + 7 * DAY;
+    vi.setSystemTime(end - 30 * 60 * 1000);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(200);
+    const payload = jwt.verify(res.body.data.access_token, SECRET) as { exp: number };
+    expect(payload.exp * 1000).toBe(end);
+    expect(res.body.data.expires_at).toBe(res.body.data.session_expires_at);
+    expect(res.body.data.expires_at).toBe(new Date(end).toISOString());
+  });
+
+  it('a refresh two hours before the end still gets a full one-hour token', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const now = T0 + 7 * DAY - 2 * 60 * 60 * 1000;
+    vi.setSystemTime(now);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(200);
+    const payload = jwt.verify(res.body.data.access_token, SECRET) as { exp: number; iat: number };
+    expect(payload.exp - payload.iat).toBe(60 * 60);
+    expect(payload.exp * 1000).toBe(now + 60 * 60 * 1000);
+    expect(res.body.data.expires_at).toBe(new Date(now + 60 * 60 * 1000).toISOString());
+  });
+
+  it('refuses a refresh whose sign-in ends while the user is being checked: row gone, nothing inserted', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const end = T0 + 7 * DAY;
+    vi.setSystemTime(end - 30 * 60 * 1000);
+    getUser.mockImplementation(async () => {
+      vi.setSystemTime(end + 1000);
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(first.body.data.refresh_token);
+    expect(getUser).toHaveBeenCalled();
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(rowsFor('user_1')).toHaveLength(0);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_refresh_tokens').get()).toEqual({ n: 0 });
+  });
+
+  it('signs the refreshed access token before the old row is swapped', async () => {
+    const token = storeRefreshToken();
+    const sign = vi.spyOn(jwt, 'sign');
+    const oldRowAtSign: number[] = [];
+    sign.mockImplementation(((...args: Parameters<typeof jwt.sign>) => {
+      oldRowAtSign.push(rowsFor('user_1').filter((r) => r.token_hash === sha256(token)).length);
+      return jwtSign(...args);
+    }) as typeof jwt.sign);
+    try {
+      const res = await refresh(token);
+      expect(res.status).toBe(200);
+      expect(oldRowAtSign).toEqual([1]);
+      expect(jwt.verify(res.body.data.access_token, SECRET)).toMatchObject({ sub: 'user_1' });
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
+  it('signs the access token of a poll before the code is taken', async () => {
+    const code = storeVerifiedCode();
+    const sign = vi.spyOn(jwt, 'sign');
+    const codeAtSign: number[] = [];
+    sign.mockImplementation(((...args: Parameters<typeof jwt.sign>) => {
+      codeAtSign.push(codeCount());
+      return jwtSign(...args);
+    }) as typeof jwt.sign);
+    try {
+      const res = await poll(code);
+      expect(res.status).toBe(200);
+      expect(codeAtSign).toEqual([1]);
+      expect(jwt.verify(res.body.data.access_token, SECRET)).toMatchObject({ sub: 'user_1' });
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
+  it('a swap that fails after signing returns no token', async () => {
+    // Another refresh takes the row between the identity check and the swap.
+    const token = storeRefreshToken();
+    getUser.mockImplementation(async () => {
+      testDb.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(sha256(token));
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(token);
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toMatch(/eyJ/);
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  it('refuses a refresh that would leave a token of less than a second, and removes the row', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    getUser.mockClear();
+    vi.setSystemTime(T0 + 7 * DAY - 500);
+    const res = await refresh(first.body.data.refresh_token);
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(getUser).not.toHaveBeenCalled();
+    expect(rowsFor('user_1')).toHaveLength(0);
+  });
+
+  describe('a stored time that cannot be read ends the sign-in', () => {
+    const insertRow = (token: string, cols: { expires_at: string; session_expires_at: string | null; created_at: string }) =>
+      testDb.prepare(`
+        INSERT INTO cli_refresh_tokens (token_hash, user_id, org_id, role, expires_at, session_expires_at, created_at)
+        VALUES (?, 'user_1', 'default', 'admin', ?, ?, ?)
+      `).run(sha256(token), cols.expires_at, cols.session_expires_at, cols.created_at);
+    const later = () => new Date(T0 + DAY).toISOString();
+
+    it('an unreadable session_expires_at', async () => {
+      insertRow('t', { expires_at: later(), session_expires_at: 'not a time', created_at: '2026-12-01 11:00:00' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
+
+    it('no session_expires_at and an unreadable created_at', async () => {
+      insertRow('t', { expires_at: later(), session_expires_at: null, created_at: 'not a time' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
+
+    it('an unreadable expires_at', async () => {
+      insertRow('t', { expires_at: 'not a time', session_expires_at: later(), created_at: '2026-12-01 11:00:00' });
+      const res = await refresh('t');
+      expect(res.status).toBe(401);
+      expect(rowsFor('user_1')).toHaveLength(0);
+    });
   });
 });

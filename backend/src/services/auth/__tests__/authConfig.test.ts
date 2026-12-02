@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import forge from 'node-forge';
 import { describe, it, expect, afterEach, afterAll, beforeAll } from 'vitest';
 import {
-  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning,
+  loadAuthConfig, getAuthConfig, setAuthConfigForTests, AuthConfigError, ignoredOidcSettingsWarning, revalidationNotes,
   type OidcConfig,
 } from '../authConfig.js';
 
@@ -235,6 +235,28 @@ describe('OIDC_CA_CERT_FILE', () => {
     expect(problems[0]).not.toContain('SECRET-CONTENT');
     expect(problems[0]).not.toContain('U0VDUkVULUNPTlRFTlQ');
     expect(problems[0]).not.toContain(KEY_TEXT);
+  });
+});
+
+describe('revalidationNotes', () => {
+  const note = 'OIDC_SCOPES has no offline_access: the provider may issue no refresh token, or one that ends with its own session. '
+    + 'Users may then be signed out when their hourly re-check is refused.';
+  const withScopes = (scopes: string) => loadAuthConfig({ ...base, OIDC_SCOPES: scopes }) as OidcConfig;
+
+  it('says nothing when offline_access is requested (the default)', () => {
+    expect(revalidationNotes(loadAuthConfig(base) as OidcConfig)).toEqual([]);
+    expect(revalidationNotes(withScopes('offline_access openid'))).toEqual([]);
+    expect(revalidationNotes(withScopes('openid   offline_access\temail'))).toEqual([]);
+  });
+
+  it('warns when offline_access is not requested', () => {
+    expect(revalidationNotes(withScopes('openid profile email'))).toEqual([note]);
+  });
+
+  it('counts the word only: offline_accessx, xoffline_access or another case is not it', () => {
+    expect(revalidationNotes(withScopes('openid offline_accessx'))).toEqual([note]);
+    expect(revalidationNotes(withScopes('openid xoffline_access'))).toEqual([note]);
+    expect(revalidationNotes(withScopes('openid OFFLINE_ACCESS'))).toEqual([note]);
   });
 });
 

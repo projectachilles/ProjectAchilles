@@ -16,13 +16,13 @@ import { isReleaseCheckEnabled, startReleaseCheck } from './services/about/relea
 
 import { buildSessionAuth, buildCliAuth, buildCliRoutes } from './middleware/authChain.js';
 import { corsOptions } from './middleware/corsOptions.js';
-import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning } from './services/auth/authConfig.js';
+import { getAuthConfig, AuthConfigError, ignoredOidcSettingsWarning, revalidationNotes } from './services/auth/authConfig.js';
 import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
 import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
-import { createOidcClient } from './services/auth/oidcClient.js';
+import { getSharedOidcClient } from './services/auth/oidcClient.js';
 import { createBrowserRouter } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
@@ -43,6 +43,7 @@ import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
 import { deleteExpiredSessions } from './services/auth/sessions.js';
+import { deleteExpiredCliRows } from './services/cliSessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
 import type { TestSource } from './types/test.js';
@@ -100,6 +101,8 @@ if (!cluster.isWorker) {
   console.log(authConfig.mode === 'oidc' ? `Sign-in: OIDC (${authConfig.issuer})` : 'Sign-in: Clerk');
   if (authConfig.mode === 'oidc') {
     console.log(`Roles: ${describeRoleMap(authConfig.roleMap)}`);
+    console.log(`Revalidation: every ${authConfig.revalidateMinutes} min, ${authConfig.revalidateMinutes} min of grace`);
+    for (const note of revalidationNotes(authConfig)) console.warn(`⚠ ${note}`);
   } else {
     const ignored = ignoredOidcSettingsWarning(process.env);
     if (ignored) console.warn(`⚠ ${ignored}`);
@@ -495,10 +498,11 @@ async function startServer() {
 
   // Sign-in: which mode the install runs (public, read before sign-in); in
   // OIDC mode also sign-in, the session and sign-out. The client loads the
-  // openid-client library on first use, so Clerk mode never loads it.
+  // openid-client library on first use, so Clerk mode never loads it. The
+  // process's one client: sign-ins and refreshes share its discovery.
   app.use('/api/auth', createAuthRouter(
     authConfig,
-    authConfig.mode === 'oidc' ? { client: createOidcClient(authConfig) } : undefined,
+    authConfig.mode === 'oidc' ? { client: getSharedOidcClient() } : undefined,
   ));
 
   // ============ ERROR HANDLING ============
@@ -588,6 +592,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       deleteExpiredSessions();
     } catch (err) {
       console.error('[sessions] Expired session cleanup failed:', err);
+    }
+    try {
+      deleteExpiredCliRows();
+    } catch (err) {
+      console.error('[cli-auth] Expired CLI row cleanup failed:', err);
     }
   }, 60 * 60 * 1000);
 

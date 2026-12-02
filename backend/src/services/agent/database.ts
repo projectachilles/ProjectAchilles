@@ -434,6 +434,8 @@ export function initializeTables(database: Database.Database): void {
       refresh_token_enc TEXT,
       first_seen_at TEXT NOT NULL,
       last_seen_at TEXT NOT NULL,
+      refresh_claim_at TEXT,
+      refresh_failed_at TEXT,
       UNIQUE(issuer, subject)
     );
     CREATE TABLE IF NOT EXISTS auth_sessions (
@@ -449,6 +451,19 @@ export function initializeTables(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_user ON auth_sessions(user_id);
     CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires ON auth_sessions(expires_at);
   `);
+
+  // Migration: auth_users.refresh_claim_at and refresh_failed_at, which the
+  // hourly check of a user with the provider uses to coordinate (when a check
+  // was claimed, when the last one failed). A sign-in clears both.
+  const authUserCols = new Set(
+    (database.prepare(`PRAGMA table_info(auth_users)`).all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!authUserCols.has('refresh_claim_at')) {
+    addColumn(database, 'ALTER TABLE auth_users ADD COLUMN refresh_claim_at TEXT');
+  }
+  if (!authUserCols.has('refresh_failed_at')) {
+    addColumn(database, 'ALTER TABLE auth_users ADD COLUMN refresh_failed_at TEXT');
+  }
 
   // CLI auth tables — device authorization flow for headless CLI login
   database.exec(`
@@ -483,6 +498,16 @@ export function initializeTables(database: Database.Database): void {
       revoked_at TEXT NOT NULL
     );
   `);
+
+  // When the CLI sign-in a refresh token belongs to ends (JS ISO string), set
+  // once at sign-in and carried over unchanged by every refresh. Rows written
+  // before this column existed end 7 days after their created_at.
+  const cliRefreshCols = new Set(
+    (database.prepare('PRAGMA table_info(cli_refresh_tokens)').all() as { name: string }[]).map((c) => c.name),
+  );
+  if (!cliRefreshCols.has('session_expires_at')) {
+    addColumn(database, 'ALTER TABLE cli_refresh_tokens ADD COLUMN session_expires_at TEXT');
+  }
 
   // API keys — direct bearer credentials for programmatic API access
   database.exec(`
@@ -541,19 +566,9 @@ export function initializeTables(database: Database.Database): void {
   // database the table doesn't exist until that statement runs.
   migrateAdminApiKeyScope(database);
 
-  // Periodic cleanup of expired CLI auth codes and refresh tokens
-  // These columns hold JS ISO strings, so they are compared with ISO strings:
-  // SQLite's datetime('now') uses a space where ISO has 'T', which made every
-  // same-day row compare as "later than now".
-  const cleanupNow = Date.now();
-  database.prepare('DELETE FROM cli_auth_codes WHERE expires_at < ?')
-    .run(new Date(cleanupNow - 60 * 60 * 1000).toISOString());
-  database.prepare('DELETE FROM cli_refresh_tokens WHERE expires_at < ?')
-    .run(new Date(cleanupNow).toISOString());
-  // A revocation only matters while an access token issued before it can still
-  // be valid (1 hour); a day leaves a wide margin.
-  database.prepare('DELETE FROM cli_session_revocations WHERE revoked_at < ?')
-    .run(new Date(cleanupNow - 24 * 60 * 60 * 1000).toISOString());
+  // Start-up cleanup of the CLI rows nobody can use any more; the hourly tick
+  // runs the same function (deleteExpiredCliRows in cliSessions.ts).
+  deleteExpiredCliRowsIn(database, new Date());
 
   // Migration: add retry columns to tasks table for automatic task retry on agent offline
   const taskRetryCheck = database.prepare(`PRAGMA table_info(tasks)`).all() as { name: string }[];
@@ -592,6 +607,33 @@ export function initializeTables(database: Database.Database): void {
   // Migration: tasks.test_uuid + its triggers and indexes. Keep this last: it
   // needs es_ingested, and restores what a table-recreate migration dropped.
   migrateTaskTestUuid(database);
+}
+
+/**
+ * Remove the CLI rows nobody can use any more; returns how many were removed.
+ * Run at start-up (initializeTables) and once an hour (deleteExpiredCliRows in
+ * cliSessions.ts, server.ts). The columns hold JS ISO strings, so they are
+ * compared with ISO strings: SQLite's datetime('now') uses a space where ISO
+ * has 'T', which made every same-day row compare as "later than now".
+ *
+ * - device codes one hour past their expiry (a poll of one inside that hour
+ *   still gets its "expired" answer);
+ * - refresh tokens past their expiry, which is the end of their sign-in;
+ * - revocations older than a day: one only matters while an access token
+ *   issued before it is still valid, and access tokens live one hour at most.
+ *   The refresh tokens of a revoked user are deleted by the revocation itself,
+ *   so a 7-day sign-in does not need the record any longer.
+ */
+export function deleteExpiredCliRowsIn(database: Database.Database, now: Date): number {
+  const nowMs = now.getTime();
+  return database.transaction(() =>
+    database.prepare('DELETE FROM cli_auth_codes WHERE expires_at < ?')
+      .run(new Date(nowMs - 60 * 60 * 1000).toISOString()).changes
+    + database.prepare('DELETE FROM cli_refresh_tokens WHERE expires_at < ?')
+      .run(new Date(nowMs).toISOString()).changes
+    + database.prepare('DELETE FROM cli_session_revocations WHERE revoked_at < ?')
+      .run(new Date(nowMs - 24 * 60 * 60 * 1000).toISOString()).changes,
+  )();
 }
 
 /**

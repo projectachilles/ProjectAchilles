@@ -223,6 +223,21 @@ export function ignoredOidcSettingsWarning(env: NodeJS.ProcessEnv): string | nul
   return 'OIDC settings are present but AUTH_MODE is not "oidc": this install signs in with Clerk.';
 }
 
+/**
+ * Start-up warnings about the hourly re-check, one line each. Without the
+ * offline_access scope a provider may issue no refresh token, or one tied to
+ * its own sign-in session (Keycloak's idles out after 30 minutes by default),
+ * which the first re-check then finds refused. Scope values are compared as
+ * whole words, case and all, as OAuth compares them.
+ */
+export function revalidationNotes(config: OidcConfig): string[] {
+  if (config.scopes.split(/\s+/).includes('offline_access')) return [];
+  return [
+    'OIDC_SCOPES has no offline_access: the provider may issue no refresh token, or one that ends with its own session. '
+    + 'Users may then be signed out when their hourly re-check is refused.',
+  ];
+}
+
 let cached: AuthConfig | null = null;
 
 // The install's settings, read once from the environment.

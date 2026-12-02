@@ -38,7 +38,11 @@ const CSRF_SENTENCE = 'Your session changed. Reload the page and try again.';
 const CROSS_SITE_SENTENCE = "The request was refused because it did not come from the console's own address.";
 
 let token: string | undefined;
-let impl: AuthImplementation & { onUnauthorized: Mock<() => void>; refreshCsrf: Mock<() => Promise<boolean>> };
+let impl: AuthImplementation & {
+  onUnauthorized: Mock<() => void>;
+  onForbidden: Mock<() => void>;
+  refreshCsrf: Mock<() => Promise<boolean>>;
+};
 let unmount: () => void;
 
 function Probe() {
@@ -72,6 +76,7 @@ beforeEach(() => {
     SignUpScreen: () => null,
     ProfileScreen: () => null,
     onUnauthorized: vi.fn<() => void>(),
+    onForbidden: vi.fn<() => void>(),
     refreshCsrf: vi.fn(async (): Promise<boolean> => {
       token = 'new';
       return true;
@@ -259,6 +264,77 @@ describe('apiClient in OIDC mode: a stale CSRF token', () => {
   });
 });
 
+describe('apiClient in OIDC mode: a refused permission', () => {
+  it('tells the implementation about a 403 without a code, once, and rejects with the backend message', async () => {
+    adapter.mockImplementationOnce(httpError(403, { success: false, error: 'Insufficient permissions' }));
+    const err = await apiClient.post('/x', { a: 1 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AxiosError);
+    expect(err).toMatchObject({ message: 'Insufficient permissions', response: { status: 403 } });
+    expect(impl.onForbidden).toHaveBeenCalledTimes(1);
+    expect(impl.onUnauthorized).not.toHaveBeenCalled();
+    expect(impl.refreshCsrf).not.toHaveBeenCalled();
+    // Never repeated.
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a body that is not an object as having no code', async () => {
+    adapter.mockImplementationOnce(httpError(403, 'csrf_token'));
+    await expect(apiClient.get('/a')).rejects.toMatchObject({ response: { status: 403 } });
+    expect(impl.onForbidden).toHaveBeenCalledTimes(1);
+  });
+
+  it('a csrf_token refusal goes the existing way and is not a refused permission', async () => {
+    adapter.mockImplementationOnce(httpError(403, CSRF_403)).mockImplementationOnce(ok({ success: true }));
+    await expect(apiClient.post('/x', { a: 1 })).resolves.toMatchObject({ data: { success: true } });
+    expect(impl.refreshCsrf).toHaveBeenCalledTimes(1);
+    expect(impl.onForbidden).not.toHaveBeenCalled();
+  });
+
+  it('a cross_site refusal is not a refused permission', async () => {
+    adapter.mockImplementationOnce(httpError(403, { success: false, error: 'Cross-site request refused', code: 'cross_site' }));
+    await expect(apiClient.get('/b')).rejects.toMatchObject({ message: CROSS_SITE_SENTENCE, response: { status: 403 } });
+    expect(impl.onForbidden).not.toHaveBeenCalled();
+  });
+
+  it('other answers are not a refused permission', async () => {
+    adapter
+      .mockImplementationOnce(httpError(401, { success: false, error: 'Authentication required' }))
+      .mockImplementationOnce(httpError(500, { success: false, error: 'Internal' }))
+      .mockImplementationOnce(httpError(503, {
+        success: false,
+        error: 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.',
+        code: 'provider_unreachable',
+      }));
+    await expect(apiClient.get('/a')).rejects.toMatchObject({ response: { status: 401 } });
+    await expect(apiClient.get('/b')).rejects.toMatchObject({ response: { status: 500 } });
+    await expect(apiClient.get('/c')).rejects.toMatchObject({ response: { status: 503 } });
+    expect(impl.onForbidden).not.toHaveBeenCalled();
+  });
+
+  it('rejects with the 403 even when the implementation throws', async () => {
+    impl.onForbidden.mockImplementation(() => { throw new Error('boom'); });
+    adapter.mockImplementationOnce(httpError(403, { success: false, error: 'Insufficient permissions' }));
+    await expect(apiClient.get('/a')).rejects.toMatchObject({ message: 'Insufficient permissions', response: { status: 403 } });
+  });
+});
+
+describe('apiClient in OIDC mode: the provider cannot be reached', () => {
+  const UNREACHABLE = {
+    success: false,
+    error: 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.',
+    code: 'provider_unreachable',
+  };
+
+  it('passes the 503 through with the backend sentence, telling the implementation nothing', async () => {
+    adapter.mockImplementationOnce(httpError(503, UNREACHABLE));
+    await expect(apiClient.post('/x', { a: 1 })).rejects.toMatchObject({ message: UNREACHABLE.error, response: { status: 503 } });
+    expect(impl.onUnauthorized).not.toHaveBeenCalled();
+    expect(impl.onForbidden).not.toHaveBeenCalled();
+    expect(impl.refreshCsrf).not.toHaveBeenCalled();
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('apiClient error messages', () => {
   it('shows a fixed sentence for the two CSRF-guard refusals, never the backend text', async () => {
     impl.refreshCsrf.mockResolvedValueOnce(false);
@@ -295,6 +371,22 @@ describe('apiClient in Clerk mode', () => {
     expect(unauthorized).toMatchObject({ message: 'x', response: { status: 401 } });
     expect(refused).toMatchObject({ message: CSRF_SENTENCE, response: { status: 403 } });
     expect(adapter).toHaveBeenCalledTimes(2);
+    unmount = () => {};
+  });
+
+  it('a 403 without a code calls nothing and rejects as before', async () => {
+    unmount();
+    // clerkAuth has no onForbidden.
+    expect(clerkAuth.onForbidden).toBeUndefined();
+    setAuthImplementation(clerkAuth);
+    const config = { headers: new AxiosHeaders() };
+    const refused = new AxiosError('Request failed with status code 403', 'ERR_BAD_REQUEST');
+    refused.response = { data: { success: false, error: 'Insufficient permissions' }, status: 403, statusText: '403', headers: {}, config };
+    adapter.mockRejectedValueOnce(refused);
+    await expect(apiClient.get('/agents')).rejects.toBe(refused);
+    expect(refused).toMatchObject({ message: 'Insufficient permissions', response: { status: 403 } });
+    expect(impl.onForbidden).not.toHaveBeenCalled();
+    expect(adapter).toHaveBeenCalledTimes(1);
     unmount = () => {};
   });
 

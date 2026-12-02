@@ -5,6 +5,7 @@ import type { AppRole, Permission } from '../types/roles.js';
 import { hasPermissions, parseAppRole } from '../types/roles.js';
 import { safeClerkAuth } from './clerkAuthHelpers.js';
 import { AppError } from './error.middleware.js';
+import { isAuthUnavailable, PROVIDER_UNREACHABLE } from './providerUnreachable.js';
 
 // Every route imports this module, so the Clerk SDK is loaded here only in
 // Clerk mode. In OIDC mode no module under @clerk/* is ever loaded.
@@ -63,13 +64,18 @@ export function clerkAuth(req: Request, res: Response, next: NextFunction): void
  * Returns 401 if user is not authenticated
  *
  * Outside Clerk mode a request passes when a principal is set on req.auth (a
- * session, or one the API key middleware synthesised), else it gets a 401.
+ * session, or one the API key middleware synthesised), else it gets a 401, or
+ * a 503 when its session could not be confirmed with the identity provider.
  */
 export function requireClerkAuth() {
   if (clerk) return clerk.requireAuth();
   return (req: Request, res: Response, next: NextFunction): void => {
     if (safeClerkAuth(req)?.userId) {
       next();
+      return;
+    }
+    if (isAuthUnavailable(res)) {
+      res.status(503).json(PROVIDER_UNREACHABLE);
       return;
     }
     res.status(401).json({ success: false, error: 'Authentication required' });

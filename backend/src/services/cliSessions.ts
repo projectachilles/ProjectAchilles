@@ -2,7 +2,9 @@
  * Ending a user's CLI sessions.
  *
  * A CLI session is a 1-hour access token (a JWT the backend signs, checked
- * without a database read) plus a refresh token stored in `cli_refresh_tokens`.
+ * without a database read) plus a refresh token stored in `cli_refresh_tokens`,
+ * which the CLI swaps for a new pair until the sign-in ends 7 days after it
+ * was approved.
  * Neither is known to Clerk, so removing or demoting a user there does not
  * touch them. Revoking therefore does three things:
  *
@@ -13,7 +15,7 @@
  *     refused for the rest of their hour (`isCliTokenRevoked`).
  */
 
-import { getDatabase } from './agent/database.js';
+import { deleteExpiredCliRowsIn, getDatabase } from './agent/database.js';
 
 /** End every CLI session of this user. Safe to call when they have none. */
 export function revokeCliSessions(userId: string): void {
@@ -28,6 +30,15 @@ export function revokeCliSessions(userId: string): void {
       ON CONFLICT(user_id) DO UPDATE SET revoked_at = excluded.revoked_at
     `).run(userId, new Date().toISOString());
   })();
+}
+
+/**
+ * Remove the CLI rows nobody can use any more (the hourly tick in server.ts);
+ * returns how many were removed. The cut-offs live in `deleteExpiredCliRowsIn`
+ * (database.ts), which start-up runs too.
+ */
+export function deleteExpiredCliRows(now: Date = new Date()): number {
+  return deleteExpiredCliRowsIn(getDatabase(), now);
 }
 
 /**

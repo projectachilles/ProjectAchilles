@@ -60,6 +60,7 @@ export {
   setAuthImplementation,
   hasAuthImplementation,
   notifyUnauthorized,
+  notifyForbidden,
   noteSignInClick,
   refreshCsrf,
 } from './implementation';
