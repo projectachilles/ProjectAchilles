@@ -44,7 +44,7 @@ describe('CliAuthPage', () => {
 
   it('states how long a CLI sign-in lasts and that the account is re-checked', () => {
     render(<CliAuthPage />);
-    expect(screen.getByText(/The CLI stays signed in for 7 days\. Your account is checked again every hour\./)).toBeInTheDocument();
+    expect(screen.getByText(/The CLI stays signed in for 7 days\. Your account is checked again about every hour while you use it\./)).toBeInTheDocument();
     expect(screen.queryByText(/The session expires in 7 days/)).not.toBeInTheDocument();
   });
 
