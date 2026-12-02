@@ -30,7 +30,6 @@ vi.mock('../../middleware/clerk.middleware.js', () => ({
     next();
   },
   getUserId: (auth: any) => auth?.userId || 'test-user-001',
-  getUserDisplayName: (auth: any) => auth?.sessionClaims?.name,
   getUserOrgId: (auth: any) => auth?.orgId || auth?.sessionClaims?.org_id || callerOrgState.orgId,
   requirePermission: () => (_req: any, _res: any, next: any) => next(),
 }));
