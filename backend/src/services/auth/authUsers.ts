@@ -217,6 +217,104 @@ export function getStoredRoleByIdentity(issuer: string, subject: string): { id: 
   return row ? { id: row.id, role: row.role } : null;
 }
 
+// ---------------------------------------------------------------------------
+// The re-check of a user with the provider (revalidation.ts holds the rules).
+//
+// One process at a time exchanges a user's refresh token: it takes the claim
+// (refresh_claim_at) with a conditional UPDATE, and every write that follows
+// the exchange is conditional on the claim still holding the value it wrote,
+// as notices.repo.ts does for notices. A writer that lost the claim (a sign-in
+// cleared it, or another process took it over once it was stale) changes no
+// row and gets false.
+// ---------------------------------------------------------------------------
+
+/**
+ * A claim value unique to one attempt: the claim's time as toISOString()
+ * writes it (always 24 characters), '#', and 16 random hex characters, so two
+ * processes claiming in the same millisecond never write the same value.
+ * Because the time part has a fixed length, the value compares with an ISO
+ * cut-off as its time does: an older time sorts lower, and an equal time
+ * sorts higher (the cut-off is a prefix of it), so it is not "older than".
+ */
+export function newRefreshClaim(now: Date): string {
+  return `${now.toISOString()}#${crypto.randomBytes(8).toString('hex')}`;
+}
+
+/**
+ * Takes the refresh claim for an active user when nobody holds it (or the
+ * holder's claim is older than `staleCutoffIso`) and no attempt failed after
+ * `retryCutoffIso`. Returns the row as it is with the claim taken, or null
+ * when the claim was not taken.
+ */
+export function takeRefreshClaim(
+  userId: string, claim: string, staleCutoffIso: string, retryCutoffIso: string,
+): AuthUser | null {
+  const row = getDatabase().prepare(`
+    UPDATE auth_users SET refresh_claim_at = @claim
+    WHERE id = @id AND active = 1
+      AND (refresh_claim_at IS NULL OR refresh_claim_at < @staleCutoff)
+      AND (refresh_failed_at IS NULL OR refresh_failed_at < @retryCutoff)
+    RETURNING ${COLUMNS}
+  `).get({ id: userId, claim, staleCutoff: staleCutoffIso, retryCutoff: retryCutoffIso }) as AuthUserRow | undefined;
+  return row ? toAuthUser(row) : null;
+}
+
+const OWNED = 'id = @id AND refresh_claim_at = @claim';
+
+/**
+ * Records a check the provider answered: validated now, the role, the new
+ * refresh token when one came (sealed as a sign-in seals it; one over the size
+ * limit is not kept, which leaves the user without one), and both marks
+ * cleared. `refreshToken` null keeps the stored token. False when the caller
+ * no longer owns the claim.
+ */
+export function recordRefreshSuccess(
+  userId: string, claim: string, now: Date, role: AppRole, refreshToken: string | null,
+): boolean {
+  const params = { id: userId, claim, at: now.toISOString(), role };
+  const db = getDatabase();
+  if (refreshToken === null) {
+    return db.prepare(`UPDATE auth_users SET validated_at = @at, role = @role, refresh_claim_at = NULL, refresh_failed_at = NULL
+      WHERE ${OWNED}`).run(params).changes > 0;
+  }
+  return db.prepare(`UPDATE auth_users SET validated_at = @at, role = @role, refresh_token_enc = @sealed,
+      refresh_claim_at = NULL, refresh_failed_at = NULL
+    WHERE ${OWNED}`).run({ ...params, sealed: sealedRefreshToken(userId, refreshToken) }).changes > 0;
+}
+
+/** Records an attempt that got no answer: the failure's time, the claim released, the token kept. */
+export function recordRefreshFailure(userId: string, claim: string, now: Date): boolean {
+  return getDatabase().prepare(`UPDATE auth_users SET refresh_failed_at = @at, refresh_claim_at = NULL WHERE ${OWNED}`)
+    .run({ id: userId, claim, at: now.toISOString() }).changes > 0;
+}
+
+/**
+ * Marks the user inactive, as deactivateUserByIdentity does (no refresh
+ * token, no claim, no failure mark kept). The caller ends the user's sessions.
+ */
+export function deactivateUserById(userId: string, claim: string): boolean {
+  return getDatabase().prepare(`UPDATE auth_users SET active = 0, refresh_token_enc = NULL, refresh_claim_at = NULL,
+      refresh_failed_at = NULL WHERE ${OWNED}`)
+    .run({ id: userId, claim }).changes > 0;
+}
+
+/**
+ * Ends the user's check without deactivating them: the refresh token, the
+ * claim and the failure mark are cleared, `active` is left as it is. The
+ * caller ends the user's sessions; the person signs in again.
+ */
+export function clearRefreshToken(userId: string, claim: string): boolean {
+  return getDatabase().prepare(`UPDATE auth_users SET refresh_token_enc = NULL, refresh_claim_at = NULL,
+      refresh_failed_at = NULL WHERE ${OWNED}`)
+    .run({ id: userId, claim }).changes > 0;
+}
+
+/** Releases the claim without recording anything. */
+export function releaseRefreshClaim(userId: string, claim: string): boolean {
+  return getDatabase().prepare(`UPDATE auth_users SET refresh_claim_at = NULL WHERE ${OWNED}`)
+    .run({ id: userId, claim }).changes > 0;
+}
+
 export function getAuthUser(id: string): AuthUser | null {
   const row = getDatabase().prepare(`SELECT ${COLUMNS} FROM auth_users WHERE id = ?`).get(id) as AuthUserRow | undefined;
   return row ? toAuthUser(row) : null;
