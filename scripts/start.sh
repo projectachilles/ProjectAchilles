@@ -805,6 +805,19 @@ BACKEND_ENV_EXAMPLE="$PROJECT_ROOT/backend/.env.example"
 FRONTEND_ENV="$PROJECT_ROOT/frontend/.env"
 FRONTEND_ENV_EXAMPLE="$PROJECT_ROOT/frontend/.env.example"
 
+# A backend/.env line that puts the backend in OIDC mode, as dotenv reads it:
+# an optional "export", "=" (or ": "), the value bare or in single or double
+# quotes, and an optional "# comment". The backend trims the value and accepts
+# exactly "oidc", in lower case. Commented-out lines do not match.
+AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
+
+# True when this run's backend signs in through OIDC: AUTH_MODE in the
+# environment (dotenv does not override it) or in backend/.env.
+backend_is_oidc() {
+    [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
+        || { [ -f "$BACKEND_ENV" ] && grep -qE "$AUTH_MODE_OIDC_LINE" "$BACKEND_ENV"; }
+}
+
 # Read a value from a .env file (returns empty if not found or commented)
 read_env_value() {
     local file="$1" key="$2"
@@ -962,6 +975,11 @@ prompt_clerk_keys() {
 }
 
 check_and_setup_clerk() {
+    if backend_is_oidc; then
+        echo "Sign-in: OIDC (AUTH_MODE=oidc): skipping Clerk setup"
+        echo ""
+        return 0
+    fi
     echo "Checking Clerk authentication..."
 
     # Ensure backend .env exists
@@ -1092,6 +1110,11 @@ CLERK_RBAC_FLAG="$PROJECT_ROOT/.clerk-rbac-configured"
 RBAC_CALLED_THIS_RUN=false
 
 check_and_setup_clerk_rbac() {
+    # OIDC mode has no Clerk roles to set up (check_and_setup_clerk says so)
+    if backend_is_oidc; then
+        return 0
+    fi
+
     # Skip if already called in this invocation (guard vs post-guard double call)
     if [ "$RBAC_CALLED_THIS_RUN" = true ]; then
         return 0
@@ -1736,12 +1759,6 @@ fi
 export PORT=$BACKEND_PORT
 export VITE_BACKEND_PORT=$BACKEND_PORT
 
-# A backend/.env line that puts the backend in OIDC mode, as dotenv reads it:
-# an optional "export", "=" (or ": "), the value bare or in single or double
-# quotes, and an optional "# comment". The backend trims the value and accepts
-# exactly "oidc", in lower case. Commented-out lines do not match.
-AUTH_MODE_OIDC_LINE='^[[:space:]]*(export[[:space:]]+)?AUTH_MODE([[:space:]]*=|:[[:space:]])[[:space:]]*(oidc|"[[:space:]]*oidc[[:space:]]*"|'"'"'[[:space:]]*oidc[[:space:]]*'"'"')[[:space:]]*(#.*)?$'
-
 # VITE_API_URL tells the frontend to make direct requests to the backend
 # instead of using Vite's /api proxy. In tunnel mode, the proxy is required
 # (the browser can't reach localhost on the remote server), so leave it unset.
@@ -1753,8 +1770,7 @@ if [ "$TUNNEL_MODE" = true ]; then
         sed -i.bak 's|^VITE_API_URL=.*|# VITE_API_URL= # cleared for tunnel mode|' "$FRONTEND_ENV" && rm -f "${FRONTEND_ENV}.bak"
     fi
     export VITE_API_URL=""
-elif [[ "${AUTH_MODE:-}" =~ ^[[:space:]]*oidc[[:space:]]*$ ]] \
-     || { [ -f "$BACKEND_ENV" ] && grep -qE "$AUTH_MODE_OIDC_LINE" "$BACKEND_ENV"; }; then
+elif backend_is_oidc; then
     # OIDC sign-in keeps the session in a cookie of the API's origin, so the
     # console and its API must share one origin. The backend's own port is
     # another origin; the Vite proxy (/api on the frontend's port) is the same.
