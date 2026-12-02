@@ -21,6 +21,14 @@ export interface Tamper {
   expiredBySeconds?: number;
   wrongKey?: boolean;
   noRefreshToken?: boolean;
+  // Each of these applies once, to the next refresh-grant answer only.
+  // refreshError answers that status and does not spend the presented token.
+  refreshError?: { status: number; error: string };
+  refreshNoIdToken?: boolean;
+  // An ID token for another subject.
+  refreshSubject?: string;
+  // The answer is sent after this delay; the token is rotated on arrival.
+  refreshDelayMs?: number;
   authorizeError?: { error: string; description: string };
   // Applied to the next discovery document.
   discoveryIssuer?: string;
@@ -39,7 +47,13 @@ export interface FakeProvider {
   // the Location it gets (the callback URL).
   authorize(authorizationUrl: string): Promise<string>;
   down(isDown: boolean): void;
+  // Every request to the token endpoint, refresh grants included.
   tokenRequests(): number;
+  // Requests with grant_type=refresh_token, refused ones included.
+  refreshRequests(): number;
+  // Every refresh token issued for this subject, in every family, answers
+  // invalid_grant from now on.
+  revokeRefreshTokens(subject: string): void;
   discoveryRequests(): number;
   // The last ID token the token endpoint issued, for tests that search logs.
   lastIdToken(): string | null;
@@ -52,6 +66,17 @@ export interface FakeProviderOptions {
   // Serve https with this key and certificate (which must name localhost).
   // `ca` is the certificate that signed it, trusted by authorize() only.
   tls?: { key: string; cert: string; ca?: string };
+  // False: a refresh keeps the presented token valid and the answer carries no
+  // refresh_token. Default true: each use spends the token and issues a new one
+  // in the same family; presenting a spent token revokes the whole family.
+  rotateRefreshTokens?: boolean;
+}
+
+interface RefreshEntry {
+  subject: string;
+  family: string;
+  spent: boolean;
+  revoked: boolean;
 }
 
 interface PendingCode {
@@ -107,6 +132,10 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
   let pending: Tamper = {};
   let isDown = false;
   let tokenCount = 0;
+  let refreshCount = 0;
+  const refreshTokens = new Map<string, RefreshEntry>();
+  const delayTimers = new Set<NodeJS.Timeout>();
+  const rotate = options.rotateRefreshTokens !== false;
   let discoveryCount = 0;
   let lastToken: string | null = null;
   let issuer = '';
@@ -199,6 +228,67 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
     res.end();
   }
 
+  function newRefreshToken(subject: string, family: string): string {
+    const value = b64url(randomBytes(24));
+    refreshTokens.set(value, { subject, family, spent: false, revoked: false });
+    return value;
+  }
+
+  async function refreshGrant(form: URLSearchParams, res: ServerResponse): Promise<void> {
+    refreshCount += 1;
+    const failure = take('refreshError').refreshError;
+    if (failure) {
+      json(res, failure.status, { error: failure.error });
+      return;
+    }
+    const entry = refreshTokens.get(form.get('refresh_token') ?? '');
+    if (!entry || entry.revoked) {
+      json(res, 400, { error: 'invalid_grant' });
+      return;
+    }
+    if (entry.spent) {
+      // Reuse of a spent token: the whole family is revoked.
+      for (const e of refreshTokens.values()) if (e.family === entry.family) e.revoked = true;
+      json(res, 400, { error: 'invalid_grant' });
+      return;
+    }
+    let next: string | undefined;
+    if (rotate) {
+      entry.spent = true;
+      next = newRefreshToken(entry.subject, entry.family);
+    }
+    const fault = take('alg', 'issuer', 'audience', 'expiredBySeconds', 'wrongKey', 'refreshNoIdToken', 'refreshSubject', 'refreshDelayMs');
+    const now = Math.floor(Date.now() / 1000);
+    const exp = fault.expiredBySeconds !== undefined ? now - fault.expiredBySeconds : now + 300;
+    // No nonce: a refresh has none. The token's own subject wins over setUser's.
+    const claims: Record<string, unknown> = {
+      ...user,
+      sub: fault.refreshSubject ?? entry.subject,
+      iss: fault.issuer ?? issuer,
+      aud: fault.audience ?? CLIENT_ID,
+      iat: exp - 300,
+      exp,
+    };
+    const idToken = fault.refreshNoIdToken ? null : await signIdToken(claims, fault);
+    if (idToken) lastToken = idToken;
+    const body = {
+      access_token: b64url(randomBytes(24)),
+      token_type: 'Bearer',
+      expires_in: 300,
+      ...(idToken ? { id_token: idToken } : {}),
+      ...(next ? { refresh_token: next } : {}),
+    };
+    if (fault.refreshDelayMs) {
+      const timer = setTimeout(() => {
+        delayTimers.delete(timer);
+        json(res, 200, body);
+      }, fault.refreshDelayMs);
+      delayTimers.add(timer);
+      return;
+    }
+    json(res, 200, body);
+  }
+
   async function token(req: IncomingMessage, res: ServerResponse): Promise<void> {
     tokenCount += 1;
     const form = new URLSearchParams(await readBody(req));
@@ -209,6 +299,7 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       json(res, 401, { error: 'invalid_client' }, { 'www-authenticate': 'Basic realm="fake"' });
       return;
     }
+    if (form.get('grant_type') === 'refresh_token') return refreshGrant(form, res);
     if (form.get('grant_type') !== 'authorization_code') {
       json(res, 400, { error: 'unsupported_grant_type' });
       return;
@@ -250,7 +341,9 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       expires_in: 300,
       scope: entry.scope,
       id_token: idToken,
-      ...(fault.noRefreshToken ? {} : { refresh_token: b64url(randomBytes(24)) }),
+      ...(fault.noRefreshToken
+        ? {}
+        : { refresh_token: newRefreshToken(String(claims.sub), b64url(randomBytes(8))) }),
     });
   }
 
@@ -324,9 +417,15 @@ export async function startFakeProvider(options: FakeProviderOptions = {}): Prom
       isDown = value;
     },
     tokenRequests: () => tokenCount,
+    refreshRequests: () => refreshCount,
+    revokeRefreshTokens(subject) {
+      for (const e of refreshTokens.values()) if (e.subject === subject) e.revoked = true;
+    },
     discoveryRequests: () => discoveryCount,
     lastIdToken: () => lastToken,
     close() {
+      for (const t of delayTimers) clearTimeout(t);
+      delayTimers.clear();
       closed ??= new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();
