@@ -15,6 +15,7 @@ import {
   createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
 } from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
+import { BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, redeemBreakGlassToken } from '../services/auth/breakGlass.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
 import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
@@ -139,7 +140,8 @@ function openTx(sealed: string, now: number): SignInTx | null {
 
 /**
  * A request URL as the request log may show it. The provider's callback
- * carries the authorization code and state in its query, so for that path
+ * carries the authorization code and state in its query, and a break-glass
+ * link carries its token, so for those paths
  * (matched as Express routes it: any case, an optional trailing slash) only
  * the path is kept.
  */
@@ -147,7 +149,7 @@ export function logSafeUrl(url: string): string {
   const q = url.indexOf('?');
   if (q < 0) return url;
   const path = url.slice(0, q);
-  return /^\/api\/auth\/oidc\/callback\/?$/i.test(path) ? `${path}?[redacted]` : url;
+  return /^\/api\/auth\/(?:oidc\/callback|break-glass)\/?$/i.test(path) ? `${path}?[redacted]` : url;
 }
 
 function queryOf(originalUrl: string): string {
@@ -232,7 +234,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     return [...stale, ...txCookiesToEvict(readable, newSize)];
   }
 
-  router.all(['/oidc/login', '/oidc/callback'], getOnly);
+  router.all(['/oidc/login', '/oidc/callback', '/break-glass'], getOnly);
 
   // Starts a sign-in: the transaction (state, nonce, PKCE verifier, where to
   // return) goes into a sealed cookie of its own, and the browser goes to the
@@ -344,6 +346,34 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       signedOut(res, 'sign_in_failed');
     }
   });
+
+  // A one-time link made on the server host opens an administrator session of
+  // 60 minutes, for when the provider is down or everyone is locked out. A
+  // refused link (unknown, expired or used) changes nothing and is told apart
+  // from no other: the browser goes to the signed-out page. A database error is
+  // not a refusal and reaches the error handler. The token never reaches a log.
+  router.get('/break-glass', noStore, signInLimiter, asyncHandler(async (req: Request, res: Response) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    const from = ipLimiterKey(req);
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    const result = redeemBreakGlassToken(token);
+    if (!result.ok) {
+      console.warn(`[auth] Break-glass link refused (${result.reason}) from ${from}`);
+      res.redirect(303, '/signed-out?reason=break-glass');
+      return;
+    }
+    // The link has worked: it ends the session the browser carried.
+    const carried = readCookie(req.headers.cookie, sessionName);
+    if (carried !== undefined) revokeSession(carried);
+    // maxHours is one: the row's own expiry (created + 60 minutes) is the cap.
+    const session = createSession(
+      { userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
+      { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
+    );
+    res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: BREAK_GLASS_SESSION_MINUTES * 60_000 });
+    console.warn(`[auth] Break-glass session opened (link made ${result.createdAt}) from ${from}`);
+    res.redirect(303, '/');
+  }));
 
   // The signed-in user, role and CSRF token, for the frontend. A session the
   // provider could not confirm is a 503, never "not signed in": the console

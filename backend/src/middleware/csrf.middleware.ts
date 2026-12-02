@@ -11,9 +11,13 @@ import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.mi
 // The provider sends the browser back to the callback with a cross-site
 // navigation, and a sign-in link may be followed from anywhere. Both are
 // protected by the sign-in transaction instead (state and PKCE, bound to the
-// transaction cookie). GET only, matched exactly: no other spelling is exempt.
-// The session middleware does not check the session on these either.
-export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '/api/auth/oidc/callback']);
+// transaction cookie). A break-glass link is followed from a note or a mail,
+// and its one-time token is its protection. GET only, matched exactly: no
+// other spelling is exempt. The session middleware does not check the session
+// on these either.
+export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set([
+  '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/break-glass',
+]);
 // Absent is allowed too: older browsers do not send the header.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(['same-origin', 'none']);
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
