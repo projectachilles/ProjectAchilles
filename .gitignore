@@ -9,6 +9,10 @@ build/
 .env
 .env.local
 .env.*.local
+# Temporary env files of deploy-server.sh (mode 600, hold secrets) that a
+# killed run left behind; the next run removes them.
+.env.tmp-*
+backend/.env.tmp-*
 
 # Server deployment secrets / generated artifacts
 deploy.config.env

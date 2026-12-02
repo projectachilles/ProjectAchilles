@@ -260,16 +260,28 @@ unquotable() {
 UNQUOTABLE_RULE="must not contain a single quote or a line break, or end in a backslash."
 
 # private_temp FILE: sets PRIVATE_TMP to a new, empty, mode-600 file beside
-# FILE (FILE.XXXXXX). The env files are written there and renamed over FILE,
+# FILE (FILE.tmp-XXXXXX, a name the root .gitignore matches). The env files are written there and renamed over FILE,
 # so they are private from birth, a run that stops mid-write leaves the
 # previous file whole (its ENCRYPTION_SECRET included), and a symlink at FILE
 # is replaced, never written through. It is in TEMP_PATHS, so on_exit removes
 # it when the run stops before the rename.
 PRIVATE_TMP=""
 private_temp() {
-  PRIVATE_TMP="$(mktemp "$1.XXXXXX")" || die "could not write in $(dirname "$1")"
+  PRIVATE_TMP="$(mktemp "$1.tmp-XXXXXX")" || die "could not write in $(dirname "$1")"
   TEMP_PATHS+=("$PRIVATE_TMP")
   chmod 600 "$PRIVATE_TMP" || die "could not write in $(dirname "$1")"
+}
+
+# sweep_private_temps FILE: removes the FILE.tmp-* files an earlier run left
+# when SIGKILL or a power loss stopped it before its rename (on_exit covers
+# every other stop). They hold the secrets, and an untracked file under
+# backend/ would make the checkout look modified.
+sweep_private_temps() {
+  local f
+  for f in "$1".tmp-??????; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    rm -f -- "$f"
+  done
 }
 
 # env_line KEY VALUE: one KEY='value' line. Compose's env-file parser keeps a
@@ -289,6 +301,8 @@ CA_PROBLEM=""
 ca_cert_problem() {
   local f="$1" dir n=0 block
   CA_PROBLEM=""
+  command -v openssl >/dev/null 2>&1 \
+    || die "openssl is needed to check OIDC_CA_CERT_FILE and was not found. Install it and run again."
   if grep -qF 'PRIVATE KEY' "$f"; then
     CA_PROBLEM="holds a private key. Give a file with certificates only."; return 0
   fi
@@ -438,6 +452,9 @@ if [ "$AUTH_MODE" = oidc ]; then
   # Cheap checks only; the backend checks every setting when it starts. The
   # scheme and host are compared in lower case, as URL parsing reads them;
   # the value is written as typed.
+  case "$OIDC_ISSUER" in
+    *@*) die "OIDC_ISSUER cannot hold a user name or password." ;;
+  esac
   case "${OIDC_ISSUER,,}" in
     https://?*|http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) : ;;
     'http://[::1]'|'http://[::1]'[:/]*) : ;;
@@ -678,6 +695,7 @@ ok caddy-render
 # 6. Write backend/.env (single source of truth for app config)
 # ---------------------------------------------------------------------------
 phase backend-env "Writing backend/.env"
+sweep_private_temps "${REPO_ROOT}/backend/.env"
 # The provider CA goes where compose mounts it on the backend. Written through
 # a temp file and a rename, so a symlink at deploy/oidc/ca.pem is replaced,
 # never written through. A copy left by an earlier run is never deleted: an
@@ -751,6 +769,7 @@ ok backend-env
 # 7. Write root .env (compose interpolation)
 # ---------------------------------------------------------------------------
 phase root-env "Writing root .env"
+sweep_private_temps "${REPO_ROOT}/.env"
 COMPOSE_PROFILES=""
 [ "$ES_MODE" = "self" ] && COMPOSE_PROFILES="elasticsearch"
 private_temp "${REPO_ROOT}/.env"
@@ -1001,11 +1020,11 @@ compose_up() {
 # first look. A state that cannot be read counts as still starting.
 BACKEND_DOWN=""
 backend_came_up() {
-  local cid="" state status health count first="" deadline=$((SECONDS + HEALTH_WAIT))
+  local cid="" state status health count first="" announced=0 deadline=$((SECONDS + HEALTH_WAIT))
   local fmt='{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}}'
   while :; do
     if [ -z "$cid" ]; then
-      cid="$($DOCKER compose -f "$COMPOSE_FILE" ps -q backend 2>/dev/null | head -n1)" || cid=""
+      cid="$($DOCKER compose -f "$COMPOSE_FILE" ps -a -q backend 2>/dev/null | head -n1)" || cid=""
     fi
     state=""
     if [ -n "$cid" ]; then
@@ -1024,6 +1043,10 @@ backend_came_up() {
       fi
     fi
     [ "$health" != healthy ] || return 0
+    if [ "$announced" = 0 ]; then
+      announced=1
+      c_info "Waiting for the backend to report healthy (up to ${HEALTH_WAIT} s)…"
+    fi
     if [ "$SECONDS" -ge "$deadline" ]; then
       warn "The backend is not healthy yet after ${HEALTH_WAIT} seconds; it may still be starting. Check it with: ${HEALTH_CMD}"
       return 0

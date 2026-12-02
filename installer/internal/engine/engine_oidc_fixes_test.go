@@ -415,7 +415,7 @@ func TestEngineFullRunOIDCBackendState(t *testing.T) {
 		}
 		phaseIDs(t, r)
 		calls := strings.Join(stubLines(t, s, "docker"), "\n")
-		for _, want := range []string{"docker compose -f " + s.path("docker-compose.server.yml") + " ps -q backend", backendInspect} {
+		for _, want := range []string{"docker compose -f " + s.path("docker-compose.server.yml") + " ps -a -q backend", backendInspect} {
 			if !strings.Contains(calls, want) {
 				t.Errorf("docker calls lack %q\n%s", want, calls)
 			}
