@@ -3,10 +3,15 @@
  *
  * A CLI session is a 1-hour access token (a JWT the backend signs, checked
  * without a database read) plus a refresh token stored in `cli_refresh_tokens`,
- * which the CLI swaps for a new pair until the sign-in ends 7 days after it
- * was approved.
- * Neither is known to Clerk, so removing or demoting a user there does not
- * touch them. Revoking therefore does three things:
+ * which the CLI swaps for a new pair until the sign-in ends 7 days after the
+ * poll that collected it.
+ * Neither is known to the identity provider, so removing or demoting a user
+ * there does not end them by itself: Achilles does. In both modes the CLI
+ * routes' directory check calls this for a user who may no longer sign in;
+ * in Clerk mode the Users routes do too, and in OIDC mode the re-check with
+ * the provider (a changed role, a deactivated user, a sign-in that can no
+ * longer be confirmed) and a console sign-in that changes the person's role
+ * or finds them without one. Revoking does three things:
  *
  *   - deletes the user's refresh tokens, so the session can't be extended;
  *   - deletes the device codes the user approved, so a sign-in in progress

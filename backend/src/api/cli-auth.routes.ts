@@ -3,13 +3,15 @@
  *
  * Implements a device code grant for headless CLI authentication:
  * 1. CLI requests device code → backend generates code + verification URL
- * 2. User opens URL in browser, logs in via Clerk, enters code
+ * 2. User opens URL in browser, signs in to the console (Clerk or the OIDC
+ *    provider, by the install's sign-in mode), enters code
  * 3. CLI polls until code is verified → receives JWT session token
  *
  * Device codes are stored in SQLite `cli_auth_codes` table with short TTL.
  */
 
 import { Router } from 'express';
+import type { Request } from 'express';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
@@ -21,6 +23,7 @@ import { validate } from '../middleware/validation.js';
 import { VerifyCodeSchema, PollDeviceCodeSchema, RefreshTokenSchema } from '../schemas/cli.schemas.js';
 import { getDatabase } from '../services/agent/database.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
+import { getAuthConfig } from '../services/auth/authConfig.js';
 import { CLI_TOKEN_ISSUER, cliTokenAudience } from '../middleware/cliAuth.middleware.js';
 import { parseSqliteUtc } from '../services/edr/agent-kill-evidence.js';
 
@@ -89,6 +92,11 @@ function accessTokenTtlSeconds(sessionEnd: number, now: number): number {
   return Math.min(CLI_TOKEN_TTL_SECONDS, Math.floor((sessionEnd - now) / 1000));
 }
 
+/** True once the client's connection is closed: an answer would reach nobody. */
+function clientGone(req: Request): boolean {
+  return req.socket.destroyed;
+}
+
 function getCliSecret(): string {
   const secret = process.env.CLI_AUTH_SECRET;
   if (!secret) throw new AppError('CLI_AUTH_SECRET environment variable is required for CLI authentication. Generate one with: openssl rand -base64 32', 500);
@@ -127,8 +135,11 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
     VALUES (?, ?, ?)
   `).run(deviceCodeHash, userCode, expiresAt);
 
-  // Build verification URL from the frontend origin or fallback
-  const frontendUrl = process.env.CORS_ORIGIN || 'http://localhost:5173';
+  // The address the CLI prints. In OIDC mode the console's one public address
+  // (PUBLIC_APP_URL, an origin with no trailing slash), which that mode needs
+  // and CORS_ORIGIN may not hold; in Clerk mode the frontend origin as before.
+  const config = getAuthConfig();
+  const frontendUrl = config.mode === 'oidc' ? config.publicUrl : process.env.CORS_ORIGIN || 'http://localhost:5173';
   const verificationUrl = `${frontendUrl}/cli-auth`;
 
   res.json({
@@ -145,8 +156,9 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
 
 /**
  * POST /api/cli/auth/verify
- * Called from the browser after user logs in via Clerk and enters the code.
- * Requires a real Clerk browser session; CLI and API-key credentials cannot approve.
+ * Called from the browser after the user signs in to the console and enters
+ * the code. Requires a browser session (Clerk, or an OIDC session cookie with
+ * its CSRF token); CLI and API-key credentials cannot approve.
  */
 router.post('/verify', requireClerkAuth(), requireUserSession(), validate(VerifyCodeSchema), asyncHandler(async (req, res) => {
   const { user_code } = req.body;
@@ -227,8 +239,12 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
 
   // Verified. The role stored on the code is the one the user had when they
   // approved it; they may have been removed or demoted since, so the token is
-  // issued for the user as Clerk has them now.
+  // issued for the user as the identity directory has them now (Clerk, or in
+  // OIDC mode the provider's re-check).
   const { role, email, displayName } = await getIdentityDirectory().loadActiveCliUser(code.user_id, code.org_id);
+  // The client left during the check: take nothing, so the approved code can
+  // still be collected by the next poll. Nobody is there to answer.
+  if (clientGone(req)) return;
 
   const secret = getCliSecret();
   const refreshToken = crypto.randomBytes(32).toString('hex');
@@ -257,11 +273,11 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     },
   );
 
-  // A device code is good for one sign-in. The check above waits on Clerk, so
-  // by now another poll of this code may have used it, or the user's CLI
-  // sessions may have been ended (which deletes it). Take the code and store
-  // the refresh token in one step, and issue nothing unless this request is
-  // the one that took it.
+  // A device code is good for one sign-in. The check above waits on the
+  // identity directory, so by now another poll of this code may have used it,
+  // or the user's CLI sessions may have been ended (which deletes it). Take
+  // the code and store the refresh token in one step, and issue nothing
+  // unless this request is the one that took it.
   const userId = code.user_id;
   const claimed = db.transaction(() => {
     const taken = db.prepare(`
@@ -347,6 +363,10 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   // Before extending the session, confirm the user still exists, still belongs
   // to the stored organization, and may sign in; take their role as it is now.
   const { role } = await getIdentityDirectory().loadActiveCliUser(stored.user_id, stored.org_id);
+  // The client left during the check (Ctrl-C on a slow check): swap nothing,
+  // so its refresh token still works. A new pair sent to a closed connection
+  // would end the sign-in.
+  if (clientGone(req)) return;
 
   const secret = getCliSecret();
   // The check above waits on the directory: the sign-in may have ended since.

@@ -60,6 +60,20 @@ apiClient.interceptors.response.use(undefined, (error) => {
   return Promise.reject(error);
 });
 
+const AUTH_REDIRECT_CODE = 'ERR_AUTH_REDIRECT';
+
+/**
+ * The sentence this client put in place of the error's own text, or null:
+ * the fixed sentence of a CSRF-guard refusal, or the one for an answer that
+ * is not JSON (an auth redirect). A page that shows errors prefers it to the
+ * backend's text.
+ */
+export function clientErrorSentence(error: unknown): string | null {
+  if (!axios.isAxiosError(error)) return null;
+  if (error.code === AUTH_REDIRECT_CODE) return error.message;
+  return refusalSentence(error.response?.status, error.response?.data);
+}
+
 // Response interceptor: catch auth redirects (302) that axios follows silently.
 // When Clerk returns a redirect, the final response is often HTML — detect this
 // and throw a clear error instead of letting callers parse undefined fields.
@@ -73,7 +87,7 @@ apiClient.interceptors.response.use((response) => {
   if (response.config.responseType !== 'blob' && !ct.includes('application/json') && response.config.url) {
     throw new axios.AxiosError(
       'Session expired or authentication failed',
-      'ERR_AUTH_REDIRECT',
+      AUTH_REDIRECT_CODE,
       response.config,
       response.request,
       response,
