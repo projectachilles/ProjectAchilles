@@ -53,9 +53,25 @@
 		header_up X-Forwarded-Proto {scheme}
 	}
 
+	# The sign-in callback (/api/auth/oidc/callback) carries a one-time code
+	# and state in its query: their values are logged as REDACTED. The line
+	# keeps the console format and every field. The filter applies to every
+	# request URI, so another route's `state` parameter is redacted too, and
+	# a logged query has its parameters in sorted order.
+	# Checked by scripts/tests/proxy-log-redaction.sh.
 	log {
 		output stdout
-		format console
+		format filter {
+			wrap console
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+					replace session_state REDACTED
+					replace iss REDACTED
+				}
+			}
+		}
 	}
 }
 
