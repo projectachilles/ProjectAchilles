@@ -123,12 +123,14 @@ function breakGlassEnds(session: SessionRecord): number | null {
 }
 
 /**
- * The principal of a break-glass session: what an admin API key may do, and
- * nothing that outlives the session. It is not a user's session (no
- * `session: true`), so requireUserSession() refuses it: no API keys, no CLI
- * device codes, no user administration, no console identity, no sign-in
- * settings. Its permissions are the admin API key's own Set, and its
- * metadata has no role, as for an API key, so nothing reads a role from it.
+ * The principal of a break-glass session: exactly what an admin API key may
+ * do. It is not a user's session (no `session: true`), so requireUserSession()
+ * refuses it: it cannot create API keys, CLI sign-ins or administrators, edit
+ * the console identity, or read the sign-in settings. Anything an admin API
+ * key can set up (enrollment tokens, agent versions, certificates, schedules,
+ * integration settings, command tasks, ...) stays after the session ends.
+ * Its permissions are the admin API key's own Set, and its metadata has no
+ * role, as for an API key, so nothing reads a role from it.
  */
 function setBreakGlassPrincipal(req: Request, res: Response, config: OidcConfig, current: OidcRequestSession): void {
   const authData = {
