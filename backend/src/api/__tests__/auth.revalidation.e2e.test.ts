@@ -38,6 +38,7 @@ const { createAuthRouter } = await import('../auth.routes.js');
 const { buildSessionAuth } = await import('../../middleware/authChain.js');
 const { requireClerkAuth, getUserRole } = await import('../../middleware/clerk.middleware.js');
 const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
+type OidcClient = ReturnType<typeof createOidcClient>;
 const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
 const { listAuthUsers } = await import('../../services/auth/authUsers.js');
 const { resetRevalidationNoticesForTests } = await import('../../services/auth/revalidation.js');
@@ -51,6 +52,7 @@ const UNREACHABLE = {
 let p: FakeProvider;
 let config: OidcConfig;
 let app: express.Express;
+let client: OidcClient;
 let T0: number;
 
 // T0 plus minutes and seconds, as the process's clock.
@@ -61,19 +63,14 @@ beforeEach(async () => {
   resetRevalidationNoticesForTests();
   p = await startFakeProvider();
   p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: ['admin'] });
-  config = configFor(p, { revalidateMinutes: 60 });
-  setAuthConfigForTests(config);
-  // One client for the router and the re-check, as in the server.
-  const client = createOidcClient(config);
-  setSharedOidcClientForTests(client);
-
-  app = express();
-  app.use(express.json());
-  app.use(await buildSessionAuth(config));
-  app.use('/api/auth', createAuthRouter(config, { client }));
-  app.get('/api/me', requireClerkAuth(), (req: Request, res: Response) => { res.json({ role: getUserRole(req.auth) }); });
+  await useConfig(configFor(p, { revalidateMinutes: 60 }));
 
   // Only the clock is moved: sockets and the client's own time limits run on real timers.
+  // Date alone is faked, so the 5-second deadline of a call that waits for
+  // another process's exchange (measured on performance.now()) runs in real
+  // time, while the times it compares come from this clock: a test whose
+  // claim overlaps another past the grace period would wait in real time, or
+  // hang if the clock is never moved. None here does.
   T0 = Date.now();
   vi.useFakeTimers({ toFake: ['Date'], now: T0 });
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -86,6 +83,21 @@ afterEach(async () => {
   setAuthConfigForTests(null);
   await p.close();
 });
+
+// The settings the process runs with, its one client (for the router and the
+// re-check, as in the server) and the app: the session chain, the sign-in
+// router and a protected route.
+async function useConfig(next: OidcConfig): Promise<void> {
+  config = next;
+  setAuthConfigForTests(config);
+  client = createOidcClient(config);
+  setSharedOidcClientForTests(client);
+  app = express();
+  app.use(express.json());
+  app.use(await buildSessionAuth(config));
+  app.use('/api/auth', createAuthRouter(config, { client }));
+  app.get('/api/me', requireClerkAuth(), (req: Request, res: Response) => { res.json({ role: getUserRole(req.auth) }); });
+}
 
 // Signs in through the provider; returns the Cookie header for the session and its CSRF token.
 async function signIn(): Promise<{ cookie: string; csrf: string }> {
@@ -242,5 +254,58 @@ describe('sessions are re-checked with the provider', () => {
     expect(login.status).toBe(302);
     expect(login.headers.location.startsWith(`${p.issuer}/authorize?`)).toBe(true);
     expect(p.refreshRequests()).toBe(0);
+  });
+  it('does not run the check on the three public sign-in routes, even for a session whose check is due', async () => {
+    // A browser signed in an hour ago: its jar holds the session cookie.
+    const agent = request.agent(app);
+    const first = await agent.get('/api/auth/oidc/login').query({ returnTo: '/' });
+    const firstCb = new URL(await p.authorize(first.headers.location));
+    expect((await agent.get(firstCb.pathname + firstCb.search)).headers.location).toBe('/');
+    expect((await agent.get('/api/auth/session')).status).toBe(200);
+    at(61);
+    expect((await agent.get('/api/auth/config')).status).toBe(200);
+    const start = await agent.get('/api/auth/oidc/login').query({ returnTo: '/tests' });
+    expect(start.status).toBe(302);
+    const cb = new URL(await p.authorize(start.headers.location));
+    // The callback carries the old cookie: the session it replaces is not checked first.
+    const done = await agent.get(cb.pathname + cb.search);
+    expect(done.headers.location).toBe('/tests');
+    expect(p.refreshRequests()).toBe(0);
+    expect(listAuthUsers().map((u) => [u.subject, u.active])).toEqual([['s1', true]]);
+    // The new session was checked by the sign-in itself: nothing is due.
+    expect((await agent.get('/api/auth/session')).status).toBe(200);
+    expect(p.refreshRequests()).toBe(0);
+  });
+
+  it('still runs the check for a POST to a sign-in path and for GET /api/auth/session', async () => {
+    const { cookie } = await signIn();
+    at(61);
+    await request(app).post('/api/auth/oidc/login').set('Cookie', cookie);
+    expect(p.refreshRequests()).toBe(1);
+    at(122);
+    expect((await get('/api/auth/session', cookie)).status).toBe(200);
+    expect(p.refreshRequests()).toBe(2);
+  });
+
+  it('with OIDC_LOGOUT=provider, signs an unconfirmed session out without asking the provider for its sign-out page', async () => {
+    await useConfig(configFor(p, { revalidateMinutes: 60, logout: 'provider' }));
+    const endSession = vi.spyOn(client, 'endSessionUrl');
+    // A confirmed session gets the provider's sign-out page.
+    const confirmed = await signIn();
+    const ok = await request(app).post('/api/auth/logout').set('Cookie', confirmed.cookie).set('X-CSRF-Token', confirmed.csrf);
+    expect(ok.status).toBe(200);
+    expect(ok.body.logoutUrl).toEqual(expect.stringContaining(`${p.issuer}/end_session`));
+    expect(endSession).toHaveBeenCalledTimes(1);
+
+    const { cookie, csrf } = await signIn();
+    p.down(true);
+    await useThroughGrace(cookie);
+    at(121);
+    expect((await get('/api/me', cookie)).status).toBe(503);
+    const out = await request(app).post('/api/auth/logout').set('Cookie', cookie).set('X-CSRF-Token', csrf);
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ success: true, logoutUrl: null });
+    expect(endSession).toHaveBeenCalledTimes(1);
+    expect((await get('/api/auth/session', cookie)).status).toBe(401);
   });
 });

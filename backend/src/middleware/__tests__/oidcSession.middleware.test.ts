@@ -66,6 +66,16 @@ function withRoutes(app: express.Express): express.Express {
     const raw = (req as unknown as { auth?: (() => unknown) & Record<string, unknown> }).auth;
     res.json({ called: raw ? raw() : null, fields: raw ? { ...raw } : null });
   });
+  // The sign-in routes and the session route, as paths only: what the middleware left for them.
+  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session'], (req, res) => {
+    const raw = (req as unknown as { auth?: unknown }).auth;
+    res.json({
+      principal: raw !== undefined,
+      session: res.locals.oidcSession ?? null,
+      unavailable: res.locals.authUnavailable ?? null,
+      unverified: res.locals.oidcUnverified ?? null,
+    });
+  });
   app.post('/session-only', requireClerkAuth(), requireUserSession(), (_req, res) => { res.json({ ok: true }); });
   app.get('/admin-only', requireClerkAuth(), requirePermission('settings:users:manage'), (_req, res) => {
     res.json({ ok: true });
@@ -251,7 +261,7 @@ describe('oidcSessionAuth', () => {
     expect((await request(app()).get('/locals').set('Cookie', cookie)).body).toEqual({
       session: null,
       unavailable: true,
-      unverified: { cookieValue: s.cookieValue, csrfToken: csrfTokenFor(s.cookieValue) },
+      unverified: { cookieValue: s.cookieValue, csrfToken: csrfTokenFor(s.cookieValue), userId: user.id },
     });
     expect((await request(app()).get('/auth').set('Cookie', cookie)).body).toEqual({ called: null, fields: null });
     expect((await request(app()).get('/admin-only').set('Cookie', cookie)).status).toBe(503);
@@ -272,17 +282,49 @@ describe('oidcSessionAuth', () => {
     expect(res.body.userId).toBe('apikey:1');
   });
 
-  it('is 401 and never logs the cookie when the check throws', async () => {
+  it('is 503 with what sign-out needs, and never logs the cookie, when the check throws for a live session', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const value = s.cookieValue;
     ensureValidated.mockRejectedValue(new Error(`database unreadable near ${value}`));
-    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(401);
+    const res = await request(app()).get('/whoami').set('Cookie', cookie);
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('provider_unreachable');
     expect(errors).toHaveBeenCalledTimes(1);
     const logged = errors.mock.calls[0].map(String).join(' ');
     expect(logged.startsWith('[sessions]')).toBe(true);
     expect(logged).not.toContain(value);
-    expect((await request(app()).get('/locals').set('Cookie', cookie)).body)
-      .toEqual({ session: null, unavailable: null, unverified: null });
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body).toEqual({
+      session: null,
+      unavailable: true,
+      unverified: { cookieValue: s.cookieValue, csrfToken: csrfTokenFor(s.cookieValue), userId: user.id },
+    });
+    expect((await request(app()).get('/auth').set('Cookie', cookie)).body).toEqual({ called: null, fields: null });
+    // The session route says the same: never "signed out".
+    expect((await request(app()).get('/api/auth/session').set('Cookie', cookie)).body)
+      .toMatchObject({ principal: false, session: null, unavailable: true });
+  });
+
+  it.each(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/callback?code=c&state=s'])(
+    'does not check the session, and sets no principal and no flag, for GET %s', async (path) => {
+      ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+      const res = await request(app()).get(path).set('Cookie', cookie);
+      expect(res.body).toEqual({ principal: false, session: null, unavailable: null, unverified: null });
+      expect(ensureValidated).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['POST', '/api/auth/config'],
+    ['POST', '/api/auth/oidc/login'],
+    ['POST', '/api/auth/oidc/callback'],
+    ['GET', '/api/auth/session'],
+    // Matched exactly, as the CSRF guard matches its exempt paths: no other spelling is exempt.
+    ['GET', '/api/auth/oidc/login/'],
+    ['GET', '/API/auth/config'],
+  ])('still checks the session for %s %s', async (method, path) => {
+    const req = method === 'POST' ? request(app()).post(path) : request(app()).get(path);
+    const res = await req.set('Cookie', cookie);
+    expect(ensureValidated).toHaveBeenCalledTimes(1);
+    expect(res.body).toMatchObject({ principal: true, session: { user: { id: user.id } } });
   });
 
   it('carries OIDC_ORG_ID as the organization', async () => {
@@ -361,6 +403,10 @@ describe('oidcSessionAuth', () => {
     const logged = errors.mock.calls[0].map(String).join(' ');
     expect(logged.startsWith('[sessions]')).toBe(true);
     expect(logged).not.toContain(value);
+    // No flag either: the session was never found live, so nothing says the provider is at fault.
+    expect((await request(app()).get('/locals').set('Cookie', cookie)).body)
+      .toEqual({ session: null, unavailable: null, unverified: null });
+    expect(ensureValidated).not.toHaveBeenCalled();
   });
 
   it('calls next once and sets nothing for a request without a cookie', () => {

@@ -414,7 +414,10 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
     revokeSession(s.cookieValue);
     res.clearCookie(sessionName, flags);
-    const logoutUrl = config.logout === 'provider' ? await client.endSessionUrl() : null;
+    // An unconfirmed session means the provider could not be reached: asking
+    // it for its sign-out page could take up to 10 s, past the console's own
+    // limit, and the console would report a sign-out that succeeded as failed.
+    const logoutUrl = config.logout === 'provider' && signedIn ? await client.endSessionUrl() : null;
     res.json({ success: true, logoutUrl });
   }));
 

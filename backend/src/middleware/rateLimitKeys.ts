@@ -1,7 +1,8 @@
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { ipKeyGenerator } from 'express-rate-limit';
 import { isAgentDevicePath } from './agentDevicePath.js';
 import { safeClerkAuth } from './clerkAuthHelpers.js';
+import type { OidcUnverifiedSession } from './oidcSession.middleware.js';
 
 /**
  * Shared keyGenerators for the inbound rate limiters.
@@ -60,10 +61,19 @@ export function agentFailedAuthKey(req: Request): string {
  * Global UI key: the Clerk user id when authenticated, else the normalized IP.
  * Analysts behind a shared corporate IP each get their own dashboard budget
  * instead of collectively draining one per-IP bucket on heavy polling.
+ *
+ * OIDC mode: a live session the provider could not confirm has no principal,
+ * but the session middleware names its user on `res.locals.oidcUnverified`;
+ * it is keyed on that user, so an office's tabs retrying while the provider
+ * is down do not use up the address's bucket for colleagues signing in. The
+ * response is the second argument express-rate-limit passes to a key
+ * generator; it is optional for callers that have none.
  */
-export function uiLimiterKey(req: Request): string {
+export function uiLimiterKey(req: Request, res?: Response): string {
   const userId = safeClerkAuth(req)?.userId;
   if (userId) return `user:${userId}`;
+  const unverified = res?.locals?.oidcUnverified as Partial<OidcUnverifiedSession> | undefined;
+  if (typeof unverified?.userId === 'string' && unverified.userId !== '') return `user:${unverified.userId}`;
   return `ip:${normalizedIp(req)}`;
 }
 

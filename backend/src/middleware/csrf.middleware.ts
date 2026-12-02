@@ -12,7 +12,8 @@ import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.mi
 // navigation, and a sign-in link may be followed from anywhere. Both are
 // protected by the sign-in transaction instead (state and PKCE, bound to the
 // transaction cookie). GET only, matched exactly: no other spelling is exempt.
-const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '/api/auth/oidc/callback']);
+// The session middleware does not check the session on these either.
+export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/login', '/api/auth/oidc/callback']);
 // Absent is allowed too: older browsers do not send the header.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(['same-origin', 'none']);
 const SAFE_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -22,7 +23,8 @@ const CROSS_SITE = { error: 'Cross-site request refused', code: 'cross_site' } a
 const BAD_TOKEN = { error: 'Missing or invalid CSRF token', code: 'csrf_token' } as const;
 type Refusal = typeof CROSS_SITE | typeof BAD_TOKEN;
 
-function pathOf(req: Request): string {
+/** The request's path as the exempt paths are compared with it: the original URL less its query. */
+export function pathOf(req: Request): string {
   const url = req.originalUrl;
   const q = url.indexOf('?');
   return q < 0 ? url : url.slice(0, q);
