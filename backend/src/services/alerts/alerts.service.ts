@@ -10,6 +10,7 @@ import { SentinelOnePostureService } from '../sentinelone/posture.service.js';
 import { createEsClient } from '../analytics/client.js';
 import { sendSlackAlert } from './slack.service.js';
 import { sendEmailAlert, buildAlertEmailHtml } from './email.service.js';
+import { consoleUrl } from '../shared/consoleUrl.js';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -235,8 +236,7 @@ export class AlertsService {
     if (breaches.length === 0) return true;
 
     // 9. Build alert payload
-    const dashboardUrl =
-      (process.env.CORS_ORIGIN || 'http://localhost:5173') + '/analytics';
+    const dashboardUrl = consoleUrl('/analytics');
 
     const alertData = {
       breaches,
@@ -394,8 +394,7 @@ export class AlertsService {
     if (breaches.length === 0) return;
 
     // Dispatch to channels
-    const dashboardUrl =
-      (process.env.CORS_ORIGIN || 'http://localhost:5173') + '/endpoints/agents';
+    const dashboardUrl = consoleUrl('/endpoints/agents');
 
     const alertData = {
       breaches,
