@@ -30,6 +30,12 @@
 #                              (default: /etc/hosts)
 #   ACHILLES_FORCE_BUILD=1     rebuild the backend/frontend images even when
 #                              images built from this commit exist
+#   ACHILLES_SWITCH_AUTH_MODE=1  allow a config without AUTH_MODE=oidc to
+#                              switch an OIDC install (backend/.env) to Clerk
+#
+# AUTH_MODE in the config picks the sign-in: clerk (the default) or oidc, which
+# needs OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET instead of the
+# Clerk keys (see deploy.config.env.example).
 #
 # HOSTS_ENTRY=true makes the config phase keep exactly one
 # "<CADDY_BIND_IP> <ACHILLES_DOMAIN> # projectachilles" line in /etc/hosts
@@ -189,7 +195,7 @@ CONFIG_FILE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --render-only) RENDER_ONLY=1 ;;
-    -h|--help) sed -n '2,43p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,50p' "${BASH_SOURCE[0]}"; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) [ -z "$CONFIG_FILE" ] || die "unexpected argument: $1"; CONFIG_FILE="$1" ;;
   esac
@@ -224,6 +230,46 @@ CADDY_BIND_IP="${CADDY_BIND_IP:-}"
 CA_INCLUDE_IP="${CA_INCLUDE_IP:-false}"
 ACHILLES_INSTALLER_BIN="${ACHILLES_INSTALLER_BIN:-${REPO_ROOT}/achilles-installer}"
 CA_ROTATE="${CA_ROTATE:-false}"
+AUTH_MODE="${AUTH_MODE:-clerk}"
+
+# OIDC sign-in settings, in the order backend/.env gets them (AUTH_MODE=oidc).
+OIDC_KEYS=(OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_PROVIDER_NAME
+  OIDC_SCOPES OIDC_ROLE_CLAIM OIDC_ROLE_MAP OIDC_ORG_ID OIDC_SESSION_IDLE_MINUTES
+  OIDC_SESSION_MAX_HOURS OIDC_REVALIDATE_MINUTES OIDC_LOGOUT
+  OIDC_TOKEN_AUTH_METHOD OIDC_CA_CERT_FILE)
+# Where the backend container reads the provider CA: compose mounts
+# deploy/oidc there, and OIDC_CA_CERT_FILE is copied to deploy/oidc/ca.pem.
+OIDC_CA_COPY="${REPO_ROOT}/deploy/oidc/ca.pem"
+OIDC_CA_IN_CONTAINER="/etc/achilles/oidc/ca.pem"
+
+# True when $1 holds a single quote or a line break: such a value can't be
+# written as KEY='value' for compose's env-file parser.
+unquotable() { [[ "$1" == *"'"* || "$1" == *$'\n'* || "$1" == *$'\r'* ]]; }
+
+# env_line KEY VALUE: one KEY='value' line. Compose's env-file parser reads a
+# single-quoted value literally ($, #, spaces, double quotes, backslashes).
+# Every value it writes is checked with unquotable in the validate phase (a
+# failure here would land in the file being written).
+env_line() { printf "%s='%s'\n" "$1" "$2"; }
+
+# The AUTH_MODE an earlier run wrote to backend/.env (quotes dropped), or
+# nothing. Read, never sourced.
+existing_auth_mode() {
+  [ -f "${REPO_ROOT}/backend/.env" ] || return 0
+  sed -n 's/^AUTH_MODE=//p' "${REPO_ROOT}/backend/.env" | tail -n1 | tr -d "\"' \t\r"
+}
+
+# sign_in_error_lines: reads the backend's log on stdin and prints its last
+# sign-in or organization refusal (the marker line and its "   - " lines).
+# The backend restarts in a loop, so the log holds the same block many times.
+sign_in_error_lines() {
+  awk '
+    index($0, "❌ Sign-in configuration:") || index($0, "❌ Organization check failed") ||
+    index($0, "❌ This install already stores data") { n = 0; blk[++n] = $0; open = 1; next }
+    open && /^[ \t]+- / { blk[++n] = $0; next }
+    { open = 0 }
+    END { for (i = 1; i <= n; i++) print blk[i] }'
+}
 
 # HOSTS_ENTRY=true: keep exactly one "<ip> <domain> # projectachilles" line in
 # the hosts file, replacing any earlier one in place. The values are checked
@@ -282,9 +328,58 @@ ok config
 # 2. Collect + validate required values
 # ---------------------------------------------------------------------------
 phase validate "Validating settings"
+case "$AUTH_MODE" in
+  clerk|oidc) : ;;
+  *) die 'AUTH_MODE must be "clerk" or "oidc"' ;;
+esac
+# backend/.env is rewritten from the config on every run, so a config that
+# lost AUTH_MODE (an old copy, a hand-made one) would quietly switch an OIDC
+# install to Clerk.
+if [ "$AUTH_MODE" != oidc ] && [ "$(existing_auth_mode)" = oidc ] \
+  && ! flag_on "${ACHILLES_SWITCH_AUTH_MODE:-}"; then
+  die "This install signs in with OIDC (backend/.env), but ${CONFIG_FILE} does not say AUTH_MODE=oidc. Add AUTH_MODE and the OIDC_* settings to it; running on would switch the install to Clerk."
+fi
 prompt_var ACHILLES_DOMAIN "Public domain (e.g. achilles.example.com)"
-prompt_var CLERK_PUBLISHABLE_KEY "Clerk publishable key (pk_live_...)"
-prompt_var CLERK_SECRET_KEY "Clerk secret key (sk_live_...)" yes
+OIDC_CA_SRC=""
+if [ "$AUTH_MODE" = oidc ]; then
+  prompt_var OIDC_ISSUER "OIDC issuer URL (https://...)"
+  prompt_var OIDC_CLIENT_ID "OIDC client ID"
+  prompt_var OIDC_CLIENT_SECRET "OIDC client secret" yes
+  # Messages name the key, never the value: it may be the client secret.
+  for _k in "${OIDC_KEYS[@]}"; do
+    if unquotable "${!_k:-}"; then die "${_k} must not contain a single quote or a line break."; fi
+  done
+  if unquotable "$ACHILLES_DOMAIN"; then die "ACHILLES_DOMAIN must not contain a single quote or a line break."; fi
+  # Cheap checks only; the backend checks every setting when it starts.
+  case "$OIDC_ISSUER" in
+    https://?*|http://localhost|http://localhost[:/]*|http://127.0.0.1|http://127.0.0.1[:/]*) : ;;
+    *) die "OIDC_ISSUER must start with https:// (http:// only for localhost or 127.0.0.1)." ;;
+  esac
+  case "${OIDC_LOGOUT:-}" in
+    ''|local|provider) : ;;
+    *) die "Invalid OIDC_LOGOUT (expected: local | provider)" ;;
+  esac
+  case "${OIDC_TOKEN_AUTH_METHOD:-}" in
+    ''|basic|post) : ;;
+    *) die "Invalid OIDC_TOKEN_AUTH_METHOD (expected: basic | post)" ;;
+  esac
+  # A path on this server, absolute or relative to the repository root. The
+  # backend-env phase copies it to deploy/oidc/ca.pem for the container.
+  if [ -n "${OIDC_CA_CERT_FILE:-}" ]; then
+    case "$OIDC_CA_CERT_FILE" in
+      /*) OIDC_CA_SRC="$OIDC_CA_CERT_FILE" ;;
+      *)  OIDC_CA_SRC="${REPO_ROOT}/${OIDC_CA_CERT_FILE}" ;;
+    esac
+    if [ ! -f "$OIDC_CA_SRC" ] || [ ! -r "$OIDC_CA_SRC" ]; then
+      die "OIDC_CA_CERT_FILE: ${OIDC_CA_SRC} is not a readable file."
+    fi
+    grep -qF -- '-----BEGIN CERTIFICATE-----' "$OIDC_CA_SRC" \
+      || die "OIDC_CA_CERT_FILE: ${OIDC_CA_SRC} holds no PEM certificate (-----BEGIN CERTIFICATE-----)."
+  fi
+else
+  prompt_var CLERK_PUBLISHABLE_KEY "Clerk publishable key (pk_live_...)"
+  prompt_var CLERK_SECRET_KEY "Clerk secret key (sk_live_...)" yes
+fi
 
 case "$TLS_MODE" in
   acme-http)
@@ -461,12 +556,31 @@ ok caddy-render
 # 6. Write backend/.env (single source of truth for app config)
 # ---------------------------------------------------------------------------
 phase backend-env "Writing backend/.env"
+# The provider CA goes where compose mounts it on the backend. Written through
+# a temp file and a rename, so a symlink at deploy/oidc/ca.pem is replaced,
+# never written through. A copy left by an earlier run is never deleted: an
+# operator's OIDC_CA_CERT_FILE may be that very file.
+if [ -n "$OIDC_CA_SRC" ]; then
+  if [ "$OIDC_CA_SRC" -ef "$OIDC_CA_COPY" ]; then
+    c_ok "OIDC_CA_CERT_FILE is already deploy/oidc/ca.pem"
+  else
+    mkdir -p "$(dirname "$OIDC_CA_COPY")" || die "could not create $(dirname "$OIDC_CA_COPY")"
+    ca_tmp="$(mktemp "$(dirname "$OIDC_CA_COPY")/.ca.pem.XXXXXX")" || die "could not write in $(dirname "$OIDC_CA_COPY")"
+    if ! { cp -- "$OIDC_CA_SRC" "$ca_tmp" && chmod 0644 "$ca_tmp" && mv -f -- "$ca_tmp" "$OIDC_CA_COPY"; }; then
+      rm -f -- "$ca_tmp"
+      die "could not copy OIDC_CA_CERT_FILE to ${OIDC_CA_COPY}"
+    fi
+    c_ok "Copied OIDC_CA_CERT_FILE to deploy/oidc/ca.pem"
+  fi
+fi
 {
   echo "# Generated by deploy-server.sh on $(date -u +%FT%TZ) — do not commit."
   echo "NODE_ENV=production"
   echo "PORT=3000"
-  echo "CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
-  echo "CLERK_SECRET_KEY=${CLERK_SECRET_KEY}"
+  if [ "$AUTH_MODE" != oidc ]; then
+    echo "CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
+    echo "CLERK_SECRET_KEY=${CLERK_SECRET_KEY}"
+  fi
   echo "SESSION_SECRET=${SESSION_SECRET}"
   echo "ENCRYPTION_SECRET=${ENCRYPTION_SECRET}"
   echo "CLI_AUTH_SECRET=${CLI_AUTH_SECRET}"
@@ -489,6 +603,20 @@ phase backend-env "Writing backend/.env"
   [ -n "${AGENT_REPO_URL:-}" ]  && echo "AGENT_REPO_URL=${AGENT_REPO_URL}"
   [ -n "${AGENT_REPO_URL:-}" ]  && echo "AGENT_REPO_BRANCH=${AGENT_REPO_BRANCH}"
   [ -n "${GITHUB_TOKEN:-}" ]    && echo "GITHUB_TOKEN=${GITHUB_TOKEN}"
+  # Sign-in, OIDC mode: single-quoted (checked in validate), empty keys left
+  # out so the backend's defaults apply.
+  if [ "$AUTH_MODE" = oidc ]; then
+    env_line AUTH_MODE oidc
+    env_line PUBLIC_APP_URL "$PUBLIC_URL"
+    for _k in "${OIDC_KEYS[@]}"; do
+      [ -n "${!_k:-}" ] || continue
+      if [ "$_k" = OIDC_CA_CERT_FILE ]; then
+        env_line "$_k" "$OIDC_CA_IN_CONTAINER"
+      else
+        env_line "$_k" "${!_k}"
+      fi
+    done
+  fi
 } > "${REPO_ROOT}/backend/.env"
 chmod 600 "${REPO_ROOT}/backend/.env"
 c_ok "Wrote backend/.env (mode 600)"
@@ -507,8 +635,10 @@ COMPOSE_PROFILES=""
   echo "CADDY_IMAGE=${CADDY_IMAGE}"
   echo "CADDY_DNS_PROVIDER=${CADDY_DNS_PROVIDER:-}"
   echo "CADDY_DNS_TOKEN=${CADDY_DNS_TOKEN:-}"
-  echo "CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
-  echo "VITE_CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
+  if [ "$AUTH_MODE" != oidc ]; then
+    echo "CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
+    echo "VITE_CLERK_PUBLISHABLE_KEY=${CLERK_PUBLISHABLE_KEY}"
+  fi
   echo "SEED_ES=${SEED_ES}"
   echo "COMPOSE_PROFILES=${COMPOSE_PROFILES}"
   # Empty unless set: compose then publishes on every IPv4 and IPv6 address.
@@ -720,6 +850,24 @@ compose_up() {
   ( cd "$REPO_ROOT" && "${via[@]}" docker compose -f "$COMPOSE_FILE" up -d "$@" )
 }
 
+# start_stack ARGS...: compose_up, and when it fails in OIDC mode, the
+# backend's own reason from its log (a backend that refuses its sign-in
+# settings exits, restarts and never becomes healthy, so `up` only says
+# "unhealthy"). Returns compose_up's status.
+start_stack() {
+  local rc=0 lines
+  compose_up "$@" || rc=$?
+  [ "$rc" -ne 0 ] || return 0
+  if [ "$AUTH_MODE" = oidc ]; then
+    lines="$($DOCKER compose -f "$COMPOSE_FILE" logs --no-color --no-log-prefix --tail 60 backend 2>/dev/null \
+      | sign_in_error_lines)" || true
+    if [ -n "$lines" ]; then
+      printf 'The backend did not start (docker compose logs backend):\n%s\n' "$lines" >&2
+    fi
+  fi
+  return "$rc"
+}
+
 if [ "$RENDER_ONLY" = 0 ]; then
   phase up "Building and starting the stack (this can take several minutes)"
   # Compose stamps the images with it (label, and the backend's GIT_COMMIT
@@ -749,10 +897,10 @@ if [ "$RENDER_ONLY" = 0 ]; then
   retag_appliance_images
   if REBUILD_REASON="$(prebuilt_reuse_blocker)"; then
     c_ok "Using the pre-built images for ${ACHILLES_GIT_COMMIT:0:12}"
-    compose_up
+    start_stack
   else
     c_info "Rebuilding the backend and frontend images: ${REBUILD_REASON}"
-    compose_up --build
+    start_stack --build
   fi
   c_ok "Containers started"
   # `up` leaves a running Caddy alone when only the bind-mounted CA files
@@ -911,4 +1059,9 @@ if [ "$TLS_MODE" = "achilles-ca" ]; then
   echo "  • Health:  sudo curl -s --cacert ${CA_DIR}/public/root.crt ${PUBLIC_URL}/api/health"
 else
   echo "  • Health:  curl -sk ${PUBLIC_URL}/api/health"
+fi
+if [ "$AUTH_MODE" = oidc ]; then
+  echo "  • Sign-in: OIDC (${OIDC_ISSUER})"
+  echo "  • Register this redirect URI at the provider: ${PUBLIC_URL}/api/auth/oidc/callback"
+  echo "  • The first administrator is whoever holds the admin role value at the provider."
 fi

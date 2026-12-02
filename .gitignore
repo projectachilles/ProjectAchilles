@@ -111,6 +111,10 @@ wiki/node_modules/
 deploy/caddy/rendered/
 deploy/onprem/*.ps1
 deploy/onprem/*.sh
+# The OIDC provider CA scripts/deploy-server.sh copies from OIDC_CA_CERT_FILE
+# (the backend mounts the folder; only its placeholder is tracked).
+deploy/oidc/*
+!deploy/oidc/.gitkeep
 
 # On-prem installer binary (placed by scripts/install-onprem.sh)
 /achilles-installer
