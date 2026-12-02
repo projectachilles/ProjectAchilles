@@ -91,12 +91,17 @@ describe('GET /api/auth/settings', () => {
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body.success).toBe(true);
     expect(res.body.data).toEqual({
-      providerName: 'Contoso', issuer: config.issuer, clientId: config.clientId,
+      providerName: 'Contoso', issuer: config.issuer, clientId: config.clientId, tokenAuthMethod: 'basic',
       redirectUri: config.redirectUri, scopes: config.scopes, roleClaim: 'roles',
       roleMap: { admin: ['admin'], operator: [], analyst: [], explorer: [] },
       sessionIdleMinutes: 120, sessionMaxHours: 12, logout: 'local', privateCa: false, organizationId: null,
       revalidateMinutes: 60, refreshTokens: { users: 1, withToken: 1 },
     });
+  });
+
+  it('reports how the client authenticates to the token endpoint', async () => {
+    const { agent } = await signedIn(await buildApp({ ...config, tokenAuthMethod: 'post' }));
+    expect((await agent.get('/api/auth/settings')).body.data.tokenAuthMethod).toBe('post');
   });
 
   it('reports the re-check interval it runs with', async () => {

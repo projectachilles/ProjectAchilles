@@ -20,6 +20,9 @@ export interface OidcConfig {
   sessionMaxHours: number;
   revalidateMinutes: number;
   logout: 'local' | 'provider';
+  // How the client proves itself at the token endpoint: the secret in an HTTP
+  // Basic header (client_secret_basic) or in the request body (client_secret_post).
+  tokenAuthMethod: 'basic' | 'post';
   // An origin, no trailing slash.
   publicUrl: string;
   redirectUri: string;
@@ -175,6 +178,11 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
   if (logoutRaw === 'local' || logoutRaw === 'provider') logout = logoutRaw;
   else problems.push('OIDC_LOGOUT must be "local" or "provider"');
 
+  const tokenAuthRaw = read(env, 'OIDC_TOKEN_AUTH_METHOD') ?? 'basic';
+  let tokenAuthMethod: 'basic' | 'post' = 'basic';
+  if (tokenAuthRaw === 'basic' || tokenAuthRaw === 'post') tokenAuthMethod = tokenAuthRaw;
+  else problems.push('OIDC_TOKEN_AUTH_METHOD must be "basic" or "post"');
+
   // Read now so a wrong file stops the start; the sign-in reads it again when
   // it first contacts the provider. Problems name the variable, never the
   // file's content.
@@ -208,6 +216,7 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
     sessionMaxHours,
     revalidateMinutes,
     logout,
+    tokenAuthMethod,
     publicUrl,
     redirectUri: `${publicUrl}/api/auth/oidc/callback`,
     secureCookies: publicUrl.startsWith('https:'),

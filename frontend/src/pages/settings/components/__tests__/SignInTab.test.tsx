@@ -18,6 +18,7 @@ function settings(over: Partial<SignInSettings> = {}): SignInSettings {
     providerName: 'Contoso',
     issuer: 'https://login.example.org/tenant-1/v2.0',
     clientId: '6f1c0d2e-aaaa-bbbb-cccc-123456789012',
+    tokenAuthMethod: 'basic',
     redirectUri: 'https://console.example.org/api/auth/oidc/callback',
     scopes: 'openid profile email offline_access',
     roleClaim: 'groups',
@@ -63,6 +64,28 @@ describe('SignInTab', () => {
     expect(screen.getByText(
       'These settings decide who can become an administrator, so they can only be changed on the server that runs the console, not from this page.',
     )).toBeInTheDocument();
+  });
+
+  it('says on the client id row how the secret is sent', async () => {
+    getSettings.mockResolvedValue(settings());
+    const { unmount } = render(<SignInTab />);
+    expect(await screen.findByText('· secret sent in the header')).toBeInTheDocument();
+    expect(screen.getByText('6f1c0d2e-aaaa-bbbb-cccc-123456789012').closest('dd')).toHaveTextContent(
+      '6f1c0d2e-aaaa-bbbb-cccc-123456789012 · secret sent in the header',
+    );
+    unmount();
+    getSettings.mockResolvedValue(settings({ tokenAuthMethod: 'post' }));
+    render(<SignInTab />);
+    expect(await screen.findByText('· secret sent in the request body')).toBeInTheDocument();
+  });
+
+  it('says nothing of the secret when the server does not report the method', async () => {
+    const old: Partial<SignInSettings> = settings();
+    delete old.tokenAuthMethod;
+    getSettings.mockResolvedValue(old);
+    render(<SignInTab />);
+    await screen.findByText('6f1c0d2e-aaaa-bbbb-cccc-123456789012');
+    expect(screen.queryByText(/secret sent/)).not.toBeInTheDocument();
   });
 
   it('lists each role with its provider values, in order, and (none) for an empty one', async () => {

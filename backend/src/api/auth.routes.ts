@@ -380,6 +380,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         providerName: config.providerName,
         issuer: config.issuer,
         clientId: config.clientId,
+        tokenAuthMethod: config.tokenAuthMethod,
         redirectUri: config.redirectUri,
         scopes: config.scopes,
         roleClaim: config.roleClaim,

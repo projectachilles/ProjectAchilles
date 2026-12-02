@@ -5,6 +5,8 @@ export interface SignInSettings {
   providerName: string;
   issuer: string;
   clientId: string;
+  /** Where the client secret goes at the token endpoint: the Authorization header or the request body. */
+  tokenAuthMethod: 'basic' | 'post';
   redirectUri: string;
   /** One space-separated string. */
   scopes: string;
