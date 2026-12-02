@@ -33,6 +33,8 @@ vi.mock('express-rate-limit', () => ({
 }));
 
 const SECRET = 'test-cli-secret';
+// The real signer, kept before any test spies on it.
+const jwtSign = jwt.sign.bind(jwt) as typeof jwt.sign;
 const sha256 = (v: string) => crypto.createHash('sha256').update(v).digest('hex');
 const callableAuth = <T extends Record<string, unknown>>(value: T): T & (() => T) =>
   Object.assign(() => value, value);
@@ -624,6 +626,72 @@ describe('a CLI sign-in lasts 7 days, and each refresh token is used once', () =
     expect(payload.exp - payload.iat).toBe(60 * 60);
     expect(payload.exp * 1000).toBe(now + 60 * 60 * 1000);
     expect(res.body.data.expires_at).toBe(new Date(now + 60 * 60 * 1000).toISOString());
+  });
+
+  it('refuses a refresh whose sign-in ends while the user is being checked: row gone, nothing inserted', async () => {
+    const first = await poll(storeVerifiedCode()); // at T0
+    const end = T0 + 7 * DAY;
+    vi.setSystemTime(end - 30 * 60 * 1000);
+    getUser.mockImplementation(async () => {
+      vi.setSystemTime(end + 1000);
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(first.body.data.refresh_token);
+    expect(getUser).toHaveBeenCalled();
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(rowsFor('user_1')).toHaveLength(0);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_refresh_tokens').get()).toEqual({ n: 0 });
+  });
+
+  it('signs the refreshed access token before the old row is swapped', async () => {
+    const token = storeRefreshToken();
+    const sign = vi.spyOn(jwt, 'sign');
+    const oldRowAtSign: number[] = [];
+    sign.mockImplementation(((...args: Parameters<typeof jwt.sign>) => {
+      oldRowAtSign.push(rowsFor('user_1').filter((r) => r.token_hash === sha256(token)).length);
+      return jwtSign(...args);
+    }) as typeof jwt.sign);
+    try {
+      const res = await refresh(token);
+      expect(res.status).toBe(200);
+      expect(oldRowAtSign).toEqual([1]);
+      expect(jwt.verify(res.body.data.access_token, SECRET)).toMatchObject({ sub: 'user_1' });
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
+  it('signs the access token of a poll before the code is taken', async () => {
+    const code = storeVerifiedCode();
+    const sign = vi.spyOn(jwt, 'sign');
+    const codeAtSign: number[] = [];
+    sign.mockImplementation(((...args: Parameters<typeof jwt.sign>) => {
+      codeAtSign.push(codeCount());
+      return jwtSign(...args);
+    }) as typeof jwt.sign);
+    try {
+      const res = await poll(code);
+      expect(res.status).toBe(200);
+      expect(codeAtSign).toEqual([1]);
+      expect(jwt.verify(res.body.data.access_token, SECRET)).toMatchObject({ sub: 'user_1' });
+    } finally {
+      sign.mockRestore();
+    }
+  });
+
+  it('a swap that fails after signing returns no token', async () => {
+    // Another refresh takes the row between the identity check and the swap.
+    const token = storeRefreshToken();
+    getUser.mockImplementation(async () => {
+      testDb.prepare('DELETE FROM cli_refresh_tokens WHERE token_hash = ?').run(sha256(token));
+      return { id: 'user_1', banned: false, locked: false, publicMetadata: { role: 'admin' } };
+    });
+    const res = await refresh(token);
+    expect(res.status).toBe(401);
+    expect(res.body.data).toBeUndefined();
+    expect(JSON.stringify(res.body)).not.toMatch(/eyJ/);
+    expect(rowsFor('user_1')).toHaveLength(0);
   });
 
   it('refuses a refresh that would leave a token of less than a second, and removes the row', async () => {

@@ -240,6 +240,23 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
   const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
   const expiresAt = new Date(now + ttlSeconds * 1000).toISOString();
 
+  // Signed before the code is taken, so the token's iat is never later than
+  // a revocation that lands after the swap; discarded if the swap fails.
+  const accessToken = jwt.sign(
+    {
+      sub: code.user_id,
+      org_id: code.org_id,
+      role,
+      type: 'cli',
+    },
+    secret,
+    {
+      expiresIn: ttlSeconds,
+      issuer: CLI_TOKEN_ISSUER,
+      audience: cliTokenAudience(),
+    },
+  );
+
   // A device code is good for one sign-in. The check above waits on Clerk, so
   // by now another poll of this code may have used it, or the user's CLI
   // sessions may have been ended (which deletes it). Take the code and store
@@ -269,21 +286,6 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     // Same answer as any later poll of a code that is gone.
     throw new AppError('Unknown device code', 404);
   }
-
-  const accessToken = jwt.sign(
-    {
-      sub: code.user_id,
-      org_id: code.org_id,
-      role,
-      type: 'cli',
-    },
-    secret,
-    {
-      expiresIn: ttlSeconds,
-      issuer: CLI_TOKEN_ISSUER,
-      audience: cliTokenAudience(),
-    },
-  );
 
   res.json({
     success: true,
@@ -352,6 +354,23 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
   if (ended(now)) refuseEnded();
   // The last token of a sign-in ends with it.
   const ttlSeconds = accessTokenTtlSeconds(sessionEnd, now);
+  const newExpiresAt = new Date(now + ttlSeconds * 1000).toISOString();
+  // Signed before the swap, so the token's iat is never later than a
+  // revocation that lands after it; discarded if the swap fails.
+  const accessToken = jwt.sign(
+    {
+      sub: stored.user_id,
+      org_id: stored.org_id,
+      role,
+      type: 'cli',
+    },
+    secret,
+    {
+      expiresIn: ttlSeconds,
+      issuer: CLI_TOKEN_ISSUER,
+      audience: cliTokenAudience(),
+    },
+  );
 
   // A refresh token is good for one refresh. The check above waits on the
   // identity directory, so by now another refresh of this token may have used
@@ -379,23 +398,6 @@ router.post('/refresh', refreshLimiter, validate(RefreshTokenSchema), asyncHandl
     // Same answer as a refresh token that is gone.
     throw new AppError('Invalid or expired refresh token', 401);
   }
-
-  // Issue new access token
-  const newExpiresAt = new Date(now + ttlSeconds * 1000).toISOString();
-  const accessToken = jwt.sign(
-    {
-      sub: stored.user_id,
-      org_id: stored.org_id,
-      role,
-      type: 'cli',
-    },
-    secret,
-    {
-      expiresIn: ttlSeconds,
-      issuer: CLI_TOKEN_ISSUER,
-      audience: cliTokenAudience(),
-    },
-  );
 
   res.json({
     success: true,

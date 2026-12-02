@@ -10,8 +10,9 @@
  * - AbortController support
  */
 
-import { getServerUrl } from '../config/store.js';
-import { getAccessToken, loadTokens, saveTokens, isTokenExpired, type StoredTokens } from '../auth/token-store.js';
+import { existsSync } from 'fs';
+import { getServerUrl, getAuthFilePath } from '../config/store.js';
+import { loadTokens, saveTokens, isTokenExpired, isSignInEnded, type StoredTokens } from '../auth/token-store.js';
 import { USER_AGENT } from '../config/constants.js';
 
 export class ApiError extends Error {
@@ -26,9 +27,25 @@ export class ApiError extends Error {
 }
 
 export class AuthError extends ApiError {
-  constructor(message = 'Not authenticated. Run `achilles login` first.') {
+  /**
+   * @param suggestLogin false when signing in again would not help (the
+   *   server's refusal says what to do instead); the CLI then prints no
+   *   "Run achilles login" line after the message.
+   */
+  constructor(
+    message = 'Not authenticated. Run `achilles login` first.',
+    public suggestLogin = true,
+  ) {
     super(message, 401);
     this.name = 'AuthError';
+  }
+}
+
+/** The sign-in reached its end (it lasts 7 days); only a new login helps. */
+export class SignInEndedError extends AuthError {
+  constructor() {
+    super('Your CLI sign-in has ended (it lasts 7 days).');
+    this.name = 'SignInEndedError';
   }
 }
 
@@ -46,11 +63,25 @@ export class SignInUnconfirmedError extends Error {
 /** The server renewed the sign-in but the answer could not be used or stored. */
 export class RenewedUnusableError extends AuthError {
   constructor() {
-    super('The server renewed your sign-in, but the answer could not be used. Run achilles login.');
+    super('The server renewed your sign-in, but the answer could not be used.');
   }
 }
 
 const REFRESH_RACE_WAIT_MS = 300;
+/** A token file that cannot be read after a refresh is read once more after this. */
+const UNREADABLE_RETRY_MS = 100;
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The `error` text of a JSON answer, if it has one. */
+async function errorText(resp: Response): Promise<string | null> {
+  try {
+    const body = (await resp.json()) as { error?: unknown } | null;
+    return body && typeof body.error === 'string' && body.error ? body.error : null;
+  } catch {
+    return null;
+  }
+}
 
 function sameSignIn(a: StoredTokens, b: StoredTokens): boolean {
   return a.user_id === b.user_id && a.org_id === b.org_id;
@@ -97,30 +128,30 @@ class HttpClient {
   }
 
   private async getAuthHeaders(): Promise<Record<string, string>> {
-    const token = getAccessToken();
-    if (!token) {
-      // Try refresh
-      const stored = loadTokens();
-      if (stored && stored.refresh_token && isTokenExpired(stored)) {
-        const refreshed = await this.refreshToken(stored);
-        if (refreshed) return { Authorization: `Bearer ${refreshed}` };
-      }
-      throw new AuthError();
+    // Read once: every read and write of a refresh uses this file, even if
+    // another terminal switches profile meanwhile.
+    const authFile = getAuthFilePath();
+    const stored = loadTokens(authFile);
+    if (stored && !isTokenExpired(stored)) return { Authorization: `Bearer ${stored.access_token}` };
+    if (stored && stored.refresh_token) {
+      return { Authorization: `Bearer ${await this.refreshToken(stored, authFile)}` };
     }
-    return { Authorization: `Bearer ${token}` };
+    throw new AuthError();
   }
 
   /**
    * Swap the stored refresh token for a new pair and save it before the new
-   * access token is used. Returns null when the server refused the token (the
-   * caller raises AuthError). Throws SignInUnconfirmedError when the server
-   * could not answer (stored tokens untouched), and AuthError when the server
-   * renewed the sign-in but the answer could not be used or saved (the old
-   * refresh token is dead, so retrying cannot work).
+   * access token is used. Throws AuthError when the server refused the token
+   * (with the server's own text when it gave one), SignInEndedError when the
+   * sign-in has ended, SignInUnconfirmedError when the server could not answer
+   * or its answer proves nothing (stored tokens untouched), and
+   * RenewedUnusableError when the server renewed the sign-in but the answer
+   * could not be used or saved (the old refresh token is spent, so retrying
+   * cannot work).
    */
-  private async refreshToken(stored: StoredTokens): Promise<string | null> {
-    // The sign-in itself has ended: the server would answer 401.
-    if (stored.session_expires_at && Date.parse(stored.session_expires_at) <= Date.now()) return null;
+  private async refreshToken(stored: StoredTokens, authFile: string): Promise<string> {
+    // The server would answer 401, or issue a token already too short to use.
+    if (isSignInEnded(stored)) throw new SignInEndedError();
 
     let resp: Response;
     try {
@@ -134,41 +165,73 @@ class HttpClient {
     }
     if (resp.status >= 500 || resp.status === 429) throw new SignInUnconfirmedError();
 
-    if (resp.status === 401) return this.adoptOtherProcessTokens(stored);
-    if (!resp.ok) return null;
+    if (resp.status === 401) {
+      const text = await errorText(resp);
+      const adopted = await this.adoptOtherProcessTokens(stored, authFile);
+      if (adopted) return adopted;
+      // A refusal that says to try again (a locked account) keeps the sign-in:
+      // a new login would not help.
+      throw text ? new AuthError(text, !/try again/i.test(text)) : new AuthError();
+    }
+    if (!resp.ok) throw new AuthError();
 
     type Answer = {
-      success: boolean;
-      data?: { access_token: string; refresh_token?: string; expires_at: string; session_expires_at?: string };
-    };
+      success?: boolean;
+      data?: { access_token?: unknown; refresh_token?: string; expires_at?: unknown; session_expires_at?: string };
+    } | null;
     let answer: Answer;
     try {
       answer = (await resp.json()) as Answer;
     } catch {
+      // Not JSON (a captive portal, a proxy page): it proves nothing.
+      throw new SignInUnconfirmedError();
+    }
+    if (answer && answer.success === false) throw new AuthError();
+    const fresh = answer?.data;
+    if (
+      !fresh ||
+      typeof fresh.access_token !== 'string' || !fresh.access_token ||
+      typeof fresh.expires_at !== 'string' || Number.isNaN(Date.parse(fresh.expires_at))
+    ) {
       throw new RenewedUnusableError();
     }
-    if (answer && answer.success === false) return null;
-    const fresh = answer?.data;
-    if (!fresh || typeof fresh.access_token !== 'string' || !fresh.access_token) throw new RenewedUnusableError();
+    const accessToken = fresh.access_token;
 
     // Only the file this process started from may be rewritten: if another
     // sign-in (or a logout) replaced it meanwhile it is not ours any more, and
     // the new access token serves this request from memory only.
-    const current = loadTokens();
-    if (current && sameSignIn(current, stored) && current.refresh_token === stored.refresh_token) {
+    if (await this.stillOurs(stored, authFile)) {
       try {
         saveTokens({
           ...stored,
-          access_token: fresh.access_token,
+          access_token: accessToken,
           refresh_token: fresh.refresh_token ?? stored.refresh_token,
           expires_at: fresh.expires_at,
           ...(fresh.session_expires_at ? { session_expires_at: fresh.session_expires_at } : {}),
-        });
+        }, authFile);
       } catch {
         throw new RenewedUnusableError();
       }
     }
-    return fresh.access_token;
+    return accessToken;
+  }
+
+  /**
+   * May the refreshed tokens be written over the file? Not when it is gone (a
+   * logout) or holds another sign-in. A file that is there but cannot be read
+   * is read once more; if it still cannot be read it is overwritten, because
+   * dropping the new tokens would lose the sign-in.
+   */
+  private async stillOurs(stored: StoredTokens, authFile: string): Promise<boolean> {
+    if (!existsSync(authFile)) return false;
+    let current = loadTokens(authFile);
+    if (!current) {
+      await wait(UNREADABLE_RETRY_MS);
+      if (!existsSync(authFile)) return false;
+      current = loadTokens(authFile);
+      if (!current) return true;
+    }
+    return sameSignIn(current, stored) && current.refresh_token === stored.refresh_token;
   }
 
   /**
@@ -176,9 +239,9 @@ class HttpClient {
    * token and be about to save (or have saved) its new pair. Adopt it only if
    * it is the same sign-in (same user and organization).
    */
-  private async adoptOtherProcessTokens(stored: StoredTokens): Promise<string | null> {
+  private async adoptOtherProcessTokens(stored: StoredTokens, authFile: string): Promise<string | null> {
     const adopt = (): StoredTokens | 'other' | null => {
-      const current = loadTokens();
+      const current = loadTokens(authFile);
       if (!current || !sameSignIn(current, stored)) return 'other';
       const changed =
         current.refresh_token !== stored.refresh_token ||
@@ -188,7 +251,7 @@ class HttpClient {
     let found = adopt();
     if (found === null) {
       // The winner may not have written yet.
-      await new Promise((resolve) => setTimeout(resolve, REFRESH_RACE_WAIT_MS));
+      await wait(REFRESH_RACE_WAIT_MS);
       found = adopt();
     }
     return found && found !== 'other' ? found.access_token : null;
