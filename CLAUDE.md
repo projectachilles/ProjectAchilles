@@ -215,6 +215,8 @@ router.get('/resource/:id', asyncHandler(async (req, res) => {
 
 Error response format: `{ success: false, error: "message" }`
 
+An error that is not the console's own (an `AppError`, or one of Express's own `http-errors`) and carries 401, 403 or 407 is another service's refusal, and `errorHandler` answers it as 502. Never build an `AppError` from another service's status directly: pass it through `responseStatus(err).status` or `upstreamStatus(status)` (`error.middleware.ts`, both backends), as `wrapEsError` and the Clerk invitation errors do.
+
 ### Bundle Results Ingestion
 
 Both cyber-hygiene bundle tests and multi-stage intel-driven tests produce per-control/per-stage results that are fanned out into individual Elasticsearch documents for granular tracking. The same `bundle_results.json` protocol and backend ingestion pipeline handles both.

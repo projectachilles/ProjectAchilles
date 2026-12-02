@@ -8,6 +8,7 @@
 // response action against the console. Write requests are additionally
 // restricted to a closed allowlist of action paths.
 
+import { AppError } from '../../middleware/error.middleware.js';
 import type {
   SentinelOneCredentials,
   SentinelOnePermissionMode,
@@ -64,10 +65,9 @@ export class SentinelOneApiError extends Error {
 }
 
 /** Raised when a write is attempted by a read-only integration. */
-export class SentinelOnePermissionError extends Error {
-  readonly statusCode = 403;
+export class SentinelOnePermissionError extends AppError {
   constructor(message: string) {
-    super(message);
+    super(message, 403);
     this.name = 'SentinelOnePermissionError';
   }
 }

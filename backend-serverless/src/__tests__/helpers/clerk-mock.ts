@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { AppError } from '../../middleware/error.middleware.js';
 
 /**
  * Mock Clerk middleware for testing. Import for side effects:
@@ -29,7 +30,7 @@ vi.mock('../../middleware/clerk.middleware.js', () => ({
   // Same rule as the real one: only a caller with an org can mismatch.
   validateRequestOrgId: (reqOrgId: string, auth: any) => {
     if (auth?.orgId && reqOrgId !== auth.orgId) {
-      throw Object.assign(new Error('org_id does not match your organization'), { statusCode: 403, isOperational: true });
+      throw new AppError('org_id does not match your organization', 403);
     }
   },
 }));

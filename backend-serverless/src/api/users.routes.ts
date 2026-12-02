@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { clerkClient } from '@clerk/express';
-import { asyncHandler, AppError } from '../middleware/error.middleware.js';
+import { asyncHandler, AppError, upstreamStatus } from '../middleware/error.middleware.js';
 import { validate } from '../middleware/validation.js';
 import { requireClerkAuth, requirePermission, getUserId } from '../middleware/clerk.middleware.js';
 import { InviteUserSchema, SetRoleSchema } from '../schemas/users.schemas.js';
@@ -52,7 +52,7 @@ router.post('/invite', validate(InviteUserSchema), asyncHandler(async (req, res)
   } catch (err: unknown) {
     const clerkErr = err as { status?: number; errors?: Array<{ message?: string; longMessage?: string; code?: string }> };
     const detail = clerkErr.errors?.[0]?.longMessage || clerkErr.errors?.[0]?.message || String(err);
-    throw new AppError(detail, clerkErr.status || 500);
+    throw new AppError(detail, upstreamStatus(clerkErr.status));
   }
 
   res.json({

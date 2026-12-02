@@ -4,6 +4,7 @@ import { attackSimulationExclusions } from '../attack-simulation-filter.js';
 import { edrDetectedTerms, edrOwnDetectedClause } from '../../outcomes/vendors.js';
 import { EDR_PREVENTED_ERROR_STAGE } from '../../reports/stageOutcome.js';
 import { versionStateClauses } from '../testVersionState.js';
+import { AppError } from '../../../middleware/error.middleware.js';
 
 /** The scored-results gate: a conclusive code, or an error stage the EDR's own alert says it stopped. */
 const SCORED = { bool: { should: [{ terms: { 'event.ERROR': [101, 105, 126, 127] } }, EDR_PREVENTED_ERROR_STAGE], minimum_should_match: 1 } };
@@ -2758,7 +2759,7 @@ describe('elasticsearch.ts', () => {
       await expect(
         svc.archiveByGroupKeys([`standalone::uuid-001::host-a::${EVENT_TIME_MS}`]),
       ).rejects.toMatchObject({
-        statusCode: 403,
+        statusCode: 502,
         message: expect.stringContaining('indices.exists'),
       });
     });
@@ -2788,9 +2789,45 @@ describe('elasticsearch.ts', () => {
       await expect(
         svc.archiveByGroupKeys([`standalone::uuid-001::host-a::${EVENT_TIME_MS}`]),
       ).rejects.toMatchObject({
-        statusCode: 403,
+        statusCode: 502,
         message: expect.stringMatching(/indices:admin\/create.*unauthorized/),
       });
+    });
+
+    // A refusal by Elasticsearch is not the caller's own credentials being refused:
+    // the AppError carries 502 for 401/403/407, and Elasticsearch's status otherwise.
+    it.each([
+      [401, 502],
+      [403, 502],
+      [407, 502],
+      [404, 404],
+      [500, 500],
+      [429, 429],
+      [undefined, 500],
+    ])('answers an indices.exists failure of status %s with %s, message unchanged', async (esStatus, expected) => {
+      const esError = Object.assign(new Error('Response Error'), {
+        statusCode: esStatus,
+        meta: { body: { error: { type: 'security_exception', reason: 'no privilege' } } },
+      });
+      mockIndicesExists.mockRejectedValueOnce(esError);
+
+      const svc = createService({ indexPattern: 'achilles-results-*' });
+      const thrown = await svc
+        .archiveByGroupKeys([`standalone::uuid-001::host-a::${EVENT_TIME_MS}`])
+        .catch((e: unknown) => e);
+      expect(thrown).toBeInstanceOf(AppError);
+      expect((thrown as AppError).statusCode).toBe(expected);
+      expect((thrown as AppError).message).toBe('Archive indices.exists(archived-achilles-results): no privilege');
+    });
+
+    it('logs Elasticsearch\'s own status, not the answered one', async () => {
+      const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const esError = Object.assign(new Error('Response Error'), { statusCode: 403, meta: { body: undefined } });
+      mockIndicesExists.mockRejectedValueOnce(esError);
+      const svc = createService({ indexPattern: 'achilles-results-*' });
+      await svc.archiveByGroupKeys([`standalone::uuid-001::host-a::${EVENT_TIME_MS}`]).catch(() => {});
+      expect(spy.mock.calls.some((c) => String(c[0]).includes('status=403'))).toBe(true);
+      spy.mockRestore();
     });
 
     it('surfaces ES error when reindex fails', async () => {
@@ -2812,7 +2849,7 @@ describe('elasticsearch.ts', () => {
       await expect(
         svc.archiveByGroupKeys([`standalone::uuid-001::host-a::${EVENT_TIME_MS}`]),
       ).rejects.toMatchObject({
-        statusCode: 403,
+        statusCode: 502,
         message: expect.stringContaining('no privilege [write]'),
       });
     });
@@ -2867,7 +2904,7 @@ describe('elasticsearch.ts', () => {
 
       const svc = createService({ indexPattern: 'achilles-results-*' });
       await expect(svc.archiveByDateRange('2020-01-01T00:00:00Z')).rejects.toMatchObject({
-        statusCode: 403,
+        statusCode: 502,
         message: expect.stringContaining('no privilege [delete]'),
       });
     });
