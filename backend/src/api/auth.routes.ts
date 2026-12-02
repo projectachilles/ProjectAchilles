@@ -317,6 +317,10 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         loggedNoRefreshToken = true;
         console.warn('[auth] The provider issued no refresh token: users are checked only when they sign in');
       }
+      // Write lock first (immediate): this transaction reads before it
+      // writes, and SQLite does not wait for a lock when a read transaction
+      // turns into a write one, so another process writing in between would
+      // fail the sign-in at once (SQLITE_BUSY) instead of waiting for it.
       const session = db.transaction(() => {
         // The role stored before this sign-in, as text. A first sign-in has
         // none, and an unchanged role leaves the CLI sessions alone (an
@@ -328,7 +332,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         setUserSessionsRole(user.id, role);
         if (carried !== undefined) revokeSession(carried);
         return createSession({ userId: user.id, role, kind: 'oidc' }, lifetimes);
-      })();
+      }).immediate();
       res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: config.sessionMaxHours * 3_600_000 });
       res.redirect(302, safeReturnTo(tx.returnTo));
     } catch (err) {
