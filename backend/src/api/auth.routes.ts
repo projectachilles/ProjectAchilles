@@ -20,6 +20,7 @@ import {
 } from '../services/auth/breakGlass.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
+import { canonicalPath } from '../middleware/csrf.middleware.js';
 import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
 import { isAuthUnavailable, PROVIDER_UNREACHABLE } from '../middleware/providerUnreachable.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
@@ -143,18 +144,21 @@ function openTx(sealed: string, now: number): SignInTx | null {
   return { state, nonce, verifier, returnTo, expiresAt };
 }
 
+// The paths whose query holds a secret, in canonical form.
+const SECRET_QUERY_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/callback', '/api/auth/break-glass']);
+
 /**
  * A request URL as the request log may show it. The provider's callback
  * carries the authorization code and state in its query, and a break-glass
- * link carries its token, so for those paths
- * (matched as Express routes it: any case, an optional trailing slash) only
- * the path is kept.
+ * link carries its token, so for those paths (matched in canonical form, as
+ * the CSRF guard matches its exempt paths: any case, any run of slashes, a
+ * trailing slash, a leading scheme and host) only the path is kept.
  */
 export function logSafeUrl(url: string): string {
   const q = url.indexOf('?');
   if (q < 0) return url;
   const path = url.slice(0, q);
-  return /^\/api\/auth\/(?:oidc\/callback|break-glass)\/?$/i.test(path) ? `${path}?[redacted]` : url;
+  return SECRET_QUERY_PATHS.has(canonicalPath(path)) ? `${path}?[redacted]` : url;
 }
 
 const HTML_ESCAPES: Readonly<Record<string, string>> = {

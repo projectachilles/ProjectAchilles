@@ -83,7 +83,7 @@ function withRoutes(app: express.Express): express.Express {
     res.json({ called: raw ? raw() : null, fields: raw ? { ...raw } : null });
   });
   // The sign-in routes and the session route, as paths only: what the middleware left for them.
-  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session', '/api/auth/break-glass'], (req, res) => {
+  app.all(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/session', '/api/auth/break-glass', '/api/auth/oidc/loginx'], (req, res) => {
     const raw = (req as unknown as { auth?: unknown }).auth;
     res.json({
       principal: raw !== undefined,
@@ -334,7 +334,9 @@ describe('oidcSessionAuth', () => {
       .toMatchObject({ principal: false, session: null, unavailable: true });
   });
 
-  it.each(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/callback?code=c&state=s'])(
+  it.each(['/api/auth/config', '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/oidc/callback?code=c&state=s',
+    // Every spelling Express routes there, as the CSRF guard matches its exempt paths.
+    '/api/auth/oidc/login/', '/API/auth/config'])(
     'does not check the session, and sets no principal and no flag, for GET %s', async (path) => {
       ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
       const res = await request(app()).get(path).set('Cookie', cookie);
@@ -356,9 +358,7 @@ describe('oidcSessionAuth', () => {
     ['POST', '/api/auth/oidc/login'],
     ['POST', '/api/auth/oidc/callback'],
     ['GET', '/api/auth/session'],
-    // Matched exactly, as the CSRF guard matches its exempt paths: no other spelling is exempt.
-    ['GET', '/api/auth/oidc/login/'],
-    ['GET', '/API/auth/config'],
+    ['GET', '/api/auth/oidc/loginx'],
   ])('still checks the session for %s %s', async (method, path) => {
     const req = method === 'POST' ? request(app()).post(path) : method === 'PUT' ? request(app()).put(path) : request(app()).get(path);
     const res = await req.set('Cookie', cookie);

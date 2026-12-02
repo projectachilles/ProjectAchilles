@@ -16,7 +16,7 @@ import {
 } from '../services/auth/breakGlass.js';
 import type { AppRole } from '../types/roles.js';
 import { ADMIN_API_KEY_PERMISSIONS } from './apiKeyAuth.middleware.js';
-import { EXEMPT_GET_PATHS, TOKEN_EXEMPT_POST_PATHS, pathOf } from './csrf.middleware.js';
+import { EXEMPT_GET_PATHS, TOKEN_EXEMPT_POST_PATHS, canonicalPathOf } from './csrf.middleware.js';
 
 /** What the session routes and the CSRF guard read from `res.locals.oidcSession`. */
 export interface OidcRequestSession {
@@ -54,7 +54,7 @@ const UNCHECKED_GET_PATHS: ReadonlySet<string> = new Set([...EXEMPT_GET_PATHS, '
 // provider is down, and it ends the session the browser carried (the route
 // reads the cookie itself). The CSRF guard still checks where it came from.
 function unchecked(req: Request): boolean {
-  const path = pathOf(req);
+  const path = canonicalPathOf(req);
   return (req.method === 'GET' && UNCHECKED_GET_PATHS.has(path))
     || (req.method === 'POST' && TOKEN_EXEMPT_POST_PATHS.has(path));
 }

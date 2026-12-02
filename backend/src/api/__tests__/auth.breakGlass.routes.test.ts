@@ -464,3 +464,60 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     expect(lines.join('')).not.toContain(t);
   });
 });
+
+describe('the break-glass path, however its slashes and case are written', () => {
+  // The spellings Express routes to the break-glass route.
+  const ROUTED = ['/api/auth//break-glass', '/API/Auth/Break-Glass', '/api/auth/break-glass/', '/api/auth//break-glass/'];
+
+  it('the request log redacts the token in every spelling, routed or not', () => {
+    for (const path of [...ROUTED, '//api/auth/break-glass', '///api//auth//break-glass//', '/api//auth/oidc//callback',
+      'http://achilles.example.invalid/api/auth/break-glass', 'HTTPS://achilles.example.invalid//api/auth//break-glass']) {
+      expect(logSafeUrl(`${path}?t=SECRET-TOKEN`)).toBe(`${path}?[redacted]`);
+    }
+    expect(logSafeUrl('/api/auth/break-glassx?t=1')).toBe('/api/auth/break-glassx?t=1');
+    expect(logSafeUrl('/api/auth/glass/break-glass?t=1')).toBe('/api/auth/glass/break-glass?t=1');
+  });
+
+  it.each(ROUTED)('GET %s shows the page, reads nothing and checks no carried session', async (path) => {
+    const user = upsertSignedInUser(
+      { issuer: config.issuer, subject: 's1', name: 'Ana', email: 'ana@example.org', claims: {} } as never, 'admin', new Date(), 'refresh-token-1',
+    );
+    testDb.prepare('UPDATE auth_users SET validated_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 30 * 24 * 3_600_000).toISOString(), user.id);
+    const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 24 * 60 });
+    const t = fresh();
+    p.down(true);
+    const before = p.requestUrls().length;
+    dbReads.n = 0;
+    const res = await request(app).get(`${path}?t=${t}`).set('Cookie', `${SESSION}=${carried.cookieValue}`)
+      .set('Sec-Fetch-Site', 'cross-site').set('Origin', 'https://mail.example.invalid');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`value="${t}"`);
+    expect(dbReads.n).toBe(0);
+    expect(p.requestUrls().length).toBe(before);
+  });
+
+  it.each(ROUTED)('POST %s opens the session from the console\'s page, with a carried session checked nowhere', async (path) => {
+    const user = upsertSignedInUser(
+      { issuer: config.issuer, subject: 's1', name: 'Ana', email: 'ana@example.org', claims: {} } as never, 'admin', new Date(), 'refresh-token-1',
+    );
+    testDb.prepare('UPDATE auth_users SET validated_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 30 * 24 * 3_600_000).toISOString(), user.id);
+    const carried = createSession({ userId: user.id, role: 'admin', kind: 'oidc' }, { idleMinutes: 120, maxHours: 24 * 60 });
+    p.down(true);
+    const before = p.requestUrls().length;
+    const res = await open(fresh(), { path, cookie: `${SESSION}=${carried.cookieValue}`, site: 'same-origin' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/');
+    expect(p.requestUrls().length).toBe(before);
+  });
+
+  it.each(ROUTED)('POST %s from another site is refused, with no session carried', async (path) => {
+    const t = fresh();
+    const res = await open(t, { path, origin: 'https://evil.example.invalid', site: 'cross-site' });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('cross_site');
+    expect(redeem.calls).toBe(0);
+    expect(unspent()).toBe(1);
+  });
+});

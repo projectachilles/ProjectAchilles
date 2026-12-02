@@ -57,6 +57,8 @@ ORDINARY='/api/health?probe=VISIBLE'
 BG_MARKER='Zk3_-Qx9LmN2vB7tR4yH8cWdE1uJ5aGpS0oXiKfTzYq'
 [ "${#BG_MARKER}" -eq 43 ] || { echo "BG_MARKER must be 43 characters" >&2; exit 2; }
 BREAKGLASS="/api/auth/break-glass?t=${BG_MARKER}"
+# The same link with doubled slashes, which the backend routes too.
+BREAKGLASS_SLASHES="//api/auth//break-glass?t=${BG_MARKER}"
 
 skip() { echo "SKIP: $*" >&2; exit "$SKIP"; }
 
@@ -234,7 +236,7 @@ wait_ready "${RUN_ID}-caddy" "http://127.0.0.1:8080${ORDINARY%%\?*}?ready=1"
 wait_ready "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80/?ready=1"
 wait_ready "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80/?ready=1"
 
-for path in "$CALLBACK" "$BREAKGLASS" "$ORDINARY"; do
+for path in "$CALLBACK" "$BREAKGLASS" "$BREAKGLASS_SLASHES" "$ORDINARY"; do
   get "${RUN_ID}-caddy" "http://127.0.0.1:8080${path}"
   get "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${path}"
   get "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80${path}"
@@ -260,6 +262,22 @@ check_config "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host"
 check_headers "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${BREAKGLASS}"
 check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED" "$NGINX_BG_REDACTED" "$NGINX_POST"
 check_config "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors"
+# The VITE_API_URL mode has no proxy blocks left: the entrypoint deleted the
+# secret paths' location with /api/ and /ws (the stub's network has a
+# `backend`, so nginx -t alone would not notice one left behind).
+if docker exec "${RUN_ID}-nginx-direct-cors" grep -qE 'location (~|/api/|/ws)' /etc/nginx/conf.d/default.conf; then
+  fail "nginx (VITE_API_URL mode): a proxy location was left in the config"
+else
+  pass "nginx (VITE_API_URL mode): no proxy location left"
+fi
+# The doubled-slash spelling is logged redacted too.
+for name in frontend nginx-backend-host nginx-direct-cors; do
+  if docker logs "${RUN_ID}-${name}" 2>&1 | grep -qE '"GET //api/auth//break-glass\?\[redacted\] HTTP/1\.1"'; then
+    pass "nginx ${name}: the doubled-slash break-glass request is logged, redacted"
+  else
+    fail "nginx ${name}: no redacted line for the doubled-slash break-glass request"
+  fi
+done
 
 # Upstream unreachable: the proxies' error logs must not carry the secrets
 # either. First the backend's listener is killed (nginx answers 502 and writes its

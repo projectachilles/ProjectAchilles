@@ -12,9 +12,10 @@ import type { OidcRequestSession, OidcUnverifiedSession } from './oidcSession.mi
 // navigation, and a sign-in link may be followed from anywhere. Both are
 // protected by the sign-in transaction instead (state and PKCE, bound to the
 // transaction cookie). A break-glass link is followed from a note or a mail;
-// its GET only shows a page and spends nothing. GET only, matched exactly: no
-// other spelling is exempt. The session middleware does not check the session
-// on these either.
+// its GET only shows a page and spends nothing. GET only, compared in
+// canonical form (canonicalPath), so every spelling Express routes there is
+// exempt and nothing else is. The session middleware does not check the
+// session on these either.
 export const EXEMPT_GET_PATHS: ReadonlySet<string> = new Set([
   '/api/auth/oidc/login', '/api/auth/oidc/callback', '/api/auth/break-glass',
 ]);
@@ -33,11 +34,28 @@ const CROSS_SITE = { error: 'Cross-site request refused', code: 'cross_site' } a
 const BAD_TOKEN = { error: 'Missing or invalid CSRF token', code: 'csrf_token' } as const;
 type Refusal = typeof CROSS_SITE | typeof BAD_TOKEN;
 
-/** The request's path as the exempt paths are compared with it: the original URL less its query. */
+/** The request's path as sent: the original URL less its query. */
 export function pathOf(req: Request): string {
   const url = req.originalUrl;
   const q = url.indexOf('?');
   return q < 0 ? url : url.slice(0, q);
+}
+
+/**
+ * A path in the one form the sign-in paths are compared in, whatever form
+ * Express routed: a leading `scheme://host` dropped (a request line may name
+ * the whole URL), repeated slashes collapsed, one trailing slash dropped, lower
+ * case. The exempt and unchecked lists and the request log's redaction all
+ * match through it, so no spelling escapes one of them.
+ */
+export function canonicalPath(path: string): string {
+  const collapsed = path.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').replace(/\/{2,}/g, '/').toLowerCase();
+  return collapsed.length > 1 && collapsed.endsWith('/') ? collapsed.slice(0, -1) : collapsed;
+}
+
+/** The request's path in canonical form (canonicalPath of pathOf). */
+export function canonicalPathOf(req: Request): string {
+  return canonicalPath(pathOf(req));
 }
 
 /**
@@ -58,13 +76,14 @@ export function csrfGuard(config: OidcConfig): RequestHandler {
     const session = (res.locals.oidcSession ?? res.locals.oidcUnverified) as
       OidcRequestSession | OidcUnverifiedSession | undefined;
     const path = pathOf(req);
-    const tokenExempt = req.method === 'POST' && TOKEN_EXEMPT_POST_PATHS.has(path);
+    const canonical = canonicalPath(path);
+    const tokenExempt = req.method === 'POST' && TOKEN_EXEMPT_POST_PATHS.has(canonical);
     if (!session && !tokenExempt) {
       next();
       return;
     }
 
-    if (req.method === 'GET' && EXEMPT_GET_PATHS.has(path)) {
+    if (req.method === 'GET' && EXEMPT_GET_PATHS.has(canonical)) {
       next();
       return;
     }
