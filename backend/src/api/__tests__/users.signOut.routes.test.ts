@@ -41,7 +41,7 @@ const { generateApiKey } = await import('../../services/apiKeys/apiKeys.service.
 const { errorHandler } = await import('../../middleware/error.middleware.js');
 const { createOidcClient, setSharedOidcClientForTests } = await import('../../services/auth/oidcClient.js');
 const { setAuthConfigForTests } = await import('../../services/auth/authConfig.js');
-const { listAuthUsers } = await import('../../services/auth/authUsers.js');
+const { listAuthUsers, getAuthUser } = await import('../../services/auth/authUsers.js');
 const { resetRevalidationNoticesForTests } = await import('../../services/auth/revalidation.js');
 const { getIdentityDirectory, setIdentityDirectoryForTests } = await import('../../services/identity/directory.js');
 
@@ -144,6 +144,9 @@ describe('POST /api/users/:userId/sign-out', () => {
     expect((await session(first.cookie)).status).toBe(401);
     const again = await signIn();
     expect((await session(again.cookie)).status).toBe(200);
+    const stored = getAuthUser(idOf('ana@example.org'));
+    expect(stored?.active).toBe(true);
+    expect(stored?.hasRefreshToken).toBe(true);
   });
 
   it('an admin may sign themselves out', async () => {
@@ -159,7 +162,7 @@ describe('POST /api/users/:userId/sign-out', () => {
     const id = idOf('ada@example.org');
     await signOut(id, admin);
     const lines = vi.mocked(console.info).mock.calls.map((c) => c.join(' '));
-    expect(lines).toContain(`[auth] ${id} signed "${id}" out everywhere (1 console sessions; CLI sign-ins ended)`);
+    expect(lines).toContain(`[auth] ${id} signed "${id}" out everywhere (console sessions ended: 1; CLI sign-ins ended)`);
     expect(lines.join('\n')).not.toContain(admin.csrf);
     expect(lines.join('\n')).not.toContain(admin.cookie.split('=')[1]);
   });
@@ -188,7 +191,7 @@ describe('POST /api/users/:userId/sign-out', () => {
     expect((await session(admin.cookie)).status).toBe(200);
   });
 
-  it('refuses an admin CLI token and an admin API key', async () => {
+  it('refuses an admin CLI token (not a user session) and an admin API key (the permission guard)', async () => {
     p.setUser(ADMIN);
     const adminCli = await cliSignIn();
     const id = idOf('ada@example.org');
@@ -198,6 +201,7 @@ describe('POST /api/users/:userId/sign-out', () => {
     const key = generateApiKey({ name: 'automation', scope: 'admin', createdBy: 'u', orgId: 'org_x' }).key;
     const viaKey = await request(app).post(`/api/users/${id}/sign-out`).set('Authorization', `Bearer ${key}`);
     expect(viaKey.status).toBe(403);
+    expect(viaKey.body).toEqual({ success: false, error: 'Insufficient permissions' });
     expect((await session(adminCli.cookie)).status).toBe(200);
   });
 

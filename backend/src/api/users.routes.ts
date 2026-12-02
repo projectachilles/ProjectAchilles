@@ -147,7 +147,7 @@ router.post('/:userId/sign-out', asyncHandler(async (req, res) => {
     throw err;
   }
   // userId is caller-controlled text: it is printed as a JSON string.
-  console.info(`[auth] ${getUserId(req.auth)} signed ${JSON.stringify(userId)} out everywhere (${result.sessions} console sessions; CLI sign-ins ended)`);
+  console.info(`[auth] ${getUserId(req.auth)} signed ${JSON.stringify(userId)} out everywhere (console sessions ended: ${result.sessions}; CLI sign-ins ended)`);
 
   res.json({ success: true, data: { sessions: result.sessions } });
 }));
