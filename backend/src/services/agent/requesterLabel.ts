@@ -24,6 +24,7 @@ export async function resolveRequesterLabel(createdBy: string | null | undefined
     return `API key · ${row.name}`;
   }
   // Directory lookups are cached for an hour and never throw (falls back to the id).
+  // The break-glass session's id is labelled there too, without a lookup.
   return resolveUserLabel(createdBy);
 }
 

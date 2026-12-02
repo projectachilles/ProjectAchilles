@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vites
 import express from 'express';
 import type { Request, Response } from 'express';
 import request from 'supertest';
+import { createHash } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
 import { loadAuthConfig, type OidcConfig } from '../../services/auth/authConfig.js';
@@ -25,6 +26,19 @@ vi.mock('../../services/agent/database.js', async (importOriginal) => ({
 const ensureValidated = vi.hoisted(() => vi.fn());
 vi.mock('../../services/auth/revalidation.js', () => ({ ensureValidated }));
 
+// Every id the middleware looks up in auth_users, in order.
+const userLookups = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock('../../services/auth/authUsers.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../services/auth/authUsers.js')>();
+  return {
+    ...real,
+    getAuthUser: (id: string) => {
+      userLookups.ids.push(id);
+      return real.getAuthUser(id);
+    },
+  };
+});
+
 const { oidcSessionAuth, sessionCookieName, readCookie, cookieNamesWithPrefix } = await import('../oidcSession.middleware.js');
 const {
   requireClerkAuth, requirePermission, getUserId, getUserRole, getUserOrgId, getUserDisplayName,
@@ -35,6 +49,8 @@ const { errorHandler } = await import('../error.middleware.js');
 const { createSession, revokeSession, csrfTokenFor } = await import('../../services/auth/sessions.js');
 const { upsertSignedInUser, getAuthUser } = await import('../../services/auth/authUsers.js');
 const { default: campaignsRoutes } = await import('../../api/campaigns.routes.js');
+const { ADMIN_API_KEY_PERMISSIONS } = await import('../apiKeyAuth.middleware.js');
+const { BREAK_GLASS_SESSION_MINUTES } = await import('../../services/auth/breakGlass.js');
 
 function configFor(env: Record<string, string>): OidcConfig {
   return loadAuthConfig({
@@ -76,7 +92,20 @@ function withRoutes(app: express.Express): express.Express {
       unverified: res.locals.oidcUnverified ?? null,
     });
   });
+  // What JSON cannot carry: whether the permission Set is the admin API key's own, and whether a `session` field exists.
+  app.get('/principal', (req, res) => {
+    const raw = (req as unknown as { auth?: (() => Record<string, unknown>) & Record<string, unknown> }).auth;
+    if (!raw) { res.json(null); return; }
+    const called = raw();
+    res.json({
+      sameSetCalled: called.apiKeyPermissions === ADMIN_API_KEY_PERMISSIONS,
+      sameSetFields: raw.apiKeyPermissions === ADMIN_API_KEY_PERMISSIONS,
+      sessionCalled: 'session' in called,
+      sessionFields: 'session' in raw,
+    });
+  });
   app.post('/session-only', requireClerkAuth(), requireUserSession(), (_req, res) => { res.json({ ok: true }); });
+  app.post('/command', requireClerkAuth(), requirePermission('endpoints:tasks:command'), (_req, res) => { res.json({ ok: true }); });
   app.get('/admin-only', requireClerkAuth(), requirePermission('settings:users:manage'), (_req, res) => {
     res.json({ ok: true });
   });
@@ -114,6 +143,7 @@ let analystCookie: string;
 beforeEach(() => {
   testDb = createTestDatabase();
   ensureValidated.mockReset();
+  userLookups.ids = [];
   ensureValidated.mockImplementation(async (id: string) => {
     const row = getAuthUser(id);
     return row ? { ok: true, user: row } : { ok: false, reason: 'unknown' };
@@ -343,11 +373,13 @@ describe('oidcSessionAuth', () => {
   it.each(['none', 'unknown', 'revoked', 'idle', 'expired', 'twice', 'inactive user', 'user row gone'])(
     'is 401 for %s', async (kind) => expect((await request(app()).get('/whoami').set(headersFor(kind))).status).toBe(401));
 
-  it('gives no principal for a session that is not an OIDC session, even with a user row', async () => {
+  it('gives no principal for a break-glass session of any user but break-glass, even one with a user row', async () => {
     const glass = createSession({ userId: user.id, role: 'admin', kind: 'break_glass' }, life);
     const glassCookie = `achilles_session=${glass.cookieValue}`;
     expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
-    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body.session).toBeNull();
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body)
+      .toEqual({ session: null, unavailable: null, unverified: null });
+    expect(ensureValidated).not.toHaveBeenCalled();
     // The OIDC session of the same user still works.
     expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(200);
   });
@@ -371,6 +403,7 @@ describe('oidcSessionAuth', () => {
       expiresAt: s.expiresAt,
       user: { id: user.id, name: 'Ana', email: 'ana@example.org' },
       role: 'admin',
+      kind: 'oidc',
     });
     expect((await request(app()).get('/locals')).body.session).toBeNull();
     revokeSession(s.cookieValue);
@@ -439,5 +472,113 @@ describe('oidcSessionAuth', () => {
     // Without OIDC_ORG_ID the same user has no organization and sees both, as a single-organization install.
     const all = await request(app()).get('/api/campaigns').set('Cookie', cookie);
     expect(all.body.data.map((c: { org_id: string }) => c.org_id).sort()).toEqual(['org_A', 'org_B']);
+  });
+});
+
+describe('a break-glass session', () => {
+  const MINUTE = 60_000;
+  // As GET /api/auth/break-glass opens one: the row's own expiry is its opening plus 60 minutes.
+  const openGlass = (at: Date = new Date()) => {
+    const g = createSession(
+      { userId: 'break-glass', role: 'admin', kind: 'break_glass' },
+      { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
+      at,
+    );
+    return { g, glassCookie: `achilles_session=${g.cookieValue}` };
+  };
+
+  it("a break-glass session is a principal with the admin API key's permissions", async () => {
+    const { g, glassCookie } = openGlass();
+    const principal = {
+      userId: 'break-glass',
+      sessionClaims: { metadata: {}, name: 'Break-glass (host)' },
+      apiKeyPermissions: {},
+    };
+    // JSON drops the undefined organization and shows the Set as {}: its identity is checked below.
+    expect((await request(app()).get('/auth').set('Cookie', glassCookie)).body)
+      .toEqual({ called: principal, fields: principal });
+    expect((await request(app()).get('/principal').set('Cookie', glassCookie)).body).toEqual({
+      sameSetCalled: true, sameSetFields: true, sessionCalled: false, sessionFields: false,
+    });
+    // The organization is OIDC_ORG_ID's, as for a user's session.
+    const withOrg = (await request(appWithOrg('org_A')).get('/auth').set('Cookie', glassCookie)).body.called;
+    expect(withOrg.orgId).toBe('org_A');
+    expect(withOrg.sessionClaims).toEqual({ org_id: 'org_A', metadata: {}, name: 'Break-glass (host)' });
+    // No role is read from it, and its name is what a campaign run stores (getUserDisplayName).
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).body)
+      .toEqual({ userId: 'break-glass', name: 'Break-glass (host)' });
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body).toEqual({
+      session: {
+        cookieValue: g.cookieValue,
+        csrfToken: csrfTokenFor(g.cookieValue),
+        expiresAt: g.expiresAt,
+        user: { id: 'break-glass', name: 'Break-glass (host)', email: '' },
+        role: 'admin',
+        kind: 'break_glass',
+      },
+      unavailable: null,
+      unverified: null,
+    });
+    // An admin API key's reach: an admin-only write passes; user administration and session-only routes do not.
+    expect((await request(app()).post('/command').set('Cookie', glassCookie)).status).toBe(200);
+    expect((await request(app()).get('/admin-only').set('Cookie', glassCookie)).body)
+      .toEqual({ success: false, error: 'Insufficient permissions' });
+    const sessionOnly = await request(app()).post('/session-only').set('Cookie', glassCookie);
+    expect(sessionOnly.status).toBe(403);
+    expect(sessionOnly.body).toEqual({ success: false, error: 'This action requires a signed-in user session' });
+  });
+
+  it('it is not looked up in auth_users and not re-checked', async () => {
+    const { glassCookie } = openGlass();
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(200);
+    expect(userLookups.ids).toEqual([]);
+    expect(ensureValidated).not.toHaveBeenCalled();
+    // While the provider cannot be reached it still works, and never carries the provider-unreachable marker.
+    ensureValidated.mockResolvedValue({ ok: false, reason: 'unavailable' });
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(200);
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body)
+      .toMatchObject({ unavailable: null, unverified: null, session: { kind: 'break_glass' } });
+    expect(ensureValidated).not.toHaveBeenCalled();
+    expect(userLookups.ids).toEqual([]);
+    // A user's session in the same state answers 503.
+    expect((await request(app()).get('/whoami').set('Cookie', cookie)).status).toBe(503);
+  });
+
+  it('it ends 60 minutes after it was opened even when used every minute', async () => {
+    const T0 = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'], now: T0 });
+    try {
+      const { glassCookie } = openGlass(new Date(T0));
+      // A row whose stored expiry is later than 60 minutes (nothing writes one) ends at 60 minutes too.
+      const { g: long, glassCookie: longCookie } = openGlass(new Date(T0));
+      const longHash = createHash('sha256').update(long.cookieValue).digest('hex');
+      expect(testDb.prepare('UPDATE auth_sessions SET expires_at = ? WHERE id_hash = ?')
+        .run(new Date(T0 + 5 * 60 * MINUTE).toISOString(), longHash).changes).toBe(1);
+      for (let minute = 1; minute < 60; minute++) {
+        vi.setSystemTime(T0 + minute * MINUTE);
+        expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(200);
+        expect((await request(app()).get('/whoami').set('Cookie', longCookie)).status).toBe(200);
+      }
+      vi.setSystemTime(T0 + 59 * MINUTE + 59_999);
+      expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(200);
+      expect((await request(app()).get('/whoami').set('Cookie', longCookie)).status).toBe(200);
+      vi.setSystemTime(T0 + 60 * MINUTE);
+      expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
+      expect((await request(app()).get('/whoami').set('Cookie', longCookie)).status).toBe(401);
+      expect((await request(app()).get('/locals').set('Cookie', longCookie)).body)
+        .toEqual({ session: null, unavailable: null, unverified: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a revoked one is no principal', async () => {
+    const { g, glassCookie } = openGlass();
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(200);
+    revokeSession(g.cookieValue);
+    expect((await request(app()).get('/whoami').set('Cookie', glassCookie)).status).toBe(401);
+    expect((await request(app()).get('/auth').set('Cookie', glassCookie)).body).toEqual({ called: null, fields: null });
+    expect((await request(app()).get('/locals').set('Cookie', glassCookie)).body)
+      .toEqual({ session: null, unavailable: null, unverified: null });
   });
 });

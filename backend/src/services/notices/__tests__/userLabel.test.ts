@@ -120,3 +120,23 @@ describe('resolveUserLabel for OIDC users', () => {
     expect(await resolveUserLabel('ak_key')).toBe('ak_key');
   });
 });
+
+describe('the break-glass session', () => {
+  it('is labelled Break-glass (host) without a directory lookup, by both label functions', async () => {
+    const { resolveRequesterLabel } = await import('../../agent/requesterLabel.js');
+    const getUser = vi.fn();
+    setIdentityDirectoryForTests({ ...localDirectory, getUser });
+    try {
+      expect(await resolveUserLabel('break-glass')).toBe('Break-glass (host)');
+      expect(await resolveRequesterLabel('break-glass')).toBe('Break-glass (host)');
+      expect(await resolveRequesterLabel('break-glass', 'org_A')).toBe('Break-glass (host)');
+      expect(getUser).not.toHaveBeenCalled();
+      expect(mockGetUser).not.toHaveBeenCalled();
+      // Only that exact id: any other spelling is shown as it is.
+      expect(await resolveUserLabel('Break-Glass')).toBe('Break-Glass');
+      expect(await resolveUserLabel('break-glass2')).toBe('break-glass2');
+    } finally {
+      setIdentityDirectoryForTests(null);
+    }
+  });
+});

@@ -375,7 +375,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     res.redirect(303, '/');
   }));
 
-  // The signed-in user, role and CSRF token, for the frontend. A session the
+  // The signed-in user, role, CSRF token and kind of session (`oidc`, or
+  // `break_glass`), for the frontend. A session the
   // provider could not confirm is a 503, never "not signed in": the console
   // would start a sign-in that fails at the same provider.
   router.get('/session', noStore, (_req: Request, res: Response) => {
@@ -393,6 +394,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       role: s.role,
       csrfToken: s.csrfToken,
       expiresAt: s.expiresAt,
+      kind: s.kind,
     });
   });
 
@@ -427,7 +429,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   });
 
   // Ends the session here; with OIDC_LOGOUT=provider the answer also names
-  // the provider's sign-out page for the browser to visit. A session the
+  // the provider's sign-out page for the browser to visit (never for a
+  // break-glass session, which the provider did not open). A session the
   // provider could not confirm can still be ended: it is no principal, so the
   // handler checks the CSRF token itself (the guard has checked the origin).
   router.post('/logout', noStore, asyncHandler(async (req: Request, res: Response) => {
@@ -445,6 +448,12 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
     revokeSession(s.cookieValue);
     res.clearCookie(sessionName, flags);
+    // A break-glass session has no provider session to end.
+    if (signedIn?.kind === 'break_glass') {
+      console.warn('[auth] Break-glass session ended by sign-out');
+      res.json({ success: true, logoutUrl: null });
+      return;
+    }
     // An unconfirmed session means the provider could not be reached: asking
     // it for its sign-out page could take up to 10 s, past the console's own
     // limit, and the console would report a sign-out that succeeded as failed.
