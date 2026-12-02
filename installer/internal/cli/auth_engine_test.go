@@ -103,8 +103,9 @@ func TestAuthSetInterruptedBeforeWritingChangesNothing(t *testing.T) {
 		t.Fatalf("secret: exit %d: %s", res.code, res.all())
 	}
 	unchanged(t, repo, authOIDCCfg, res)
-	if res.fetches != 0 {
-		t.Error("the provider was asked after the interrupt")
+	// The provider is asked before the secret is read (once), never after.
+	if res.fetches != 1 {
+		t.Errorf("the provider was asked %d times", res.fetches)
 	}
 
 	for _, args := range [][]string{

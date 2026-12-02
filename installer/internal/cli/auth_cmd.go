@@ -535,53 +535,40 @@ func authSetCmd(dio day2IO) Handler {
 			nw.AuthMode = "oidc"
 			nw.OIDCOrgID = "" // the organization report decides it (step 4)
 		}
-		if switching {
-			// Every other problem first: the secret is asked for last.
-			probe := nw
-			probe.OIDCClientSecret = "placeholder-not-a-secret"
-			var ps []config.Problem
-			for _, p := range probe.Validate() {
-				if p.Key != "OIDC_CLIENT_SECRET" {
-					ps = append(ps, p)
-				}
-			}
-			if err := settingProblems(dio, ps); err != nil {
-				return err
-			}
-		}
+		// The secret is read last of all the steps that can refuse without
+		// it: typed (--rotate-secret, or on a switch that finds none in the
+		// file; never taken from a flag) or piped (--secret-stdin, read late
+		// too, so a refusal leaves the pipe unread).
 		typed := *rotate
 		if switching && !*rotate && !*fromStdin && nw.OIDCClientSecret == "" {
-			// No secret in the file: asked for, never taken from a flag.
 			if !tty {
 				return exitWith(1, errors.New(secretNeeded))
 			}
 			typed = true
 		}
-		if typed || *fromStdin {
-			secret, err := readSecret(dio, typed)
-			if err != nil {
-				return err
-			}
-			if err := interrupted(ctx); err != nil {
-				return err
-			}
-			if p := config.OIDCFieldProblem("OIDC_CLIENT_SECRET", secret); p != "" {
-				fmt.Fprintf(dio.stderr, "OIDC_CLIENT_SECRET: %s\n", p)
-				return stopUnchanged("The new client secret cannot be used.")
-			}
-			nw.OIDCClientSecret = secret
-		}
-		if !switching && len(day2.AuthChanges(old, nw)) == 0 {
+		readSecretNow := typed || *fromStdin
+		if !switching && !readSecretNow && len(day2.AuthChanges(old, nw)) == 0 {
 			fmt.Fprintln(dio.stdout, authNothingToChange)
 			return nil
 		}
 
-		// 2. The same rules as the deploy script and the backend.
-		if err := settingProblems(dio, nw.Validate()); err != nil {
+		// 2. The same rules as the deploy script and the backend, but for
+		// the secret still to be read.
+		probe := nw
+		if readSecretNow {
+			probe.OIDCClientSecret = "placeholder-not-a-secret"
+		}
+		var ps []config.Problem
+		for _, p := range probe.Validate() {
+			if !readSecretNow || p.Key != "OIDC_CLIENT_SECRET" {
+				ps = append(ps, p)
+			}
+		}
+		if err := settingProblems(dio, ps); err != nil {
 			return err
 		}
 
-		// 3. The provider.
+		// 3. The provider (it never sees the secret).
 		if err := authProviderCheck(ctx, dio, root, &nw, *noCheck, given["token-auth-method"]); err != nil {
 			return err
 		}
@@ -601,7 +588,30 @@ func authSetCmd(dio day2IO) Handler {
 			nw.OIDCOrgID, extra = id, lines
 		}
 
-		// 5. What changes, then the operator's word.
+		// 5. The secret, then every rule again on the whole.
+		if readSecretNow {
+			secret, err := readSecret(dio, typed)
+			if err != nil {
+				return err
+			}
+			if err := interrupted(ctx); err != nil {
+				return err
+			}
+			if p := config.OIDCFieldProblem("OIDC_CLIENT_SECRET", secret); p != "" {
+				fmt.Fprintf(dio.stderr, "OIDC_CLIENT_SECRET: %s\n", p)
+				return stopUnchanged("The new client secret cannot be used.")
+			}
+			nw.OIDCClientSecret = secret
+			if !switching && len(day2.AuthChanges(old, nw)) == 0 {
+				fmt.Fprintln(dio.stdout, authNothingToChange)
+				return nil
+			}
+		}
+		if err := settingProblems(dio, nw.Validate()); err != nil {
+			return err
+		}
+
+		// 6. What changes, then the operator's word.
 		first := ""
 		if switching {
 			first = "sign-in: Clerk → OIDC"
@@ -619,7 +629,7 @@ func authSetCmd(dio day2IO) Handler {
 			return nil
 		}
 
-		// 6. Write, then re-run the deploy script as upgrade does; a switch
+		// 7. Write, then re-run the deploy script as upgrade does; a switch
 		// tells the script it is one.
 		var env []string
 		if switching {

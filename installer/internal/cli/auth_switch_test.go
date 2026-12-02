@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -610,4 +611,63 @@ func TestAuthSwitchToOIDCSeveralOrganizationsNamesTheStoredOne(t *testing.T) {
 	if res.code != 1 || strings.Contains(res.err, "from an earlier switch") {
 		t.Fatalf("unreported stored id: exit %d: %s", res.code, res.all())
 	}
+}
+
+// The provider check and the organization report come before the secret:
+// each refusal they can make happens with the secret reader never called.
+func TestAuthSecretIsAskedAfterTheProviderAndTheReport(t *testing.T) {
+	several := `{"ok":true,"organizations":[{"id":"org_a","rows":1,"settings":false},{"id":"org_b","rows":1,"settings":false}],"unscopedRows":0}`
+	args := []string{"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles"}
+	for name, o := range map[string]authOpts{
+		"provider unreachable":      {fetch: fail(sysprobe.ErrUnreachable)},
+		"post-only provider, basic": {fetch: answer(discovery(`["client_secret_post"]`))},
+		"Docker stopped":            {psErr: exitCode(1)},
+		"several organizations":     {report: &several},
+		"report not readable":       {report: ptr("not json")},
+	} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		asked := 0
+		o.stdinTTY, o.stdin, o.passwords, o.onPassword = true, "y\n", []string{newSecret, newSecret}, func() { asked++ }
+		a := args
+		if name == "post-only provider, basic" {
+			a = withArgs(args, "--token-auth-method", "basic")
+		}
+		res := runAuth(t, repo, o, a...)
+		if res.code != 1 || asked != 0 {
+			t.Errorf("%s: exit %d, secret asked %d times: %s", name, res.code, asked, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
+	}
+	// A plain auth set --rotate-secret: the provider first too.
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	asked := 0
+	res := runAuth(t, repo, authOpts{stdinTTY: true, passwords: []string{newSecret, newSecret}, onPassword: func() { asked++ }, fetch: fail(sysprobe.ErrUnreachable)},
+		"auth", "set", "--rotate-secret", "--yes")
+	if res.code != 1 || asked != 0 {
+		t.Errorf("plain: exit %d, secret asked %d times: %s", res.code, asked, res.all())
+	}
+	unchanged(t, repo, authOIDCCfg, res)
+	// --secret-stdin is read after them as well: a refusal leaves the pipe unread.
+	repo = authRepo(t, "clerk", clerkCfg)
+	stdin := &countingReader{data: newSecret + "\n"}
+	res = runAuth(t, repo, authOpts{stdinReader: stdin, psErr: exitCode(1)}, toOIDC...)
+	if res.code != 1 || stdin.reads != 0 {
+		t.Errorf("stdin: exit %d, %d reads: %s", res.code, stdin.reads, res.all())
+	}
+}
+
+// countingReader counts the reads of standard input.
+type countingReader struct {
+	data  string
+	reads int
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.reads++
+	if c.data == "" {
+		return 0, io.EOF
+	}
+	n := copy(p, c.data)
+	c.data = c.data[n:]
+	return n, nil
 }
