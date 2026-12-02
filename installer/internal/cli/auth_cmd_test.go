@@ -350,26 +350,130 @@ func TestAuthSetOnClerkInstallRefuses(t *testing.T) {
 // sentences Welcome and the unattended install use.
 func TestAuthStopsWhenTheModesDisagree(t *testing.T) {
 	for _, tc := range []struct {
-		installed, cfg, want string
+		installed, cfg string
+		want           func(repo string) string
 	}{
-		{"oidc", clerkCfg, tui.InstalledOIDCMessage},
-		{"clerk", authOIDCCfg, "This install signs in with clerk, but %CFG% says oidc. Nothing was changed. " + tui.SwitchModeLead + " sudo %BIN% auth set --mode oidc"},
+		{"oidc", clerkCfg, func(repo string) string {
+			return tui.InstalledOIDCMessage + "\nTo switch to Clerk instead:\n  sudo " + binOf(repo) + " auth set --mode clerk\n"
+		}},
+		{"clerk", authOIDCCfg, func(repo string) string {
+			cfg := cfgIn(repo)
+			return "This install signs in with Clerk, but " + cfg + " says OIDC.\nTo finish switching to OIDC:\n  sudo " + binOf(repo) +
+				" auth set --mode oidc\nTo stay with Clerk: remove the AUTH_MODE line from " + cfg + " (the OIDC_* settings can stay).\n"
+		}},
 	} {
-		for _, cmd := range [][]string{{"auth"}, {"auth", "set", "--scopes", "openid", "--yes"},
-			{"auth", "set", "--mode", "oidc", "--yes"}, {"auth", "set", "--mode", "clerk", "--yes"}} {
+		// --mode naming the install's own mode is ignored: the plain path,
+		// which stops the same way.
+		for _, cmd := range [][]string{{"auth"}, {"auth", "show"}, {"auth", "set", "--scopes", "openid", "--yes"},
+			{"auth", "set", "--mode", tc.installed, "--yes"}} {
 			repo := authRepo(t, tc.installed, tc.cfg)
-			want := strings.NewReplacer("%CFG%", filepath.Join(repo, "deploy.config.env"), "%BIN%", filepath.Join(repo, "achilles-installer")).Replace(tc.want)
 			res := runAuth(t, repo, authOpts{stdinTTY: true}, cmd...)
-			if res.code != 1 || !strings.Contains(res.err, want) {
-				t.Errorf("%s install, %v: exit %d, stderr lacks %q:\n%s", tc.installed, cmd, res.code, want, res.all())
+			want := "achilles-installer " + strings.Join(cmd[:min(2, len(cmd))], " ")
+			if cmd[0] == "auth" && len(cmd) > 1 && cmd[1] != "show" && cmd[1] != "set" {
+				want = "achilles-installer auth"
+			}
+			want += ": " + tc.want(repo)
+			if res.code != 1 || res.err != want {
+				t.Errorf("%s install, %v: exit %d, stderr\n%q\nwant\n%q", tc.installed, cmd, res.code, res.err, want)
 			}
 			unchanged(t, repo, tc.cfg, res)
 		}
 	}
-	// An OIDC install with no deploy.config.env at all: Welcome's sentence.
+	// An OIDC install with no deploy.config.env at all: Welcome's sentence
+	// alone (auth set --mode clerk would find no file).
 	repo := authRepo(t, "oidc", "")
-	if res := runAuth(t, repo, authOpts{}, "auth"); res.code != 1 || !strings.Contains(res.err, tui.InstalledOIDCMessage) {
-		t.Errorf("no config: exit %d: %s", res.code, res.all())
+	if res := runAuth(t, repo, authOpts{}, "auth"); res.code != 1 || res.err != "achilles-installer auth: "+tui.InstalledOIDCMessage+"\n" {
+		t.Errorf("no config: exit %d: %q", res.code, res.err)
+	}
+}
+
+// A switch starts from a disagreement: installed Clerk with a file that
+// already says OIDC (a hand edit), and the mirror. The file is the settings
+// base, nothing is backed up from it (the install never ran it), and an
+// existing .bak is kept and said so.
+func TestAuthSwitchFromADisagreement(t *testing.T) {
+	handOIDC := clerkCfg + "AUTH_MODE='oidc'\nOIDC_ISSUER='" + goodIssuer + "'\nOIDC_CLIENT_ID='achilles'\nOIDC_CLIENT_SECRET='" + testSecret + "'\n"
+	repo := authRepo(t, "clerk", handOIDC)
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "oidc", "--yes")
+	if res.code != 0 || res.engineRuns != 1 || res.withEnv != 1 || !slices.Equal(res.calls, reportCalls(repo, true)) {
+		t.Fatalf("exit %d, engine %d, env %d, calls %q: %s", res.code, res.engineRuns, res.withEnv, res.calls, res.all())
+	}
+	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: Clerk → OIDC\n") || strings.Contains(res.out, ".bak") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+	if _, err := os.Stat(cfgIn(repo) + ".bak"); err == nil {
+		t.Error("a .bak was made from a file the install never ran")
+	}
+
+	// An existing .bak (the settings the install runs with) is kept.
+	repo = authRepo(t, "clerk", handOIDC)
+	writeT(t, cfgIn(repo)+".bak", clerkCfg)
+	res = runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "oidc", "--client-id", "achilles-2", "--yes")
+	if res.code != 0 || readFileT(t, cfgIn(repo)+".bak") != clerkCfg || cfgOf(t, repo).OIDCClientID != "achilles-2" {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	if !strings.Contains(res.out, "  deploy.config.env.bak is kept as it is (the settings the install runs with now).\n") ||
+		strings.Contains(res.out, "The previous settings") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+
+	// The mirror: installed OIDC, the file says Clerk.
+	handClerk := strings.Replace(oidcWithClerkCfg, "AUTH_MODE='oidc'\n", "", 1)
+	repo = authRepo(t, "oidc", handClerk)
+	res = runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "clerk", "--yes")
+	if res.code != 0 || res.engineRuns != 1 || res.withEnv != 1 || len(res.calls) != 0 {
+		t.Fatalf("mirror: exit %d, engine %d, env %d: %s", res.code, res.engineRuns, res.withEnv, res.all())
+	}
+	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: OIDC → Clerk\n") {
+		t.Errorf("mirror summary:\n%s", res.out)
+	}
+	if _, err := os.Stat(cfgIn(repo) + ".bak"); err == nil {
+		t.Error("mirror: a .bak was made")
+	}
+}
+
+// Content byte for byte the file's: nothing is written and the engine runs.
+func TestAuthSwitchRetryWithTheSameBytesWritesNothing(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	if r := runAuth(t, repo, authOpts{stdin: newSecret + "\n", engineErr: exitCode(3)}, toOIDC...); r.code != 1 {
+		t.Fatalf("first run: exit %d", r.code)
+	}
+	before, _ := os.Stat(cfgIn(repo))
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "oidc", "--yes")
+	if res.code != 0 || res.engineRuns != 1 {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	if after, _ := os.Stat(cfgIn(repo)); !os.SameFile(before, after) {
+		t.Error("the file was replaced")
+	}
+	if readFileT(t, cfgIn(repo)+".bak") != clerkCfg {
+		t.Error("the .bak changed")
+	}
+}
+
+// bakNote is success's line about the .bak this run wrote.
+func bakNote(repo string, withSecret bool) string {
+	with := ""
+	if withSecret {
+		with = ", with the previous client secret,"
+	}
+	return "The previous settings" + with + " are in " + cfgIn(repo) + ".bak (readable by root only). Delete it when you no longer need it.\n"
+}
+
+// Success names the backup once, when one was written.
+func TestAuthSetNamesTheBackup(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--client-id", "x2", "--yes")
+	want := "The previous settings, with the previous client secret, are in " + cfgIn(repo) + ".bak (readable by root only). Delete it when you no longer need it.\n"
+	if res.code != 0 || strings.Count(res.out, ".bak") != 1 || !strings.HasSuffix(res.out, want) {
+		t.Fatalf("exit %d:\n%s", res.code, res.out)
+	}
+	// From Clerk the previous file has no client secret to speak of.
+	repo = authRepo(t, "clerk", clerkCfg)
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, toOIDC...)
+	want = "The previous settings are in " + cfgIn(repo) + ".bak (readable by root only). Delete it when you no longer need it.\n"
+	if res.code != 0 || !strings.HasSuffix(res.out, want) {
+		t.Fatalf("from Clerk: exit %d:\n%s", res.code, res.out)
 	}
 }
 
@@ -420,7 +524,7 @@ func TestAuthSetEachFlagLandsInTheFile(t *testing.T) {
 			t.Errorf("summary lacks %q:\n%s", line, res.out)
 		}
 	}
-	if strings.Contains(res.out, "client secret") {
+	if strings.Contains(res.out, "client secret: changed") {
 		t.Error("the secret did not change but the summary says so")
 	}
 	if res.engineRuns != 1 || res.engineCfg != readFileT(t, filepath.Join(repo, "deploy.config.env")) {
@@ -437,8 +541,8 @@ func TestAuthSetEachFlagLandsInTheFile(t *testing.T) {
 	}
 	// The issuer and the role map changed: the two lines of the wizard's last screen.
 	steps := tui.OIDCSteps(&c)
-	if want := steps[0] + "\n" + oidccheck.RedirectURI(c.AchillesDomain) + "\n" + steps[1] + "\n"; !strings.HasSuffix(res.out, want) {
-		t.Errorf("output does not end with the OIDC steps:\n%s", res.out)
+	if want := steps[0] + "\n" + oidccheck.RedirectURI(c.AchillesDomain) + "\n" + steps[1] + "\n" + bakNote(repo, true); !strings.HasSuffix(res.out, want) {
+		t.Errorf("output does not end with the OIDC steps and the backup note:\n%s", res.out)
 	}
 }
 
@@ -661,10 +765,9 @@ func TestAuthSetEngineFailureSaysHowToGoBack(t *testing.T) {
 		t.Fatalf("exit %d: %s", res.code, res.all())
 	}
 	cfg := filepath.Join(repo, "deploy.config.env")
-	want := "The deploy script failed. The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak. " +
-		"To go back: copy it over deploy.config.env and run sudo " + filepath.Join(repo, "achilles-installer") + " install --config " + cfg + " --yes"
-	if !strings.Contains(res.err, want) {
-		t.Fatalf("stderr lacks %q:\n%s", want, res.all())
+	want := "The deploy script failed. " + genericRoute(repo, false) + "\n"
+	if !strings.HasSuffix(res.err, want) {
+		t.Fatalf("stderr does not end with %q:\n%s", want, res.all())
 	}
 	if res.engineRuns != 1 || cfgOf(t, repo).OIDCClientID != "x2" || readFileT(t, cfg+".bak") != authOIDCCfg {
 		t.Fatal("the new file and the backup must stay")

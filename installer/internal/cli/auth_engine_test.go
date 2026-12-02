@@ -18,20 +18,21 @@ type engineCase struct {
 	o    func(ctx context.Context, cancel context.CancelFunc) authOpts
 	code int
 	// lead is what the error starts with; the recovery lines follow.
-	lead, settings string
+	lead        string
+	interrupted bool
 }
 
 var engineCases = []engineCase{
 	{"ran and failed", func(context.Context, context.CancelFunc) authOpts { return authOpts{engineErr: exitCode(3)} }, 1,
-		"The deploy script failed. ", "The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak."},
+		"The deploy script failed. ", false},
 	{"runner could not be made", func(context.Context, context.CancelFunc) authOpts {
 		return authOpts{runnerErr: errors.New("no engine here\x1b[31m")}
-	}, 1, `no engine here\x1b[31m. `, "The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak."},
+	}, 1, `no engine here\x1b[31m. `, false},
 	{"script could not be launched", func(context.Context, context.CancelFunc) authOpts {
 		return authOpts{startErr: errors.New("bash: not found")}
-	}, 1, "could not start scripts/deploy-server.sh: bash: not found. ", "The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak."},
+	}, 1, "could not start scripts/deploy-server.sh: bash: not found. ", false},
 	{"interrupted", func(_ context.Context, cancel context.CancelFunc) authOpts { return authOpts{onStart: cancel} }, 130,
-		"Interrupted. ", "The settings in deploy.config.env are the new ones and the console has not been restarted with them; the previous file is deploy.config.env.bak."},
+		"Interrupted. ", true},
 }
 
 func TestAuthSetEngineEndings(t *testing.T) {
@@ -53,12 +54,10 @@ func TestAuthSetEngineEndings(t *testing.T) {
 			res := runAuth(t, repo, o, args...)
 			cancel()
 			cfg := filepath.Join(repo, "deploy.config.env")
-			bin := filepath.Join(repo, "achilles-installer")
-			want := "achilles-installer auth set: " + ec.lead + ec.settings +
-				" To go back: copy it over deploy.config.env and run sudo " + bin + " install --config " + cfg + " --yes"
+			want := "achilles-installer auth set: " + ec.lead + genericRoute(repo, ec.interrupted)
 			if switching {
 				// backend/.env untouched: the install still signs in with Clerk.
-				want = "achilles-installer auth set: " + ec.lead + stillOldRoute("Clerk")
+				want = "achilles-installer auth set: " + ec.lead + stillOldRoute(repo, "Clerk", "oidc", true)
 			}
 			want += "\n"
 			if res.code != ec.code || !strings.HasSuffix(res.err, want) {
@@ -77,8 +76,8 @@ func TestAuthSetEngineEndings(t *testing.T) {
 	}
 }
 
-// The switch to Clerk ends the same three ways; with backend/.env untouched
-// the install still signs in with OIDC, and only the undo route is named.
+// The switch to Clerk ends the same ways; with backend/.env untouched the
+// install still signs in with OIDC.
 func TestAuthSwitchToClerkEngineEndings(t *testing.T) {
 	for _, ec := range engineCases {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -87,7 +86,7 @@ func TestAuthSwitchToClerkEngineEndings(t *testing.T) {
 		repo := authRepo(t, "oidc", oidcWithClerkCfg)
 		res := runAuth(t, repo, o, "auth", "set", "--mode", "clerk", "--yes")
 		cancel()
-		if res.code != ec.code || !strings.Contains(res.err, ec.lead+stillOldRoute("OIDC")) || strings.Contains(res.err, "To go back") {
+		if res.code != ec.code || !strings.HasSuffix(res.err, ec.lead+stillOldRoute(repo, "OIDC", "clerk", true)+"\n") {
 			t.Errorf("%s: exit %d: %s", ec.name, res.code, res.all())
 		}
 	}

@@ -84,7 +84,7 @@ func TestAuthSwitchToOIDCNoOrganizations(t *testing.T) {
 		t.Errorf("output:\n%s", res.out)
 	}
 	steps := tui.OIDCSteps(&c)
-	if want := steps[0] + "\n" + oidccheck.RedirectURI(c.AchillesDomain) + "\n" + steps[1] + "\n" + cliLoginLine + apiKeysLine; !strings.HasSuffix(res.out, want) {
+	if want := steps[0] + "\n" + oidccheck.RedirectURI(c.AchillesDomain) + "\n" + steps[1] + "\n" + cliLoginLine + apiKeysLine + bakNote(repo, false); !strings.HasSuffix(res.out, want) {
 		t.Errorf("output does not end with\n%s\ngot:\n%s", want, res.out)
 	}
 	if strings.Contains(res.all(), "sk_test") {
@@ -317,7 +317,7 @@ func TestAuthSwitchToOIDCSecret(t *testing.T) {
 	if c.AuthMode != "oidc" || c.OIDCClientID != "achilles" || c.OIDCClientSecret != testSecret || c.OIDCProviderName != "Corp SSO" {
 		t.Fatalf("file: %+v", c)
 	}
-	if !strings.Contains(res.out, "  sign-in: Clerk → OIDC\n  OIDC_CLIENT_ID: old-id → achilles\n") || strings.Contains(res.out, "client secret") {
+	if !strings.Contains(res.out, "  sign-in: Clerk → OIDC\n  OIDC_CLIENT_ID: old-id → achilles\n") || strings.Contains(res.out, "client secret: changed") {
 		t.Errorf("summary:\n%s", res.out)
 	}
 }
@@ -334,7 +334,7 @@ func TestAuthSwitchToOIDCPromptAndEngineFailure(t *testing.T) {
 	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", engineErr: exitCode(3)}, toOIDC...)
 	cfg := filepath.Join(repo, "deploy.config.env")
 	// backend/.env was not rewritten: the install still signs in with Clerk.
-	want := "The deploy script failed. " + stillOldRoute("Clerk")
+	want := "The deploy script failed. " + stillOldRoute(repo, "Clerk", "oidc", true)
 	if res.code != 1 || !strings.Contains(res.err, want) {
 		t.Fatalf("exit %d, stderr lacks %q:\n%s", res.code, want, res.all())
 	}
@@ -354,7 +354,7 @@ func TestAuthSwitchToClerk(t *testing.T) {
 		t.Fatalf("file: %+v", c)
 	}
 	const done = "The install signs in with Clerk again. The OIDC settings are kept in deploy.config.env for a later switch.\n"
-	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: OIDC → Clerk\n"+signOutLine) || !strings.HasSuffix(res.out, done) {
+	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: OIDC → Clerk\n"+signOutLine) || !strings.HasSuffix(res.out, done+bakNote(repo, true)) {
 		t.Errorf("output:\n%s", res.out)
 	}
 	if res.fetches != 0 || len(res.calls) != 0 {

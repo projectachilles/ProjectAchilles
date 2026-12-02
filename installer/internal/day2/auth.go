@@ -1,6 +1,7 @@
 package day2
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -260,14 +261,43 @@ func ParseOrgReport(out []byte) (OrgReport, error) {
 	return rep, nil
 }
 
-// WriteAuthConfig keeps the file at path as path+".bak" (mode 0600, replacing
-// an older one, never written through a link) and then writes c to path
-// (atomically, mode 0600). Both hold the client secret.
-func WriteAuthConfig(path string, c config.Config) error {
+// WriteResult is what WriteAuthConfig did.
+type WriteResult struct {
+	Wrote  bool // the file was replaced
+	Backup bool // path+".bak" was written from the previous file
+}
+
+// WriteAuthConfig writes c to path (atomically, mode 0600). Content byte for
+// byte the file's own writes nothing. With backup, the previous file is
+// first kept as path+".bak" (mode 0600, replacing an older one, never
+// written through a link): the .bak means "the settings the install last
+// ran with", so the caller passes backup only when the file's sign-in mode
+// is the installed one; otherwise an existing .bak is left as it is. Both
+// files hold the client secret.
+func WriteAuthConfig(path string, c config.Config, backup bool) (WriteResult, error) {
+	var r WriteResult
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return r, err
 	}
+	if bytes.Equal(b, c.Render()) {
+		return r, nil
+	}
+	if backup {
+		if err := writeBackup(path, b); err != nil {
+			return r, err
+		}
+		r.Backup = true
+	}
+	if err := c.Write(path); err != nil {
+		return r, err
+	}
+	r.Wrote = true
+	return r, nil
+}
+
+// writeBackup writes b to path+".bak" through a temporary file and a rename.
+func writeBackup(path string, b []byte) error {
 	// The temporary name matches .gitignore's .deploy.config.env.* pattern.
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".bak-")
 	if err != nil {
@@ -285,8 +315,5 @@ func WriteAuthConfig(path string, c config.Config) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path+".bak"); err != nil {
-		return err
-	}
-	return c.Write(path)
+	return os.Rename(tmp.Name(), path+".bak")
 }

@@ -67,8 +67,8 @@ func TestWriteAuthConfigKeepsTheOldFileAsBak(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.OIDCIssuer = "https://b.example.com"
-	if err := WriteAuthConfig(p, c); err != nil {
-		t.Fatal(err)
+	if r, err := WriteAuthConfig(p, c, true); err != nil || !r.Wrote || !r.Backup {
+		t.Fatal(r, err)
 	}
 	bak, err := os.ReadFile(p + ".bak")
 	if err != nil || string(bak) != before {
@@ -105,7 +105,7 @@ func TestWriteAuthConfigReplacesASymlinkedBak(t *testing.T) {
 	if err := os.Symlink(target, p+".bak"); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteAuthConfig(p, config.Config{AuthMode: "oidc"}); err != nil {
+	if _, err := WriteAuthConfig(p, config.Config{AuthMode: "oidc"}, true); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(target); string(b) != "untouched\n" {
@@ -113,5 +113,55 @@ func TestWriteAuthConfigReplacesASymlinkedBak(t *testing.T) {
 	}
 	if fi, err := os.Lstat(p + ".bak"); err != nil || !fi.Mode().IsRegular() {
 		t.Fatalf(".bak is not a regular file: %v %v", fi, err)
+	}
+}
+
+// With backup false (the file already says another mode than the install
+// runs), an existing .bak is left as it is and none is made.
+func TestWriteAuthConfigWithoutBackupKeepsTheBak(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "deploy.config.env")
+	if err := os.WriteFile(p, []byte("AUTH_MODE='oidc'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := config.Config{AuthMode: "oidc", OIDCIssuer: "https://b.example.com"}
+	r, err := WriteAuthConfig(p, c, false)
+	if err != nil || !r.Wrote || r.Backup {
+		t.Fatal(r, err)
+	}
+	if _, err := os.Stat(p + ".bak"); err == nil {
+		t.Fatal("a .bak was made")
+	}
+	if err := os.WriteFile(p+".bak", []byte("what the install runs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.OIDCIssuer = "https://c.example.com"
+	if r, err := WriteAuthConfig(p, c, false); err != nil || !r.Wrote || r.Backup {
+		t.Fatal(r, err)
+	}
+	if b, _ := os.ReadFile(p + ".bak"); string(b) != "what the install runs\n" {
+		t.Fatalf(".bak changed: %q", b)
+	}
+}
+
+// New content byte for byte the file's: nothing is written, not even a .bak.
+func TestWriteAuthConfigSameBytesWritesNothing(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "deploy.config.env")
+	c := config.Config{AuthMode: "oidc", OIDCIssuer: "https://b.example.com"}
+	if err := os.WriteFile(p, c.Render(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(p)
+	r, err := WriteAuthConfig(p, c, true)
+	if err != nil || r.Wrote || r.Backup {
+		t.Fatal(r, err)
+	}
+	if _, err := os.Stat(p + ".bak"); err == nil {
+		t.Fatal("a .bak was made")
+	}
+	after, _ := os.Stat(p)
+	if !os.SameFile(before, after) {
+		t.Fatal("the file was replaced")
 	}
 }
