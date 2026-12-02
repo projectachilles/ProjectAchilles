@@ -141,11 +141,17 @@ func Backup(ctx context.Context, d Deps, out string) (path string, err error) {
 		}
 		fmt.Fprintf(w, "  %s\n", f.rel)
 	}
-	if src := filepath.Join(d.RepoDir, filepath.FromSlash(oidcCAFile.rel)); fileExists(src) {
-		if err := copyFile(src, filepath.Join(stage, filepath.FromSlash(oidcCAFile.name)), 0o600); err != nil {
-			return "", err
+	// Only a regular file (restore's requireRegular rule): a symlink there
+	// could make the archive carry any file of this host.
+	if src := filepath.Join(d.RepoDir, filepath.FromSlash(oidcCAFile.rel)); lexists(src) {
+		if err := requireRegular(src); err != nil {
+			fmt.Fprintf(w, "  skipped %s: it is not a regular file\n", oidcCAFile.rel)
+		} else {
+			if err := copyFile(src, filepath.Join(stage, filepath.FromSlash(oidcCAFile.name)), 0o600); err != nil {
+				return "", err
+			}
+			fmt.Fprintf(w, "  %s\n", oidcCAFile.rel)
 		}
-		fmt.Fprintf(w, "  %s\n", oidcCAFile.rel)
 	}
 	mf := fmt.Sprintf("projectachilles backup\ncreated: %s\nhost: %s\ntls_mode: %s\nproject: %s\nvolumes: %s\n",
 		d.now().UTC().Format("2006-01-02T15:04:05Z"), d.Host, d.TLSMode, d.project(), strings.Join(included, " "))
@@ -454,6 +460,12 @@ func validArchiveName(n string) bool {
 
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
+	return err == nil
+}
+
+// lexists reports whether p exists, a dangling symlink included.
+func lexists(p string) bool {
+	_, err := os.Lstat(p)
 	return err == nil
 }
 

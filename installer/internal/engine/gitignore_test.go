@@ -24,6 +24,11 @@ func TestGeneratedOutputsAreGitignored(t *testing.T) {
 		"deploy/caddy/certs/request.csr",
 		"deploy/caddy/certs/request.key",
 		"deploy.config.env",
+		// The temporary files config.Write (".deploy.config.env.*") and the
+		// unattended install's copyConfig (".deploy.config.env-*") rename
+		// into place; one left by a crash holds the same secrets.
+		".deploy.config.env.1234567890",
+		".deploy.config.env-1234567890",
 	} {
 		if err := exec.Command("git", "-C", repo, "check-ignore", "-q", "--no-index", p).Run(); err != nil {
 			t.Errorf("%s is not gitignored (git check-ignore: %v)", p, err)

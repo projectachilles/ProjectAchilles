@@ -436,6 +436,36 @@ func TestBackupAndRestoreCarryThePrivateCAFile(t *testing.T) {
 	}
 }
 
+// A symlink at deploy/oidc/ca.pem is not archived (restore would refuse it
+// anyway, and it could point anywhere on the host): skipped, with a line.
+func TestBackupSkipsASymlinkedCAFile(t *testing.T) {
+	f := helperFake(false)
+	d := backupDeps(t, f)
+	target := filepath.Join(t.TempDir(), "elsewhere.pem")
+	if err := os.WriteFile(target, []byte("NOT-FOR-THE-ARCHIVE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ca := filepath.Join(d.RepoDir, "deploy", "oidc", "ca.pem")
+	if err := os.MkdirAll(filepath.Dir(ca), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, ca); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	d.Out = &out
+	p, err := Backup(context.Background(), d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tarNames(t, p)["files/oidc-ca.pem"] {
+		t.Fatal("a symlinked CA file was archived")
+	}
+	if !strings.Contains(out.String(), "skipped deploy/oidc/ca.pem: it is not a regular file") {
+		t.Errorf("no line says it was skipped: %q", out.String())
+	}
+}
+
 // A backup made before the CA file was archived restores as it always did.
 func TestRestoreOldBackupWithoutCAFile(t *testing.T) {
 	f := helperFake(false)

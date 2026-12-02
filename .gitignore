@@ -12,6 +12,10 @@ build/
 
 # Server deployment secrets / generated artifacts
 deploy.config.env
+# achilles-installer's temporary copies of it (renamed into place; a crash
+# can leave one, holding the same secrets)
+.deploy.config.env.*
+.deploy.config.env-*
 deploy/caddy/certs/*.crt
 deploy/caddy/certs/*.pem
 deploy/caddy/certs/*.key
