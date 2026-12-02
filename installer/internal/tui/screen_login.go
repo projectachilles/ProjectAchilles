@@ -95,6 +95,37 @@ type discoveryMsg struct {
 
 func newLogin(s *shared) *loginScreen { return &loginScreen{s: s} }
 
+// installedMode is the sign-in mode of an existing install (no AUTH_MODE =
+// Clerk), and false for a new one. The wizard never switches it: a switch
+// is achilles-installer auth's job, which first checks the install's
+// organization data. Fresh install keeps the old backend/.env and data, so
+// it counts as an existing install too.
+func installedMode(s *shared) (string, bool) {
+	if s.existing == nil {
+		return "", false
+	}
+	if s.existing.IsOIDC() {
+		return signInOIDC, true
+	}
+	return signInClerk, true
+}
+
+// switchHint tells how to change an existing install's sign-in mode; "" on
+// a new install.
+func (l *loginScreen) switchHint() string {
+	mode, ok := installedMode(l.s)
+	if !ok {
+		return ""
+	}
+	other := signInOIDC
+	if mode == signInOIDC {
+		other = signInClerk
+	}
+	t := l.s.theme
+	return t.Muted.Render("To change how people sign in on this install, run:") + "\n" +
+		"  " + t.Code.Render("achilles-installer auth set --mode "+other)
+}
+
 func (l *loginScreen) Title() string { return "Login" }
 
 func (l *loginScreen) Help() string {
@@ -122,6 +153,14 @@ func (l *loginScreen) Init() tea.Cmd {
 	l.secret = ""
 	l.problems, l.warnings, l.post = nil, nil, false
 	l.stopCheck()
+	if mode, ok := installedMode(l.s); ok {
+		// An existing install shows only the mode it has.
+		l.mode = mode
+		if mode == signInOIDC {
+			return l.toOIDC()
+		}
+		return l.toKeys()
+	}
 	return l.toMode()
 }
 
@@ -388,6 +427,9 @@ func (l *loginScreen) maybeProbe() tea.Cmd {
 func (l *loginScreen) Back() (bool, tea.Cmd) {
 	switch l.step {
 	case loginKeys, loginOIDC:
+		if _, ok := installedMode(l.s); ok {
+			return false, nil // no choice to go back to
+		}
 		return true, l.toMode()
 	case loginDNS:
 		return true, l.toKeys()
@@ -466,6 +508,9 @@ func (l *loginScreen) View() tea.View {
 	case loginOIDC, loginOIDCCheck, loginOIDCConfirm:
 		return tea.NewView(l.oidcView())
 	}
+	if hint := l.switchHint(); hint != "" {
+		b.WriteString(hint + "\n") // no blank line: at 80x24 the findings must stay visible
+	}
 	b.WriteString(t.Muted.Render(wrap(l.helpText(), l.s.width)) + "\n\n")
 	b.WriteString(l.form.View() + "\n\n")
 	if line := l.probeLine(); line != "" {
@@ -485,7 +530,11 @@ func (l *loginScreen) View() tea.View {
 func (l *loginScreen) oidcView() string {
 	t := l.s.theme
 	w := l.s.width - 2
-	top := t.Muted.Render("Redirect URI to register at the provider:") + "\n"
+	top := ""
+	if hint := l.switchHint(); hint != "" {
+		top = hint + "\n\n"
+	}
+	top += t.Muted.Render("Redirect URI to register at the provider:") + "\n"
 	for _, part := range hardBreak(oidccheck.RedirectURI(l.s.cfg.AchillesDomain), l.s.width) {
 		top += t.Code.Render(part) + "\n" // column 0, never cut or wrapped at a hyphen
 	}

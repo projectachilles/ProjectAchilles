@@ -283,11 +283,10 @@ func (d *driver) passNetwork(host string, dnsChoice int) {
 }
 
 // afterCerts waits until the certificates screen has completed (the login
-// screen is showing its sign-in choice), then aborts and returns the answers
-// applied so far.
+// screen is showing), then aborts and returns the answers applied so far.
 func (d *driver) afterCerts() config.Config {
 	d.t.Helper()
-	d.waitText("Login", oidcChoice)
+	d.waitText(loginHeader)
 	return d.quit().cfg
 }
 

@@ -472,9 +472,8 @@ func TestReviewMasksExistingSecrets(t *testing.T) {
 	d.waitText("LAN subnets")
 	d.enter()
 	d.passCertsCA()
-	d.chooseClerk()
-	d.focus("Clerk publishable key")
-	d.enter() // keys pre-filled
+	d.focus("Clerk publishable key") // a Reconfigure opens on the install's mode
+	d.enter()                        // keys pre-filled
 	d.focus("Clerk secret key")
 	d.enter()
 	d.focus("First admin email (optional: invited as admin)")
@@ -921,8 +920,9 @@ func TestInstallFinishesWhileStopConfirmOpen(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 const (
-	oidcChoice = "Your identity provider (OIDC)"
-	oidcIssuer = "https://idp.example.org/realms/main"
+	loginHeader = "Login  5 / 10"
+	oidcChoice  = "Your identity provider (OIDC)"
+	oidcIssuer  = "https://idp.example.org/realms/main"
 	// oidcSecret is recognisable: no frame may hold any 5 characters of it.
 	oidcSecret = "QzXv9TkWpR7mNb3yLc2s"
 
@@ -1294,7 +1294,7 @@ func (d *driver) reconfigureToLogin() string {
 	d.waitText("LAN subnets")
 	d.enter()
 	d.passCertsCA()
-	return d.waitText("Login", oidcChoice)
+	return d.waitText(loginHeader)
 }
 
 func existingOIDC() *config.Config {
@@ -1310,11 +1310,8 @@ func existingOIDC() *config.Config {
 func TestLoginOIDCReconfigureKeepsStoredSecret(t *testing.T) {
 	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
 	d.forbid = secretParts("Hn4WqZ8xKc2PvT7rYb5m")
-	if f := d.reconfigureToLogin(); !strings.Contains(f, "> "+oidcChoice) {
-		t.Fatalf("not opened on OIDC:\n%s", f)
-	}
-	d.enter()
-	d.focus("Provider name")
+	d.reconfigureToLogin()
+	d.focus("Provider name") // opened on OIDC, no choice
 	d.waitText("Example IdP", oidcIssuer, "achilles")
 	for _, title := range []string{"Provider name", "Issuer URL", "Client ID"} {
 		d.focus(title)
@@ -1339,42 +1336,76 @@ func TestLoginOIDCReconfigureKeepsStoredSecret(t *testing.T) {
 	}
 }
 
-// Choosing Clerk over an install that set AUTH_MODE writes clerk and keeps
-// the OIDC answers.
-func TestLoginClerkOverOIDCKeepsOIDCAnswers(t *testing.T) {
-	d := start(t, testDeps(t), existingOIDC())
-	d.reconfigureToLogin()
-	d.up() // Clerk
-	d.enter()
-	d.focus("Clerk publishable key")
-	d.enter()
-	d.focus("Clerk secret key")
-	d.enter()
-	d.focus("First admin email (optional: invited as admin)")
-	d.enter()
-	d.waitText("Where should Elasticsearch run?")
-	c := d.quit().cfg
-	if c.AuthMode != "clerk" || c.ClerkPublishableKey != devPK || c.AdminEmail != "ops@example.com" {
-		t.Fatalf("applied: %+v", c)
-	}
-	if c.OIDCIssuer != oidcIssuer || c.OIDCClientSecret != "Hn4WqZ8xKc2PvT7rYb5m" || c.OIDCRoleMap != "admin=pa-admins,operator=pa-ops" {
-		t.Fatalf("OIDC answers cleared: %+v", c)
-	}
+// switchLine is the line above the form on an existing install: the wizard
+// does not switch its sign-in mode (achilles-installer auth does, after
+// checking the install's organization data).
+func switchLine(mode string) string {
+	return "To change how people sign in on this install, run: achilles-installer auth set --mode " + mode
 }
 
-// Choosing OIDC leaves the Clerk answers and ADMIN_EMAIL as they were.
-func TestLoginOIDCOverClerkKeepsClerkAnswers(t *testing.T) {
-	existing := existingConfig()
-	existing.ClerkPublishableKey, existing.ClerkSecretKey, existing.AdminEmail = devPK, testSK, "ops@example.com"
-	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existing)
-	if f := d.reconfigureToLogin(); !strings.Contains(f, "> Clerk") {
-		t.Fatalf("a Clerk install should open on Clerk:\n%s", f)
+// A Reconfigure of an OIDC install offers no choice: the OIDC form, and how
+// to switch.
+func TestLoginReconfigureOIDCShowsOnlyOIDC(t *testing.T) {
+	d := start(t, testDeps(t), existingOIDC())
+	d.forbid = secretParts("Hn4WqZ8xKc2PvT7rYb5m")
+	d.reconfigureToLogin()
+	d.focus("Provider name")
+	f := d.waitFlat(switchLine("clerk"))
+	checkGolden(t, "40-login-reconfigure-oidc", f)
+	if strings.Contains(f, oidcChoice) || strings.Contains(f, "Clerk publishable key") {
+		t.Fatalf("a choice offered on an existing install:\n%s", f)
 	}
-	d.chooseOIDC()
+	d.esc() // no choice step to go back to
+	d.waitText("Certificates")
+	d.quit()
+}
+
+// A Reconfigure of a Clerk install (AUTH_MODE unset) offers no choice either.
+func TestLoginReconfigureClerkShowsOnlyClerk(t *testing.T) {
+	existing := existingConfig()
+	existing.ClerkPublishableKey, existing.ClerkSecretKey = devPK, testSK
+	d := start(t, testDeps(t), existing)
+	d.forbid = []string{testSK}
+	d.reconfigureToLogin()
+	d.focus("Clerk publishable key")
+	f := d.waitFlat(switchLine("oidc"), "reachable from this server")
+	checkGolden(t, "39-login-reconfigure-clerk", f)
+	if strings.Contains(f, oidcChoice) {
+		t.Fatalf("a choice offered on an existing install:\n%s", f)
+	}
+	d.esc()
+	d.waitText("Certificates")
+	d.quit()
+}
+
+// Fresh install keeps the old backend/.env and data, so it is treated like
+// a Reconfigure: only the install's mode, and no Clerk egress check for an
+// OIDC install.
+func TestLoginFreshOverOIDCShowsOnlyOIDC(t *testing.T) {
+	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
+	d.waitText("Fresh install")
+	d.down()
+	d.down()
+	d.down()
+	d.enter()
+	d.waitText("Type " + testHost)
+	d.typ(testHost)
+	d.enter()
+	if f := d.waitText("Preflight", "0 failed"); strings.Contains(f, "Clerk API reachable") {
+		t.Fatalf("Clerk check before an OIDC-only Login:\n%s", f)
+	}
+	d.enter()
+	d.passNetwork(testHost, 0)
+	d.passCertsCA()
+	d.waitText(loginHeader)
+	d.focus("Provider name")
+	f := d.waitFlat(switchLine("clerk"))
+	if strings.Contains(f, oidcChoice) || strings.Contains(f, "Example IdP") {
+		t.Fatalf("Fresh: a choice, or old answers:\n%s", f)
+	}
 	d.fillOIDC("", oidcIssuer, "achilles", oidcSecret)
 	d.waitText("Where should Elasticsearch run?")
-	c := d.quit().cfg
-	if c.AuthMode != "oidc" || c.AdminEmail != "ops@example.com" || c.ClerkPublishableKey != devPK || c.ClerkSecretKey != testSK {
+	if c := d.quit().cfg; c.AuthMode != "oidc" || c.OIDCClientSecret != oidcSecret {
 		t.Fatalf("applied: %+v", c)
 	}
 }
@@ -1806,10 +1837,10 @@ func (d *driver) reconfigureToOIDCForm() {
 	d.reopenOIDCForm()
 }
 
-// reopenOIDCForm waits for Login on an OIDC config and opens its form.
+// reopenOIDCForm waits for Login on an existing OIDC install: it opens on
+// the OIDC form, with no choice.
 func (d *driver) reopenOIDCForm() {
 	d.t.Helper()
-	d.waitText("Login", "> "+oidcChoice)
-	d.enter()
+	d.waitText(loginHeader)
 	d.focus("Provider name")
 }

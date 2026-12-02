@@ -60,8 +60,9 @@ func (p *preflightScreen) run() tea.Cmd {
 	gen, sys := p.gen, p.s.deps.System
 	opts := sysprobe.PreflightOptions{
 		ExistingInstall: p.s.existing != nil,
-		// An OIDC install never talks to Clerk.
-		SkipClerkEgress: p.s.existing != nil && p.s.existing.IsOIDC(),
+		// Exactly when Login shows only the OIDC form: that install never
+		// talks to Clerk.
+		SkipClerkEgress: preflightSkipsClerk(p.s),
 	}
 	return tea.Batch(p.spin.Tick, func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), preflightTimeout)
@@ -176,6 +177,13 @@ func (p *preflightScreen) View() tea.View {
 // Apply has nothing to write: preflight only gates the wizard. Its results
 // stay in shared.checks (e.g. sysprobe.ESSelfAllowed for the analytics step).
 func (p *preflightScreen) Apply(*config.Config) {}
+
+// preflightSkipsClerk: an existing OIDC install, whose Login shows only the
+// OIDC form.
+func preflightSkipsClerk(s *shared) bool {
+	mode, ok := installedMode(s)
+	return ok && mode == signInOIDC
+}
 
 // plural formats n with noun, adding an "s" unless n == 1.
 func plural(n int, noun string) string {
