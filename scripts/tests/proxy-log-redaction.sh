@@ -27,6 +27,10 @@
 # A proxy fails when its log holds any test value or `idp.example`, when the
 # ordinary request's query is missing, or when the callback was not logged.
 #
+# Then the upstreams are stopped and both sign-in paths are asked again:
+# no container's whole log (error logs included) may hold a test value, the
+# nginx access lines keep a 502 and Caddy still writes its error line.
+#
 # Needs Docker and the images below already on the machine: nothing is pulled.
 # Without them it prints why and exits 77 (skipped), so a caller can tell a
 # skip from a pass. Everything it starts is removed on every exit path.
@@ -172,7 +176,11 @@ check_config() {
 
 echo "Proxy log redaction check (${CADDY_IMAGE}, ${NGINX_IMAGE})"
 
-start "${RUN_ID}-backend" backend "$CADDY_IMAGE" -- caddy respond --listen :3000 ok
+# The stub's shell keeps the container up when its listener is killed, so the
+# later "backend down" step is a refused connection (an instant 502), not a
+# hang on an address nobody answers.
+start "${RUN_ID}-backend" backend "$CADDY_IMAGE" --entrypoint sh -- \
+  -c 'caddy respond --listen :3000 ok & echo $! > /tmp/stub.pid; while :; do sleep 1; done'
 
 # Server install topology: Caddy -> nginx (frontend:80) -> backend:3000.
 start_nginx "${RUN_ID}-frontend" frontend
@@ -207,6 +215,67 @@ check_log "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host" "$NGINX_RED
 check_config "nginx (BACKEND_HOST mode)" "${RUN_ID}-nginx-backend-host"
 check_log "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors" "$NGINX_REDACTED" "$NGINX_BG_REDACTED"
 check_config "nginx (VITE_API_URL mode)" "${RUN_ID}-nginx-direct-cors"
+
+# Upstream unreachable: the proxies' error logs must not carry the secrets
+# either. First the backend's listener is killed (nginx answers 502 and writes its
+# error log line), then the frontend (Caddy cannot reach its upstream and
+# writes its own error line). Every container's whole log (stdout and
+# stderr) is judged.
+echo "== upstream unreachable"
+docker exec "${RUN_ID}-backend" sh -c 'kill "$(cat /tmp/stub.pid)"'
+sleep 0.5
+for path in "$CALLBACK" "$BREAKGLASS"; do
+  get "${RUN_ID}-frontend" "http://127.0.0.1:80${path}"
+  get "${RUN_ID}-nginx-backend-host" "http://127.0.0.1:80${path}"
+  get "${RUN_ID}-nginx-direct-cors" "http://127.0.0.1:80${path}"
+  get "${RUN_ID}-caddy" "http://127.0.0.1:8080${path}"
+done
+docker stop "${RUN_ID}-frontend" >/dev/null
+# A Referer holding a secret (the error line carries the request's headers).
+for path in "$CALLBACK" "$BREAKGLASS"; do
+  docker exec "${RUN_ID}-caddy" wget -q -T 5 -O /dev/null \
+    --header "Referer: http://referrer.example/?code=REFSECRET" \
+    "http://127.0.0.1:8080${path}" >/dev/null 2>&1 || true
+done
+sleep 0.5
+for name in backend frontend caddy nginx-backend-host nginx-direct-cors; do
+  log="$(docker logs "${RUN_ID}-${name}" 2>&1)"
+  for value in SECRET1 SECRET2 SECRET3 REFSECRET idp.example "$BG_MARKER"; do
+    if printf '%s\n' "$log" | grep -q -- "$value"; then
+      fail "unreachable upstream, ${name}: the log holds ${value}"
+      printf '%s\n' "$log" | grep -- "$value" | head -3
+    else
+      pass "unreachable upstream, ${name}: no ${value}"
+    fi
+  done
+done
+for name in frontend nginx-backend-host; do
+  log="$(docker logs "${RUN_ID}-${name}" 2>&1)"
+  echo "-- ${name}: lines for the failed requests"
+  printf '%s\n' "$log" | grep -E 'GET /api/auth/' | tail -4 || true
+  for route in oidc/callback break-glass; do
+    if printf '%s\n' "$log" | grep -qE -- "\"GET /api/auth/${route}\?\[redacted\] HTTP/1\.1\" 502"; then
+      pass "unreachable upstream, ${name}: ${route} logged, redacted, 502"
+    else
+      fail "unreachable upstream, ${name}: no redacted 502 line for ${route}"
+    fi
+  done
+done
+log="$(docker logs "${RUN_ID}-caddy" 2>&1)"
+echo "== caddy lines for the failed requests"
+printf '%s\n' "$log" | grep -E 'http\.log\.error' | head -3 || true
+if printf '%s\n' "$log" | grep -q 'http\.log\.error'; then
+  pass "unreachable upstream, caddy: the error line is still written"
+else
+  fail "unreachable upstream, caddy: no error line"
+fi
+for route in oidc/callback break-glass; do
+  if printf '%s\n' "$log" | grep -E -- "/api/auth/${route}" | grep -qE -- '"status": ?50[23]'; then
+    pass "unreachable upstream, caddy: ${route} logged with a 502/503 status"
+  else
+    fail "unreachable upstream, caddy: no 502/503 line for ${route}"
+  fi
+done
 
 if [ "$FAILED" -ne 0 ]; then
   echo "FAILED"

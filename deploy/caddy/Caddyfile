@@ -31,6 +31,27 @@
 	# intermediate) therefore need a container restart, not `caddy reload`.
 	admin off
 
+	# Caddy's error logger (a failed upstream: the console is restarting)
+	# writes the request's whole URI and its headers, and the site's `log`
+	# below governs the access logger only. This logger takes only
+	# http.log.error and redacts the same query parameters and the Referer.
+	log error_redacted {
+		include http.log.error
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+					replace session_state REDACTED
+					replace iss REDACTED
+					replace t REDACTED
+				}
+				request>headers>Referer replace REDACTED
+			}
+		}
+	}
+
 	# Per-mode global options (e.g. the achilles-ca `pki` block).
 	import /etc/caddy/rendered/global*.caddy
 }
@@ -72,6 +93,7 @@
 					replace iss REDACTED
 					replace t REDACTED
 				}
+				request>headers>Referer replace REDACTED
 			}
 		}
 	}
