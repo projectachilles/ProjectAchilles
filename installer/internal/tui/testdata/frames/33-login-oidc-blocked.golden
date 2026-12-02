@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ Redirect URI to register at the provider:
+ https://achilles.corp.example.com/api/auth/oidc/callback
+ 
+ ┃ Provider name (optional: the sign-in button's text)                         
+ ┃ > Example IdP                                                               
+                                                                               
+   Issuer URL                                                                  
+   > https://idp.example.org/realms/main                                       
+                                                                               
+   Client ID                                                                   
+   > achilles                                                                  
+                                                                               
+   Client secret                                                               
+   > ********************                                                      
+ 
+ ✗ The configured issuer "https://idp.example.org/realms/main" does not match
+   the issuer in the provider's discovery document,
+   "https://idp.example.org/realms/other". Set the issuer to exactly the
+   provider's value, or nobody can sign in.
+
+────────────────────────────────────────────────────────────────────────────────
+ enter next field · shift+tab previous · esc back · ctrl+c quit

@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ ┃ How do people sign in to the console?                                       
+ ┃ Clerk is a hosted sign-in service. Your identity provider signs people in   
+ ┃ with their organization account (OpenID Connect).                           
+ ┃ > Clerk                                                                     
+ ┃   Your identity provider (OIDC)                                            
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ choose · enter next · esc back · ctrl+c quit

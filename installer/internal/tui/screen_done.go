@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/projectachilles/ProjectAchilles/installer/internal/ca"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
 )
 
 // windowsOneLiner enrolls a Windows endpoint; <TOKEN> stays a placeholder
@@ -70,16 +72,17 @@ func (d *doneScreen) Init() tea.Cmd {
 
 // refresh rebuilds the content (and the terminal summary) in place.
 func (d *doneScreen) refresh() {
-	d.lines = d.build()
+	d.lines = d.build(false)
 	d.s.summary = d.plain()
 	d.scroll.setLines(d.lines, false)
 	d.scroll.setHeight(d.s.height - 1)
 }
 
 // startAdmin makes ADMIN_EMAIL an admin, once: Init also runs on resize.
+// An OIDC install has no Clerk to ask, whatever ADMIN_EMAIL still says.
 func (d *doneScreen) startAdmin() tea.Cmd {
 	c, f := *d.s.cfg, d.s.deps.Admin
-	if d.admin != adminIdle || c.AdminEmail == "" || f == nil {
+	if d.admin != adminIdle || c.IsOIDC() || c.AdminEmail == "" || f == nil {
 		return nil
 	}
 	d.admin = adminRunning
@@ -108,10 +111,44 @@ func (d *doneScreen) adminStep(url string) string {
 	}
 }
 
-// plain is the whole content without styling (also the terminal summary).
-func (d *doneScreen) plain() string { return ansi.Strip(strings.Join(d.lines, "\n")) }
+// OIDCSteps are an OIDC install's first "Next steps": register the redirect
+// URI (the URI itself follows on its own line, oidccheck.RedirectURI), and who
+// the first administrator is. The unattended install prints the same two.
+func OIDCSteps(c *config.Config) []string {
+	return []string{
+		"Register this redirect URI at the provider:", // the URI follows on its own line
+		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) in the \"%s\" claim at %s.",
+			adminRoleValues(c.OIDCRoleMap), shownValue(orDefault(c.OIDCRoleClaim, "roles")), orDefault(c.OIDCProviderName, "your identity provider")),
+	}
+}
 
-func (d *doneScreen) build() []string {
+// adminRoleValues names the provider values the role map gives the admin
+// role (the backend's default map when none is set).
+func adminRoleValues(roleMap string) string {
+	m, err := config.ParseRoleMap(orDefault(roleMap, config.DefaultOIDCRoleMap))
+	if err != nil {
+		return "see OIDC_ROLE_MAP"
+	}
+	var vals []string
+	for v, role := range m {
+		if role == "admin" {
+			vals = append(vals, v)
+		}
+	}
+	if len(vals) == 0 {
+		return "none: the role map gives no value the admin role"
+	}
+	sort.Strings(vals)
+	return strings.Join(vals, ", ")
+}
+
+// plain is the whole content without styling: the terminal summary, where
+// the redirect URI is on one line however long it is.
+func (d *doneScreen) plain() string { return ansi.Strip(strings.Join(d.build(true), "\n")) }
+
+// build is the content; whole keeps the redirect URI on one line (the
+// summary) instead of breaking it at the frame's width.
+func (d *doneScreen) build(whole bool) []string {
 	t := d.s.theme
 	c := d.s.cfg
 	w := d.s.width
@@ -124,6 +161,10 @@ func (d *doneScreen) build() []string {
 	add("  " + t.Muted.Render("URL     ") + t.Code.Render(url))
 	if ip := strings.Trim(c.CaddyBindIP, "[]"); ip != "" {
 		add("  " + t.Muted.Render("IP      ") + ip)
+	}
+	if c.IsOIDC() && d.s.providerUnreachable {
+		// The operator chose Continue anyway on Login.
+		para(t.warn("During the install this server could not reach the provider. Nobody can sign in until it can reach "+shownValue(c.OIDCIssuer)+"."), "")
 	}
 	add("")
 
@@ -141,13 +182,27 @@ func (d *doneScreen) build() []string {
 	}
 
 	add(t.Title.Render("Next steps"))
-	for i, step := range []string{
-		d.adminStep(url),
+	first := []string{d.adminStep(url)}
+	if c.IsOIDC() {
+		first = OIDCSteps(c)
+	}
+	for i, step := range append(first,
 		"Register an agent version in the web UI before enrolling.",
 		"Create an enrollment token in the web UI, then enroll each endpoint as shown above.",
-	} {
+	) {
 		// "  1. " then continuation lines hang under the text
 		add(fmt.Sprintf("  %d. ", i+1) + strings.ReplaceAll(wrap(step, w-5), "\n", "\n     "))
+		if i == 0 && c.IsOIDC() {
+			// The redirect URI from column 0, never wrapped at a hyphen or cut.
+			uri := oidccheck.RedirectURI(c.AchillesDomain)
+			parts := []string{uri}
+			if !whole {
+				parts = hardBreak(uri, w)
+			}
+			for _, p := range parts {
+				add(t.Code.Render(p))
+			}
+		}
 	}
 	add("")
 	// sudo + ./ so the commands paste as they are: the binary is not on PATH

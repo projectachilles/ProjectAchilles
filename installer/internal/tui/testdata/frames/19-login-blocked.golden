@@ -1,4 +1,4 @@
- ProjectAchilles installer                                Login (Clerk)  5 / 10
+ ProjectAchilles installer                                        Login  5 / 10
 ────────────────────────────────────────────────────────────────────────────────
  Create an app at dashboard.clerk.com and copy both keys from API Keys. For  
  achilles.corp.example.com use production keys (pk_live_) from an app on that

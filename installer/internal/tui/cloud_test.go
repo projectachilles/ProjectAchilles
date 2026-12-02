@@ -152,7 +152,7 @@ func TestReconfigureKeepsHTTP01WithoutWarning(t *testing.T) {
 		ClerkPublishableKey: "pk_test_x", ClerkSecretKey: "sk_test_x",
 		SessionSecret: "s1", EncryptionSecret: "e1", CLIAuthSecret: "c1",
 	}
-	d := start(t, cloudDeps(t), existing)
+	d := startInstalled(t, cloudDeps(t), existing)
 	d.waitText("Reconfigure")
 	d.enter()
 	d.passPreflight()
@@ -219,7 +219,7 @@ func TestSwitchToPublicInterfaceResetsCertDefault(t *testing.T) {
 	d.enter()
 	d.waitText("the IP 10.110.0.2")
 	d.enter()
-	d.waitText("Login (Clerk)")
+	d.waitText("Login", oidcChoice)
 	d.esc() // back to Certificates
 	d.waitText("Certificates", "ProjectAchilles CA")
 	d.esc() // back to Network
@@ -247,7 +247,7 @@ func TestHTTP01ClearsDNSCredentials(t *testing.T) {
 	d.enter()
 	d.typ("dop_v1_SECRET")
 	d.enter()
-	d.waitText("Login (Clerk)")
+	d.waitText("Login", oidcChoice)
 	d.esc()
 	d.waitText("Certificates", "Let's Encrypt HTTP-01")
 	d.up() // HTTP-01

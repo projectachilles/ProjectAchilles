@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                       Review  8 / 10
+────────────────────────────────────────────────────────────────────────────────
+               role map admin=pa-admins,operator=pa-ops
+               organization id org-7
+               role claim groups
+               scopes openid profile email offline_access groups
+               logout provider
+               session idle minutes 60
+               session max hours 8
+               revalidate minutes 30
+ Analytics     Self-hosted Elasticsearch · demo data: no
+ Organisation  Acme Corp
+ ↑/↓ more above and below
+ Unattended equivalent, once this is saved:
+   sudo /opt/projectachilles/achilles-installer install --config \
+     /opt/projectachilles/deploy.config.env --yes
+ 
+ ┃ Write the settings and install?                                             
+ ┃ Nothing has been written yet. Yes saves deploy.config.env and starts the    
+ ┃ install.                                                                    
+ ┃                                                                             
+ ┃                        Yes, install     Go back                            
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ scroll · ←/→ choose · enter confirm · esc back · ctrl+c quit

@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ Redirect URI to register at the provider:
+ https://achilles.corp.example.com/api/auth/oidc/callback
+ 
+ ! This server could not reach the provider now. The install can continue, but
+   nobody can sign in until it can.
+ 
+ ┃ > Continue anyway                                                           
+ ┃   Go back and change it                                                    
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ ↑/↓ choose · enter next · esc back · ctrl+c quit

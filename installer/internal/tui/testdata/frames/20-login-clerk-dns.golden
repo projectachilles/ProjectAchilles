@@ -1,4 +1,4 @@
- ProjectAchilles installer                                Login (Clerk)  5 / 10
+ ProjectAchilles installer                                        Login  5 / 10
 ────────────────────────────────────────────────────────────────────────────────
  This production app's Frontend API is clerk.corp.example.com. Clerk's
  dashboard (Domains) lists DNS records (CNAMEs) for it to add to your public

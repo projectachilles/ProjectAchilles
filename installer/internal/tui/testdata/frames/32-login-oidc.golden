@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ Redirect URI to register at the provider:
+ https://achilles.corp.example.com/api/auth/oidc/callback
+ 
+ ┃ Provider name (optional: the sign-in button's text)                         
+ ┃ > your organization                                                         
+                                                                               
+   Issuer URL                                                                  
+   > https://login.example.com/…                                               
+                                                                               
+   Client ID                                                                   
+   >                                                                           
+                                                                               
+   Client secret                                                               
+   >                                                                           
+                                                                               
+   Role map                                                                    
+   Achilles role = the value your provider sends                               
+   > admin=admin,operator=operator,analyst=analyst,explorer=explorer           
+                                                                              
+
+────────────────────────────────────────────────────────────────────────────────
+ enter next field · shift+tab previous · esc back · ctrl+c quit

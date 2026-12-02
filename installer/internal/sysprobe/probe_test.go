@@ -18,6 +18,8 @@ type fakeSys struct {
 	osID, osVr string
 	dockerDir  bool
 	diskPath   string
+	// fetch answers FetchJSON; nil = an error.
+	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
 }
 
 func good() *fakeSys {
@@ -28,10 +30,17 @@ func (f *fakeSys) DiskFreeBytes(p string) (uint64, error)          { f.diskPath 
 func (f *fakeSys) DirExists(string) bool                           { return f.dockerDir }
 func (f *fakeSys) PortFree(p int) bool                             { return !f.busy[p] }
 func (f *fakeSys) HTTPReachable(_ context.Context, u string) error { return f.httpErr[u] }
-func (f *fakeSys) DockerVersion() (string, error)                  { return "27.1", f.dockerErr }
-func (f *fakeSys) TimeSynced() (bool, error)                       { return f.synced, f.syncErr }
-func (f *fakeSys) IsRoot() bool                                    { return f.root }
-func (f *fakeSys) OSRelease() (string, string, error)              { return f.osID, f.osVr, nil }
+func (f *fakeSys) FetchJSON(ctx context.Context, u, caFile string) (Fetched, error) {
+	if f.fetch == nil {
+		return Fetched{}, errors.New("fakeSys: FetchJSON not set")
+	}
+	b, err := f.fetch(ctx, u, caFile)
+	return Fetched{Body: b}, err
+}
+func (f *fakeSys) DockerVersion() (string, error)     { return "27.1", f.dockerErr }
+func (f *fakeSys) TimeSynced() (bool, error)          { return f.synced, f.syncErr }
+func (f *fakeSys) IsRoot() bool                       { return f.root }
+func (f *fakeSys) OSRelease() (string, string, error) { return f.osID, f.osVr, nil }
 
 func find(t *testing.T, cs []Check, id string) Check {
 	t.Helper()
@@ -188,4 +197,37 @@ func TestPreflightDiskExistingInstall(t *testing.T) {
 	if c := find(t, Preflight(context.Background(), s, PreflightOptions{ExistingInstall: true}), "disk"); c.Status != Pass {
 		t.Errorf("existing install with 30 GiB: got %v, want Pass", c.Status)
 	}
+}
+
+// An OIDC install has no use for Clerk: its egress check is left out, and
+// api.clerk.com is never contacted.
+func TestPreflightSkipClerkEgress(t *testing.T) {
+	s := good()
+	var asked []string
+	s.httpErr = map[string]error{}
+	cs := Preflight(context.Background(), &recordingSys{fakeSys: s, asked: &asked}, PreflightOptions{SkipClerkEgress: true})
+	for _, c := range cs {
+		if c.ID == "egress-clerk" {
+			t.Fatalf("egress-clerk ran: %+v", c)
+		}
+	}
+	for _, u := range asked {
+		if strings.Contains(u, "clerk") {
+			t.Fatalf("contacted %s", u)
+		}
+	}
+	if len(cs) != 10 {
+		t.Fatalf("want 10 checks, got %d", len(cs))
+	}
+	find(t, Preflight(context.Background(), good(), PreflightOptions{}), "egress-clerk")
+}
+
+type recordingSys struct {
+	*fakeSys
+	asked *[]string
+}
+
+func (r *recordingSys) HTTPReachable(ctx context.Context, u string) error {
+	*r.asked = append(*r.asked, u)
+	return r.fakeSys.HTTPReachable(ctx, u)
 }

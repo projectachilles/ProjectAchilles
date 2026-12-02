@@ -37,3 +37,6 @@ func hostDeps(root, cfgPath, caDir string, newRunner func() (engine.Starter, err
 		},
 	}, nil
 }
+
+// hostSystem is this host's view for the unattended OIDC check.
+func hostSystem() sysprobe.System { return sysprobe.RealSystem{} }

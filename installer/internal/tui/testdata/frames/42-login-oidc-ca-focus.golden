@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ Redirect URI to register at the provider:
+ https://achilles.corp.example.com/api/auth/oidc/callback
+ 
+                                                                               
+   Client secret                                                               
+   > ********************                                                      
+                                                                               
+   Role map                                                                    
+   Achilles role = the value your provider sends                               
+   > admin=admin,operator=operator,analyst=analyst,explorer=explorer           
+                                                                               
+ ┃ Private CA file (optional)                                                  
+ ┃ a PEM file on this server, needed for any provider whose certificate        
+ ┃ authority is not a public one, even when this server already trusts it      
+ ┃ >  
+ 
+ ✗ This server trusts the provider through a certificate authority installed on
+   this server, which the console does not use. Give that CA's certificate as
+   the private CA file.
+
+────────────────────────────────────────────────────────────────────────────────
+ enter next field · shift+tab previous · esc back · ctrl+c quit

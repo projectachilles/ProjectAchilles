@@ -1,0 +1,24 @@
+ ProjectAchilles installer                                        Login  5 / 10
+────────────────────────────────────────────────────────────────────────────────
+ To change how people sign in on this install, run:
+   sudo /opt/projectachilles/achilles-installer auth set --mode clerk
+ 
+ Redirect URI to register at the provider:
+ https://achilles.corp.example.com/api/auth/oidc/callback
+ 
+ ┃ Provider name (optional: the sign-in button's text)                         
+ ┃ > Example IdP                                                               
+                                                                               
+   Issuer URL                                                                  
+   > https://idp.example.org/realms/main                                       
+                                                                               
+   Client ID                                                                   
+   > achilles                                                                  
+                                                                               
+   Client secret                                                               
+   leave empty to keep the stored secret                                       
+   >                                                                           
+                                                                              
+
+────────────────────────────────────────────────────────────────────────────────
+ enter next field · shift+tab previous · esc back · ctrl+c quit

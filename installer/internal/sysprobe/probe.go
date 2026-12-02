@@ -46,6 +46,12 @@ type System interface {
 	DiskFreeBytes(path string) (uint64, error)
 	PortFree(port int) bool
 	HTTPReachable(ctx context.Context, url string) error
+	// FetchJSON GETs url and returns its body (see fetchDocument for the
+	// rules: 10 s, 1 MiB, no redirects, https only but for loopback, and
+	// only on trust the console has). A non-empty caFile adds that PEM
+	// file's certificates to the system roots for this request. Certificate
+	// verification is never turned off.
+	FetchJSON(ctx context.Context, url string, caFile string) (Fetched, error)
 	DockerVersion() (string, error)
 	TimeSynced() (bool, error)
 	IsRoot() bool
@@ -58,6 +64,9 @@ type PreflightOptions struct {
 	// ExistingInstall marks a re-run over a working install: busy 80/443
 	// are then assumed to be our own Caddy.
 	ExistingInstall bool
+	// SkipClerkEgress leaves out the Clerk API check (an install that signs
+	// in through its own identity provider).
+	SkipClerkEgress bool
 }
 
 const (
@@ -76,8 +85,10 @@ func Preflight(ctx context.Context, s System, o PreflightOptions) []Check {
 	out = append(out,
 		checkEgress(ctx, s, "egress-docker", "Docker registry reachable", egressDockerURL, "registry-1.docker.io"),
 		checkEgress(ctx, s, "egress-github", "GitHub reachable", egressGitHubURL, "github.com"),
-		checkEgress(ctx, s, "egress-clerk", "Clerk API reachable", egressClerkURL, "api.clerk.com"),
 	)
+	if !o.SkipClerkEgress {
+		out = append(out, checkEgress(ctx, s, "egress-clerk", "Clerk API reachable", egressClerkURL, "api.clerk.com"))
+	}
 	out = append(out, checkDocker(s), checkTime(s))
 	return out
 }
