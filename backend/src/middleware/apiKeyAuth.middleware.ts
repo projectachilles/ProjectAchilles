@@ -47,7 +47,7 @@ import { safeClerkAuth } from './clerkAuthHelpers.js';
  * human-only, Clerk-session action (see `api-keys.routes.ts`,
  * `users.routes.ts`).
  */
-const ADMIN_API_KEY_PERMISSIONS: ReadonlySet<Permission> = new Set(
+export const ADMIN_API_KEY_PERMISSIONS: ReadonlySet<Permission> = new Set(
   ROLE_PERMISSIONS.admin.filter((p) => p !== 'settings:users:manage'),
 );
 

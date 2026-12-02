@@ -1,0 +1,130 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import Database from 'better-sqlite3';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+import { initializeTables } from '../../agent/database.js';
+import { ROLE_PERMISSIONS } from '../../../types/roles.js';
+
+let testDb: Database.Database;
+vi.mock('../../agent/database.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../agent/database.js')>()),
+  getDatabase: () => testDb,
+}));
+
+const {
+  createBreakGlassToken, redeemBreakGlassToken, deleteExpiredBreakGlassTokens,
+  BreakGlassNotReadyError, BREAK_GLASS_USER_ID, BREAK_GLASS_LABEL,
+  BREAK_GLASS_TOKEN_MINUTES, BREAK_GLASS_SESSION_MINUTES,
+} = await import('../breakGlass.js');
+const { ADMIN_API_KEY_PERMISSIONS } = await import('../../../middleware/apiKeyAuth.middleware.js');
+
+const t0 = new Date('2026-12-02T10:00:00.000Z');
+const at = (sec: number) => new Date(t0.getTime() + sec * 1000);
+const hash = (t: string) => crypto.createHash('sha256').update(t).digest('hex');
+
+describe('break-glass token store', () => {
+  beforeEach(() => { testDb = createTestDatabase(); });
+  afterEach(() => { testDb.close(); });
+
+  it('exports the fixed names and lifetimes', () => {
+    expect(BREAK_GLASS_USER_ID).toBe('break-glass');
+    expect(BREAK_GLASS_LABEL).toBe('Break-glass (host)');
+    expect(BREAK_GLASS_TOKEN_MINUTES).toBe(10);
+    expect(BREAK_GLASS_SESSION_MINUTES).toBe(60);
+  });
+
+  it('a token is 43 URL-safe characters and only its hash is stored', () => {
+    const { token } = createBreakGlassToken(testDb, t0);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(createBreakGlassToken(testDb, t0).token).not.toBe(token);
+    const rows = testDb.prepare('SELECT * FROM auth_break_glass_tokens').all() as { token_hash: string }[];
+    expect(JSON.stringify(rows)).not.toContain(token);
+    expect(rows.map((r) => r.token_hash)).toContain(hash(token));
+  });
+
+  it('it expires 10 minutes after it was made', () => {
+    const { token, expiresAt } = createBreakGlassToken(testDb, t0);
+    expect(expiresAt).toBe(at(600).toISOString());
+    const early = redeemBreakGlassToken(token, at(599));
+    expect(early).toEqual({ ok: true, createdAt: t0.toISOString() });
+    const late = createBreakGlassToken(testDb, t0);
+    expect(redeemBreakGlassToken(late.token, at(600))).toEqual({ ok: false, reason: 'expired' });
+  });
+
+  it('it can be used once', () => {
+    const { token } = createBreakGlassToken(testDb, t0);
+    expect(redeemBreakGlassToken(token, at(10)).ok).toBe(true);
+    expect(redeemBreakGlassToken(token, at(11))).toEqual({ ok: false, reason: 'used' });
+  });
+
+  it('two redemptions at once: exactly one wins', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-'));
+    const file = path.join(dir, 'a.db');
+    const a = new Database(file);
+    const b = new Database(file);
+    try {
+      a.pragma('journal_mode = WAL');
+      initializeTables(a);
+      const { token } = createBreakGlassToken(a, t0);
+      testDb = a;
+      const first = redeemBreakGlassToken(token, at(5));
+      testDb = b;
+      const second = redeemBreakGlassToken(token, at(5));
+      expect([first.ok, second.ok].filter(Boolean)).toHaveLength(1);
+    } finally {
+      a.close(); b.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('an unknown token is unknown', () => {
+    const before = testDb.prepare('SELECT COUNT(*) AS n FROM auth_break_glass_tokens').get();
+    for (const t of ['', 'A'.repeat(42), 'A'.repeat(44), `${'A'.repeat(42)}!`, 'A'.repeat(43)]) {
+      expect(redeemBreakGlassToken(t, at(1))).toEqual({ ok: false, reason: 'unknown' });
+    }
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM auth_break_glass_tokens').get()).toEqual(before);
+  });
+
+  it('a missing table is "not ready"', () => {
+    const bare = new Database(':memory:');
+    try {
+      expect(() => createBreakGlassToken(bare, t0)).toThrow(BreakGlassNotReadyError);
+    } finally { bare.close(); }
+  });
+
+  it('other database errors pass through unchanged', () => {
+    const bare = new Database(':memory:');
+    bare.exec('CREATE TABLE auth_break_glass_tokens (x TEXT)');
+    try {
+      let caught: unknown;
+      try { createBreakGlassToken(bare, t0); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(Error);
+      expect(caught).not.toBeInstanceOf(BreakGlassNotReadyError);
+    } finally { bare.close(); }
+  });
+
+  it('old rows are deleted, fresh and unused ones kept', () => {
+    const old = createBreakGlassToken(testDb, t0);   // expires t0+10min
+    const fresh = createBreakGlassToken(testDb, at(23 * 3600));
+    const now = at(25 * 3600);
+    expect(deleteExpiredBreakGlassTokens(now)).toBe(1);
+    const left = testDb.prepare('SELECT token_hash FROM auth_break_glass_tokens').all();
+    expect(left).toEqual([{ token_hash: hash(fresh.token) }]);
+    expect(left).not.toContainEqual({ token_hash: hash(old.token) });
+  });
+
+  it('keeps a row whose expiry is less than a day old', () => {
+    createBreakGlassToken(testDb, t0);
+    expect(deleteExpiredBreakGlassTokens(at(600 + 24 * 3600 - 1))).toBe(0);
+  });
+
+  it('the admin API key permission set is the admin role without user management', () => {
+    expect([...ADMIN_API_KEY_PERMISSIONS].sort()).toEqual(
+      ROLE_PERMISSIONS.admin.filter((p) => p !== 'settings:users:manage').sort(),
+    );
+    expect(ADMIN_API_KEY_PERMISSIONS.has('settings:users:manage')).toBe(false);
+  });
+});
