@@ -472,7 +472,7 @@ export function createOidcClient(config: OidcConfig): OidcClient {
           oid: stringClaim(claims, 'oid'),
           tid: stringClaim(claims, 'tid'),
           claims,
-          refreshToken: typeof tokens.refresh_token === 'string' ? tokens.refresh_token : null,
+          refreshToken: typeof tokens.refresh_token === 'string' && tokens.refresh_token !== '' ? tokens.refresh_token : null,
         };
       } catch (err) {
         throw toSignInError('completing the sign-in', err);

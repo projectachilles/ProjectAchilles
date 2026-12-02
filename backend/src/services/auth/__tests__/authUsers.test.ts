@@ -9,8 +9,8 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 const {
-  upsertSignedInUser, getAuthUser, getAuthUserByIdentity, listAuthUsers, deactivateUserByIdentity,
-  readRefreshToken, REFRESH_TOKEN_MAX_CHARS, resetRefreshTokenNoticesForTests,
+  upsertSignedInUser, getAuthUser, listAuthUsers, deactivateUserByIdentity,
+  readRefreshToken, REFRESH_TOKEN_MAX_BYTES, resetRefreshTokenNoticesForTests, getStoredRoleByIdentity,
 } = await import('../authUsers.js');
 
 const ana = { issuer: 'https://idp', subject: 's1', name: 'Ana', email: 'ana@example.org', oid: null, tid: null };
@@ -102,13 +102,6 @@ describe('auth users', () => {
       .toEqual({ oid: 'o1', tid: 't1', refresh_token_enc: null });
     expect(a).toMatchObject({ hasRefreshToken: false, refreshClaimAt: null, refreshFailedAt: null });
   });
-
-  it('finds a user by issuer and subject, or gives null', () => {
-    const a = upsertSignedInUser(ana, 'operator', t0);
-    expect(getAuthUserByIdentity(ana.issuer, ana.subject)).toMatchObject({ id: a.id, role: 'operator' });
-    expect(getAuthUserByIdentity(ana.issuer, 'nobody')).toBeNull();
-    expect(getAuthUserByIdentity('https://other', ana.subject)).toBeNull();
-  });
 });
 
 describe('the refresh token on the user row', () => {
@@ -130,7 +123,7 @@ describe('the refresh token on the user row', () => {
     else process.env.ENCRYPTION_SECRET = original;
   });
 
-  it('names the longest token it stores', () => expect(REFRESH_TOKEN_MAX_CHARS).toBe(6000));
+  it('names the longest token it stores, in bytes', () => expect(REFRESH_TOKEN_MAX_BYTES).toBe(6000));
 
   it('stores the token sealed, not as it is, and reads it back', () => {
     const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
@@ -179,7 +172,10 @@ describe('the refresh token on the user row', () => {
     expect(stored(a.id)).toBeNull();
     const lines = warn.mock.calls.map((c) => c.join(' ')).filter((l) => l.includes('could not be opened'));
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toContain(a.id);
+    // It names the user, and says a changed secret would hit every user and that later failures go unlogged.
+    expect(lines[0]).toBe(`[auth] The stored refresh token of user ${a.id} could not be opened and was cleared: `
+      + 'that user is checked again only when they sign in. If ENCRYPTION_SECRET changed, this applies to every user. '
+      + 'Further failures in this process are not logged.');
     expect(logged()).not.toContain(TOKEN);
     expect(logged()).not.toContain('bo-token');
   });
@@ -191,7 +187,7 @@ describe('the refresh token on the user row', () => {
     expect(stored(a.id)).toBeNull();
   });
 
-  it('does not store a token longer than 6000 characters, clears an older one, and logs once without the token', () => {
+  it('does not store a token longer than 6000 bytes, clears an older one, and logs once without the token', () => {
     const long = 'L'.repeat(6001);
     const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
     const b = upsertSignedInUser(ana, 'admin', t1, long);
@@ -199,19 +195,52 @@ describe('the refresh token on the user row', () => {
     expect(stored(a.id)).toBeNull();
     upsertSignedInUser({ ...ana, subject: 's2' }, 'admin', t1, long);
     const lines = warn.mock.calls.map((c) => c.join(' '))
-      .filter((l) => l.includes('A refresh token longer than 6000 characters was not stored: that user is checked only when they sign in'));
+      .filter((l) => l.includes('A refresh token longer than 6000 bytes was not stored: that user is checked only when they sign in'));
     expect(lines).toHaveLength(1);
     expect(logged()).not.toContain(long.slice(0, 100));
-    // 6000 characters exactly is stored and read back.
+    // 6000 ASCII characters (6000 bytes) exactly is stored and read back.
     const c = upsertSignedInUser({ ...ana, subject: 's3' }, 'admin', t1, 'x'.repeat(6000));
     expect(readRefreshToken(c.id)).toBe('x'.repeat(6000));
+  });
+
+  it('counts UTF-8 bytes: 2001 three-byte characters (6003 bytes) are not stored, and say so', () => {
+    const wide = '€'.repeat(2001);
+    expect(Buffer.byteLength(wide, 'utf8')).toBe(6003);
+    const a = upsertSignedInUser(ana, 'admin', t0, wide);
+    expect(a.hasRefreshToken).toBe(false);
+    expect(stored(a.id)).toBeNull();
+    const lines = warn.mock.calls.map((c) => c.join(' '));
+    expect(lines.filter((l) => l.includes('longer than 6000 bytes was not stored'))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes('could not be opened'))).toHaveLength(0);
+  });
+
+  it('a deactivated user keeps no refresh token, refresh claim or last failure', () => {
+    const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
+    const b = upsertSignedInUser({ ...ana, subject: 's2' }, 'admin', t0, 'bo-token');
+    testDb.prepare('UPDATE auth_users SET refresh_claim_at = ?, refresh_failed_at = ?')
+      .run(t0.toISOString(), t0.toISOString());
+    expect(deactivateUserByIdentity(ana.issuer, ana.subject)).toBe(a.id);
+    expect(readRefreshToken(a.id)).toBeNull();
+    expect(getAuthUser(a.id)).toMatchObject({ active: false, hasRefreshToken: false, refreshClaimAt: null, refreshFailedAt: null });
+    expect(stored(a.id)).toBeNull();
+    // Another user's row is untouched.
+    expect(readRefreshToken(b.id)).toBe('bo-token');
+    expect(getAuthUser(b.id)).toMatchObject({ refreshClaimAt: t0.toISOString(), refreshFailedAt: t0.toISOString() });
+  });
+
+  it('reads the stored role as it is, even one that is not one of the four', () => {
+    const a = upsertSignedInUser(ana, 'admin', t0);
+    expect(getStoredRoleByIdentity(ana.issuer, ana.subject)).toEqual({ id: a.id, role: 'admin' });
+    testDb.prepare("UPDATE auth_users SET role = 'superuser' WHERE id = ?").run(a.id);
+    expect(getStoredRoleByIdentity(ana.issuer, ana.subject)).toEqual({ id: a.id, role: 'superuser' });
+    expect(getStoredRoleByIdentity(ana.issuer, 'nobody')).toBeNull();
   });
 
   it('never returns the token or the sealed value from getAuthUser or listAuthUsers', () => {
     const a = upsertSignedInUser(ana, 'admin', t0, TOKEN);
     const sealedValue = stored(a.id)!;
     for (const out of [JSON.stringify(getAuthUser(a.id)), JSON.stringify(listAuthUsers()),
-      JSON.stringify(getAuthUserByIdentity(ana.issuer, ana.subject)), JSON.stringify(upsertSignedInUser(ana, 'admin', t1, TOKEN))]) {
+      JSON.stringify(getStoredRoleByIdentity(ana.issuer, ana.subject)), JSON.stringify(upsertSignedInUser(ana, 'admin', t1, TOKEN))]) {
       expect(out).not.toContain(TOKEN);
       expect(out).not.toContain(sealedValue);
       expect(out).not.toContain(stored(a.id)!);

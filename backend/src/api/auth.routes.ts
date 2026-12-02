@@ -10,7 +10,7 @@ import {
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
-import { deactivateUserByIdentity, getAuthUserByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
+import { deactivateUserByIdentity, getStoredRoleByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
 import { createSession, revokeSession, revokeUserSessions, setUserSessionsRole } from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
 import { getDatabase } from '../services/agent/database.js';
@@ -315,10 +315,11 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         console.warn('[auth] The provider issued no refresh token: users are checked only when they sign in');
       }
       const session = db.transaction(() => {
-        // The role before this sign-in. A first sign-in has none, and an
-        // unchanged role leaves the CLI sessions alone (an inactive person's
-        // were ended when they became inactive).
-        const before = getAuthUserByIdentity(identity.issuer, identity.subject);
+        // The role stored before this sign-in, as text. A first sign-in has
+        // none, and an unchanged role leaves the CLI sessions alone (an
+        // inactive person's were ended when they became inactive). A stored
+        // role that is not one of the four counts as changed.
+        const before = getStoredRoleByIdentity(identity.issuer, identity.subject);
         const user = upsertSignedInUser(identity, role, new Date(), identity.refreshToken);
         if (before !== null && before.role !== role) revokeCliSessions(user.id);
         setUserSessionsRole(user.id, role);

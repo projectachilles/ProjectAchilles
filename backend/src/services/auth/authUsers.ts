@@ -73,8 +73,12 @@ function toAuthUser(row: AuthUserRow): AuthUser | null {
 const COLUMNS = 'id, issuer, subject, name, email, role, active, validated_at, first_seen_at, last_seen_at, '
   + 'refresh_token_enc IS NOT NULL AS has_refresh_token, refresh_claim_at, refresh_failed_at';
 
-/** The longest refresh token stored. A longer one is not kept, as if none was issued. */
-export const REFRESH_TOKEN_MAX_CHARS = 6000;
+/**
+ * The longest refresh token stored, in UTF-8 bytes. A longer one is not kept,
+ * as if none was issued. At this size the sealed value stays within what
+ * unseal() accepts.
+ */
+export const REFRESH_TOKEN_MAX_BYTES = 6000;
 
 // Each user's token is sealed under a purpose of its own, so a value copied
 // to another user's row does not open there.
@@ -94,10 +98,10 @@ export function resetRefreshTokenNoticesForTests(): void {
 // none to keep (absent, empty, or too long).
 function sealedRefreshToken(userId: string, token: string | null): string | null {
   if (token === null || token === '') return null;
-  if (token.length > REFRESH_TOKEN_MAX_CHARS) {
+  if (Buffer.byteLength(token, 'utf8') > REFRESH_TOKEN_MAX_BYTES) {
     if (!loggedTooLong) {
       loggedTooLong = true;
-      console.warn(`[auth] A refresh token longer than ${REFRESH_TOKEN_MAX_CHARS} characters was not stored: that user is checked only when they sign in`);
+      console.warn(`[auth] A refresh token longer than ${REFRESH_TOKEN_MAX_BYTES} bytes was not stored: that user is checked only when they sign in`);
     }
     return null;
   }
@@ -179,28 +183,38 @@ export function readRefreshToken(userId: string): string | null {
     .run(userId, row.refresh_token_enc);
   if (!loggedUnopened) {
     loggedUnopened = true;
-    console.warn(`[auth] The stored refresh token of user ${userId} could not be opened and was cleared: that user is checked only when they sign in`);
+    console.warn(`[auth] The stored refresh token of user ${userId} could not be opened and was cleared: `
+      + 'that user is checked again only when they sign in. If ENCRYPTION_SECRET changed, this applies to every user. '
+      + 'Further failures in this process are not logged.');
   }
   return null;
 }
 
 /**
  * Marks the user with this issuer and subject inactive and returns their id,
- * or null when there is no such user. One statement, so it can run inside a
- * caller's transaction; the caller ends the user's sessions.
+ * or null when there is no such user. A deactivated user keeps no refresh
+ * token: nothing would use it, and it is a working credential at the
+ * provider. The refresh claim and the last failure go with it. One statement,
+ * so it can run inside a caller's transaction; the caller ends the user's
+ * sessions.
  */
 export function deactivateUserByIdentity(issuer: string, subject: string): string | null {
   const row = getDatabase()
-    .prepare('UPDATE auth_users SET active = 0 WHERE issuer = ? AND subject = ? RETURNING id')
+    .prepare(`UPDATE auth_users SET active = 0, refresh_token_enc = NULL, refresh_claim_at = NULL, refresh_failed_at = NULL
+      WHERE issuer = ? AND subject = ? RETURNING id`)
     .get(issuer, subject) as { id: string } | undefined;
   return row ? row.id : null;
 }
 
-/** The user with this issuer and subject, or null (also for a row whose role is not one of the four). */
-export function getAuthUserByIdentity(issuer: string, subject: string): AuthUser | null {
-  const row = getDatabase().prepare(`SELECT ${COLUMNS} FROM auth_users WHERE issuer = ? AND subject = ?`)
-    .get(issuer, subject) as AuthUserRow | undefined;
-  return row ? toAuthUser(row) : null;
+/**
+ * The id and the role text stored for this issuer and subject, as they are
+ * (a role that is not one of the four included), or null when there is no
+ * such row. For deciding whether a sign-in changed the person's role.
+ */
+export function getStoredRoleByIdentity(issuer: string, subject: string): { id: string; role: string } | null {
+  const row = getDatabase().prepare('SELECT id, role FROM auth_users WHERE issuer = ? AND subject = ?')
+    .get(issuer, subject) as { id: string; role: string } | undefined;
+  return row ? { id: row.id, role: row.role } : null;
 }
 
 export function getAuthUser(id: string): AuthUser | null {

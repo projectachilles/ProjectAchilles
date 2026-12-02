@@ -757,6 +757,16 @@ describe('sign-in routes (OIDC mode)', () => {
     expect(readRefreshToken(user.id)).toBeNull();
   });
 
+  it('a sign-in refused for no mapped role leaves no refresh token on the row', async () => {
+    await signIn(agent);
+    const [user] = listAuthUsers();
+    expect(readRefreshToken(user.id)).toEqual(expect.any(String));
+    p.setUser({ sub: 's1', roles: ['Everyone'] });
+    expect((await signIn(request.agent(app))).headers.location).toBe('/no-access');
+    expect(listAuthUsers().map((u) => [u.id, u.active, u.hasRefreshToken])).toEqual([[user.id, false, false]]);
+    expect(readRefreshToken(user.id)).toBeNull();
+  });
+
   it('logs once that the provider issued no refresh token, for two such sign-ins', async () => {
     resetSignInNoticesForTests();
     const line = 'The provider issued no refresh token: users are checked only when they sign in';
@@ -807,6 +817,16 @@ describe('sign-in routes (OIDC mode)', () => {
       expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
       expect(cliSessions(user.id)).toBe(1);
       expect(isCliTokenRevoked(user.id, earlier)).toBe(false);
+    });
+
+    it('end when the stored role is not one of the four, whatever the new one', async () => {
+      await signIn(agent);
+      const [user] = listAuthUsers();
+      testDb.prepare("UPDATE auth_users SET role = 'superuser' WHERE id = ?").run(user.id);
+      addCliSession(user.id);
+      expect((await signIn(request.agent(app))).headers.location).toBe('/tests');
+      expect(cliSessions(user.id)).toBe(0);
+      expect(isCliTokenRevoked(user.id, earlier)).toBe(true);
     });
 
     it('are not ended again when an inactive person signs in with the role they had', async () => {
