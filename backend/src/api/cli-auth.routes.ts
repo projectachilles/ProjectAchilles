@@ -3,7 +3,8 @@
  *
  * Implements a device code grant for headless CLI authentication:
  * 1. CLI requests device code → backend generates code + verification URL
- * 2. User opens URL in browser, logs in via Clerk, enters code
+ * 2. User opens URL in browser, signs in to the console (Clerk or the OIDC
+ *    provider, by the install's sign-in mode), enters code
  * 3. CLI polls until code is verified → receives JWT session token
  *
  * Device codes are stored in SQLite `cli_auth_codes` table with short TTL.
@@ -145,8 +146,9 @@ router.post('/device-code', deviceCodeLimiter, asyncHandler(async (_req, res) =>
 
 /**
  * POST /api/cli/auth/verify
- * Called from the browser after user logs in via Clerk and enters the code.
- * Requires a real Clerk browser session; CLI and API-key credentials cannot approve.
+ * Called from the browser after the user signs in to the console and enters
+ * the code. Requires a browser session (Clerk, or an OIDC session cookie with
+ * its CSRF token); CLI and API-key credentials cannot approve.
  */
 router.post('/verify', requireClerkAuth(), requireUserSession(), validate(VerifyCodeSchema), asyncHandler(async (req, res) => {
   const { user_code } = req.body;
@@ -227,7 +229,8 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
 
   // Verified. The role stored on the code is the one the user had when they
   // approved it; they may have been removed or demoted since, so the token is
-  // issued for the user as Clerk has them now.
+  // issued for the user as the identity directory has them now (Clerk, or in
+  // OIDC mode the provider's re-check).
   const { role, email, displayName } = await getIdentityDirectory().loadActiveCliUser(code.user_id, code.org_id);
 
   const secret = getCliSecret();
@@ -257,11 +260,11 @@ router.post('/poll', pollLimiter, validate(PollDeviceCodeSchema), asyncHandler(a
     },
   );
 
-  // A device code is good for one sign-in. The check above waits on Clerk, so
-  // by now another poll of this code may have used it, or the user's CLI
-  // sessions may have been ended (which deletes it). Take the code and store
-  // the refresh token in one step, and issue nothing unless this request is
-  // the one that took it.
+  // A device code is good for one sign-in. The check above waits on the
+  // identity directory, so by now another poll of this code may have used it,
+  // or the user's CLI sessions may have been ended (which deletes it). Take
+  // the code and store the refresh token in one step, and issue nothing
+  // unless this request is the one that took it.
   const userId = code.user_id;
   const claimed = db.transaction(() => {
     const taken = db.prepare(`

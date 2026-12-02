@@ -2,6 +2,7 @@ import { inspect } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type Database from 'better-sqlite3';
 import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+import { storedRefreshToken } from '../../../__tests__/helpers/storedRefreshToken.js';
 import { configFor, startFakeProvider } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { FakeProvider, FakeProviderOptions } from '../../../__tests__/helpers/fakeOidcProvider.js';
 import type { OidcConfig } from '../authConfig.js';
@@ -17,7 +18,7 @@ const {
   ensureValidated, CLAIM_STALE_MS, RETRY_AFTER_FAILURE_MS, WAIT_POLL_MS, WAIT_MAX_MS, resetRevalidationNoticesForTests,
   fillUnreachableLoggedForTests,
 } = await import('../revalidation.js');
-const { upsertSignedInUser, getAuthUser, readRefreshToken, deactivateUserByIdentity, resetRefreshTokenNoticesForTests } =
+const { upsertSignedInUser, getAuthUser, deactivateUserByIdentity, resetRefreshTokenNoticesForTests } =
   await import('../authUsers.js');
 const { createSession } = await import('../sessions.js');
 const { isCliTokenRevoked } = await import('../../cliSessions.js');
@@ -241,7 +242,7 @@ describe('an exchange with the provider', () => {
     const out = await ensureValidated(id, at(61));
     expect(out).toMatchObject({ ok: true, user: { id, role: 'admin', validatedAt: at(61).toISOString(), refreshClaimAt: null, refreshFailedAt: null, hasRefreshToken: true } });
     expect(p.refreshRequests()).toBe(1);
-    const stored = readRefreshToken(id);
+    const stored = storedRefreshToken(testDb, id);
     expect(stored).toEqual(expect.any(String));
     expect(stored).not.toBe(token);
     expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
@@ -269,7 +270,7 @@ describe('an exchange with the provider', () => {
     const sealedBefore = raw(id).refresh_token_enc;
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { validatedAt: at(61).toISOString(), hasRefreshToken: true } });
     expect(raw(id).refresh_token_enc).toBe(sealedBefore);
-    expect(readRefreshToken(id)).toBe(token);
+    expect(storedRefreshToken(testDb, id)).toBe(token);
   });
 
   it('ok with claims that map to no role: the user is made inactive, the token cleared, sessions and CLI ended', async () => {
@@ -319,7 +320,7 @@ describe('an exchange with the provider', () => {
     expect(raw(id)).toMatchObject({ refresh_claim_at: null, validated_at: T0.toISOString() });
     expectWrittenAfter(raw(id).refresh_failed_at, at(61));
     expect(raw(id).refresh_token_enc).toBe(sealedBefore);
-    expect(readRefreshToken(id)).toBe(token);
+    expect(storedRefreshToken(testDb, id)).toBe(token);
     // Asked again after 30 s, still down: no second line for this user.
     expect(await ensureValidated(id, at(61, 31))).toMatchObject({ ok: true });
     // Past the grace period.
@@ -389,7 +390,7 @@ describe('an exchange with the provider', () => {
     // A new sign-in stores a token sealed with the current secret, which opens and is exchanged.
     const again = await signIn(['admin'], at(70));
     expect(again.id).toBe(id);
-    expect(readRefreshToken(id)).toBe(again.token);
+    expect(storedRefreshToken(testDb, id)).toBe(again.token);
     expect(await ensureValidated(id, at(71))).toMatchObject({ ok: true, user: { active: true, hasRefreshToken: true } });
     expect(await ensureValidated(id, at(70 + 61))).toMatchObject({ ok: true, user: { validatedAt: at(70 + 61).toISOString() } });
     expect(p.refreshRequests()).toBe(1);
@@ -431,7 +432,7 @@ describe('an exchange with the provider', () => {
     });
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { active: true, validatedAt: at(61).toISOString() } });
     expect(signedIn).toBe(true);
-    expect(readRefreshToken(id)).toBe('fresh-token');
+    expect(storedRefreshToken(testDb, id)).toBe('fresh-token');
     expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
     expect(cliRows(id)).toBe(1);
   });
@@ -609,7 +610,7 @@ describe('ensureValidated', () => {
     expect(raw(id).refresh_claim_at).toBeNull();
     const out = await pending;
     expect(out).toMatchObject({ ok: true, user: { role: 'analyst', validatedAt: at(61, 10).toISOString() } });
-    expect(readRefreshToken(id)).toBe(fresh.token);
+    expect(storedRefreshToken(testDb, id)).toBe(fresh.token);
     expect(raw(id)).toMatchObject({ role: 'analyst', validated_at: at(61, 10).toISOString(), refresh_failed_at: null, refresh_claim_at: null });
   });
 
@@ -628,7 +629,7 @@ describe('ensureValidated', () => {
     // ok, with a role change
     p.setUser({ sub: 'sub-1', roles: ['analyst'] });
     results.push(await ensureValidated(a.id, at(61)));
-    secrets.push(readRefreshToken(a.id)!, raw(a.id).refresh_token_enc!);
+    secrets.push(storedRefreshToken(testDb, a.id)!, raw(a.id).refresh_token_enc!);
     // unavailable, then refused after it (expired)
     p.tamper({ refreshCutBody: true });
     results.push(await ensureValidated(a.id, at(122)));
@@ -777,7 +778,7 @@ describe('a result that is discarded has no side effects', () => {
     afterExchange(async () => { fresh = await signIn(['admin'], at(61, 5)); });
     expect(await ensureValidated(id, at(61))).toMatchObject({ ok: true, user: { active: true, validatedAt: at(61, 5).toISOString() } });
     expect(raw(id)).toMatchObject({ active: 1, validated_at: at(61, 5).toISOString(), refresh_claim_at: null, refresh_failed_at: null });
-    expect(readRefreshToken(id)).toBe(fresh!.token);
+    expect(storedRefreshToken(testDb, id)).toBe(fresh!.token);
     expect(liveSessions(id)).toEqual([{ role: 'admin' }]);
     expect(cliRows(id)).toBe(1);
     expect(cliTokenRevoked(id)).toBe(false);

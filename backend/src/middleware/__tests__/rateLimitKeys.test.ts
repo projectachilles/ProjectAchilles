@@ -122,6 +122,34 @@ describe('uiLimiterKey() for an OIDC session the provider could not confirm', ()
   });
 });
 
+describe('uiLimiterKey() for a CLI token whose user the provider could not confirm', () => {
+  const withLocals = (locals: Record<string, unknown>) => ({ locals }) as unknown as Response;
+  const cli = (userId: unknown) => withLocals({ authUnavailable: true, cliUnverified: { userId } });
+
+  it('keys on the token\'s user, not the address, and the same bucket as once confirmed', () => {
+    const key = uiLimiterKey(makeReq({ ip: '203.0.113.7' }), cli('ou_ana'));
+    expect(key).toBe('user:ou_ana');
+    expect(key).toBe(uiLimiterKey(makeReq({ ip: '198.51.100.1', auth: () => ({ userId: 'ou_ana' }) })));
+  });
+
+  it('a principal set after the CLI check (an API key) keys on that principal', () => {
+    const req = makeReq({ ip: '203.0.113.7', auth: () => ({ userId: 'apikey:1' }) });
+    expect(uiLimiterKey(req, cli('ou_ana'))).toBe('user:apikey:1');
+  });
+
+  it('an unconfirmed cookie session is keyed first', () => {
+    const res = withLocals({ oidcUnverified: { cookieValue: 'c', csrfToken: 't', userId: 'ou_a' }, cliUnverified: { userId: 'ou_b' } });
+    expect(uiLimiterKey(makeReq({ ip: '203.0.113.7' }), res)).toBe('user:ou_a');
+  });
+
+  it('an empty or non-text user id keys on the address', () => {
+    const req = makeReq({ ip: '203.0.113.7' });
+    expect(uiLimiterKey(req, cli(''))).toBe('ip:203.0.113.7');
+    expect(uiLimiterKey(req, cli(42))).toBe('ip:203.0.113.7');
+    expect(uiLimiterKey(req, withLocals({ cliUnverified: {} }))).toBe('ip:203.0.113.7');
+  });
+});
+
 describe('uiLimiterSkip()', () => {
   const at = (url: string) => ({ originalUrl: url, headers: {} }) as unknown as Request;
 

@@ -57,9 +57,10 @@ describe('buildCliAuth', () => {
     expect(res.body).toEqual({ userId: 'user_x' });
   });
 
-  it('is empty in OIDC mode, so the same token is no principal', async () => {
+  it('is the limiter and the CLI token check in OIDC mode too, and a Clerk user id is no principal there', async () => {
     const chain = buildCliAuth(oidcConfig);
-    expect(chain).toEqual([]);
+    expect(chain).toHaveLength(2);
+    expect(chain.every((h) => typeof h === 'function')).toBe(true);
     const res = await request(appWith(chain)).get('/who').set('Authorization', `Bearer ${token()}`);
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ userId: null });
@@ -81,7 +82,13 @@ describe('buildCliRoutes', () => {
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_auth_codes').get()).toEqual({ n: 1 });
   });
 
-  it('returns null in OIDC mode, so nothing is mounted', () => {
-    expect(buildCliRoutes(oidcConfig)).toBeNull();
+  it('returns the same router in OIDC mode', async () => {
+    const routes = buildCliRoutes(oidcConfig);
+    expect(routes).not.toBeNull();
+    expect(routes).toBe(buildCliRoutes({ mode: 'clerk' }));
+    const app = express().use(express.json()).use('/api/cli/auth', routes!);
+    const res = await request(app).post('/api/cli/auth/device-code');
+    expect(res.status).toBe(200);
+    expect(testDb.prepare('SELECT COUNT(*) AS n FROM cli_auth_codes').get()).toEqual({ n: 1 });
   });
 });
