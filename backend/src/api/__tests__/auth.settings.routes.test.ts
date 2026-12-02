@@ -95,7 +95,32 @@ describe('GET /api/auth/settings', () => {
       redirectUri: config.redirectUri, scopes: config.scopes, roleClaim: 'roles',
       roleMap: { admin: ['admin'], operator: [], analyst: [], explorer: [] },
       sessionIdleMinutes: 120, sessionMaxHours: 12, logout: 'local', privateCa: false, organizationId: null,
+      revalidateMinutes: 60, refreshTokens: { users: 1, withToken: 1 },
     });
+  });
+
+  it('reports the re-check interval it runs with', async () => {
+    const { agent } = await signedIn(await buildApp({ ...config, revalidateMinutes: 15 }));
+    expect((await agent.get('/api/auth/settings')).body.data.revalidateMinutes).toBe(15);
+  });
+
+  it('counts the active users and those of them with a refresh token, as sign-ins and a deactivation change them', async () => {
+    const app = await buildApp(config);
+    const first = await signedIn(app);
+    const counts = async (agent: ReturnType<typeof request.agent>) =>
+      (await agent.get('/api/auth/settings')).body.data.refreshTokens;
+    expect(await counts(first.agent)).toEqual({ users: 1, withToken: 1 });
+
+    // A second administrator whose provider issues no refresh token.
+    p.setUser({ sub: 's2', name: 'Bo', email: 'bo@example.org', roles: ['admin'] });
+    p.tamper({ noRefreshToken: true });
+    const second = await signedIn(app);
+    expect(await counts(second.agent)).toEqual({ users: 2, withToken: 1 });
+
+    // The first signs in again with no mapped role: deactivated, and its token is gone.
+    p.setUser({ sub: 's1', name: 'Ana', email: 'ana@example.org', roles: [] });
+    await signedIn(app);
+    expect(await counts(second.agent)).toEqual({ users: 1, withToken: 0 });
   });
 
   it('lists the provider values under each role, in the map order, and reports a private CA and an organization', async () => {

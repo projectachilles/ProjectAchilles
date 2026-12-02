@@ -352,6 +352,18 @@ export function releaseRefreshClaim(userId: string, claim: string): boolean {
     .run({ id: userId, claim }).changes > 0;
 }
 
+/**
+ * How many users are active, and how many of them have a refresh token
+ * stored: the users the hourly re-check can reach. Counts only, never the
+ * token's value.
+ */
+export function countUsers(): { active: number; withRefreshToken: number } {
+  const row = getDatabase().prepare(`SELECT COUNT(*) AS active,
+      COALESCE(SUM(refresh_token_enc IS NOT NULL), 0) AS with_refresh_token
+    FROM auth_users WHERE active = 1`).get() as { active: number; with_refresh_token: number };
+  return { active: row.active, withRefreshToken: row.with_refresh_token };
+}
+
 export function getAuthUser(id: string): AuthUser | null {
   const row = getDatabase().prepare(`SELECT ${COLUMNS} FROM auth_users WHERE id = ?`).get(id) as AuthUserRow | undefined;
   return row ? toAuthUser(row) : null;

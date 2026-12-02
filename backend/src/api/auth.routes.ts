@@ -10,7 +10,7 @@ import {
 import type { OidcClient, SignInFailure, SignInTx } from '../services/auth/oidcClient.js';
 import { seal, unseal } from '../services/auth/sealed.js';
 import { roleFromClaims } from '../services/auth/roleMapping.js';
-import { deactivateUserByIdentity, getStoredRoleByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
+import { countUsers, deactivateUserByIdentity, getStoredRoleByIdentity, upsertSignedInUser } from '../services/auth/authUsers.js';
 import {
   createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
 } from '../services/auth/sessions.js';
@@ -369,6 +369,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   router.get('/settings', noStore, requireClerkAuth(), requireUserSession(), requirePermission('settings:users:manage'), (_req: Request, res: Response) => {
     const roleMap = Object.fromEntries(VALID_ROLES.map((r) => [r, [] as string[]])) as Record<AppRole, string[]>;
     for (const [providerValue, role] of config.roleMap) roleMap[role].push(providerValue);
+    const users = countUsers();
     res.json({
       success: true,
       data: {
@@ -384,6 +385,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
         logout: config.logout,
         privateCa: !!config.caCertFile,
         organizationId: config.orgId ?? null,
+        revalidateMinutes: config.revalidateMinutes,
+        refreshTokens: { users: users.active, withToken: users.withRefreshToken },
       },
     });
   });

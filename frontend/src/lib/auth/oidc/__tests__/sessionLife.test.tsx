@@ -14,7 +14,7 @@ import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
 // cannot change the addresses these tests expect.
 vi.mock('@/lib/apiBaseUrl', () => ({ apiBaseUrl: '' }));
 
-import { AuthProvider, SignedInOnly, SignInScreen, setAuthImplementation, useSignOut } from '@/lib/auth';
+import { AuthProvider, SignedInOnly, SignInScreen, setAuthImplementation, useCurrentUser, useSignOut } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { oidcAuth } from '@/lib/auth/oidc';
 import { getSnapshot, resetSessionForTests } from '@/lib/auth/oidc/session';
@@ -52,17 +52,26 @@ const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => 
 });
 const callsTo = (url: string) => fetchMock.mock.calls.filter(([u]) => u === url);
 
-// Any other API route answers 401, as the backend does when it forwards an
-// upstream service's refusal.
+// Any other API route answers 401 unless a case says otherwise, as the
+// backend does when it forwards an upstream service's refusal.
 type Adapter = (config: InternalAxiosRequestConfig) => Promise<AxiosResponse>;
 const originalAdapter = apiClient.defaults.adapter;
-const adapter = vi.fn<Adapter>(async (config) => {
+const refusedWith = (status: number, data: unknown): Adapter => async (config) => {
   const response: AxiosResponse = {
-    data: { success: false, error: 'The analytics service refused its key' },
-    status: 401, statusText: '401', headers: { 'content-type': 'application/json' }, config,
+    data, status, statusText: String(status), headers: { 'content-type': 'application/json' }, config,
   };
-  throw new AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST', config, null, response);
-});
+  throw new AxiosError(`Request failed with status code ${status}`, 'ERR_BAD_REQUEST', config, null, response);
+};
+const upstream401 = refusedWith(401, { success: false, error: 'The analytics service refused its key' });
+const adapter = vi.fn<Adapter>(upstream401);
+
+// The backend's answer while the identity provider cannot be reached past the grace period.
+const UNREACHABLE = {
+  success: false,
+  error: 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.',
+  code: 'provider_unreachable',
+};
+const unreachable: Handler = async () => json(503, UNREACHABLE);
 
 const assign = vi.fn();
 const replace = vi.fn();
@@ -86,6 +95,7 @@ function ApiClient() {
 let lastSignOut: Promise<void> | null;
 function Page() {
   const signOut = useSignOut();
+  const { role } = useCurrentUser();
   const click = () => {
     lastSignOut = signOut();
     lastSignOut.catch(() => {});
@@ -93,6 +103,7 @@ function Page() {
   return (
     <div>
       <p>page</p>
+      <p data-testid="role">{role}</p>
       <button type="button" onClick={click}>Sign out</button>
     </div>
   );
@@ -143,7 +154,8 @@ beforeEach(() => {
   fetchMock.mockClear();
   vi.stubGlobal('fetch', fetchMock);
   apiClient.defaults.adapter = adapter;
-  adapter.mockClear();
+  adapter.mockReset();
+  adapter.mockImplementation(upstream401);
   assign.mockReset();
   replace.mockReset();
   Object.defineProperty(window, 'location', { configurable: true, value: { ...realLocation, assign, replace } });
@@ -306,6 +318,84 @@ describe('a 401 from an API route', () => {
     expect(replace).toHaveBeenCalledTimes(1);
     expect(replace).toHaveBeenCalledWith(LOGIN_TASKS);
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('a role lowered by the backend\'s re-check', () => {
+  it('a 403 without a code reads the session again: the new role shows, the page stays and nothing navigates', async () => {
+    app('/tasks');
+    await settle();
+    expect(screen.getByTestId('role')).toHaveTextContent(/^admin$/);
+    expect(callsTo('/api/auth/session')).toHaveLength(1);
+
+    adapter.mockImplementation(refusedWith(403, { success: false, error: 'Insufficient permissions' }));
+    sessionDefault = async () => json(200, { ...sessionBody(), role: 'analyst' });
+    await act(async () => { await apiClient.post('/agents/admin/tasks', {}).catch(() => {}); });
+    await settle();
+
+    expect(callsTo('/api/auth/session')).toHaveLength(2);
+    expect(screen.getByTestId('role')).toHaveTextContent(/^analyst$/);
+    expect(screen.getByText('page')).toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/tasks$/);
+    expect(navigations()).toEqual([]);
+    expect(adapter).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the identity provider cannot be reached', () => {
+  it('every API call and the session route answer 503: the page stays, nothing navigates, the session is held', async () => {
+    app('/tasks');
+    await settle();
+    adapter.mockImplementation(refusedWith(503, UNREACHABLE));
+    sessionDefault = unreachable;
+
+    await threeRefusedCalls();
+    // A focus reads the session route, which answers the same 503.
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await settle(60_000);
+
+    expect(callsTo('/api/auth/session').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('page')).toBeInTheDocument();
+    expect(screen.queryByText(CANNOT_CHECK)).not.toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/tasks$/);
+    expect(visited.some((v) => v.startsWith('/sign-in'))).toBe(false);
+    expect(navigations()).toEqual([]);
+    expect(getSnapshot().status).toBe('signedIn');
+    expect(getSnapshot().session?.role).toBe('admin');
+  });
+
+  it('on a fresh load the check card shows in place, and a later 200 renders the page', async () => {
+    sessionQueue = [unreachable];
+    app('/tasks');
+    await settle();
+    expect(screen.getByText(CANNOT_CHECK)).toBeInTheDocument();
+    expect(screen.queryByText('page')).not.toBeInTheDocument();
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/tasks$/);
+    expect(navigations()).toEqual([]);
+
+    // The card's own re-check reads the session again; the provider is back.
+    await settle(5_000);
+    expect(screen.getByText('page')).toBeInTheDocument();
+    expect(navigations()).toEqual([]);
+  });
+
+  it('a csrf_token refusal reads the session, gets the 503 and rejects the original refusal without repeating it', async () => {
+    app('/tasks');
+    await settle();
+    adapter.mockImplementation(refusedWith(403, { success: false, error: 'Missing or invalid CSRF token', code: 'csrf_token' }));
+    sessionDefault = unreachable;
+
+    let err: unknown;
+    await act(async () => { err = await apiClient.post('/c', {}).catch((e: unknown) => e); });
+    await settle();
+
+    expect(err).toBeInstanceOf(AxiosError);
+    expect(err).toMatchObject({ message: 'Your session changed. Reload the page and try again.', response: { status: 403 } });
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(callsTo('/api/auth/session')).toHaveLength(2);
+    expect(screen.getByText('page')).toBeInTheDocument();
+    expect(navigations()).toEqual([]);
+    expect(getSnapshot().status).toBe('signedIn');
   });
 });
 

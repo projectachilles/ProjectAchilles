@@ -586,6 +586,53 @@ describe('oidcAuth', () => {
     expect(getSnapshot().status).toBe('signedIn');
   });
 
+  it('on a refused permission reads the session again, at most once per 30 seconds, and never navigates', async () => {
+    vi.useFakeTimers();
+    const impl = oidcAuth(contoso);
+    fetchMock.mockImplementation(async () => json(200, body));
+    setAuthImplementation(impl);
+    await act(async () => { await refreshCsrf(); });
+    fetchMock.mockClear();
+
+    fetchMock.mockImplementation(async () => json(200, { ...body, role: 'analyst' }));
+    impl.onForbidden?.();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(sessionCalls()).toBe(1);
+    expect(getSnapshot().session?.role).toBe('analyst');
+
+    // Within 30 seconds: no further read.
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    impl.onForbidden?.();
+    impl.onForbidden?.();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(sessionCalls()).toBe(1);
+
+    // After 30 seconds: one more.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    impl.onForbidden?.();
+    impl.onForbidden?.();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(sessionCalls()).toBe(2);
+    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it('a refused permission while a read is in flight asks again once that read settles', async () => {
+    const impl = oidcAuth(contoso);
+    setAuthImplementation(impl);
+    let answer!: (res: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const first = refreshCsrf();
+    await vi.waitFor(() => expect(sessionCalls()).toBe(1));
+    fetchMock.mockImplementation(async () => json(200, { ...body, role: 'explorer' }));
+    impl.onForbidden?.();
+    // The read sent before the refusal may carry the old role.
+    answer(json(200, body));
+    await act(async () => { await first; });
+    await vi.waitFor(() => expect(getSnapshot().session?.role).toBe('explorer'));
+    expect(sessionCalls()).toBe(2);
+  });
+
   it('several refused writes share one session request', async () => {
     const impl = oidcAuth(contoso);
     fetchMock.mockResolvedValue(json(200, body));
