@@ -202,8 +202,10 @@ func restoreCmd(dio day2IO) Handler {
 }
 
 // runEngine re-runs the engine on <root>/deploy.config.env the way
-// `install --config … --yes` does, printing its events as plain lines.
-func runEngine(dio day2IO, root, caDir string) func(context.Context) error {
+// `install --config … --yes` does, printing its events as plain lines. env
+// (KEY=VALUE) is added to this run only: auth set passes
+// ACHILLES_SWITCH_AUTH_MODE=1 on a switch, every other caller nothing.
+func runEngine(dio day2IO, root, caDir string, env ...string) func(context.Context) error {
 	return func(ctx context.Context) error {
 		if dio.newRunner == nil {
 			return errors.New("no installer engine configured")
@@ -211,6 +213,13 @@ func runEngine(dio day2IO, root, caDir string) func(context.Context) error {
 		starter, err := dio.newRunner(root, filepath.Join(root, "deploy.config.env"), caDir)
 		if err != nil {
 			return err
+		}
+		if len(env) > 0 {
+			es, ok := starter.(engine.EnvStarter)
+			if !ok {
+				return errors.New("this installer engine cannot be given the sign-in switch")
+			}
+			starter = es.WithEnv(env...)
 		}
 		return driveEngine(ctx, dio.stdout, starter)
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,6 +30,12 @@ type authOpts struct {
 	fetch     func(ctx context.Context, url, ca string) ([]byte, error)
 	engineErr error
 	notRoot   bool
+	// ps is `docker compose ps --format json`'s output (default: the
+	// backend runs); report and reportErr are the organization report's
+	// standard output and exit (default: no organizations).
+	ps        *string
+	report    *string
+	reportErr error
 }
 
 type authResult struct {
@@ -37,6 +44,65 @@ type authResult struct {
 	engineRuns int
 	engineCfg  string // deploy.config.env as the engine saw it
 	fetches    int
+	calls      []string // every docker call, "docker arg arg …"
+	combined   int      // calls through Run (combined output): none may read the report
+	engineEnv  []string // what the engine run was given through WithEnv
+	withEnv    int      // WithEnv calls
+}
+
+// reportMarker is what the fake report writes on standard error: it must
+// never reach the command's output.
+const reportMarker = "STDERR-of-the-report-xq81"
+
+const (
+	psUp         = `{"Service":"backend","State":"running"}` + "\n"
+	noOrgsReport = `{"ok":true,"organizations":[],"unscopedRows":0}` + "\n"
+)
+
+// authCmd answers the docker calls auth set makes: ps and the organization
+// report, standard output alone through RunStdout. Run (combined output)
+// hands back the report's standard error too, so a reader that used it
+// would show or parse it.
+type authCmd struct {
+	res *authResult
+	o   *authOpts
+}
+
+func (c authCmd) answer(args []string) ([]byte, error) {
+	if slices.Contains(args, "ps") {
+		if c.o.ps != nil {
+			return []byte(*c.o.ps), nil
+		}
+		return []byte(psUp), nil
+	}
+	if c.o.report != nil {
+		return []byte(*c.o.report), c.o.reportErr
+	}
+	return []byte(noOrgsReport), c.o.reportErr
+}
+
+func (c authCmd) RunStdout(_ context.Context, name string, args ...string) ([]byte, error) {
+	c.res.calls = append(c.res.calls, name+" "+strings.Join(args, " "))
+	return c.answer(args)
+}
+
+func (c authCmd) Run(_ context.Context, name string, args ...string) ([]byte, error) {
+	c.res.calls = append(c.res.calls, name+" "+strings.Join(args, " "))
+	c.res.combined++
+	out, err := c.answer(args)
+	return append([]byte(reportMarker+"\n"), out...), err
+}
+
+// envRun is a fake engine run that records the environment it is given.
+type envRun struct {
+	scripted
+	res *authResult
+}
+
+func (e envRun) WithEnv(env ...string) engine.Starter {
+	e.res.withEnv++
+	e.res.engineEnv = append(e.res.engineEnv, env...)
+	return e
 }
 
 func (a authResult) all() string { return a.out + a.err }
@@ -59,12 +125,12 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 		o.fetch = basicOK()
 	}
 	dio := day2IO{
-		stdin: strings.NewReader(o.stdin), stdout: &out, stderr: &errb, cmd: recordCmd{new(bool)},
+		stdin: strings.NewReader(o.stdin), stdout: &out, stderr: &errb, cmd: authCmd{&res, &o},
 		newRunner: func(root, cfgPath, _ string) (engine.Starter, error) {
 			res.engineRuns++
 			b, _ := os.ReadFile(cfgPath)
 			res.engineCfg = string(b)
-			return scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}, err: o.engineErr}, nil
+			return envRun{scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}, err: o.engineErr}, &res}, nil
 		},
 		system: fetchSys{fetch: func(ctx context.Context, u, ca string) ([]byte, error) {
 			res.fetches++
@@ -88,10 +154,13 @@ func runAuth(t *testing.T, repo string, o authOpts, args ...string) authResult {
 	full := append(append([]string{}, args...), "--repo", repo)
 	res.code = r.Run(full, &out, &errb)
 	res.out, res.err = out.String(), errb.String()
-	for _, s := range []string{testSecret, newSecret} {
+	for _, s := range []string{testSecret, newSecret, reportMarker} {
 		if strings.Contains(res.all(), s) {
-			t.Fatalf("%v: a client secret is in the output:\n%s", args, res.all())
+			t.Fatalf("%v: a client secret or the report's standard error is in the output:\n%s", args, res.all())
 		}
+	}
+	if res.combined != 0 {
+		t.Fatalf("%v: %d docker calls read combined output: %q", args, res.combined, res.calls)
 	}
 	return res
 }
@@ -209,14 +278,17 @@ func TestAuthShowClerk(t *testing.T) {
 
 func TestAuthSetOnClerkInstallRefuses(t *testing.T) {
 	repo := authRepo(t, "clerk", clerkCfg)
-	res := runAuth(t, repo, authOpts{stdinTTY: true}, "auth", "set", "--issuer", goodIssuer, "--yes")
-	const want = "This install signs in with Clerk. Switching to an identity provider is not available in this version of the installer."
-	if res.code != 1 || !strings.Contains(res.err, want) {
-		t.Fatalf("exit %d: %s", res.code, res.all())
-	}
-	unchanged(t, repo, clerkCfg, res)
-	if res.fetches != 0 {
-		t.Error("the provider was asked")
+	const want = "This install signs in with Clerk. To switch it to your identity provider, add --mode oidc with at least --issuer and --client-id."
+	// Without --mode, and with --mode equal to the install's mode (ignored).
+	for _, args := range [][]string{{"auth", "set", "--issuer", goodIssuer, "--yes"}, {"auth", "set", "--mode", "clerk", "--issuer", goodIssuer, "--yes"}} {
+		res := runAuth(t, repo, authOpts{stdinTTY: true}, args...)
+		if res.code != 1 || !strings.Contains(res.err, want) {
+			t.Fatalf("%v: exit %d: %s", args, res.code, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
+		if res.fetches != 0 || len(res.calls) != 0 {
+			t.Errorf("%v: the provider or docker was asked: %d %q", args, res.fetches, res.calls)
+		}
 	}
 }
 
@@ -229,7 +301,8 @@ func TestAuthStopsWhenTheModesDisagree(t *testing.T) {
 		{"oidc", clerkCfg, tui.InstalledOIDCMessage},
 		{"clerk", authOIDCCfg, "This install signs in with clerk, but %CFG% says oidc. Nothing was changed. " + tui.SwitchModeLead + " sudo %BIN% auth set --mode oidc"},
 	} {
-		for _, cmd := range [][]string{{"auth"}, {"auth", "set", "--scopes", "openid", "--yes"}} {
+		for _, cmd := range [][]string{{"auth"}, {"auth", "set", "--scopes", "openid", "--yes"},
+			{"auth", "set", "--mode", "oidc", "--yes"}, {"auth", "set", "--mode", "clerk", "--yes"}} {
 			repo := authRepo(t, tc.installed, tc.cfg)
 			want := strings.NewReplacer("%CFG%", filepath.Join(repo, "deploy.config.env"), "%BIN%", filepath.Join(repo, "achilles-installer")).Replace(tc.want)
 			res := runAuth(t, repo, authOpts{stdinTTY: true}, cmd...)
@@ -619,7 +692,7 @@ func TestAuthSetHelpListsTheFlagsOneLineEach(t *testing.T) {
 	if res.code != 0 {
 		t.Fatalf("exit %d", res.code)
 	}
-	for _, f := range []string{"issuer", "client-id", "provider-name", "scopes", "role-claim", "role-map", "org", "idle-minutes",
+	for _, f := range []string{"mode", "issuer", "client-id", "provider-name", "scopes", "role-claim", "role-map", "org", "idle-minutes",
 		"max-hours", "revalidate-minutes", "logout", "token-auth-method", "ca-file", "rotate-secret", "secret-stdin", "no-issuer-check", "yes", "repo", "ca-dir"} {
 		n := 0
 		for _, line := range strings.Split(res.err, "\n") {

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
@@ -22,7 +23,7 @@ import (
 
 // Texts of achilles-installer auth.
 const (
-	clerkSetRefusal      = "This install signs in with Clerk. Switching to an identity provider is not available in this version of the installer."
+	clerkSetRefusal      = "This install signs in with Clerk. To switch it to your identity provider, add --mode oidc with at least --issuer and --client-id."
 	unreachableRefusal   = "This server could not reach the provider, so the new settings were not checked. Nothing was changed. To write them anyway, add --no-issuer-check (it skips this check only; certificate verification is never skipped)."
 	postOnlyRefusal      = "This provider wants the client secret in the request body. Use --token-auth-method post."
 	noPromptRefusal      = "Run with --yes to change settings without a prompt."
@@ -36,6 +37,23 @@ const (
 	authNothingChanged   = "Nothing was changed."
 	authNotSet           = "(not set)"
 	authSecretChangeLine = "client secret: changed"
+)
+
+// Texts of auth set --mode (switching the sign-in mode).
+const (
+	nothingInstalled  = "Nothing is installed yet. Run sudo %s install and choose how people sign in there."
+	secretNeeded      = "The client secret is needed: pipe it with --secret-stdin."
+	switchSignOutLine = "People signed in now will be signed out, and CLI sign-ins will have to be made again."
+	cliLoginAgain     = "CLI sign-ins from before the switch no longer work: run achilles login again."
+	reviewAPIKeys     = "Review the API keys in Settings: they keep the organization they were created with."
+	clerkAgain        = "The install signs in with Clerk again. The OIDC settings are kept in deploy.config.env for a later switch."
+	severalOrgs       = "This install holds data for more than one organization. Choose the one people will sign in to with --org <id>. The others' data stays in place and out of reach."
+	orgNotNeeded      = "This install holds no data under an organization, so --org is not needed. Leave it out."
+	unknownOrg        = "--org names no organization this install holds data for. Choose one of those listed above."
+	// switchAuthModeEnv tells the deploy script the run is a deliberate
+	// switch (its guard otherwise stops an OIDC install going to Clerk). It
+	// is given to a switch's run only.
+	switchAuthModeEnv = "ACHILLES_SWITCH_AUTH_MODE=1"
 )
 
 // registerAuth binds auth (= auth show), auth show and auth set. show reads
@@ -222,6 +240,7 @@ func authSetUsage(fset *flag.FlagSet) func() {
 			}
 			fmt.Fprintf(w, "  %-36s %s\n", flagText, f.Usage)
 		}
+		line("mode", "oidc|clerk")
 		for _, s := range day2.AuthSettings {
 			if s.Flag != "" {
 				line(s.Flag, s.Arg)
@@ -238,6 +257,7 @@ func authSetUsage(fset *flag.FlagSet) func() {
 func authSetCmd(dio day2IO) Handler {
 	return func(ctx context.Context, args []string) error {
 		fset := newFlagSet("auth set", dio.stderr)
+		mode := fset.String("mode", "", "switch the install's sign-in to oidc or clerk")
 		vals := map[string]*string{}
 		for _, s := range day2.AuthSettings {
 			if s.Flag != "" {
@@ -256,13 +276,34 @@ func authSetCmd(dio day2IO) Handler {
 		}
 		given := map[string]bool{}
 		fset.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		if given["mode"] && *mode != "oidc" && *mode != "clerk" {
+			fmt.Fprintln(fset.Output(), "--mode is oidc or clerk.")
+			fset.Usage()
+			return exitWith(2, nil)
+		}
 
 		root := repoDir(*repo)
+		bin := filepath.Join(root, "achilles-installer")
+		if given["mode"] {
+			// A new install's sign-in is chosen in the wizard.
+			if _, installed := config.InstalledMode(root); !installed {
+				return exitWith(1, fmt.Errorf(nothingInstalled, bin))
+			}
+		}
 		old, cfgPath, err := loadAuthConfig(root)
 		if err != nil {
 			return err
 		}
-		if !old.IsOIDC() {
+		current := "clerk"
+		if old.IsOIDC() {
+			current = "oidc"
+		}
+		// --mode naming the install's own mode is ignored.
+		switching := given["mode"] && *mode != current
+		if switching && *mode == "clerk" {
+			return authSwitchToClerk(ctx, dio, root, cfgPath, *caDir, old, given, *yes)
+		}
+		if !switching && !old.IsOIDC() {
 			return exitWith(1, errors.New(clerkSetRefusal))
 		}
 		if !config.ScriptSupportsOIDC(root) {
@@ -280,7 +321,8 @@ func authSetCmd(dio day2IO) Handler {
 			return exitWith(1, errors.New(noPromptRefusal))
 		}
 
-		// 1. The flags, applied to a copy.
+		// 1. The flags, applied to a copy (on a switch, over the OIDC
+		// settings an earlier switch back left in the file).
 		nw := old
 		for _, s := range day2.AuthSettings {
 			if s.Flag == "" || !given[s.Flag] {
@@ -292,8 +334,20 @@ func authSetCmd(dio day2IO) Handler {
 			}
 			*s.Field(&nw) = v
 		}
-		if *rotate || *fromStdin {
-			secret, err := readSecret(dio, *rotate)
+		if switching {
+			nw.AuthMode = "oidc"
+			nw.OIDCOrgID = "" // the organization report decides it (step 4)
+		}
+		typed := *rotate
+		if switching && !*rotate && !*fromStdin && nw.OIDCClientSecret == "" {
+			// No secret in the file: asked for, never taken from a flag.
+			if !tty {
+				return exitWith(1, errors.New(secretNeeded))
+			}
+			typed = true
+		}
+		if typed || *fromStdin {
+			secret, err := readSecret(dio, typed)
 			if err != nil {
 				return err
 			}
@@ -303,7 +357,7 @@ func authSetCmd(dio day2IO) Handler {
 			}
 			nw.OIDCClientSecret = secret
 		}
-		if len(day2.AuthChanges(old, nw)) == 0 {
+		if !switching && len(day2.AuthChanges(old, nw)) == 0 {
 			fmt.Fprintln(dio.stdout, authNothingToChange)
 			return nil
 		}
@@ -317,65 +371,264 @@ func authSetCmd(dio day2IO) Handler {
 		}
 
 		// 3. The provider.
-		if *noCheck {
-			fmt.Fprintln(dio.stderr, "Warning: the provider was not checked.")
-			// The deploy script still reads the CA file: say now when it is gone.
-			_, usedCopy, err := sysprobe.ResolveCAFile(root, nw.OIDCCACertFile)
+		if err := authProviderCheck(ctx, dio, root, &nw, *noCheck, given["token-auth-method"]); err != nil {
+			return err
+		}
+
+		// 4. On a switch, the organization people will sign in to, from
+		// what the install holds data for.
+		var extra []string
+		if switching {
+			rep, err := day2.ReadOrgReport(ctx, day2Deps(dio, root, *caDir))
 			if err != nil {
-				return stopUnchanged(sentence(err))
+				return orgReportRefusal(bin, err)
 			}
-			if usedCopy {
-				fmt.Fprintln(dio.stderr, tui.CACopyNote(nw.OIDCCACertFile))
-			}
-		} else {
-			r, err := checkProvider(ctx, dio.system, dio.stderr, root, nw, func() error {
-				return exitWith(1, errors.New(unreachableRefusal))
-			})
+			id, lines, err := chooseOrg(dio.stderr, rep, given["org"], *vals["org"])
 			if err != nil {
 				return err
 			}
-			if r.TokenAuthMethod == "post" && nw.OIDCTokenAuthMethod != "post" {
-				if given["token-auth-method"] {
-					return stopUnchanged(postOnlyRefusal)
-				}
-				nw.OIDCTokenAuthMethod = "post" // proposed: shown below
-			}
+			nw.OIDCOrgID, extra = id, lines
 		}
 
-		// 4. What changes, then the operator's word.
-		fmt.Fprintln(dio.stdout, "Changes to deploy.config.env:")
-		for _, ch := range day2.AuthChanges(old, nw) {
-			if ch.Key == "OIDC_CLIENT_SECRET" {
-				fmt.Fprintln(dio.stdout, "  "+authSecretChangeLine)
-				continue
-			}
-			fmt.Fprintf(dio.stdout, "  %s: %s → %s\n", ch.Key, authShown(ch.Old), authShown(ch.New))
+		// 5. What changes, then the operator's word.
+		first := ""
+		if switching {
+			first = "sign-in: Clerk → OIDC"
 		}
-		if !*yes {
-			fmt.Fprint(dio.stdout, authConfirmPrompt)
-			a, _ := bufio.NewReader(dio.stdin).ReadString('\n')
-			if a := strings.ToLower(strings.TrimSpace(a)); a != "y" && a != "yes" {
-				fmt.Fprintln(dio.stdout, authNothingChanged)
-				return nil
-			}
+		printAuthSummary(dio.stdout, old, nw, first, extra)
+		if switching {
+			fmt.Fprintln(dio.stdout, switchSignOutLine)
+		}
+		if !authConfirmed(dio, *yes) {
+			fmt.Fprintln(dio.stdout, authNothingChanged)
+			return nil
 		}
 
-		// 5. Write, then re-run the deploy script as upgrade does.
-		if err := day2.WriteAuthConfig(cfgPath, nw); err != nil {
-			return fmt.Errorf("writing %s: %w", cfgPath, err)
+		// 6. Write, then re-run the deploy script as upgrade does; a switch
+		// tells the script it is one.
+		var env []string
+		if switching {
+			env = []string{switchAuthModeEnv}
 		}
-		if err := runEngine(dio, root, *caDir)(ctx); err != nil {
-			back := fmt.Sprintf("sudo %s install --config %s --yes", filepath.Join(root, "achilles-installer"), cfgPath)
-			return exitWith(1, errors.New("The deploy script failed. The settings in deploy.config.env are the new ones; "+
-				"the previous file is deploy.config.env.bak. To go back: copy it over deploy.config.env and run "+back))
+		if err := writeAndRunAuth(ctx, dio, root, cfgPath, *caDir, nw, switching, env...); err != nil {
+			return err
 		}
-		if old.OIDCIssuer != nw.OIDCIssuer || old.OIDCRoleMap != nw.OIDCRoleMap || old.AchillesDomain != nw.AchillesDomain {
+		if switching || old.OIDCIssuer != nw.OIDCIssuer || old.OIDCRoleMap != nw.OIDCRoleMap || old.AchillesDomain != nw.AchillesDomain {
 			steps := tui.OIDCSteps(&nw)
 			fmt.Fprintf(dio.stdout, "%s\n%s\n%s\n", steps[0], oidccheck.RedirectURI(nw.AchillesDomain), steps[1])
 		} else {
 			fmt.Fprintln(dio.stdout, authUpdated)
 		}
+		if switching {
+			fmt.Fprintln(dio.stdout, cliLoginAgain)
+			fmt.Fprintln(dio.stdout, reviewAPIKeys)
+		}
 		return nil
+	}
+}
+
+// authSwitchToClerk switches an OIDC install back to Clerk with the Clerk
+// keys deploy.config.env still holds. The OIDC settings stay in the file;
+// there is no provider check and no organization report.
+func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir string, old config.Config, given map[string]bool, yes bool) error {
+	var stray []string
+	for _, s := range day2.AuthSettings {
+		if s.Flag != "" && given[s.Flag] {
+			stray = append(stray, "--"+s.Flag)
+		}
+	}
+	for _, n := range []string{"rotate-secret", "secret-stdin", "no-issuer-check"} {
+		if given[n] {
+			stray = append(stray, "--"+n)
+		}
+	}
+	if len(stray) > 0 {
+		return stopUnchanged("--mode clerk takes no OIDC settings: leave out " + strings.Join(stray, ", ") + ".")
+	}
+	if strings.TrimSpace(old.ClerkPublishableKey) == "" || strings.TrimSpace(old.ClerkSecretKey) == "" {
+		return stopUnchanged(fmt.Sprintf("Switching to Clerk needs CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY. Add them to %s, then run this again.", cfgPath))
+	}
+	if !yes && (dio.stdinTTY == nil || !dio.stdinTTY()) {
+		return exitWith(1, errors.New(noPromptRefusal))
+	}
+	nw := old
+	nw.AuthMode = "clerk"
+	if ps := nw.Validate(); len(ps) > 0 {
+		for _, p := range ps {
+			fmt.Fprintf(dio.stderr, "%s: %s\n", p.Key, p.Message)
+		}
+		return exitWith(1, fmt.Errorf("%d setting(s) need fixing. Nothing was changed", len(ps)))
+	}
+	printAuthSummary(dio.stdout, old, nw, "sign-in: OIDC → Clerk", nil)
+	fmt.Fprintln(dio.stdout, switchSignOutLine)
+	if !authConfirmed(dio, yes) {
+		fmt.Fprintln(dio.stdout, authNothingChanged)
+		return nil
+	}
+	if err := writeAndRunAuth(ctx, dio, root, cfgPath, caDir, nw, false, switchAuthModeEnv); err != nil {
+		return err
+	}
+	fmt.Fprintln(dio.stdout, clerkAgain)
+	return nil
+}
+
+// authProviderCheck reads the provider's discovery document for nw (or,
+// with --no-issuer-check, only where the CA file is) and applies the
+// post-only rule: proposed in nw when the method was not given, refused
+// when it was.
+func authProviderCheck(ctx context.Context, dio day2IO, root string, nw *config.Config, noCheck, methodGiven bool) error {
+	if noCheck {
+		fmt.Fprintln(dio.stderr, "Warning: the provider was not checked.")
+		// The deploy script still reads the CA file: say now when it is gone.
+		_, usedCopy, err := sysprobe.ResolveCAFile(root, nw.OIDCCACertFile)
+		if err != nil {
+			return stopUnchanged(sentence(err))
+		}
+		if usedCopy {
+			fmt.Fprintln(dio.stderr, tui.CACopyNote(nw.OIDCCACertFile))
+		}
+		return nil
+	}
+	r, err := checkProvider(ctx, dio.system, dio.stderr, root, *nw, func() error {
+		return exitWith(1, errors.New(unreachableRefusal))
+	})
+	if err != nil {
+		return err
+	}
+	if r.TokenAuthMethod == "post" && nw.OIDCTokenAuthMethod != "post" {
+		if methodGiven {
+			return stopUnchanged(postOnlyRefusal)
+		}
+		nw.OIDCTokenAuthMethod = "post" // proposed: shown in the summary
+	}
+	return nil
+}
+
+// printAuthSummary lists what changes in deploy.config.env: first (the
+// sign-in mode on a switch), the settings, then extra lines.
+func printAuthSummary(w io.Writer, old, nw config.Config, first string, extra []string) {
+	fmt.Fprintln(w, "Changes to deploy.config.env:")
+	if first != "" {
+		fmt.Fprintln(w, "  "+first)
+	}
+	for _, ch := range day2.AuthChanges(old, nw) {
+		if ch.Key == "OIDC_CLIENT_SECRET" {
+			fmt.Fprintln(w, "  "+authSecretChangeLine)
+			continue
+		}
+		fmt.Fprintf(w, "  %s: %s → %s\n", ch.Key, authShown(ch.Old), authShown(ch.New))
+	}
+	for _, l := range extra {
+		fmt.Fprintln(w, "  "+l)
+	}
+}
+
+// authConfirmed asks the [y/N] question unless yes.
+func authConfirmed(dio day2IO, yes bool) bool {
+	if yes {
+		return true
+	}
+	fmt.Fprint(dio.stdout, authConfirmPrompt)
+	a, _ := bufio.NewReader(dio.stdin).ReadString('\n')
+	a = strings.ToLower(strings.TrimSpace(a))
+	return a == "y" || a == "yes"
+}
+
+// writeAndRunAuth writes nw (the previous file kept as .bak) and re-runs
+// the deploy script with env added to that run. On a failed run it says how
+// to go back, and also how to go back to Clerk after a switch to OIDC.
+func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, toOIDC bool, env ...string) error {
+	if err := day2.WriteAuthConfig(cfgPath, nw); err != nil {
+		return fmt.Errorf("writing %s: %w", cfgPath, err)
+	}
+	if err := runEngine(dio, root, caDir, env...)(ctx); err != nil {
+		bin := filepath.Join(root, "achilles-installer")
+		msg := "The deploy script failed. The settings in deploy.config.env are the new ones; " +
+			"the previous file is deploy.config.env.bak. To go back: copy it over deploy.config.env and run " +
+			fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
+		if toOIDC {
+			msg += " To go back to Clerk: " + strings.Join(tui.SwitchModeCommand(root, "clerk"), " ")
+		}
+		return exitWith(1, errors.New(msg))
+	}
+	return nil
+}
+
+// orgReportRefusal is auth set's answer when the organization report gave
+// none.
+func orgReportRefusal(bin string, err error) error {
+	var re *day2.OrgReportError
+	switch {
+	case errors.Is(err, day2.ErrOrgReportUnavailable):
+		return exitWith(1, fmt.Errorf("Upgrade this install first (sudo %s upgrade), then run this again. Nothing was changed.", bin))
+	case errors.As(err, &re):
+		return exitWith(1, fmt.Errorf("The install could not report which organizations it holds data for (%s). Nothing was changed.", re.Category))
+	}
+	return stopUnchanged(sentence(err))
+}
+
+// orgUsable reports whether the console can take id as OIDC_ORG_ID: not
+// empty, not "default", and a value the deploy script can write.
+func orgUsable(id string) bool {
+	return id != "" && config.OIDCFieldProblem("OIDC_ORG_ID", id) == ""
+}
+
+// chooseOrg decides OIDC_ORG_ID from the organization report and --org, and
+// returns the summary's extra lines. A refusal lists the organizations on w
+// first when it asks for a choice.
+func chooseOrg(w io.Writer, rep day2.OrgReport, orgGiven bool, org string) (string, []string, error) {
+	orgs := rep.Organizations
+	cannotUse := func(id string) error {
+		return exitWith(1, fmt.Errorf("This install holds data under an organization id the console cannot use (\"%s\"). Nothing was changed.", tui.ShownValue(id)))
+	}
+	var chosen string
+	var lines []string
+	switch {
+	case len(orgs) == 0 && orgGiven:
+		return "", nil, exitWith(1, errors.New(orgNotNeeded))
+	case len(orgs) == 0:
+		return "", nil, nil
+	case orgGiven:
+		if !slices.ContainsFunc(orgs, func(o day2.OrgEntry) bool { return o.ID == org }) {
+			listOrgs(w, orgs)
+			return "", nil, stopUnchanged(unknownOrg)
+		}
+		if !orgUsable(org) {
+			return "", nil, cannotUse(org)
+		}
+		chosen = org
+	case len(orgs) == 1:
+		if !orgUsable(orgs[0].ID) {
+			return "", nil, cannotUse(orgs[0].ID)
+		}
+		chosen = orgs[0].ID
+		lines = append(lines, "organization: "+tui.ShownValue(chosen)+" (the one this install holds data for)")
+	default:
+		listOrgs(w, orgs)
+		return "", nil, exitWith(1, errors.New(severalOrgs))
+	}
+	if rep.UnscopedRows > 0 {
+		lines = append(lines, fmt.Sprintf("%d rows written without an organization stay hidden, as they are today for the organization's members.", rep.UnscopedRows))
+	}
+	return chosen, lines, nil
+}
+
+// listOrgs writes the reported organizations, one per line, ids escaped.
+func listOrgs(w io.Writer, orgs []day2.OrgEntry) {
+	for _, o := range orgs {
+		id := `""`
+		if o.ID != "" {
+			id = tui.ShownValue(o.ID)
+		}
+		settings := "no settings"
+		if o.Settings {
+			settings = "settings"
+		}
+		line := fmt.Sprintf("  %s   %d rows, %s", id, o.Rows, settings)
+		if !orgUsable(o.ID) {
+			line += "   (the console cannot use this id)"
+		}
+		fmt.Fprintln(w, line)
 	}
 }
 

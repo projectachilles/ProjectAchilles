@@ -1,0 +1,458 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/tui"
+)
+
+// toOIDC are the flags of a switch to OIDC with the secret piped in.
+var toOIDC = []string{"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles", "--secret-stdin", "--yes"}
+
+func withArgs(base []string, more ...string) []string { return append(slices.Clone(base), more...) }
+
+func ptr(s string) *string { return &s }
+
+const (
+	signOutLine  = "People signed in now will be signed out, and CLI sign-ins will have to be made again.\n"
+	cliLoginLine = "CLI sign-ins from before the switch no longer work: run achilles login again.\n"
+	apiKeysLine  = "Review the API keys in Settings: they keep the organization they were created with.\n"
+	switchEnv    = "ACHILLES_SWITCH_AUTH_MODE=1"
+)
+
+// The docker calls of the report, exec form (the backend runs) and run form.
+func reportCalls(repo string, running bool) []string {
+	f := filepath.Join(repo, "docker-compose.server.yml")
+	ps := "docker compose -f " + f + " ps --format json"
+	if running {
+		return []string{ps, "docker compose -f " + f + " exec -T backend node dist/scripts/orgReport.js"}
+	}
+	return []string{ps, "docker compose -f " + f + " run --rm --no-deps -T backend node dist/scripts/orgReport.js"}
+}
+
+// switched checks what every successful switch shares: the engine ran once
+// on the new file with the switch variable, the .bak is the old file.
+func switched(t *testing.T, repo, before string, res authResult) {
+	t.Helper()
+	if res.code != 0 {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	if res.engineRuns != 1 || res.engineCfg != readFileT(t, filepath.Join(repo, "deploy.config.env")) {
+		t.Errorf("engine runs %d, saw:\n%s", res.engineRuns, res.engineCfg)
+	}
+	if !slices.Equal(res.engineEnv, []string{switchEnv}) || res.withEnv != 1 {
+		t.Errorf("engine environment %q (%d WithEnv calls), want only %s", res.engineEnv, res.withEnv, switchEnv)
+	}
+	if got := readFileT(t, filepath.Join(repo, "deploy.config.env.bak")); got != before {
+		t.Errorf(".bak is not the previous file:\n%s", got)
+	}
+}
+
+func TestAuthSwitchToOIDCNoOrganizations(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: ptr(`{"ok":true,"organizations":[],"unscopedRows":5}`)}, toOIDC...)
+	switched(t, repo, clerkCfg, res)
+	c := cfgOf(t, repo)
+	if c.AuthMode != "oidc" || c.OIDCIssuer != goodIssuer || c.OIDCClientID != "achilles" || c.OIDCClientSecret != newSecret || c.OIDCOrgID != "" {
+		t.Fatalf("file: %+v", c)
+	}
+	// The Clerk keys stay for a later switch back.
+	if c.ClerkPublishableKey != "pk_test_Y2xlcmsuY29ycC5leGFtcGxlLmNvbSQ=" || c.ClerkSecretKey != "sk_test_Zq81-not-for-output" {
+		t.Fatal("the Clerk keys were not kept")
+	}
+	if !slices.Equal(res.calls, reportCalls(repo, true)) {
+		t.Errorf("docker calls %q", res.calls)
+	}
+	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: Clerk → OIDC\n  OIDC_ISSUER: (not set) → "+goodIssuer+"\n") ||
+		!strings.Contains(res.out, "  client secret: changed\n") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+	if !strings.Contains(res.out, signOutLine) || strings.Contains(res.out, "organization:") || strings.Contains(res.all(), "stay hidden") {
+		t.Errorf("output:\n%s", res.out)
+	}
+	steps := tui.OIDCSteps(&c)
+	if want := steps[0] + "\n" + oidccheck.RedirectURI(c.AchillesDomain) + "\n" + steps[1] + "\n" + cliLoginLine + apiKeysLine; !strings.HasSuffix(res.out, want) {
+		t.Errorf("output does not end with\n%s\ngot:\n%s", want, res.out)
+	}
+	if strings.Contains(res.all(), "sk_test") {
+		t.Error("the Clerk secret key is in the output")
+	}
+}
+
+func TestAuthSwitchToOIDCOneOrganization(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	rep := `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":true}],"unscopedRows":3}`
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
+	switched(t, repo, clerkCfg, res)
+	if got := cfgOf(t, repo).OIDCOrgID; got != "org_2abc" {
+		t.Fatalf("OIDC_ORG_ID = %q", got)
+	}
+	for _, want := range []string{
+		"  OIDC_ORG_ID: (not set) → org_2abc\n",
+		"  organization: org_2abc (the one this install holds data for)\n",
+		"  3 rows written without an organization stay hidden, as they are today for the organization's members.\n",
+	} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("summary lacks %q:\n%s", want, res.out)
+		}
+	}
+	// No rows without an organization: no such line.
+	repo = authRepo(t, "clerk", clerkCfg)
+	rep = `{"ok":true,"organizations":[{"id":"org_2abc","rows":12,"settings":false}],"unscopedRows":0}`
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
+	switched(t, repo, clerkCfg, res)
+	if strings.Contains(res.out, "stay hidden") {
+		t.Errorf("output:\n%s", res.out)
+	}
+}
+
+func TestAuthSwitchToOIDCSeveralOrganizations(t *testing.T) {
+	rep := `{"ok":true,"organizations":[{"id":"org_a","rows":12,"settings":true},{"id":"org_b","rows":0,"settings":false},{"id":"x\u001b[31m","rows":4,"settings":false}],"unscopedRows":7}`
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
+	want := "  org_a   12 rows, settings\n  org_b   0 rows, no settings\n  x\\x1b[31m   4 rows, no settings\n" +
+		"achilles-installer auth set: This install holds data for more than one organization. Choose the one people will sign in to with --org <id>. The others' data stays in place and out of reach.\n"
+	if res.code != 1 || !strings.HasSuffix(res.err, want) {
+		t.Fatalf("exit %d, stderr does not end with\n%s\ngot:\n%s", res.code, want, res.all())
+	}
+	if strings.Contains(res.all(), "\x1b") {
+		t.Error("an id was shown unescaped")
+	}
+	unchanged(t, repo, clerkCfg, res)
+	if !slices.Equal(res.calls, reportCalls(repo, true)) {
+		t.Errorf("docker calls %q", res.calls)
+	}
+
+	// --org names one of them.
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "org_b")...)
+	switched(t, repo, clerkCfg, res)
+	if got := cfgOf(t, repo).OIDCOrgID; got != "org_b" {
+		t.Fatalf("OIDC_ORG_ID = %q", got)
+	}
+	if !strings.Contains(res.out, "  7 rows written without an organization stay hidden, as they are today for the organization's members.\n") ||
+		strings.Contains(res.out, "(the one this install holds data for)") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+
+	// --org names none of them: refused, listing them.
+	repo = authRepo(t, "clerk", clerkCfg)
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "org_c")...)
+	if res.code != 1 || !strings.Contains(res.err, "  org_a   12 rows, settings\n") ||
+		!strings.Contains(res.err, "--org names no organization this install holds data for. Choose one of those listed above. Nothing was changed.") {
+		t.Fatalf("unknown --org: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	// An id is matched exactly.
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "ORG_A")...)
+	if res.code != 1 || !strings.Contains(res.err, "--org names no organization") {
+		t.Fatalf("--org ORG_A: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+}
+
+func TestAuthSwitchToOIDCOrgWithoutOrganizations(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, withArgs(toOIDC, "--org", "org_a")...)
+	if res.code != 1 || !strings.Contains(res.err, "This install holds no data under an organization, so --org is not needed. Leave it out.") {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+}
+
+// "" and "default" cannot be OIDC_ORG_ID: listed, never chosen.
+func TestAuthSwitchToOIDCUnusableOrganizationIDs(t *testing.T) {
+	for _, id := range []string{"", "default"} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		rep := `{"ok":true,"organizations":[{"id":"` + id + `","rows":3,"settings":true}],"unscopedRows":0}`
+		for _, args := range [][]string{toOIDC, withArgs(toOIDC, "--org", id)} {
+			res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, args...)
+			want := `This install holds data under an organization id the console cannot use ("` + id + `"). Nothing was changed.`
+			if res.code != 1 || !strings.Contains(res.err, want) {
+				t.Fatalf("id %q, %v: exit %d: %s", id, args, res.code, res.all())
+			}
+			unchanged(t, repo, clerkCfg, res)
+		}
+	}
+	// Beside a usable one: listed and marked, and refused by --org.
+	rep := `{"ok":true,"organizations":[{"id":"default","rows":3,"settings":true},{"id":"org_a","rows":1,"settings":false}],"unscopedRows":0}`
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, toOIDC...)
+	if res.code != 1 || !strings.Contains(res.err, "  default   3 rows, settings   (the console cannot use this id)\n") ||
+		!strings.Contains(res.err, "  org_a   1 rows, no settings\n") || !strings.Contains(res.err, "more than one organization") {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "default")...)
+	if res.code != 1 || !strings.Contains(res.err, `organization id the console cannot use ("default")`) {
+		t.Fatalf("--org default: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: &rep}, withArgs(toOIDC, "--org", "org_a")...)
+	switched(t, repo, clerkCfg, res)
+	if cfgOf(t, repo).OIDCOrgID != "org_a" {
+		t.Fatal("org_a not written")
+	}
+}
+
+// The backend is not running: the report runs in a one-off container.
+func TestAuthSwitchToOIDCBackendDown(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", ps: ptr(`[{"Service":"caddy","State":"running"},{"Service":"backend","State":"restarting"}]`)}, toOIDC...)
+	switched(t, repo, clerkCfg, res)
+	if !slices.Equal(res.calls, reportCalls(repo, false)) {
+		t.Errorf("docker calls %q", res.calls)
+	}
+}
+
+func TestAuthSwitchToOIDCReportFailures(t *testing.T) {
+	upgrade := func(repo string) string {
+		return "Upgrade this install first (sudo " + filepath.Join(repo, "achilles-installer") + " upgrade), then run this again. Nothing was changed."
+	}
+	could := func(cat string) string {
+		return "The install could not report which organizations it holds data for (" + cat + "). Nothing was changed."
+	}
+	for name, tc := range map[string]struct {
+		out  string
+		err  error
+		want func(repo string) string
+	}{
+		"module not found":    {"", exitCode(1), upgrade},
+		"module named":        {"Error: Cannot find module '/app/dist/scripts/orgReport.js'\n", exitCode(1), upgrade},
+		"cannot start":        {"", errors.New(`exec: "docker": executable file not found in $PATH`), upgrade},
+		"database_unreadable": {`{"ok":false,"error":"database_unreadable"}` + "\n", exitCode(1), func(string) string { return could("database_unreadable") }},
+		"settings_unreadable": {`{"ok":false,"error":"settings_unreadable"}` + "\n", exitCode(1), func(string) string { return could("settings_unreadable") }},
+		"unexpected":          {`{"ok":false,"error":"unexpected"}` + "\n", exitCode(1), func(string) string { return could("unexpected") }},
+		"unknown category":    {`{"ok":false,"error":"\u001b[2Jwiped"}`, exitCode(1), func(string) string { return could("unreadable answer") }},
+		"empty, exit 0":       {"", nil, func(string) string { return could("unreadable answer") }},
+		"two lines":           {noOrgsReport + noOrgsReport, nil, func(string) string { return could("unreadable answer") }},
+		"not JSON":            {"ready\n", nil, func(string) string { return could("unreadable answer") }},
+		"wrong types":         {`{"ok":true,"organizations":[{"id":1,"rows":"2","settings":0}],"unscopedRows":0}`, nil, func(string) string { return could("unreadable answer") }},
+	} {
+		repo := authRepo(t, "clerk", clerkCfg)
+		res := runAuth(t, repo, authOpts{stdin: newSecret + "\n", report: ptr(tc.out), reportErr: tc.err}, toOIDC...)
+		if want := tc.want(repo); res.code != 1 || !strings.Contains(res.err, want) {
+			t.Errorf("%s: exit %d, stderr lacks %q:\n%s", name, res.code, want, res.all())
+		}
+		unchanged(t, repo, clerkCfg, res)
+		if strings.Contains(res.all(), "\x1b") || strings.Contains(res.all(), "wiped") {
+			t.Errorf("%s: the report's text reached the output:\n%s", name, res.all())
+		}
+		// Nothing but ps and the report ran before refusing.
+		if !slices.Equal(res.calls, reportCalls(repo, true)) {
+			t.Errorf("%s: docker calls %q", name, res.calls)
+		}
+	}
+}
+
+// Validation and the provider come before the report: a refusal there runs nothing.
+func TestAuthSwitchToOIDCChecksBeforeTheReport(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, "auth", "set", "--mode", "oidc", "--client-id", "achilles", "--secret-stdin", "--yes")
+	if res.code != 1 || !strings.Contains(res.err, "OIDC_ISSUER: OIDC issuer URL is required") {
+		t.Fatalf("no issuer: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	if len(res.calls) != 0 || res.fetches != 0 {
+		t.Errorf("calls %q, fetches %d", res.calls, res.fetches)
+	}
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", fetch: fail(sysprobe.ErrUnreachable)}, toOIDC...)
+	if res.code != 1 || !strings.Contains(res.err, "could not reach the provider") {
+		t.Fatalf("unreachable: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	if len(res.calls) != 0 {
+		t.Errorf("docker calls %q", res.calls)
+	}
+	// --no-issuer-check goes on without the provider.
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", fetch: fail(sysprobe.ErrUnreachable)}, withArgs(toOIDC, "--no-issuer-check")...)
+	switched(t, repo, clerkCfg, res)
+	if res.fetches != 0 {
+		t.Error("the provider was asked")
+	}
+}
+
+// The secret: asked on the terminal when the config holds none, refused
+// without one, kept when the config holds one from an earlier switch.
+func TestAuthSwitchToOIDCSecret(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	args := []string{"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles"}
+	res := runAuth(t, repo, authOpts{stdinTTY: true, passwords: []string{newSecret, newSecret}, stdin: "y\n"}, args...)
+	switched(t, repo, clerkCfg, res)
+	if cfgOf(t, repo).OIDCClientSecret != newSecret || !strings.Contains(res.err, "New client secret: ") {
+		t.Fatalf("not asked or not written: %s", res.all())
+	}
+	if !strings.Contains(res.out, signOutLine+authConfirmPrompt) {
+		t.Errorf("the sign-out line is not just before the prompt:\n%s", res.out)
+	}
+
+	repo = authRepo(t, "clerk", clerkCfg)
+	res = runAuth(t, repo, authOpts{}, withArgs(args, "--yes")...)
+	if res.code != 1 || !strings.Contains(res.err, "The client secret is needed: pipe it with --secret-stdin.") {
+		t.Fatalf("no terminal: exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+	if len(res.calls) != 0 || res.fetches != 0 {
+		t.Errorf("calls %q, fetches %d", res.calls, res.fetches)
+	}
+
+	// An earlier switch back left the OIDC settings: used as they are, the
+	// flags given now over them.
+	stored := clerkCfg + "AUTH_MODE='clerk'\nOIDC_ISSUER='" + goodIssuer + "'\nOIDC_CLIENT_ID='old-id'\nOIDC_CLIENT_SECRET='" + testSecret + "'\nOIDC_PROVIDER_NAME='Corp SSO'\n"
+	repo = authRepo(t, "clerk", stored)
+	res = runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "oidc", "--client-id", "achilles", "--yes")
+	switched(t, repo, stored, res)
+	c := cfgOf(t, repo)
+	if c.AuthMode != "oidc" || c.OIDCClientID != "achilles" || c.OIDCClientSecret != testSecret || c.OIDCProviderName != "Corp SSO" {
+		t.Fatalf("file: %+v", c)
+	}
+	if !strings.Contains(res.out, "  sign-in: Clerk → OIDC\n  OIDC_CLIENT_ID: old-id → achilles\n") || strings.Contains(res.out, "client secret") {
+		t.Errorf("summary:\n%s", res.out)
+	}
+}
+
+func TestAuthSwitchToOIDCPromptAndEngineFailure(t *testing.T) {
+	repo := authRepo(t, "clerk", clerkCfg)
+	res := runAuth(t, repo, authOpts{stdinTTY: true, passwords: []string{newSecret, newSecret}, stdin: "n\n"},
+		"auth", "set", "--mode", "oidc", "--issuer", goodIssuer, "--client-id", "achilles")
+	if res.code != 0 || !strings.HasSuffix(res.out, signOutLine+authConfirmPrompt+"Nothing was changed.\n") {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, clerkCfg, res)
+
+	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", engineErr: exitCode(3)}, toOIDC...)
+	cfg := filepath.Join(repo, "deploy.config.env")
+	bin := filepath.Join(repo, "achilles-installer")
+	want := "The deploy script failed. The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak. " +
+		"To go back: copy it over deploy.config.env and run sudo " + bin + " install --config " + cfg + " --yes" +
+		" To go back to Clerk: sudo " + bin + " auth set --mode clerk"
+	if res.code != 1 || !strings.Contains(res.err, want) {
+		t.Fatalf("exit %d, stderr lacks %q:\n%s", res.code, want, res.all())
+	}
+	if res.engineRuns != 1 || !slices.Equal(res.engineEnv, []string{switchEnv}) || cfgOf(t, repo).AuthMode != "oidc" || readFileT(t, cfg+".bak") != clerkCfg {
+		t.Fatal("the new file and the backup must stay")
+	}
+}
+
+const oidcWithClerkCfg = authOIDCCfg + "CLERK_PUBLISHABLE_KEY='pk_test_Y2xlcmsuY29ycC5leGFtcGxlLmNvbSQ='\nCLERK_SECRET_KEY='sk_test_Zq81-not-for-output'\n"
+
+func TestAuthSwitchToClerk(t *testing.T) {
+	repo := authRepo(t, "oidc", oidcWithClerkCfg)
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "clerk", "--yes")
+	switched(t, repo, oidcWithClerkCfg, res)
+	c := cfgOf(t, repo)
+	if c.AuthMode != "clerk" || c.OIDCIssuer != goodIssuer || c.OIDCClientSecret != testSecret || c.OIDCProviderName != "Corp SSO" || c.OIDCRevalidateMinutes != "90" {
+		t.Fatalf("file: %+v", c)
+	}
+	const done = "The install signs in with Clerk again. The OIDC settings are kept in deploy.config.env for a later switch.\n"
+	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: OIDC → Clerk\n"+signOutLine) || !strings.HasSuffix(res.out, done) {
+		t.Errorf("output:\n%s", res.out)
+	}
+	if res.fetches != 0 || len(res.calls) != 0 {
+		t.Errorf("the provider or docker was asked: %d %q", res.fetches, res.calls)
+	}
+	if strings.Contains(res.all(), "sk_test") {
+		t.Error("the Clerk secret key is in the output")
+	}
+}
+
+func TestAuthSwitchToClerkRefusals(t *testing.T) {
+	// No Clerk keys.
+	for _, cfg := range []string{authOIDCCfg, authOIDCCfg + "CLERK_PUBLISHABLE_KEY='pk_test_Y2xlcmsuY29ycC5leGFtcGxlLmNvbSQ='\n"} {
+		repo := authRepo(t, "oidc", cfg)
+		res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "clerk", "--yes")
+		if res.code != 1 || !strings.Contains(res.err, "Switching to Clerk needs CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY. Add them to "+
+			filepath.Join(repo, "deploy.config.env")+", then run this again. Nothing was changed.") {
+			t.Fatalf("exit %d: %s", res.code, res.all())
+		}
+		unchanged(t, repo, cfg, res)
+	}
+	// OIDC flags with --mode clerk.
+	repo := authRepo(t, "oidc", oidcWithClerkCfg)
+	res := runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, "auth", "set", "--mode", "clerk", "--issuer", goodIssuer, "--org", "x", "--secret-stdin", "--yes")
+	if res.code != 1 || !strings.Contains(res.err, "--mode clerk takes no OIDC settings: leave out --issuer, --org, --secret-stdin. Nothing was changed.") {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, oidcWithClerkCfg, res)
+	// The prompt.
+	res = runAuth(t, repo, authOpts{stdinTTY: true, stdin: "\n"}, "auth", "set", "--mode", "clerk")
+	if res.code != 0 || !strings.HasSuffix(res.out, signOutLine+authConfirmPrompt+"Nothing was changed.\n") {
+		t.Fatalf("exit %d: %s", res.code, res.all())
+	}
+	unchanged(t, repo, oidcWithClerkCfg, res)
+}
+
+func TestAuthSetModeValues(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	for _, v := range []string{"saml", "", "OIDC"} {
+		res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", v, "--yes")
+		if res.code != 2 || !strings.Contains(res.err, "Usage: achilles-installer auth set") {
+			t.Fatalf("--mode %q: exit %d: %s", v, res.code, res.all())
+		}
+		unchanged(t, repo, authOIDCCfg, res)
+	}
+	// --mode equal to the install's mode is ignored: a plain auth set, no
+	// switch variable.
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--mode", "oidc", "--client-id", "x2", "--yes")
+	if res.code != 0 || cfgOf(t, repo).OIDCClientID != "x2" || res.engineRuns != 1 || res.withEnv != 0 || len(res.calls) != 0 {
+		t.Fatalf("exit %d, withEnv %d, calls %q: %s", res.code, res.withEnv, res.calls, res.all())
+	}
+	if strings.Contains(res.out, "sign-in:") || strings.Contains(res.out, "signed out") {
+		t.Errorf("output:\n%s", res.out)
+	}
+}
+
+func TestAuthSetModeWithNothingInstalled(t *testing.T) {
+	for _, cfg := range []string{clerkCfg, authOIDCCfg} {
+		for _, mode := range []string{"oidc", "clerk"} {
+			repo := authRepo(t, "", cfg)
+			res := runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, "auth", "set", "--mode", mode, "--issuer", goodIssuer, "--client-id", "achilles", "--secret-stdin", "--yes")
+			want := "Nothing is installed yet. Run sudo " + filepath.Join(repo, "achilles-installer") + " install and choose how people sign in there."
+			if res.code != 1 || !strings.Contains(res.err, want) {
+				t.Fatalf("--mode %s: exit %d: %s", mode, res.code, res.all())
+			}
+			unchanged(t, repo, cfg, res)
+		}
+	}
+}
+
+// A plain auth set carries no switch variable (TestAuthSetEachFlagLandsInTheFile's run).
+func TestAuthSetWithoutModeHasNoSwitchVariable(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	res := runAuth(t, repo, authOpts{}, "auth", "set", "--client-id", "x2", "--yes")
+	if res.code != 0 || res.engineRuns != 1 || res.withEnv != 0 || len(res.engineEnv) != 0 || len(res.calls) != 0 {
+		t.Fatalf("exit %d, env %q, calls %q", res.code, res.engineEnv, res.calls)
+	}
+}
+
+// upgrade's engine run carries no switch variable.
+func TestUpgradeHasNoSwitchVariable(t *testing.T) {
+	var out, errb bytes.Buffer
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "deploy.config.env"), []byte(oidcCfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var res authResult
+	r := NewRegistry("v2.4.0")
+	registerDay2(r, day2IO{
+		stdin: strings.NewReader(""), stdout: &out, stderr: &errb, cmd: releaseGit{},
+		newRunner: func(string, string, string) (engine.Starter, error) {
+			res.engineRuns++
+			return envRun{scripted{}, &res}, nil
+		},
+	})
+	if code := r.Run([]string{"upgrade", "--repo", repo, "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, out.String(), errb.String())
+	}
+	if res.engineRuns != 1 || res.withEnv != 0 || len(res.engineEnv) != 0 {
+		t.Fatalf("engine runs %d, environment %q", res.engineRuns, res.engineEnv)
+	}
+}

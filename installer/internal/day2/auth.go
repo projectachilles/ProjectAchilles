@@ -1,8 +1,13 @@
 package day2
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 )
@@ -69,6 +74,127 @@ func AuthChanges(old, new config.Config) []AuthChange {
 		}
 	}
 	return out
+}
+
+// OrgEntry is one organization id the install holds data for: rows in the
+// database written under it, and whether integrations.json has a section
+// for it. ID is data from the install, shown escaped, never interpreted.
+type OrgEntry struct {
+	ID       string
+	Rows     int64
+	Settings bool
+}
+
+// OrgReport is the backend's organization report (dist/scripts/orgReport.js).
+type OrgReport struct {
+	Organizations []OrgEntry
+	UnscopedRows  int64 // rows written without an organization
+}
+
+// ErrOrgReportUnavailable: the report could not be run at all, because the
+// command could not be started or the backend image predates the script.
+var ErrOrgReportUnavailable = errors.New("the organization report could not be run")
+
+// OrgReportError is a report that ran but gave no usable answer. Category is
+// the report's own error category when it is a known one, else
+// "unreadable answer".
+type OrgReportError struct{ Category string }
+
+func (e *OrgReportError) Error() string {
+	return "the organization report gave no usable answer (" + e.Category + ")"
+}
+
+// orgReportCommand runs the report inside the backend image.
+var orgReportCommand = []string{"backend", "node", "dist/scripts/orgReport.js"}
+
+// ReadOrgReport asks the install which organizations it holds data for, by
+// running the report inside the backend container: `exec -T` when the
+// backend runs, else `run --rm --no-deps -T`. The report is read-only and
+// runs no migration. Only standard output is read (d.Cmd must be a
+// StdoutCmd).
+func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
+	sc, ok := d.Cmd.(StdoutCmd)
+	if !ok {
+		return OrgReport{}, errors.New("this command runner cannot read a program's standard output alone")
+	}
+	compose := func(args ...string) ([]byte, error) {
+		return sc.RunStdout(ctx, "docker", append([]string{"compose", "-f", d.composeFile()}, args...)...)
+	}
+	running := false
+	if ps, err := compose("ps", "--format", "json"); err == nil {
+		svcs, _ := parsePS(ps)
+		for _, s := range svcs {
+			if s.Service == "backend" && s.State == "running" {
+				running = true
+			}
+		}
+	}
+	args := append([]string{"run", "--rm", "--no-deps", "-T"}, orgReportCommand...)
+	if running {
+		args = append([]string{"exec", "-T"}, orgReportCommand...)
+	}
+	out, err := compose(args...)
+	if ctx.Err() != nil {
+		return OrgReport{}, ctx.Err()
+	}
+	var exit interface{ ExitCode() int }
+	switch {
+	case err != nil && !errors.As(err, &exit): // could not be started
+		return OrgReport{}, ErrOrgReportUnavailable
+	case err != nil && strings.TrimSpace(string(out)) == "",
+		bytes.Contains(out, []byte("Cannot find module")), bytes.Contains(out, []byte("ERR_MODULE_NOT_FOUND")):
+		return OrgReport{}, ErrOrgReportUnavailable
+	}
+	rep, perr := ParseOrgReport(out)
+	if perr == nil && err != nil {
+		// A usable answer from a report that failed: not trusted.
+		return OrgReport{}, &OrgReportError{Category: "unreadable answer"}
+	}
+	return rep, perr
+}
+
+// ParseOrgReport reads the report's one line of JSON. Anything else (no
+// line, two lines, another shape, wrong types, a negative or fractional
+// count, ok not exactly true) is an *OrgReportError.
+func ParseOrgReport(out []byte) (OrgReport, error) {
+	unreadable := &OrgReportError{Category: "unreadable answer"}
+	s := strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
+	if strings.TrimSpace(s) == "" || strings.ContainsAny(s, "\r\n") {
+		return OrgReport{}, unreadable
+	}
+	var raw struct {
+		OK            *bool   `json:"ok"`
+		Error         *string `json:"error"`
+		Organizations *[]struct {
+			ID       *string `json:"id"`
+			Rows     *int64  `json:"rows"`
+			Settings *bool   `json:"settings"`
+		} `json:"organizations"`
+		UnscopedRows *int64 `json:"unscopedRows"`
+	}
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return OrgReport{}, unreadable
+	}
+	if raw.OK == nil || !*raw.OK {
+		if raw.Error != nil {
+			switch *raw.Error {
+			case "database_unreadable", "settings_unreadable", "unexpected":
+				return OrgReport{}, &OrgReportError{Category: *raw.Error}
+			}
+		}
+		return OrgReport{}, unreadable
+	}
+	if raw.Organizations == nil || raw.UnscopedRows == nil || *raw.UnscopedRows < 0 {
+		return OrgReport{}, unreadable
+	}
+	rep := OrgReport{Organizations: []OrgEntry{}, UnscopedRows: *raw.UnscopedRows}
+	for _, o := range *raw.Organizations {
+		if o.ID == nil || o.Rows == nil || o.Settings == nil || *o.Rows < 0 {
+			return OrgReport{}, unreadable
+		}
+		rep.Organizations = append(rep.Organizations, OrgEntry{ID: *o.ID, Rows: *o.Rows, Settings: *o.Settings})
+	}
+	return rep, nil
 }
 
 // WriteAuthConfig keeps the file at path as path+".bak" (mode 0600, replacing
