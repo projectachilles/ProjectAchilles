@@ -71,5 +71,16 @@ function main(): void {
   process.exitCode = report.ok ? 0 : 1;
 }
 
-const entry = process.argv[1];
-if (entry !== undefined && path.resolve(entry) === fileURLToPath(import.meta.url)) main();
+// Node resolves symlinks in import.meta.url but not in argv[1]: compare real paths.
+// Never throws at import time (no argv[1], a path that no longer exists).
+function isEntryPoint(): boolean {
+  try {
+    const entry = process.argv[1];
+    if (entry === undefined) return false;
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) main();

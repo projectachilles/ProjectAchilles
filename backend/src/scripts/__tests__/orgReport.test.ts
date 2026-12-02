@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
@@ -35,9 +35,14 @@ beforeEach(() => {
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 describe('orgReport', () => {
-  it('importing the module runs nothing', () => {
-    // Reaching this line means the import above neither exited nor printed a report.
-    expect(typeof orgReport).toBe('function');
+  it('importing the module runs nothing', async () => {
+    vi.resetModules();
+    const write = vi.spyOn(process.stdout, 'write');
+    const before = process.exitCode;
+    await import('../orgReport.js');
+    expect(write).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(before);
+    write.mockRestore();
   });
 
   it('reports no organizations for an empty database', () => {
@@ -134,7 +139,7 @@ describe('orgReport', () => {
 });
 
 const built = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../dist/scripts/orgReport.js');
-describe.skipIf(!existsSync(built))('the built script (needs `npm run build`)', () => {
+describe.skipIf(!existsSync(built))('the built script (SKIPPED when dist/scripts/orgReport.js is missing: run `npm run build` first)', () => {
   function run(home: string) {
     return spawnSync(process.execPath, [built], { env: { PATH: process.env.PATH, HOME: home }, encoding: 'utf8' });
   }
@@ -153,6 +158,27 @@ describe.skipIf(!existsSync(built))('the built script (needs `npm run build`)', 
     const r = run(dir);
     expect(r.stdout).toBe('{"ok":true,"organizations":[{"id":"org_A","rows":1,"settings":false}],"unscopedRows":0}\n');
     expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+  });
+  const line = '{"ok":true,"organizations":[],"unscopedRows":0}\n';
+  it('runs when started through a symlink to the file', () => {
+    const link = path.join(dir, 'link.js');
+    symlinkSync(built, link);
+    const r = spawnSync(process.execPath, [link], { env: { PATH: process.env.PATH, HOME: dir }, encoding: 'utf8' });
+    expect(r.stdout).toBe(line);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+  });
+  it('runs when started through a symlink to its directory', () => {
+    const link = path.join(dir, 'linkdir');
+    symlinkSync(path.dirname(built), link);
+    const r = spawnSync(process.execPath, [path.join(link, 'orgReport.js')], { env: { PATH: process.env.PATH, HOME: dir }, encoding: 'utf8' });
+    expect(r.stdout).toBe(line);
+    expect(r.status).toBe(0);
+  });
+  it('runs when started through a relative path', () => {
+    const r = spawnSync(process.execPath, [path.relative(dir, built)], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir }, encoding: 'utf8' });
+    expect(r.stdout).toBe(line);
     expect(r.status).toBe(0);
   });
   it('prints a fixed category and exits 1 on failure', () => {
