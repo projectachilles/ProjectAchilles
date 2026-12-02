@@ -158,7 +158,10 @@ func (b breakGlassCtx) refusal(ctx context.Context, err error) error {
 		logs := "See the backend's log:\n" + composeCmdLine(b.root, "logs --tail 50 backend")
 		switch be.Category {
 		case "not_oidc":
-			return exitWith(1, errors.New("The running console does not sign in with OIDC. Apply the settings first:\n"+b.installLine("restart backend")))
+			if !b.hasCfg {
+				return exitWith(1, errors.New("The running console does not sign in with OIDC, and "+b.cfgPath+" is missing, so there are no settings to apply."))
+			}
+			return exitWith(1, errors.New("The running console does not sign in with OIDC. Apply the settings first:\n"+b.installLine("")))
 		case "not_ready":
 			return exitWith(1, errors.New("The console's OIDC sign-in is not ready yet: it has to start once with the current settings. Restart the backend and run this again:\n"+composeCmdLine(b.root, "restart backend")))
 		case "database_unreadable":

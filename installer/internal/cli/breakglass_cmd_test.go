@@ -348,3 +348,13 @@ func TestBreakGlassIsInTheCommandTable(t *testing.T) {
 		t.Fatal("break-glass is not in the command table")
 	}
 }
+
+// With no config file there are no settings to apply: no command is offered.
+func TestBreakGlassNotOIDCWithNoConfigFile(t *testing.T) {
+	repo := authRepo(t, "oidc", "")
+	res := runBG(t, repo, authOpts{report: ptr(`{"ok":false,"error":"not_oidc"}`), reportErr: exitCode(1)}, "--end")
+	want := "The running console does not sign in with OIDC, and " + filepath.Join(repo, "deploy.config.env") + " is missing, so there are no settings to apply.\n"
+	if res.code != 1 || res.err != "achilles-installer break-glass: "+want {
+		t.Fatalf("exit %d:\n%s", res.code, res.all())
+	}
+}
