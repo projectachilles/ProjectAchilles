@@ -104,11 +104,6 @@ func TestBreakGlassEndEndsAndSays(t *testing.T) {
 	if res.code != 0 || !strings.HasPrefix(res.out, "Ended 0 break-glass session(s) and cancelled 0 unused link(s).") {
 		t.Errorf("exit %d:\n%s", res.code, res.all())
 	}
-	// A stopped backend is refused, and its fix named, as for a link.
-	res = runBG(t, repo, authOpts{ps: ptr("[]")}, "--end")
-	if res.code != 1 || !strings.Contains(res.err, "The console's backend is not running, and ending break-glass sessions needs it. Start it with:\n") {
-		t.Errorf("stopped: exit %d:\n%s", res.code, res.all())
-	}
 	// A broken answer ends nothing it can claim.
 	res = runBG(t, repo, authOpts{report: ptr(`{"ok":true,"ended":-1,"linksCancelled":0}`)}, "--end")
 	if res.code != 1 || strings.Contains(res.out, "Ended") {
@@ -173,23 +168,132 @@ func TestBreakGlassOldImageSaysToUpgrade(t *testing.T) {
 	}
 }
 
+func composeLine(repo string, words string) string {
+	return "  docker compose -f " + filepath.Join(repo, "docker-compose.server.yml") + " " + words
+}
+
 func TestBreakGlassScriptCategories(t *testing.T) {
-	for cat, want := range map[string]string{
-		"not_oidc":            "The running console does not sign in with OIDC (it may not have restarted since the sign-in mode changed), so there is no break-glass.",
-		"not_ready":           "The console's OIDC sign-in is not ready yet: it has to start once with the current settings. Start the console once, then run this again.",
-		"database_unreadable": "The backend could not read its database.",
-		"unexpected":          "The backend gave no usable answer (unexpected).",
+	for cat, want := range map[string]func(repo string) string{
+		"not_oidc": func(repo string) string {
+			return "The running console does not sign in with OIDC. Apply the settings first:\n" +
+				cmdLine(repo, "install", "--config", filepath.Join(repo, "deploy.config.env"), "--yes")
+		},
+		"not_ready": func(repo string) string {
+			return "The console's OIDC sign-in is not ready yet: it has to start once with the current settings. Restart the backend and run this again:\n" +
+				composeLine(repo, "restart backend")
+		},
+		"database_unreadable": func(repo string) string {
+			return "The backend could not read its database. See the backend's log:\n" + composeLine(repo, "logs --tail 50 backend")
+		},
+		"unexpected": func(repo string) string {
+			return "The backend gave no usable answer (unexpected). See the backend's log:\n" + composeLine(repo, "logs --tail 50 backend")
+		},
 	} {
 		repo := authRepo(t, "oidc", authOIDCCfg)
 		res := runBG(t, repo, authOpts{report: ptr(`{"ok":false,"error":"` + cat + `"}`), reportErr: exitCode(1)})
-		if res.code != 1 || !strings.Contains(res.err, want) || res.out != "" {
-			t.Errorf("%s: exit %d:\n%s", cat, res.code, res.all())
+		if res.code != 1 || !strings.Contains(res.err, want(repo)+"\n") || res.out != "" {
+			t.Errorf("%s: exit %d, want %q in:\n%s", cat, res.code, want(repo), res.all())
 		}
 	}
 	repo := authRepo(t, "oidc", authOIDCCfg)
 	res := runBG(t, repo, authOpts{report: ptr("hello\n")})
 	if res.code != 1 || !strings.Contains(res.err, "The backend gave no usable answer (unreadable answer).") {
 		t.Errorf("exit %d:\n%s", res.code, res.all())
+	}
+}
+
+func TestBreakGlassEmptyDomainIsRefusedBeforeDocker(t *testing.T) {
+	cfg := strings.Replace(authOIDCCfg, "ACHILLES_DOMAIN='achilles.corp.example.com'\n", "", 1)
+	repo := authRepo(t, "oidc", cfg)
+	res := runBG(t, repo, authOpts{report: bgLinkAnswer(bgTestURL)})
+	want := "ACHILLES_DOMAIN is not set in " + filepath.Join(repo, "deploy.config.env") + ", so the link cannot be checked. Nothing was made.\n"
+	if res.code != 1 || !strings.Contains(res.err, want) || len(res.calls) != 0 || res.out != "" {
+		t.Fatalf("exit %d, calls %q:\n%s", res.code, res.calls, res.all())
+	}
+}
+
+func TestBreakGlassMissingConfigIsSaidInLinkMode(t *testing.T) {
+	repo := authRepo(t, "oidc", "")
+	res := runBG(t, repo, authOpts{report: bgLinkAnswer(bgTestURL)})
+	want := filepath.Join(repo, "deploy.config.env") + " is missing, and break-glass needs ACHILLES_DOMAIN from it to check the link.\n"
+	if res.code != 1 || !strings.Contains(res.err, want) || len(res.calls) != 0 || strings.Contains(res.err, "Welcome") {
+		t.Fatalf("exit %d, calls %q:\n%s", res.code, res.calls, res.all())
+	}
+}
+
+func TestBreakGlassLinkForAnotherAddress(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	cfg := filepath.Join(repo, "deploy.config.env")
+	for _, url := range []string{
+		"https://evil.example.net/api/auth/break-glass?t=" + bgTestToken,
+		"http://achilles.corp.example.com/api/auth/break-glass?t=" + bgTestToken,
+	} {
+		res := runBG(t, repo, authOpts{report: bgLinkAnswer(url)})
+		want := "The backend made a link for another address than achilles.corp.example.com (deploy.config.env). If the domain changed, apply it first:\n" +
+			cmdLine(repo, "install", "--config", cfg, "--yes") + "\n" +
+			"The link it made was not shown and expires unused; to cancel it now:\n" +
+			cmdLine(repo, "break-glass", "--end") + "\n"
+		if res.code != 1 || res.err != "achilles-installer break-glass: "+want || res.out != "" {
+			t.Errorf("%s: exit %d:\n%s", url, res.code, res.all())
+		}
+		if strings.Contains(res.all(), bgTestToken[:20]) || strings.Contains(res.all(), "evil") {
+			t.Errorf("the refused link reached the output:\n%s", res.all())
+		}
+	}
+}
+
+func TestBreakGlassTextNamesTheSessionMinutes(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	a := strings.Replace(*bgLinkAnswer(bgTestURL), `"sessionMinutes":60`, `"sessionMinutes":45`, 1)
+	res := runBG(t, repo, authOpts{report: &a})
+	if res.code != 0 || !strings.Contains(res.out, "It opens a 45-minute administrator session that is not checked") || strings.Contains(res.out, "60-minute") {
+		t.Fatalf("exit %d:\n%s", res.code, res.all())
+	}
+}
+
+// --end works with the backend stopped: a one-off container, once the image is there.
+func TestBreakGlassEndWithTheBackendStopped(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	f := filepath.Join(repo, "docker-compose.server.yml")
+	res := runBG(t, repo, authOpts{ps: ptr("[]"), report: ptr(`{"ok":true,"ended":1,"linksCancelled":0}`)}, "--end")
+	want := []string{
+		"docker compose -f " + f + " ps --format json",
+		"docker compose -f " + f + " config --images backend",
+		"docker image inspect --format {{.Id}} -- " + backendImageName,
+		"docker compose -f " + f + " run --rm --no-deps --pull never -T backend node dist/scripts/breakGlass.js --end",
+	}
+	if res.code != 0 || res.out != "Ended 1 break-glass session(s) and cancelled 0 unused link(s).\n" || !slices.Equal(res.calls, want) {
+		t.Fatalf("exit %d, calls %q:\n%s", res.code, res.calls, res.all())
+	}
+	// No file for the config: the same.
+	res = runBG(t, authRepo(t, "oidc", ""), authOpts{ps: ptr("[]"), report: ptr(`{"ok":true,"ended":0,"linksCancelled":0}`)}, "--end")
+	if res.code != 0 {
+		t.Fatalf("no config: exit %d:\n%s", res.code, res.all())
+	}
+	// The image is not on this server: no run, and the fix named.
+	res = runBG(t, repo, authOpts{ps: ptr("[]"), imageMissing: true}, "--end")
+	fix := cmdLine(repo, "install", "--config", filepath.Join(repo, "deploy.config.env"), "--yes")
+	if res.code != 1 || !strings.Contains(res.err, "The backend image is not on this server, so the console's backend could not be asked to end break-glass sessions. Start it with:\n"+fix+"\n") {
+		t.Fatalf("image missing: exit %d:\n%s", res.code, res.all())
+	}
+	for _, c := range res.calls {
+		if strings.Contains(c, " run ") {
+			t.Errorf("a run was made: %q", res.calls)
+		}
+	}
+	// With no config file the fix is Compose's, never a missing file.
+	bare := authRepo(t, "oidc", "")
+	res = runBG(t, bare, authOpts{ps: ptr("[]"), imageMissing: true}, "--end")
+	if res.code != 1 || !strings.Contains(res.err, "Start it with:\n"+composeLine(bare, "up -d backend")+"\n") || strings.Contains(res.err, "install --config") {
+		t.Fatalf("image missing, no config: exit %d:\n%s", res.code, res.all())
+	}
+}
+
+func TestBreakGlassEndDockerNotAnswering(t *testing.T) {
+	repo := authRepo(t, "oidc", authOIDCCfg)
+	res := runBG(t, repo, authOpts{psErr: exitCode(1)}, "--end")
+	if res.code != 1 || !strings.Contains(res.err, "docker compose ps failed, so the console's backend could not be asked to end break-glass sessions.") {
+		t.Fatalf("exit %d:\n%s", res.code, res.all())
 	}
 }
 

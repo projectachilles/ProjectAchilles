@@ -94,20 +94,69 @@ func TestEndBreakGlassRunsTheScriptWithEnd(t *testing.T) {
 	}
 }
 
-// Never `run`: a link is useless without a running console.
-func TestBreakGlassStoppedBackendIsRefusedWithoutRunningAnythingElse(t *testing.T) {
+// Never `run` for a link: it is useless without a running console.
+func TestBreakGlassLinkStoppedBackendIsRefusedWithoutRunningAnythingElse(t *testing.T) {
 	for _, ps := range []string{"", "[]", psBackendDown} {
 		f := scriptFake(ps, bgLink, nil)
 		if _, err := BreakGlassLink(context.Background(), bgDeps(f, t.TempDir())); !errors.Is(err, ErrBackendNotRunning) {
-			t.Errorf("link, ps %q: err = %v", ps, err)
+			t.Errorf("ps %q: err = %v", ps, err)
 		}
-		f2 := scriptFake(ps, bgEnd, nil)
-		if _, err := EndBreakGlass(context.Background(), bgDeps(f2, t.TempDir())); !errors.Is(err, ErrBackendNotRunning) {
-			t.Errorf("end, ps %q: err = %v", ps, err)
+		if len(f.calls) != 1 || !slicesHas(f.calls[0].args, "ps") {
+			t.Errorf("ps %q: calls %q, want only ps", ps, f.calls)
 		}
-		for _, fk := range []*stdoutFake{f, f2} {
-			if len(fk.calls) != 1 || !slicesHas(fk.calls[0].args, "ps") {
-				t.Errorf("ps %q: calls %q, want only ps", ps, fk.calls)
+	}
+}
+
+// --end only writes one table: with the backend stopped it runs in a
+// one-off container, once the image is found on this server.
+func TestEndBreakGlassRunsInAOneOffContainerWhenTheBackendIsDown(t *testing.T) {
+	repo := t.TempDir()
+	file := filepath.Join(repo, "docker-compose.server.yml")
+	for _, ps := range []string{"", "[]", psBackendDown} {
+		f := reportFake(ps, bgEnd, nil)
+		got, err := EndBreakGlass(context.Background(), bgDeps(f, repo))
+		if err != nil || got != (EndResult{Ended: 2, LinksCancelled: 1}) {
+			t.Fatalf("ps %q: %+v, %v", ps, got, err)
+		}
+		want := []stdoutCall{
+			{"docker", []string{"compose", "-f", file, "ps", "--format", "json"}},
+			{"docker", []string{"compose", "-f", file, "config", "--images", "backend"}},
+			{"docker", []string{"image", "inspect", "--format", "{{.Id}}", "--", backendImage}},
+			{"docker", []string{"compose", "-f", file, "run", "--rm", "--no-deps", "--pull", "never", "-T", "backend", "node", "dist/scripts/breakGlass.js", "--end"}},
+		}
+		if !reflect.DeepEqual(f.calls, want) {
+			t.Fatalf("ps %q: calls = %q\nwant %q", ps, f.calls, want)
+		}
+	}
+}
+
+// The image is not there: no run, which would build it.
+func TestEndBreakGlassImageMissing(t *testing.T) {
+	for name, answer := range map[string]func(args []string) ([]byte, error){
+		"inspect: no such image": func(args []string) ([]byte, error) {
+			if slicesHas(args, "inspect") {
+				return nil, exitStatus(1)
+			}
+			return []byte(backendImage + "\n"), nil
+		},
+		"config fails":         func(args []string) ([]byte, error) { return nil, exitStatus(15) },
+		"config names nothing": func(args []string) ([]byte, error) { return []byte("\n"), nil },
+	} {
+		f := &stdoutFake{answer: func(_ context.Context, args []string) ([]byte, error) {
+			if slicesHas(args, "ps") {
+				return []byte(psBackendDown), nil
+			}
+			if slicesHas(args, "run") {
+				return []byte(bgEnd), nil
+			}
+			return answer(args)
+		}}
+		if _, err := EndBreakGlass(context.Background(), bgDeps(f, t.TempDir())); !errors.Is(err, ErrBackendImageMissing) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		for _, c := range f.calls {
+			if slicesHas(c.args, "run") {
+				t.Errorf("%s: a run was made: %q", name, f.calls)
 			}
 		}
 	}
@@ -201,22 +250,17 @@ func TestBreakGlassLinkMustBeThisInstalls(t *testing.T) {
 		t.Fatalf("this install's link refused: %v", err)
 	}
 	for name, url := range map[string]string{
-		"another host":        "https://evil.example.net/api/auth/break-glass?t=" + bgToken,
-		"a host that extends": "https://achilles.corp.example.com.evil.net/api/auth/break-glass?t=" + bgToken,
-		"a userinfo host":     "https://achilles.corp.example.com@evil.net/api/auth/break-glass?t=" + bgToken,
-		"http":                "http://achilles.corp.example.com/api/auth/break-glass?t=" + bgToken,
-		"another path":        "https://achilles.corp.example.com/api/auth/other?t=" + bgToken,
-		"another parameter":   good[:len(good)-2] + "u=" + bgToken,
-		"a short token":       good + bgToken[:42],
-		"a long token":        good + bgToken + "a",
-		"an empty token":      good,
-		"a bad character":     good + bgToken[:42] + "+",
-		"a padded token":      good + bgToken[:42] + "=",
-		"a fragment":          good + bgToken + "#x",
-		"a port":              "https://achilles.corp.example.com:8443/api/auth/break-glass?t=" + bgToken,
-		"a trailing space":    good + bgToken + " ",
-		"upper-cased host":    "https://ACHILLES.corp.example.com/api/auth/break-glass?t=" + bgToken,
-		"a line feed":         good + bgToken[:20] + `\n` + bgToken[20:],
+		"a userinfo host":   "https://achilles.corp.example.com@evil.example.net/api/auth/break-glass?t=" + bgToken,
+		"another path":      "https://achilles.corp.example.com/api/auth/other?t=" + bgToken,
+		"another parameter": good[:len(good)-2] + "u=" + bgToken,
+		"a short token":     good + bgToken[:42],
+		"a long token":      good + bgToken + "a",
+		"an empty token":    good,
+		"a bad character":   good + bgToken[:42] + "+",
+		"a padded token":    good + bgToken[:42] + "=",
+		"a fragment":        good + bgToken + "#x",
+		"a trailing space":  good + bgToken + " ",
+		"a line feed":       good + bgToken[:20] + `\n` + bgToken[20:],
 	} {
 		_, err := BreakGlassLink(context.Background(), bgDeps(scriptFake(psBackendUp, wrap(url), nil), t.TempDir()))
 		if got := bgCategory(err); got != "unreadable answer" {
@@ -356,4 +400,40 @@ func TestBreakGlassACancelIsACancel(t *testing.T) {
 		t.Errorf("end: err = %v, want context.Canceled", err)
 	}
 	cancel()
+}
+
+// A well-formed break-glass link for another host or scheme is its own
+// answer, and the refused URL is kept nowhere.
+func TestBreakGlassLinkForAnotherAddress(t *testing.T) {
+	wrap := func(url string) string {
+		return `{"ok":true,"url":"` + url + `","expiresAt":"2026-12-02T10:15:30Z","sessionMinutes":60}`
+	}
+	p := "/api/auth/break-glass?t=" + bgToken
+	for name, url := range map[string]string{
+		"another host":        "https://evil.example.net" + p,
+		"a host that extends": "https://achilles.corp.example.com.evil.example.net" + p,
+		"http":                "http://achilles.corp.example.com" + p,
+		"a port":              "https://achilles.corp.example.com:8443" + p,
+		"upper-cased host":    "https://ACHILLES.corp.example.com" + p,
+	} {
+		link, err := BreakGlassLink(context.Background(), bgDeps(scriptFake(psBackendUp, wrap(url), nil), t.TempDir()))
+		if !errors.Is(err, ErrBreakGlassOtherHost) {
+			t.Errorf("%s: err = %v", name, err)
+			continue
+		}
+		if link != (BreakGlass{}) || strings.Contains(err.Error(), bgToken[:20]) || strings.Contains(err.Error(), "evil") {
+			t.Errorf("%s: the refused link is kept: %+v, %q", name, link, err)
+		}
+	}
+	// A malformed one stays unreadable, even for another host.
+	for name, url := range map[string]string{
+		"short token": "https://evil.example.net" + p[:len(p)-1],
+		"userinfo":    "https://achilles.corp.example.com@evil.example.net" + p,
+		"other path":  "https://evil.example.net/api/auth/other?t=" + bgToken,
+	} {
+		_, err := BreakGlassLink(context.Background(), bgDeps(scriptFake(psBackendUp, wrap(url), nil), t.TempDir()))
+		if bgCategory(err) != "unreadable answer" {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
 }

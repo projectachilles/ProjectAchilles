@@ -193,6 +193,30 @@ func (s *composeSession) backendRunning() (bool, error) {
 	return false, nil
 }
 
+// requireBackendImage looks for the backend image on this server without
+// asking Compose to make it (Compose's run has no --no-build): a failing
+// `config --images` (a broken compose or env file) cannot be told apart
+// cheaply from an install that never built its image, so both are
+// ErrBackendImageMissing, and install or upgrade mends both.
+func (s *composeSession) requireBackendImage() error {
+	names, err := s.compose("config", "--images", "backend")
+	if e := s.ended(); e != nil {
+		return e
+	}
+	image := strings.TrimSpace(string(names))
+	if err != nil || image == "" || strings.ContainsAny(image, "\r\n") {
+		return ErrBackendImageMissing
+	}
+	_, err = s.docker("image", "inspect", "--format", "{{.Id}}", "--", image)
+	if e := s.ended(); e != nil {
+		return e
+	}
+	if err != nil {
+		return ErrBackendImageMissing
+	}
+	return nil
+}
+
 // ReadOrgReport asks the install which organizations it holds data for, by
 // running the report inside the backend container: `exec -T` when the
 // backend runs, else `run --rm --no-deps --pull never -T`, and only once
@@ -207,7 +231,7 @@ func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
 		return OrgReport{}, err
 	}
 	defer cs.cancel()
-	docker, compose, ended := cs.docker, cs.compose, cs.ended
+	compose, ended := cs.compose, cs.ended
 
 	running, err := cs.backendRunning()
 	if err != nil {
@@ -215,24 +239,8 @@ func ReadOrgReport(ctx context.Context, d Deps) (OrgReport, error) {
 	}
 	args := append([]string{"exec", "-T"}, orgReportCommand...)
 	if !running {
-		names, err := compose("config", "--images", "backend")
-		if e := ended(); e != nil {
-			return OrgReport{}, e
-		}
-		image := strings.TrimSpace(string(names))
-		// A failing config --images (a broken compose or env file) cannot be
-		// told apart cheaply from an install that never built its image:
-		// both read as "not on this server", and install or upgrade mends
-		// both.
-		if err != nil || image == "" || strings.ContainsAny(image, "\r\n") {
-			return OrgReport{}, ErrBackendImageMissing
-		}
-		_, err = docker("image", "inspect", "--format", "{{.Id}}", "--", image)
-		if e := ended(); e != nil {
-			return OrgReport{}, e
-		}
-		if err != nil {
-			return OrgReport{}, ErrBackendImageMissing
+		if err := cs.requireBackendImage(); err != nil {
+			return OrgReport{}, err
 		}
 		args = append([]string{"run", "--rm", "--no-deps", "--pull", "never", "-T"}, orgReportCommand...)
 	}

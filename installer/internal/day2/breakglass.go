@@ -28,6 +28,12 @@ type EndResult struct {
 // nothing is started: `run` would start a container beside a stopped stack.
 var ErrBackendNotRunning = errors.New("the backend is not running")
 
+// ErrBreakGlassOtherHost: the script made a well-formed break-glass link for
+// another address than this install's (ACHILLES_DOMAIN was changed and the
+// install not re-run). The link is a credential: it is kept nowhere, and the
+// backend holds an unused one that expires.
+var ErrBreakGlassOtherHost = errors.New("the break-glass link is for another address than this install's")
+
 // ErrBreakGlassUnavailable: the script could not be run at all after Docker
 // answered: the command could not be started, or it failed with no output (an
 // image older than the script).
@@ -64,7 +70,7 @@ func breakGlassTimeout(d Deps) time.Duration {
 // checked to be this install's: https, d.Host lower-cased, the break-glass
 // path and a 43-character token.
 func BreakGlassLink(ctx context.Context, d Deps) (BreakGlass, error) {
-	out, failed, err := runBreakGlass(ctx, d)
+	out, failed, err := runBreakGlass(ctx, d, false)
 	if err != nil {
 		return BreakGlass{}, err
 	}
@@ -72,18 +78,23 @@ func BreakGlassLink(ctx context.Context, d Deps) (BreakGlass, error) {
 }
 
 // EndBreakGlass ends every open break-glass session and cancels the unused
-// links (`… breakGlass.js --end`), through the running backend.
+// links (`… breakGlass.js --end`). It only writes one table, so with the
+// backend stopped it runs in a one-off container (`run --rm --no-deps --pull
+// never`, once the image is found on this server; ErrBackendImageMissing
+// otherwise): an operator who stops the stack to cut off a session needs it
+// then.
 func EndBreakGlass(ctx context.Context, d Deps) (EndResult, error) {
-	out, failed, err := runBreakGlass(ctx, d, "--end")
+	out, failed, err := runBreakGlass(ctx, d, true, "--end")
 	if err != nil {
 		return EndResult{}, err
 	}
 	return parseEndResult(out, failed)
 }
 
-// runBreakGlass runs the script with extra in the running backend. Only
-// standard output is read. failed is whether the script exited non-zero.
-func runBreakGlass(ctx context.Context, d Deps, extra ...string) (out []byte, failed bool, err error) {
+// runBreakGlass runs the script with extra in the running backend, or, when
+// oneOff, in a one-off container if the backend is stopped. Only standard
+// output is read. failed is whether the script exited non-zero.
+func runBreakGlass(ctx context.Context, d Deps, oneOff bool, extra ...string) (out []byte, failed bool, err error) {
 	cs, err := newComposeSession(ctx, d, breakGlassTimeout(d), ErrBreakGlassTimeout)
 	if err != nil {
 		return nil, false, err
@@ -93,10 +104,16 @@ func runBreakGlass(ctx context.Context, d Deps, extra ...string) (out []byte, fa
 	if err != nil {
 		return nil, false, err
 	}
-	if !running {
-		return nil, false, ErrBackendNotRunning
-	}
 	args := append([]string{"exec", "-T"}, breakGlassScript...)
+	if !running {
+		if !oneOff {
+			return nil, false, ErrBackendNotRunning
+		}
+		if err := cs.requireBackendImage(); err != nil {
+			return nil, false, err
+		}
+		args = append([]string{"run", "--rm", "--no-deps", "--pull", "never", "-T"}, breakGlassScript...)
+	}
 	out, err = cs.compose(append(args, extra...)...)
 	if e := cs.ended(); e != nil {
 		return nil, false, e
@@ -159,8 +176,13 @@ func parseBreakGlassLink(out []byte, failed bool, host string) (BreakGlass, erro
 	if err != nil {
 		return BreakGlass{}, err
 	}
-	if raw.URL == nil || raw.ExpiresAt == nil || raw.SessionMinutes == nil || *raw.SessionMinutes <= 0 ||
-		!thisInstallsLink(*raw.URL, host) {
+	if raw.URL == nil || raw.ExpiresAt == nil || raw.SessionMinutes == nil || *raw.SessionMinutes <= 0 {
+		return BreakGlass{}, unreadableBreakGlass
+	}
+	if !thisInstallsLink(*raw.URL, host) {
+		if strings.TrimSpace(host) != "" && otherHostLink(*raw.URL) {
+			return BreakGlass{}, ErrBreakGlassOtherHost
+		}
 		return BreakGlass{}, unreadableBreakGlass
 	}
 	at, perr := time.Parse(time.RFC3339Nano, *raw.ExpiresAt)
@@ -181,6 +203,39 @@ func parseEndResult(out []byte, failed bool) (EndResult, error) {
 	return EndResult{Ended: int(*raw.Ended), LinksCancelled: int(*raw.LinksCancelled)}, nil
 }
 
+// otherHostLink reports whether url is a well-formed break-glass link
+// (http or https, a plain host name with an optional port, the path and a
+// 43-character token), whatever the host.
+func otherHostLink(url string) bool {
+	rest, ok := strings.CutPrefix(url, "https://")
+	if !ok {
+		if rest, ok = strings.CutPrefix(url, "http://"); !ok {
+			return false
+		}
+	}
+	host, tail, ok := strings.Cut(rest, "/api/auth/break-glass?t=")
+	if !ok || host == "" || len(tail) != tokenLength || !base64URL(tail) {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == ':') {
+			return false
+		}
+	}
+	return true
+}
+
+func base64URL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 // thisInstallsLink reports whether url is exactly
 // https://<host, lower-cased>/api/auth/break-glass?t=<43 base64url characters>.
 func thisInstallsLink(url, host string) bool {
@@ -192,11 +247,5 @@ func thisInstallsLink(url, host string) bool {
 	if !ok || len(tok) != tokenLength {
 		return false
 	}
-	for i := 0; i < len(tok); i++ {
-		c := tok[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
+	return base64URL(tok)
 }
