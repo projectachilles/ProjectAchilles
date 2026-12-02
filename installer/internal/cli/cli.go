@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
+
+	"github.com/projectachilles/ProjectAchilles/installer/internal/tui"
 )
 
 // Handler runs a subcommand with the arguments that follow its name.
@@ -56,7 +57,9 @@ func (r *Registry) runCtx(ctx context.Context, args []string, stdout, stderr io.
 
 	name, rest, ok := r.match(args)
 	if !ok {
-		fmt.Fprintf(stderr, "achilles-installer: unknown command %q\n\n", strings.Join(args, " "))
+		// Only the first word, escaped: a later one may be a secret typed
+		// in the wrong place.
+		fmt.Fprintf(stderr, "achilles-installer: unknown command \"%s\"\n\n", tui.ShownValue(args[0]))
 		r.usage(stderr)
 		return 2
 	}

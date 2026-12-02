@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
@@ -258,9 +259,7 @@ func TestAuthSwitchToOIDCBackendDown(t *testing.T) {
 }
 
 func TestAuthSwitchToOIDCReportFailures(t *testing.T) {
-	upgrade := func(repo string) string {
-		return "Upgrade this install first (sudo " + filepath.Join(repo, "achilles-installer") + " upgrade), then run this again. Nothing was changed."
-	}
+	upgrade := reRunSentence
 	could := func(cat string) string {
 		return "The install could not report which organizations it holds data for (" + cat + "). Nothing was changed."
 	}
@@ -393,7 +392,7 @@ func TestAuthSwitchToClerk(t *testing.T) {
 	if c.AuthMode != "clerk" || c.OIDCIssuer != goodIssuer || c.OIDCClientSecret != testSecret || c.OIDCProviderName != "Corp SSO" || c.OIDCRevalidateMinutes != "90" {
 		t.Fatalf("file: %+v", c)
 	}
-	const done = "The install signs in with Clerk again. The OIDC settings are kept in deploy.config.env for a later switch.\n"
+	done := clerkDone("achilles.corp.example.com")
 	if !strings.HasPrefix(res.out, "Changes to deploy.config.env:\n  sign-in: OIDC → Clerk\n"+signOutLine) || !strings.HasSuffix(res.out, done+bakNote(repo, true)) {
 		t.Errorf("output:\n%s", res.out)
 	}
@@ -456,7 +455,7 @@ func TestAuthSetModeWithNothingInstalled(t *testing.T) {
 		for _, mode := range []string{"oidc", "clerk"} {
 			repo := authRepo(t, "", cfg)
 			res := runAuth(t, repo, authOpts{stdin: newSecret + "\n"}, "auth", "set", "--mode", mode, "--issuer", goodIssuer, "--client-id", "achilles", "--secret-stdin", "--yes")
-			want := "Nothing is installed yet. Run sudo " + filepath.Join(repo, "achilles-installer") + " install and choose how people sign in there."
+			want := "Nothing is installed yet. Run the install and choose how people sign in there:\n  sudo " + filepath.Join(repo, "achilles-installer") + " install\n"
 			if res.code != 1 || !strings.Contains(res.err, want) {
 				t.Fatalf("--mode %s: exit %d: %s", mode, res.code, res.all())
 			}
@@ -509,22 +508,13 @@ func TestAuthSwitchToOIDCReportStops(t *testing.T) {
 		calls int // docker calls made
 		code  int
 	}{
-		"docker down": {authOpts{psErr: exitCode(1)}, func(string) string {
-			return "Docker did not answer (docker compose ps failed), so the install could not be asked which organizations it holds data for. Start Docker, then run this again. Nothing was changed."
-		}, 1, 1},
-		"docker cannot start": {authOpts{psErr: errors.New(`exec: "docker": executable file not found in $PATH`)}, func(string) string {
-			return "Docker did not answer (docker compose ps failed)"
-		}, 1, 1},
-		"image missing": {authOpts{ps: &down, imageMissing: true}, func(repo string) string {
-			return "The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. Run sudo " +
-				filepath.Join(repo, "achilles-installer") + " install (or upgrade) first, then run this again. Nothing was changed."
-		}, 3, 1},
-		"report hangs (exec)": {authOpts{block: "exec", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 2, 1},
-		"ps hangs":            {authOpts{block: "ps", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 1, 1},
-		"run hangs":           {authOpts{ps: &down, block: "run", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 4, 1},
-		"empty output after ps": {authOpts{report: ptr(""), reportErr: exitCode(1)}, func(repo string) string {
-			return "Upgrade this install first (sudo " + filepath.Join(repo, "achilles-installer") + " upgrade), then run this again. Nothing was changed."
-		}, 2, 1},
+		"docker down":           {authOpts{psErr: exitCode(1)}, dockerSentence, 1, 1},
+		"docker cannot start":   {authOpts{psErr: errors.New(`exec: "docker": executable file not found in $PATH`)}, dockerSentence, 1, 1},
+		"image missing":         {authOpts{ps: &down, imageMissing: true}, imageSentence, 3, 1},
+		"report hangs (exec)":   {authOpts{block: "exec", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 2, 1},
+		"ps hangs":              {authOpts{block: "ps", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 1, 1},
+		"run hangs":             {authOpts{ps: &down, block: "run", reportTimeout: 30 * time.Millisecond}, timeoutSentence, 4, 1},
+		"empty output after ps": {authOpts{report: ptr(""), reportErr: exitCode(1)}, reRunSentence, 2, 1},
 	} {
 		repo := authRepo(t, "clerk", clerkCfg)
 		o := tc.o
@@ -670,4 +660,26 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n := copy(p, c.data)
 	c.data = c.data[n:]
 	return n, nil
+}
+
+func dockerSentence(string) string {
+	return "docker compose ps failed, so the install could not be asked which organizations it holds data for. " +
+		"Check that Docker is running and that this install's files can be read, then run this again. Nothing was changed."
+}
+
+func reRunSentence(repo string) string {
+	return "This install's backend could not report which organizations it holds data for; it may be older than this command. " +
+		"Re-run the install, then run this again:\n  sudo " + binOf(repo) + " install --config " + cfgIn(repo) + " --yes\nNothing was changed."
+}
+
+func imageSentence(repo string) string {
+	return "The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. " +
+		"Re-run the install, then run this again:\n  sudo " + binOf(repo) + " install --config " + cfgIn(repo) + " --yes\nNothing was changed."
+}
+
+// clerkDone is a successful switch to Clerk's closing text (before the
+// backup note).
+func clerkDone(domain string) string {
+	return "The install signs in with Clerk. The OIDC settings are kept in deploy.config.env for a later switch.\n" +
+		"If nobody has the admin role in Clerk yet:\n" + clerkadmin.ManualSteps(domain) + "\n"
 }

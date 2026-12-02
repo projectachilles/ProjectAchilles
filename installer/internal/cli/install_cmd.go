@@ -248,7 +248,7 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		fmt.Fprintf(sio.stdout, "ProjectAchilles is installed: https://%s\n", c.AchillesDomain)
 		if c.IsOIDC() {
 			steps := tui.OIDCSteps(&c)
-			fmt.Fprintf(sio.stdout, "%s\n%s\n%s\n", steps[0], oidccheck.RedirectURI(c.AchillesDomain), steps[1])
+			fmt.Fprintf(sio.stdout, "%s\n%s\n%s\n", steps[0], tui.ShownValue(oidccheck.RedirectURI(c.AchillesDomain)), steps[1])
 		} else {
 			firstAdmin(ctx, sio, c)
 		}

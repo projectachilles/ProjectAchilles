@@ -321,7 +321,7 @@ func TestAuthShowClerk(t *testing.T) {
 		t.Fatalf("exit %d: %s", res.code, res.all())
 	}
 	want := "Sign-in: Clerk\n  Clerk  pk_test_ key for clerk.corp.example.com (development)\n" +
-		"To sign people in with your identity provider, run: sudo " + filepath.Join(repo, "achilles-installer") + " auth set --mode oidc\n"
+		"To sign people in with your identity provider, run:\n  sudo " + filepath.Join(repo, "achilles-installer") + " auth set --mode oidc --issuer <url> --client-id <id>\n"
 	if res.out != want {
 		t.Fatalf("output:\n%q\nwant\n%q", res.out, want)
 	}
@@ -736,7 +736,7 @@ func TestAuthSetPrompt(t *testing.T) {
 	for _, answer := range []string{"\n", "n\n", "no\n", "yess\n", ""} {
 		repo := authRepo(t, "oidc", authOIDCCfg)
 		res := runAuth(t, repo, authOpts{stdinTTY: true, stdin: answer}, "auth", "set", "--client-id", "x2")
-		if res.code != 0 || !strings.Contains(res.out, "Write these settings and restart the console's backend? [y/N] ") ||
+		if res.code != 0 || !strings.Contains(res.out, "Write these settings and re-run the deploy script (the console restarts)? [y/N] ") ||
 			!strings.HasSuffix(res.out, "Nothing was changed.\n") {
 			t.Errorf("answer %q: exit %d: %s", answer, res.code, res.all())
 		}

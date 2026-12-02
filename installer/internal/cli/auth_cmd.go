@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkkey"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
 	"github.com/projectachilles/ProjectAchilles/installer/internal/day2"
@@ -33,7 +34,7 @@ const (
 	rotateWithoutTTY     = "--rotate-secret asks for the secret on the terminal; to read it from a pipe, use --secret-stdin."
 	bothSecretInputs     = "Use either --rotate-secret or --secret-stdin, not both."
 	secretsDiffer        = "The two entries differ."
-	authConfirmPrompt    = "Write these settings and restart the console's backend? [y/N] "
+	authConfirmPrompt    = "Write these settings and re-run the deploy script (the console restarts)? [y/N] "
 	authUpdated          = "The sign-in settings were updated."
 	authNothingToChange  = "Nothing to change."
 	authNothingChanged   = "Nothing was changed."
@@ -43,12 +44,12 @@ const (
 
 // Texts of auth set --mode (switching the sign-in mode).
 const (
-	nothingInstalled  = "Nothing is installed yet. Run sudo %s install and choose how people sign in there."
+	nothingInstalled  = "Nothing is installed yet. Run the install and choose how people sign in there:\n%s"
 	secretNeeded      = "The client secret is needed: pipe it with --secret-stdin."
 	switchSignOutLine = "People signed in now will be signed out, and CLI sign-ins will have to be made again."
 	cliLoginAgain     = "CLI sign-ins from before the switch no longer work: run achilles login again."
 	reviewAPIKeys     = "Review the API keys in Settings: they keep the organization they were created with."
-	clerkAgain        = "The install signs in with Clerk again. The OIDC settings are kept in deploy.config.env for a later switch."
+	clerkAgain        = "The install signs in with Clerk. The OIDC settings are kept in deploy.config.env for a later switch."
 	severalOrgs       = "This install holds data for more than one organization. Choose the one people will sign in to with --org <id>. The others' data stays in place and out of reach."
 	orgNotNeeded      = "This install holds no data under an organization, so --org is not needed. Leave it out."
 	unknownOrg        = "--org names no organization this install holds data for. Choose one of those listed above."
@@ -343,7 +344,8 @@ func printAuth(w io.Writer, root string, c config.Config) {
 			clerk = fmt.Sprintf("%s key for %s (%s)", tui.ShownValue(strings.TrimSpace(c.ClerkPublishableKey)[:8]), tui.ShownValue(k.FAPIHost), env)
 		}
 		fmt.Fprintf(w, "  %s  %s\n", "Clerk", clerk)
-		fmt.Fprintln(w, "To sign people in with your identity provider, run: "+strings.Join(tui.SwitchModeCommand(root, "oidc"), " "))
+		fmt.Fprintln(w, "To sign people in with your identity provider, run:")
+		fmt.Fprintln(w, cmdLine(root, "auth", "set", "--mode", "oidc", "--issuer", "<url>", "--client-id", "<id>"))
 		return
 	}
 	fmt.Fprintln(w, "Sign-in: OIDC")
@@ -428,6 +430,8 @@ func authSetUsage(fset *flag.FlagSet) func() {
 		}
 		line("repo", "DIR")
 		line("ca-dir", "DIR")
+		fmt.Fprintln(w, "A relative --ca-file is read from the repository root.")
+		fmt.Fprintln(w, "Exit codes: 0 done, nothing to change, or declined at the prompt; 1 refused or failed; 2 usage; 130 interrupted.")
 	}
 }
 
@@ -476,11 +480,10 @@ func authSetCmd(dio day2IO) Handler {
 		}
 
 		root := absRoot(repoDir(*repo))
-		bin := filepath.Join(root, "achilles-installer")
 		// A new install's sign-in is chosen in the wizard.
 		installedAs, installed := config.InstalledMode(root)
 		if !installed {
-			return exitWith(1, fmt.Errorf(nothingInstalled, bin))
+			return exitWith(1, fmt.Errorf(nothingInstalled, cmdLine(root, "install")))
 		}
 		old, cfgPath, err := readAuthConfig(root)
 		if err != nil {
@@ -579,7 +582,7 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			rep, err := day2.ReadOrgReport(ctx, day2Deps(dio, root, *caDir))
 			if err != nil {
-				return orgReportRefusal(ctx, bin, err)
+				return orgReportRefusal(ctx, root, cfgPath, old.IsOIDC(), err)
 			}
 			id, lines, err := chooseOrg(dio.stderr, rep, given["org"], *vals["org"], old.OIDCOrgID, cfgPath)
 			if err != nil {
@@ -704,6 +707,9 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 	if strings.TrimSpace(old.ClerkPublishableKey) == "" || strings.TrimSpace(old.ClerkSecretKey) == "" {
 		return stopUnchanged(fmt.Sprintf("Switching to Clerk needs CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY. Add them to %s, then run this again.", cfgPath))
 	}
+	if _, err := clerkkey.DecodePublishable(old.ClerkPublishableKey); err != nil {
+		return stopUnchanged(fmt.Sprintf("CLERK_PUBLISHABLE_KEY in %s is not a Clerk publishable key.", cfgPath))
+	}
 	if !yes && (dio.stdinTTY == nil || !dio.stdinTTY()) {
 		return exitWith(1, errors.New(noPromptRefusal))
 	}
@@ -730,6 +736,9 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 		return err
 	}
 	fmt.Fprintln(dio.stdout, clerkAgain)
+	// No call to Clerk: how to make a first admin by hand.
+	fmt.Fprintln(dio.stdout, "If nobody has the admin role in Clerk yet:")
+	fmt.Fprintln(dio.stdout, clerkadmin.ManualSteps(tui.ShownValue(nw.AchillesDomain)))
 	backupNote(dio.stdout, cfgPath, old, wr)
 	return nil
 }
@@ -932,21 +941,30 @@ func switchRecovery(root, cfgPath, from, to string, intr bool) string {
 }
 
 // orgReportRefusal is auth set's answer when the organization report gave
-// none. Nothing was written: a Ctrl-C is an interrupt.
-func orgReportRefusal(ctx context.Context, bin string, err error) error {
+// none. Nothing was written: a Ctrl-C is an interrupt. Where re-running the
+// install helps, the command is one the installer accepts now: with a file
+// that already says OIDC on a Clerk install (a switch from a disagreement),
+// the unattended install refuses until the file says Clerk again.
+func orgReportRefusal(ctx context.Context, root, cfgPath string, fileSaysOIDC bool, err error) error {
 	if e := interrupted(ctx); e != nil {
 		return e
 	}
+	reRun := "Re-run the install, then run this again:\n"
+	if fileSaysOIDC {
+		reRun = "Remove the AUTH_MODE line from " + cfgPath + " (the OIDC_* settings can stay), re-run the install, then run this again:\n"
+	}
+	reRun += cmdLine(root, "install", "--config", cfgPath, "--yes") + "\nNothing was changed."
 	var re *day2.OrgReportError
 	switch {
 	case errors.Is(err, day2.ErrDockerNotAnswering):
-		return exitWith(1, errors.New("Docker did not answer (docker compose ps failed), so the install could not be asked which organizations it holds data for. Start Docker, then run this again. Nothing was changed."))
+		return exitWith(1, errors.New("docker compose ps failed, so the install could not be asked which organizations it holds data for. "+
+			"Check that Docker is running and that this install's files can be read, then run this again. Nothing was changed."))
 	case errors.Is(err, day2.ErrBackendImageMissing):
-		return exitWith(1, fmt.Errorf("The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. Run sudo %s install (or upgrade) first, then run this again. Nothing was changed.", bin))
+		return exitWith(1, errors.New("The console's backend image is not on this server, so the install could not be asked which organizations it holds data for. "+reRun))
 	case errors.Is(err, day2.ErrOrgReportTimeout):
 		return exitWith(1, errors.New("The install did not answer in time when asked which organizations it holds data for. Nothing was changed."))
 	case errors.Is(err, day2.ErrOrgReportUnavailable):
-		return exitWith(1, fmt.Errorf("Upgrade this install first (sudo %s upgrade), then run this again. Nothing was changed.", bin))
+		return exitWith(1, errors.New("This install's backend could not report which organizations it holds data for; it may be older than this command. "+reRun))
 	case errors.As(err, &re):
 		return exitWith(1, fmt.Errorf("The install could not report which organizations it holds data for (%s). Nothing was changed.", re.Category))
 	}
