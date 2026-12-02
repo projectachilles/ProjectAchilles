@@ -4,9 +4,12 @@
 
 import { AppError } from '../../middleware/error.middleware.js';
 import { getAuthUser, listAuthUsers } from '../auth/authUsers.js';
+import { revokeUserSessions } from '../auth/sessions.js';
+import { getDatabase } from '../agent/database.js';
 import { ensureValidated } from '../auth/revalidation.js';
 import type { Validation } from '../auth/revalidation.js';
 import { revokeCliSessions } from '../cliSessions.js';
+import { UserNotFoundError } from './userNotFound.js';
 import type { ActiveCliUser, IdentityDirectory, ListedUser } from './directory.js';
 
 const UNREACHABLE = 'The identity provider cannot be reached to confirm your sign-in. Try again shortly.';
@@ -73,4 +76,16 @@ export const localDirectory: IdentityDirectory = {
     }));
   },
   userAdmin: null,
+  sessionAdmin: {
+    async signOutEverywhere(userId) {
+      if (!getAuthUser(userId)) throw new UserNotFoundError();
+      // One transaction: either both the console sessions and the CLI sign-ins end, or neither.
+      const sessions = getDatabase().transaction(() => {
+        const ended = revokeUserSessions(userId, new Date());
+        revokeCliSessions(userId);
+        return ended;
+      })();
+      return { sessions };
+    },
+  },
 };

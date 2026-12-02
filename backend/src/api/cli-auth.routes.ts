@@ -23,6 +23,7 @@ import { validate } from '../middleware/validation.js';
 import { VerifyCodeSchema, PollDeviceCodeSchema, RefreshTokenSchema } from '../schemas/cli.schemas.js';
 import { getDatabase } from '../services/agent/database.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
+import { sessionRowIsLive } from '../services/auth/sessions.js';
 import { getAuthConfig } from '../services/auth/authConfig.js';
 import { CLI_TOKEN_ISSUER, cliTokenAudience } from '../middleware/cliAuth.middleware.js';
 import { parseSqliteUtc } from '../services/edr/agent-kill-evidence.js';
@@ -188,12 +189,21 @@ router.post('/verify', requireClerkAuth(), requireUserSession(), validate(Verify
     return;
   }
 
-  // Mark as verified with user info
-  db.prepare(`
-    UPDATE cli_auth_codes
-    SET verified_at = datetime('now'), user_id = ?, org_id = ?, role = ?
-    WHERE user_code = ?
-  `).run(userId, orgId || 'default', role || null, user_code);
+  // Mark as verified with user info. In OIDC mode the caller's session row is
+  // read again in the same write transaction: "Sign out everywhere" may have
+  // revoked it while this request waited for the provider, and an approval
+  // written after that would hand the CLI a fresh sign-in.
+  const sessionCookie = (res.locals.oidcSession as { cookieValue?: string } | undefined)?.cookieValue;
+  db.transaction(() => {
+    if (sessionCookie !== undefined && !sessionRowIsLive(sessionCookie)) {
+      throw new AppError('Not signed in', 401);
+    }
+    db.prepare(`
+      UPDATE cli_auth_codes
+      SET verified_at = datetime('now'), user_id = ?, org_id = ?, role = ?
+      WHERE user_code = ?
+    `).run(userId, orgId || 'default', role || null, user_code);
+  }).immediate();
 
   res.json({ success: true, data: { message: 'Code verified. CLI will be authenticated shortly.' } });
 }));

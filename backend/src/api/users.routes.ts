@@ -5,9 +5,9 @@ import { requireUserSession } from '../middleware/userSession.middleware.js';
 import { validate } from '../middleware/validation.js';
 import { InviteUserSchema, SetRoleSchema } from '../schemas/users.schemas.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
-import { getIdentityDirectory } from '../services/identity/directory.js';
+import { getIdentityDirectory, UserNotFoundError } from '../services/identity/directory.js';
 import type { AppRole } from '../types/roles.js';
-import type { UserAdmin } from '../services/identity/directory.js';
+import type { SessionAdmin, UserAdmin } from '../services/identity/directory.js';
 
 const router = Router();
 
@@ -15,6 +15,13 @@ const router = Router();
 function requireUserAdmin(): UserAdmin {
   const admin = getIdentityDirectory().userAdmin;
   if (!admin) throw new AppError('Users are managed in your identity provider', 409);
+  return admin;
+}
+
+/** The directory's session administration; 409 where sessions are kept in Clerk. */
+function requireSessionAdmin(): SessionAdmin {
+  const admin = getIdentityDirectory().sessionAdmin;
+  if (!admin) throw new AppError('Sessions are managed in Clerk', 409);
   return admin;
 }
 
@@ -122,6 +129,27 @@ router.delete('/:userId', asyncHandler(async (req, res) => {
   // Clerk ends the browser sessions; the CLI sessions are ours to end.
   revokeCliSessions(userId);
   res.json({ success: true });
+}));
+
+/**
+ * POST /api/users/:userId/sign-out
+ * OIDC mode: ends every console session and CLI sign-in of the user.
+ */
+router.post('/:userId/sign-out', asyncHandler(async (req, res) => {
+  const admin = requireSessionAdmin();
+  const { userId } = req.params;
+
+  let result: { sessions: number };
+  try {
+    result = await admin.signOutEverywhere(userId);
+  } catch (err) {
+    if (err instanceof UserNotFoundError) throw new AppError('User not found', 404);
+    throw err;
+  }
+  // userId is caller-controlled text: it is printed as a JSON string.
+  console.info(`[auth] ${getUserId(req.auth)} signed ${JSON.stringify(userId)} out everywhere (console sessions ended: ${result.sessions}; CLI sign-ins ended)`);
+
+  res.json({ success: true, data: { sessions: result.sessions } });
 }));
 
 export default router;
