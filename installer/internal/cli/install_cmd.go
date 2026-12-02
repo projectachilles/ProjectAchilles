@@ -185,6 +185,20 @@ func unattended(ctx context.Context, sio installIO, root, cfgFile string, yes bo
 		}
 		return exitWith(1, fmt.Errorf("%s: %d setting(s) need fixing; nothing was changed", path, len(ps)))
 	}
+	if c.IsOIDC() && !config.ScriptSupportsOIDC(root) {
+		return exitWith(1, errors.New(tui.OldScriptMessage))
+	}
+	// The install's mode is the install's (backend/.env): a config of the
+	// other mode would replace <root>/deploy.config.env and then stop at the
+	// deploy script's guard. A switch is achilles-installer auth's job.
+	says := "clerk"
+	if c.IsOIDC() {
+		says = "oidc"
+	}
+	if mode, installed := config.InstalledMode(root); installed && mode != says {
+		return exitWith(1, fmt.Errorf("This install signs in with %s, but %s says %s. Nothing was changed. "+
+			"To change how people sign in, use: achilles-installer auth set --mode %s.", mode, path, says, says))
+	}
 	// The engine always runs on <root>/deploy.config.env, so backup (and a
 	// restore elsewhere) finds the config the install really used.
 	inRepo := filepath.Join(root, "deploy.config.env")

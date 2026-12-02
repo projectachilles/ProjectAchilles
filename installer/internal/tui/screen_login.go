@@ -47,6 +47,8 @@ const (
 	caFileDescription    = "a PEM file on this server, needed for any provider whose certificate authority is not a public one, even when this server already trusts it"
 	unreachableProvider  = "This server could not reach the provider now. The install can continue, but nobody can sign in until it can."
 	postOnlyProvider     = "This provider wants the client secret in the request body; the installer set that."
+	// OldScriptMessage: the checkout's deploy script predates OIDC sign-in.
+	OldScriptMessage = "This checkout's deploy script does not support identity-provider sign-in yet: upgrade first (achilles-installer upgrade)."
 )
 
 // loginScreen asks how people sign in: Clerk or the organization's own
@@ -99,19 +101,58 @@ type discoveryMsg struct {
 
 func newLogin(s *shared) *loginScreen { return &loginScreen{s: s} }
 
-// installedMode is the sign-in mode of an existing install (no AUTH_MODE =
-// Clerk), and false for a new one. The wizard never switches it: a switch
-// is achilles-installer auth's job, which first checks the install's
+// installedMode is the sign-in mode of the install in the checkout, read from
+// its backend/.env (config.InstalledMode), and false when no install has run
+// there, even when a deploy.config.env exists (a first install stopped
+// before the engine ran leaves one). The wizard never switches the mode: a
+// switch is achilles-installer auth's job, which first checks the install's
 // organization data. Fresh install keeps the old backend/.env and data, so
 // it counts as an existing install too.
 func installedMode(s *shared) (string, bool) {
-	if s.existing == nil {
+	if !s.installed {
 		return "", false
 	}
-	if s.existing.IsOIDC() {
-		return signInOIDC, true
+	return s.installedAs, true
+}
+
+// configMode is the sign-in mode deploy.config.env names ("" without one).
+func configMode(s *shared) string {
+	switch {
+	case s.existing == nil:
+		return ""
+	case s.existing.IsOIDC():
+		return signInOIDC
+	default:
+		return signInClerk
 	}
-	return signInClerk, true
+}
+
+// modeName is how a sign-in mode is named on screen.
+func modeName(mode string) string {
+	if mode == signInOIDC {
+		return "your identity provider (OIDC)"
+	}
+	return "Clerk"
+}
+
+// choiceOffered: a new install whose deploy script can set up OIDC.
+func (l *loginScreen) choiceOffered() bool {
+	_, ok := installedMode(l.s)
+	return !ok && l.s.scriptHasOIDC
+}
+
+// modeNote is the line above the form when the form is not the one the
+// operator might expect: the config names another mode than the install
+// has, or the checkout's script cannot set up OIDC. "" otherwise.
+func (l *loginScreen) modeNote() string {
+	mode, ok := installedMode(l.s)
+	switch cm := configMode(l.s); {
+	case ok && cm != "" && cm != mode:
+		return fmt.Sprintf("This install signs in with %s, but deploy.config.env says %s: this screen follows the install.", modeName(mode), modeName(cm))
+	case !ok && !l.s.scriptHasOIDC:
+		return OldScriptMessage
+	}
+	return ""
 }
 
 // switchHint tells how to change an existing install's sign-in mode; "" on
@@ -163,6 +204,10 @@ func (l *loginScreen) Init() tea.Cmd {
 		if mode == signInOIDC {
 			return l.toOIDC()
 		}
+		return l.toKeys()
+	}
+	if !l.s.scriptHasOIDC {
+		l.mode = signInClerk
 		return l.toKeys()
 	}
 	return l.toMode()
@@ -454,9 +499,10 @@ func (l *loginScreen) maybeProbe() tea.Cmd {
 func (l *loginScreen) Back() (bool, tea.Cmd) {
 	switch l.step {
 	case loginKeys, loginOIDC:
-		if _, ok := installedMode(l.s); ok {
+		if !l.choiceOffered() {
 			return false, nil // no choice to go back to
 		}
+		l.problems = nil // they were about the form left
 		return true, l.toMode()
 	case loginDNS:
 		return true, l.toKeys()
@@ -537,6 +583,9 @@ func (l *loginScreen) View() tea.View {
 	}
 	// No switch hint here: a Clerk install's frames stay as they were, and at
 	// 80x24 a blocking finding needs every line.
+	if n := l.modeNote(); n != "" {
+		b.WriteString(t.warn(wrap(n, w)) + "\n\n")
+	}
 	b.WriteString(t.Muted.Render(wrap(l.helpText(), l.s.width)) + "\n\n")
 	b.WriteString(l.form.View() + "\n\n")
 	if line := l.probeLine(); line != "" {
@@ -557,9 +606,12 @@ func (l *loginScreen) oidcView() string {
 	t := l.s.theme
 	w := l.s.width - 2
 	top := ""
+	if n := l.modeNote(); n != "" && len(l.problems) == 0 {
+		top = t.warn(wrap(n, w)) + "\n\n"
+	}
 	// The hint gives way to a problem or a warning: they must be read whole.
 	if hint := l.switchHint(); hint != "" && len(l.problems) == 0 && l.step != loginOIDCConfirm {
-		top = hint + "\n\n"
+		top += hint + "\n\n"
 	}
 	top += t.Muted.Render("Redirect URI to register at the provider:") + "\n"
 	for _, part := range hardBreak(oidccheck.RedirectURI(l.s.cfg.AchillesDomain), l.s.width) {

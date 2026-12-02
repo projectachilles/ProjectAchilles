@@ -458,7 +458,7 @@ func TestReviewMasksExistingSecrets(t *testing.T) {
 	existing.EncryptionSecret = "encryptionsecretvalueBBBB2222"
 	existing.CLIAuthSecret = "cliauthsecretvalueCCCC3333"
 	existing.ClerkPublishableKey, existing.ClerkSecretKey = devPK, testSK
-	d := start(t, deps, existing)
+	d := startInstalled(t, deps, existing)
 	d.forbid = []string{testSK, "sessionsecretvalue", "encryptionsecretvalue", "cliauthsecretvalue"}
 	d.waitText("Reconfigure")
 	d.enter()
@@ -1310,7 +1310,7 @@ func existingOIDC() *config.Config {
 // A Reconfigure of an OIDC install opens on OIDC with its answers; the
 // secret field starts empty and an empty entry keeps the stored secret.
 func TestLoginOIDCReconfigureKeepsStoredSecret(t *testing.T) {
-	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
+	d := startInstalled(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
 	d.forbid = secretParts("Hn4WqZ8xKc2PvT7rYb5m")
 	d.reconfigureToLogin()
 	d.focus("Provider name") // opened on OIDC, no choice
@@ -1348,7 +1348,7 @@ func switchLine(mode string) string {
 // A Reconfigure of an OIDC install offers no choice: the OIDC form, and how
 // to switch.
 func TestLoginReconfigureOIDCShowsOnlyOIDC(t *testing.T) {
-	d := start(t, testDeps(t), existingOIDC())
+	d := startInstalled(t, testDeps(t), existingOIDC())
 	d.forbid = secretParts("Hn4WqZ8xKc2PvT7rYb5m")
 	d.reconfigureToLogin()
 	d.focus("Provider name")
@@ -1369,7 +1369,7 @@ func TestLoginReconfigureOIDCShowsOnlyOIDC(t *testing.T) {
 func TestLoginReconfigureClerkShowsOnlyClerk(t *testing.T) {
 	existing := existingConfig()
 	existing.ClerkPublishableKey, existing.ClerkSecretKey = devPK, testSK
-	d := start(t, testDeps(t), existing)
+	d := startInstalled(t, testDeps(t), existing)
 	d.forbid = []string{testSK, "achilles-installer auth"}
 	d.reconfigureToLogin()
 	d.focus("Clerk publishable key")
@@ -1390,7 +1390,7 @@ func TestLoginReconfigureClerkShowsOnlyClerk(t *testing.T) {
 func TestLoginReconfigureClerkMismatchedKeyFrame(t *testing.T) {
 	existing := existingConfig()
 	existing.ClerkPublishableKey, existing.ClerkSecretKey = "pk_live_Y2xlcmsub3RoZXIuZXhhbXBsZS5vcmck", "sk_live_abcdefghijklmnop"
-	d := start(t, testDeps(t), existing)
+	d := startInstalled(t, testDeps(t), existing)
 	d.forbid = []string{"achilles-installer auth"}
 	d.reconfigureToLogin()
 	d.focus("Clerk publishable key")
@@ -1407,7 +1407,7 @@ func TestLoginReconfigureClerkMismatchedKeyFrame(t *testing.T) {
 // a Reconfigure: only the install's mode, and no Clerk egress check for an
 // OIDC install.
 func TestLoginFreshOverOIDCShowsOnlyOIDC(t *testing.T) {
-	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
+	d := startInstalled(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, nil)), existingOIDC())
 	d.waitText("Fresh install")
 	d.down()
 	d.down()
@@ -1437,7 +1437,7 @@ func TestLoginFreshOverOIDCShowsOnlyOIDC(t *testing.T) {
 
 // An existing OIDC install has no use for the Clerk egress check.
 func TestPreflightLeavesOutClerkForOIDCInstall(t *testing.T) {
-	d := start(t, testDeps(t), existingOIDC())
+	d := startInstalled(t, testDeps(t), existingOIDC())
 	d.waitText("Reconfigure")
 	d.enter()
 	if f := d.waitText("Preflight", "0 failed"); strings.Contains(f, "Clerk API reachable") {
@@ -1655,7 +1655,7 @@ func TestLoginOIDCLaterCheckUndoesPost(t *testing.T) {
 		}
 	})
 	t.Run("existing value", func(t *testing.T) {
-		d := start(t, oidcDeps(t, fetchSeq(postOnlyDoc, basicOnlyDoc)), existingOIDC()) // method "basic"
+		d := startInstalled(t, oidcDeps(t, fetchSeq(postOnlyDoc, basicOnlyDoc)), existingOIDC()) // method "basic"
 		d.reconfigureToOIDCForm()
 		for range 6 {
 			d.enter()
@@ -1896,7 +1896,7 @@ func TestLoginReconfigureOIDCLongProblemFits(t *testing.T) {
 	existing := existingOIDC()
 	existing.AchillesDomain, existing.OIDCIssuer = longHost, configured
 	deps := longHostDeps(t, answer(discoveryJSON(found, nil), nil, nil))
-	d := start(t, deps, existing)
+	d := startInstalled(t, deps, existing)
 	d.waitText("Reconfigure")
 	d.enter()
 	d.passPreflight()
@@ -1945,7 +1945,7 @@ func TestLoginOIDCStoredPostFollowsIssuer(t *testing.T) {
 			existing := existingOIDC()
 			existing.OIDCTokenAuthMethod = "post"
 			doc := discoveryJSON(tc.issuer, map[string]any{"token_endpoint_auth_methods_supported": tc.methods})
-			d := start(t, oidcDeps(t, answer(doc, nil, nil)), existing)
+			d := startInstalled(t, oidcDeps(t, answer(doc, nil, nil)), existing)
 			d.reconfigureToOIDCForm()
 			d.enter() // provider name as stored
 			d.focus("Issuer URL")

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -28,7 +29,36 @@ func newWelcome(s *shared) *welcomeScreen { return &welcomeScreen{s: s, choice: 
 
 func (w *welcomeScreen) Title() string { return "Welcome" }
 
+// maxShownMode caps how much of an unknown AUTH_MODE Welcome shows.
+const maxShownMode = 40
+
+// authModeProblem is why the wizard cannot go on with this config, or "":
+// an AUTH_MODE that is neither clerk nor oidc would be read as Clerk and
+// rewritten. The value comes from a file, so it is shown escaped and capped.
+func authModeProblem(c *config.Config) string {
+	if c == nil {
+		return ""
+	}
+	switch c.AuthMode {
+	case "", "clerk", "oidc":
+		return ""
+	}
+	v, cut := c.AuthMode, false
+	if r := []rune(v); len(r) > maxShownMode {
+		v, cut = string(r[:maxShownMode]), true
+	}
+	q := strconv.QuoteToASCII(v)
+	q = q[1 : len(q)-1]
+	if cut {
+		q += "..."
+	}
+	return fmt.Sprintf(`deploy.config.env has AUTH_MODE='%s', which is not "clerk" or "oidc". Fix that line and start again.`, q)
+}
+
 func (w *welcomeScreen) Help() string {
+	if authModeProblem(w.s.existing) != "" {
+		return "ctrl+c quit"
+	}
 	if w.s.existing == nil {
 		return "enter start · ctrl+c quit"
 	}
@@ -51,7 +81,7 @@ func (w *welcomeScreen) installedName() string {
 
 func (w *welcomeScreen) Init() tea.Cmd {
 	w.confirm = false
-	if w.s.existing == nil {
+	if w.s.existing == nil || authModeProblem(w.s.existing) != "" {
 		w.form = nil
 		return nil
 	}
@@ -78,6 +108,9 @@ func (w *welcomeScreen) Back() (bool, tea.Cmd) {
 }
 
 func (w *welcomeScreen) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if authModeProblem(w.s.existing) != "" {
+		return w, nil // nothing to do but fix the file
+	}
 	if w.s.existing == nil {
 		if k, ok := msg.(tea.KeyPressMsg); ok && k.String() == "enter" {
 			return w, done(w)
@@ -138,6 +171,9 @@ func (w *welcomeScreen) View() tea.View {
 		return tea.NewView(b.String())
 	}
 
+	if p := authModeProblem(w.s.existing); p != "" {
+		return tea.NewView(t.bad(wrap(p, w.s.width-2)))
+	}
 	e := w.s.existing
 	mode := e.TLSMode
 	if mode == "" {

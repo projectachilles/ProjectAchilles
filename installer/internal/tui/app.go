@@ -37,11 +37,16 @@ type Deps struct {
 	System     sysprobe.System
 	Resolver   dnsclass.Resolver
 	Interfaces func() []sysprobe.Iface
-	RepoRoot   string                             // the ProjectAchilles checkout, e.g. /opt/projectachilles
-	ConfigPath string                             // its deploy.config.env
-	Runner     func(config.Config) engine.Starter // a fresh engine run for the confirmed answers
-	Now        func() time.Time
-	CADir      string // an existing ProjectAchilles CA is read from here (default DefaultCADir)
+	RepoRoot   string // the ProjectAchilles checkout, e.g. /opt/projectachilles
+	// CheckoutDir is where the wizard reads the checkout (backend/.env for
+	// the installed sign-in mode, the deploy script, the installed CA copy);
+	// empty = RepoRoot. Tests point it at a temp checkout while RepoRoot stays
+	// a fixed name on screen.
+	CheckoutDir string
+	ConfigPath  string                             // its deploy.config.env
+	Runner      func(config.Config) engine.Starter // a fresh engine run for the confirmed answers
+	Now         func() time.Time
+	CADir       string // an existing ProjectAchilles CA is read from here (default DefaultCADir)
 	// Admin makes ADMIN_EMAIL an admin through Clerk once installed; nil skips it.
 	Admin func(context.Context, config.Config) (clerkadmin.Result, error)
 }
@@ -135,6 +140,19 @@ type shared struct {
 
 	summary   string // the done screen's plain text (Outcome.Summary)
 	engineRan bool   // the install screen has started the engine at least once
+
+	// Read from the checkout once, when the wizard starts.
+	installed     bool   // an install has run here (backend/.env exists)
+	installedAs   string // its sign-in mode: signInClerk | signInOIDC
+	scriptHasOIDC bool   // the deploy script can set up OIDC sign-in
+}
+
+// checkout is the directory the wizard reads the checkout from.
+func (s *shared) checkout() string {
+	if s.deps.CheckoutDir != "" {
+		return s.deps.CheckoutDir
+	}
+	return s.deps.RepoRoot
 }
 
 func (s *shared) now() time.Time {
@@ -215,6 +233,8 @@ func newApp(d Deps, existing *config.Config) *App {
 		a.cfg = *existing
 	}
 	a.s = &shared{deps: d, existing: existing, cfg: &a.cfg, theme: newTheme(true), keymap: keymap()}
+	a.s.installedAs, a.s.installed = config.InstalledMode(a.s.checkout())
+	a.s.scriptHasOIDC = config.ScriptSupportsOIDC(a.s.checkout())
 	a.layout(80, 24)
 	a.screens = buildScreens(a.s)
 	return a

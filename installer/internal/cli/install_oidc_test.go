@@ -106,7 +106,7 @@ func fail(err error) func(context.Context, string, string) ([]byte, error) {
 func (o oidcRun) all() string { return o.bufs.out.String() + o.bufs.err.String() }
 
 func TestUnattendedOIDCInstallPrintsOIDCLinesAndNoClerk(t *testing.T) {
-	repo := t.TempDir()
+	repo := oidcRepo(t, "")
 	o := runOIDC(t, oidcConfig(t, nil), repo, answer(discovery(`["client_secret_basic"]`)))
 	if o.code != 0 {
 		t.Fatalf("exit %d: %s", o.code, o.all())
@@ -139,7 +139,7 @@ func TestUnattendedOIDCNeverPrintsTheClientSecret(t *testing.T) {
 		"unreachable": fail(sysprobe.ErrUnreachable),
 		"post":        answer(discovery(`["client_secret_post"]`)),
 	} {
-		o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), fetch)
+		o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, ""), fetch)
 		if strings.Contains(o.all(), testSecret) {
 			t.Errorf("%s: the client secret is in the output:\n%s", name, o.all())
 		}
@@ -147,7 +147,7 @@ func TestUnattendedOIDCNeverPrintsTheClientSecret(t *testing.T) {
 }
 
 func TestUnattendedOIDCCheckProblemsStopBeforeAnythingIsWritten(t *testing.T) {
-	repo := t.TempDir()
+	repo := oidcRepo(t, "")
 	o := runOIDC(t, oidcConfig(t, nil), repo, answer([]byte(`{"issuer":"https://other.example.com"}`)))
 	if o.code != 1 {
 		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
@@ -166,7 +166,7 @@ func TestUnattendedOIDCCheckProblemsStopBeforeAnythingIsWritten(t *testing.T) {
 func TestUnattendedOIDCFetchErrorsStopWithTheirText(t *testing.T) {
 	for _, err := range []error{sysprobe.ErrCAFile, sysprobe.ErrBadAnswer, sysprobe.ErrURLNotAllowed,
 		errors.Join(sysprobe.ErrUnreachable, sysprobe.ErrUntrustedCertificate)} {
-		repo := t.TempDir()
+		repo := oidcRepo(t, "")
 		o := runOIDC(t, oidcConfig(t, nil), repo, fail(err))
 		if o.code != 1 {
 			t.Errorf("%v: exit %d, want 1", err, o.code)
@@ -187,7 +187,7 @@ func TestUnattendedOIDCFetchErrorsStopWithTheirText(t *testing.T) {
 }
 
 func TestUnattendedOIDCUnreachableWarnsAndContinues(t *testing.T) {
-	o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), fail(sysprobe.ErrUnreachable))
+	o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, ""), fail(sysprobe.ErrUnreachable))
 	if o.code != 0 {
 		t.Fatalf("exit %d: %s", o.code, o.all())
 	}
@@ -202,7 +202,7 @@ func TestUnattendedOIDCUnreachableWarnsAndContinues(t *testing.T) {
 
 func TestUnattendedOIDCCheckWarningsDoNotStop(t *testing.T) {
 	body := []byte(`{"issuer":"` + goodIssuer + `","authorization_endpoint":"a","token_endpoint":"t","jwks_uri":"j","scopes_supported":["openid"]}`)
-	o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), answer(body))
+	o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, ""), answer(body))
 	if o.code != 0 {
 		t.Fatalf("exit %d: %s", o.code, o.all())
 	}
@@ -214,7 +214,7 @@ func TestUnattendedOIDCCheckWarningsDoNotStop(t *testing.T) {
 func TestUnattendedOIDCPostMethodNeedsTheConfigToSayPost(t *testing.T) {
 	cfg := oidcConfig(t, nil)
 	before := readFileT(t, cfg)
-	repo := t.TempDir()
+	repo := oidcRepo(t, "")
 	o := runOIDC(t, cfg, repo, answer(discovery(`["client_secret_post"]`)))
 	if o.code != 1 {
 		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
@@ -231,14 +231,14 @@ func TestUnattendedOIDCPostMethodNeedsTheConfigToSayPost(t *testing.T) {
 	}
 
 	// With the setting present, it goes on.
-	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCTokenAuthMethod = "post" }), t.TempDir(), answer(discovery(`["client_secret_post"]`)))
+	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCTokenAuthMethod = "post" }), oidcRepo(t, ""), answer(discovery(`["client_secret_post"]`)))
 	if o.code != 0 || strings.Contains(o.all(), "Note:") {
 		t.Fatalf("exit %d: %s", o.code, o.all())
 	}
 }
 
 func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
-	repo := t.TempDir()
+	repo := oidcRepo(t, "")
 	o := runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = "deploy/oidc-src/idp-ca.pem" }), repo, answer(discovery(`["client_secret_basic"]`)))
 	if o.code != 0 {
 		t.Fatalf("exit %d: %s", o.code, o.all())
@@ -247,7 +247,7 @@ func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
 		t.Errorf("CA file passed = %q, want %q", got, want)
 	}
 	abs := filepath.Join(t.TempDir(), "ca.pem")
-	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = abs }), t.TempDir(), answer(discovery(`["client_secret_basic"]`)))
+	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = abs }), oidcRepo(t, ""), answer(discovery(`["client_secret_basic"]`)))
 	if got := (*o.fetched)[0][1]; got != abs {
 		t.Errorf("absolute CA file passed = %q, want %q", got, abs)
 	}
@@ -255,7 +255,7 @@ func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
 
 func TestUnattendedOIDCValidationStillFirst(t *testing.T) {
 	cfg := oidcConfig(t, func(c *config.Config) { c.OIDCClientSecret = "" })
-	o := runOIDC(t, cfg, t.TempDir(), answer(nil))
+	o := runOIDC(t, cfg, oidcRepo(t, ""), answer(nil))
 	if o.code != 1 || !strings.Contains(o.bufs.err.String(), "OIDC_CLIENT_SECRET") {
 		t.Fatalf("exit %d: %s", o.code, o.all())
 	}
@@ -284,7 +284,7 @@ func TestUnattendedClerkOutputUnchanged(t *testing.T) {
 func TestUnattendedOIDCHostOnlyTrustStops(t *testing.T) {
 	cfg := oidcConfig(t, nil)
 	before := readFileT(t, cfg)
-	repo := t.TempDir()
+	repo := oidcRepo(t, "")
 	o := runOIDC(t, cfg, repo, fail(sysprobe.ErrHostOnlyTrust))
 	if o.code != 1 {
 		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
@@ -298,5 +298,96 @@ func TestUnattendedOIDCHostOnlyTrustStops(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
 		t.Error("the config was copied into the checkout")
+	}
+}
+
+// oidcRepo is a temp checkout whose deploy script (never run) supports OIDC;
+// mode, when set, makes it an install in that mode (backend/.env).
+func oidcRepo(t *testing.T, mode string) string {
+	t.Helper()
+	repo := t.TempDir()
+	writeT(t, filepath.Join(repo, "scripts", "deploy-server.sh"), "#!/usr/bin/env bash\nOIDC_KEYS=(OIDC_ISSUER)\n")
+	switch mode {
+	case "oidc":
+		writeT(t, filepath.Join(repo, "backend", ".env"), "NODE_ENV=production\nAUTH_MODE='oidc'\n")
+	case "clerk":
+		writeT(t, filepath.Join(repo, "backend", ".env"), "NODE_ENV=production\n")
+	}
+	return repo
+}
+
+func writeT(t *testing.T, p, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A config of the other mode than the install's stops before anything in
+// the checkout is replaced: its deploy.config.env keeps every byte.
+func TestUnattendedRefusesAConfigOfTheOtherMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, installed, says string
+		cfg                   func(t *testing.T) string
+	}{
+		{"Clerk config over an OIDC install", "oidc", "clerk", validConfig},
+		{"OIDC config over a Clerk install", "clerk", "oidc", func(t *testing.T) string { return oidcConfig(t, nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := oidcRepo(t, tc.installed)
+			inRepo := filepath.Join(repo, "deploy.config.env")
+			const kept = "# the install's own settings\nAUTH_MODE='kept'\n"
+			writeT(t, inRepo, kept)
+			cfg := tc.cfg(t)
+			o := runOIDC(t, cfg, repo, answer(discovery(`["client_secret_basic"]`)))
+			if o.code != 1 {
+				t.Fatalf("exit %d, want 1: %s", o.code, o.all())
+			}
+			want := "This install signs in with " + tc.installed + ", but " + cfg + " says " + tc.says +
+				". Nothing was changed. To change how people sign in, use: achilles-installer auth set --mode " + tc.says + "."
+			if !strings.Contains(o.bufs.err.String(), want) {
+				t.Errorf("stderr lacks %q:\n%s", want, o.bufs.err.String())
+			}
+			if got := readFileT(t, inRepo); got != kept {
+				t.Errorf("the checkout's config changed:\n%s", got)
+			}
+			if len(*o.calls) != 0 || len(*o.fetched) != 0 {
+				t.Errorf("engine calls %d, fetches %d", len(*o.calls), len(*o.fetched))
+			}
+		})
+	}
+}
+
+// Same mode, or no install yet: it goes on.
+func TestUnattendedSameModeOrNoInstallGoesOn(t *testing.T) {
+	for _, mode := range []string{"oidc", ""} {
+		o := runOIDC(t, oidcConfig(t, nil), oidcRepo(t, mode), answer(discovery(`["client_secret_basic"]`)))
+		if o.code != 0 {
+			t.Errorf("installed %q: exit %d: %s", mode, o.code, o.all())
+		}
+	}
+}
+
+// A checkout whose deploy script predates OIDC support: an OIDC config
+// stops with the upgrade sentence, nothing written.
+func TestUnattendedOIDCOldScriptStops(t *testing.T) {
+	repo := t.TempDir()
+	writeT(t, filepath.Join(repo, "scripts", "deploy-server.sh"), "#!/usr/bin/env bash\n# before OIDC\n")
+	o := runOIDC(t, oidcConfig(t, nil), repo, answer(discovery(`["client_secret_basic"]`)))
+	if o.code != 1 {
+		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
+	}
+	const want = "This checkout's deploy script does not support identity-provider sign-in yet: upgrade first (achilles-installer upgrade)."
+	if !strings.Contains(o.bufs.err.String(), want) {
+		t.Errorf("stderr lacks the sentence:\n%s", o.bufs.err.String())
+	}
+	if len(*o.calls) != 0 || len(*o.fetched) != 0 {
+		t.Errorf("engine calls %d, fetches %d", len(*o.calls), len(*o.fetched))
+	}
+	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
+		t.Error("the config was copied")
 	}
 }
