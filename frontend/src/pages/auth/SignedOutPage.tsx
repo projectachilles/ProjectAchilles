@@ -11,14 +11,19 @@ const REASONS: Readonly<Record<string, string>> = {
   expired: 'Sign-in took too long or was already completed. Try again.',
   provider_unreachable: "Your organization's sign-in service could not be reached. Try again in a moment.",
   sign_in_failed: GENERIC,
+  // The tab's break-glass session ended (its hour, `--end`, or a sign-out elsewhere).
+  'break-glass-ended': 'The break-glass session has ended. If you still need one, make a new link on the server.',
 };
 
 // A break-glass link the backend refused (spent, expired or unknown). The
-// command is code the person types on the server.
+// commands are code the person types on the server: the installer's, and the
+// script itself for an install without the installer.
 const BREAK_GLASS_REFUSED = (
   <>
-    {'This break-glass link can no longer be used. Links work once and for 10 minutes. Make a new one on the server with: '}
+    {'This break-glass link can no longer be used. Links work once and for 10 minutes. Make a new one on the server: '}
     <code className="font-mono">achilles-installer break-glass</code>
+    {', or '}
+    <code className="font-mono">docker compose exec backend node dist/scripts/breakGlass.js</code>
   </>
 );
 

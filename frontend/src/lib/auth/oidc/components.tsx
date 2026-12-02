@@ -135,7 +135,7 @@ function TryAgain({ trying, onClick, variant }: { trying: boolean; onClick: () =
  * not confirm it the person is still signed in.
  */
 export function SignedInOnly({ children }: { children: ReactNode }) {
-  const { status } = useSession();
+  const { status, ended } = useSession();
   const { pathname, search } = useLocation();
   const { trying, check } = useRecheck(status === 'unknown');
   if (status === 'loading') {
@@ -144,6 +144,11 @@ export function SignedInOnly({ children }: { children: ReactNode }) {
         <Checking />
       </div>
     );
+  }
+  // The end of a break-glass session starts no sign-in: the provider may be
+  // down, or the person may have no access there.
+  if (status === 'signedOut' && ended === 'break_glass') {
+    return <Navigate to="/signed-out?reason=break-glass-ended" replace />;
   }
   if (status === 'signedOut') {
     return <Navigate to={`/sign-in?returnTo=${encodeURIComponent(pathname + search)}`} replace />;
@@ -173,7 +178,7 @@ type SignInPhase = 'idle' | 'started' | 'waiting' | 'stopped' | 'held';
  * history entry, so Back never lands on a page that starts again.
  */
 export function SignInScreen() {
-  const { status } = useSession();
+  const { status, ended } = useSession();
   const { providerName } = useAuthConfig();
   const [params] = useSearchParams();
   const returnTo = safeReturnTo(params.get('returnTo'));
@@ -201,7 +206,8 @@ export function SignInScreen() {
       begin();
       return;
     }
-    if (hasDeliberateSignOut()) {
+    // After a deliberate sign-out, or the end of a break-glass session, sign-in waits for a click.
+    if (hasDeliberateSignOut() || ended === 'break_glass') {
       setPhase('held');
       return;
     }
@@ -211,7 +217,7 @@ export function SignInScreen() {
     }
     setPhase('started');
     window.location.replace(signInUrl(returnTo));
-  }, [status, returnTo, begin]);
+  }, [status, ended, returnTo, begin]);
 
   useEffect(() => {
     if (phase !== 'waiting') return;
@@ -272,7 +278,7 @@ export function ProfileScreen() {
   // Rendered behind SignedInOnly, so there is a session (during a sign-out,
   // the one held when it began).
   if (!session) return null;
-  const { user, role, expiresAt } = session;
+  const { user, role, expiresAt, kind } = session;
 
   const leave = () => {
     setLeaving(true);
@@ -297,7 +303,11 @@ export function ProfileScreen() {
           <dd>{ROLE_LABELS[role]}</dd>
         </dl>
         <p className="text-sm">{`Signed in until ${new Date(expiresAt).toLocaleString()} at the latest.`}</p>
-        <p className="text-sm text-muted-foreground">{`Your account is managed in ${providerLabel(providerName)}.`}</p>
+        <p className="text-sm text-muted-foreground">
+          {kind === 'break_glass'
+            ? 'Break-glass session, opened from the server. It is not an account.'
+            : `Your account is managed in ${providerLabel(providerName)}.`}
+        </p>
         <Button variant="outline" onClick={leave} disabled={leaving}>
           {leaving ? 'Signing out…' : 'Sign out'}
         </Button>

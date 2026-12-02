@@ -54,6 +54,39 @@ describe('OIDC session store', () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('a break-glass session that is gone is signed out and marked as ended; it stays marked until a session is back', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, { ...body, kind: 'break_glass' }));
+    await loadSession();
+    fetchMock.mockResolvedValueOnce(json(401, { success: false, error: 'Not signed in' }));
+    expect(await loadSession()).toBe('signedOut');
+    expect(getSnapshot()).toEqual({ status: 'signedOut', session: null, ended: 'break_glass' });
+    // Another read (focus, the signed-out page): still the end of a break-glass session.
+    const seen = vi.fn();
+    const stop = subscribe(seen);
+    fetchMock.mockResolvedValueOnce(json(401, { success: false, error: 'Not signed in' }));
+    await loadSession();
+    expect(getSnapshot().ended).toBe('break_glass');
+    expect(seen).not.toHaveBeenCalled();
+    stop();
+    // A read that proves nothing keeps it too.
+    fetchMock.mockResolvedValueOnce(json(502, {}));
+    await loadSession();
+    expect(getSnapshot().ended).toBe('break_glass');
+    // A session again (the person signed in): no longer marked.
+    fetchMock.mockResolvedValueOnce(json(200, body));
+    await loadSession();
+    expect(getSnapshot()).toEqual({ status: 'signedIn', session: held });
+  });
+
+  it('a user\'s session that is gone is signed out, not marked', async () => {
+    fetchMock.mockResolvedValueOnce(json(200, body));
+    await loadSession();
+    fetchMock.mockResolvedValueOnce(json(401, { success: false, error: 'Not signed in' }));
+    await loadSession();
+    expect(getSnapshot()).toEqual({ status: 'signedOut', session: null });
+    expect('ended' in getSnapshot()).toBe(false);
+  });
+
   it('is signed out on 401', async () => {
     fetchMock.mockResolvedValue(json(401, { success: false, error: 'Not signed in' }));
     expect(await loadSession()).toBe('signedOut');

@@ -22,7 +22,7 @@ import {
 import type { AuthConfigInfo } from '@/lib/auth';
 import { clerkAuth } from '@/lib/auth/clerk';
 import { oidcAuth } from '@/lib/auth/oidc';
-import { getSnapshot, markSignedOut, resetSessionForTests, signOut } from '@/lib/auth/oidc/session';
+import { getSnapshot, loadSession, markSignedOut, resetSessionForTests, signOut } from '@/lib/auth/oidc/session';
 import { SIGNED_OUT_KEY, SIGN_IN_START_KEY, resetSignInClickForTests } from '@/lib/auth/oidc/signInStart';
 
 const fetchMock = vi.fn();
@@ -464,6 +464,60 @@ describe('OIDC screens', () => {
     fetchMock.mockResolvedValue(json(200, body));
     render(at('/user-profile', { mode: 'oidc' }));
     expect(await screen.findByText('Your account is managed in your identity provider.')).toBeInTheDocument();
+  });
+
+  it('a break-glass session\'s profile says it is not an account, and names no provider', async () => {
+    fetchMock.mockResolvedValue(json(200, glassBody));
+    render(at('/user-profile'));
+    expect(await screen.findByText('Break-glass session, opened from the server. It is not an account.')).toBeInTheDocument();
+    expect(screen.queryByText(/Your account is managed in/)).not.toBeInTheDocument();
+  });
+});
+
+const glassBody = {
+  user: { id: 'break-glass', name: 'Break-glass (host)', email: '' },
+  role: 'admin', csrfToken: 'tok', expiresAt: '2026-12-02T10:00:00.000Z', kind: 'break_glass',
+};
+
+describe('the end of a break-glass session in an open tab', () => {
+  it('goes to the signed-out page that says so, and starts no sign-in', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'Date'] });
+    fetchMock.mockResolvedValue(json(200, glassBody));
+    render(at('/tasks'));
+    await vi.waitFor(() => expect(screen.getByText('page')).toBeInTheDocument());
+    // The session ends (60 minutes, --end, or sign-out elsewhere): the next read is the backend's 401.
+    fetchMock.mockImplementation(async () => noSession());
+    await act(async () => { notifyUnauthorized(); });
+    await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=break-glass-ended'));
+    expect(getSnapshot()).toEqual({ status: 'signedOut', session: null, ended: 'break_glass' });
+    // Focus and time pass: still nothing starts.
+    await act(async () => { window.dispatchEvent(new Event('focus')); await vi.advanceTimersByTimeAsync(60_000); });
+    expect(replace).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=break-glass-ended');
+  });
+
+  it('/sign-in opened by hand after it holds, and the button still starts sign-in', async () => {
+    fetchMock.mockResolvedValue(json(200, glassBody));
+    await act(async () => { await loadSession(); });
+    fetchMock.mockImplementation(async () => noSession());
+    await act(async () => { await loadSession(); });
+    expect(getSnapshot().ended).toBe('break_glass');
+    render(at('/sign-in'));
+    expect(await screen.findByText('You are signed out.')).toBeInTheDocument();
+    expect(replace).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in with Contoso' }));
+    expect(replace).toHaveBeenCalledWith('/api/auth/oidc/login?returnTo=%2Fdashboard');
+  });
+
+  it('a user\'s session that ends still leads to sign-in, as before', async () => {
+    fetchMock.mockResolvedValue(json(200, body));
+    render(at('/tasks'));
+    expect(await screen.findByText('page')).toBeInTheDocument();
+    fetchMock.mockImplementation(async () => noSession());
+    await act(async () => { notifyUnauthorized(); });
+    await vi.waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/sign-in?returnTo=%2Ftasks'));
+    expect(getSnapshot().ended).toBeUndefined();
   });
 });
 
