@@ -239,6 +239,7 @@ func TestUnattendedOIDCPostMethodNeedsTheConfigToSayPost(t *testing.T) {
 
 func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
 	repo := oidcRepo(t, "")
+	writeT(t, filepath.Join(repo, "deploy", "oidc-src", "idp-ca.pem"), "placeholder (the fetch is faked)\n")
 	o := runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = "deploy/oidc-src/idp-ca.pem" }), repo, answer(discovery(`["client_secret_basic"]`)))
 	if o.code != 0 {
 		t.Fatalf("exit %d: %s", o.code, o.all())
@@ -247,6 +248,7 @@ func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
 		t.Errorf("CA file passed = %q, want %q", got, want)
 	}
 	abs := filepath.Join(t.TempDir(), "ca.pem")
+	writeT(t, abs, "placeholder (the fetch is faked)\n")
 	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = abs }), oidcRepo(t, ""), answer(discovery(`["client_secret_basic"]`)))
 	if got := (*o.fetched)[0][1]; got != abs {
 		t.Errorf("absolute CA file passed = %q, want %q", got, abs)
@@ -389,5 +391,35 @@ func TestUnattendedOIDCOldScriptStops(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
 		t.Error("the config was copied")
+	}
+}
+
+// The configured CA file is gone, the installed copy is there: the check
+// reads the copy and says so in one line.
+func TestUnattendedOIDCCAFileFallsBackToInstalledCopy(t *testing.T) {
+	repo := oidcRepo(t, "")
+	writeT(t, filepath.Join(repo, "deploy", "oidc", "ca.pem"), "placeholder\n")
+	o := runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = "/etc/ssl/moved-away.pem" }), repo, answer(discovery(`["client_secret_basic"]`)))
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if got, want := (*o.fetched)[0][1], filepath.Join(repo, "deploy", "oidc", "ca.pem"); got != want {
+		t.Errorf("CA file read = %q, want %q", got, want)
+	}
+	const line = "The configured CA file /etc/ssl/moved-away.pem is not there; using the installed copy deploy/oidc/ca.pem.\n"
+	if !strings.Contains(o.bufs.err.String(), line) {
+		t.Errorf("stderr lacks the line:\n%s", o.bufs.err.String())
+	}
+}
+
+// Neither: stop before any fetch, naming the configured path.
+func TestUnattendedOIDCCAFileMissingStops(t *testing.T) {
+	repo := oidcRepo(t, "")
+	o := runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = "certs/missing.pem" }), repo, answer(discovery(`["client_secret_basic"]`)))
+	if o.code != 1 || !strings.Contains(o.bufs.err.String(), "certs/missing.pem does not exist") {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if len(*o.fetched) != 0 || len(*o.calls) != 0 {
+		t.Errorf("fetches %d, engine calls %d", len(*o.fetched), len(*o.calls))
 	}
 }

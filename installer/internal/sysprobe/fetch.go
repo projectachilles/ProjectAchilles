@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -200,11 +201,19 @@ func hostOnlyTrust(cs *tls.ConnectionState, caCerts [][]byte) bool {
 	return true
 }
 
+// userInfo is the backend's test for user info in the raw text (issuerHasExtras).
+var userInfo = regexp.MustCompile(`^[^/]*//[^/]*@`)
+
 // checkFetchURL applies the issuer's address rule: https://, or http:// on
-// a loopback name.
+// a loopback name, and no user info.
 func checkFetchURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.Hostname() == "" {
+		return ErrURLNotAllowed
+	}
+	// User info would be sent as an Authorization: Basic header; the backend
+	// refuses an issuer that has any.
+	if u.User != nil || userInfo.MatchString(raw) {
 		return ErrURLNotAllowed
 	}
 	switch strings.ToLower(u.Scheme) {
@@ -257,6 +266,9 @@ func transportFor(caFile string) (*http.Transport, [][]byte, error) {
 	return tr, caCerts, nil
 }
 
+// certificateBlock is the backend's CERTIFICATE_BLOCK.
+var certificateBlock = regexp.MustCompile(`(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----`)
+
 // readCAFile reads a CA file and returns its certificates' DER bytes.
 func readCAFile(caFile string) ([][]byte, error) {
 	b, err := os.ReadFile(caFile)
@@ -268,20 +280,25 @@ func readCAFile(caFile string) ([][]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: %s could not be read (%s)", ErrCAFile, caFile, reason)
 	}
-	var out [][]byte
-	for rest := b; ; {
-		var blk *pem.Block
-		if blk, rest = pem.Decode(rest); blk == nil {
-			break
-		}
-		if blk.Type == "CERTIFICATE" {
-			if _, err := x509.ParseCertificate(blk.Bytes); err == nil {
-				out = append(out, blk.Bytes)
-			}
-		}
+	// The backend's rules (caCertProblem in providerFetch.ts): a file it
+	// refuses would stop the install after the build.
+	if bytes.Contains(b, []byte("PRIVATE KEY")) {
+		return nil, fmt.Errorf("%w: %s holds a private key: it must hold the CA certificate only", ErrCAFile, caFile)
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: %s holds no PEM certificate", ErrCAFile, caFile)
+	blocks := certificateBlock.FindAll(b, -1)
+	if len(blocks) == 0 {
+		return nil, fmt.Errorf("%w: %s holds no certificate (no -----BEGIN CERTIFICATE----- block)", ErrCAFile, caFile)
+	}
+	var out [][]byte
+	for _, blk := range blocks {
+		p, _ := pem.Decode(blk)
+		if p == nil {
+			return nil, fmt.Errorf("%w: %s holds a certificate block that is not a valid certificate", ErrCAFile, caFile)
+		}
+		if _, err := x509.ParseCertificate(p.Bytes); err != nil {
+			return nil, fmt.Errorf("%w: %s holds a certificate block that is not a valid certificate", ErrCAFile, caFile)
+		}
+		out = append(out, p.Bytes)
 	}
 	return out, nil
 }
@@ -424,4 +441,32 @@ func fetchJSON(ctx context.Context, raw, caFile string, timeout time.Duration) (
 		return nil, fmt.Errorf("%w: its answer is larger than 1 MiB", ErrBadAnswer)
 	}
 	return body, nil
+}
+
+// installedCAFile is where the deploy script copies OIDC_CA_CERT_FILE, under
+// the repository root; a backup restores it there.
+const installedCAFile = "deploy/oidc/ca.pem"
+
+// ResolveCAFile is the one rule for where OIDC_CA_CERT_FILE is read from, for
+// the wizard, the unattended install and the deploy script alike: empty
+// stays empty; a relative path is read from the repository root (never the
+// working directory); when that file does not exist and the installed copy
+// deploy/oidc/ca.pem does (a restore on another server), the copy is used and
+// usedCopy is true. Neither: an ErrCAFile naming the configured path.
+func ResolveCAFile(repoRoot, configured string) (path string, usedCopy bool, err error) {
+	if configured == "" {
+		return "", false, nil
+	}
+	path = configured
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repoRoot, path)
+	}
+	if _, err := os.Stat(path); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return path, false, nil // there (or unreadable: the read says why)
+	}
+	cp := filepath.Join(repoRoot, filepath.FromSlash(installedCAFile))
+	if _, err := os.Stat(cp); err == nil {
+		return cp, true, nil
+	}
+	return "", false, fmt.Errorf("%w: %s does not exist (a relative path is read from %s)", ErrCAFile, configured, repoRoot)
 }

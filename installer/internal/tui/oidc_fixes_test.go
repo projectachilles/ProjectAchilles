@@ -417,3 +417,98 @@ func TestOIDCSecretMask(t *testing.T) {
 		t.Errorf("Review shows the tail of a short secret:\n%s", rows)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// D: one rule for where the CA file is read from
+// ---------------------------------------------------------------------------
+
+// fillOIDCWithCA is fillOIDC with a CA file typed in its field.
+func (d *driver) fillOIDCWithCA(ca string) {
+	d.t.Helper()
+	d.focus("Provider name")
+	d.enter()
+	d.focus("Issuer URL")
+	d.typ(oidcIssuer)
+	d.enter()
+	d.focus("Client ID")
+	d.typ("achilles")
+	d.enter()
+	d.focus("Client secret")
+	d.typ(oidcSecret)
+	d.enter()
+	d.focus("Role map")
+	d.enter()
+	d.focus("Private CA file")
+	d.typ(ca)
+	d.enter()
+}
+
+const copyNote = "The configured CA file %s is not there; using the installed copy deploy/oidc/ca.pem."
+
+// The path the operator types is the one the check reads: an absolute path
+// as typed, a relative one from the repository root (never the working
+// directory), and the installed copy when the configured file is gone.
+func TestLoginOIDCCAFileReadWhereTheScriptReadsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, typed string
+		files       []string // relative to the checkout; "ABS" = the typed absolute path
+		want        string   // relative to the checkout, or "ABS"
+		copyNote    bool
+	}{
+		{"absolute", "ABS", []string{"ABS"}, "ABS", false},
+		{"relative", "certs/idp-ca.pem", []string{"certs/idp-ca.pem"}, "certs/idp-ca.pem", false},
+		{"installed copy", "/etc/ssl/moved-away.pem", []string{"deploy/oidc/ca.pem"}, "deploy/oidc/ca.pem", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fetchRecord{}
+			deps := oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, rec))
+			abs := filepath.Join(t.TempDir(), "idp-ca.pem")
+			at := func(p string) string {
+				if p == "ABS" {
+					return abs
+				}
+				return filepath.Join(deps.CheckoutDir, p)
+			}
+			for _, f := range tc.files {
+				writeTestFile(t, at(f), "placeholder (the fetch is faked)\n")
+			}
+			typed := tc.typed
+			if typed == "ABS" {
+				typed = abs
+			}
+			t.Chdir(t.TempDir()) // the working directory plays no part
+			d := start(t, deps, nil)
+			d.forbid = secretParts(oidcSecret)
+			d.toLoginChoice()
+			d.chooseOIDC()
+			d.fillOIDCWithCA(typed)
+			if tc.copyNote {
+				d.waitFlat(strings.ReplaceAll(copyNote, "%s", typed), "Continue")
+				d.enter()
+			}
+			d.waitText("Where should Elasticsearch run?")
+			if c := d.quit().cfg; c.OIDCCACertFile != typed {
+				t.Errorf("OIDC_CA_CERT_FILE = %q, want what was typed, %q", c.OIDCCACertFile, typed)
+			}
+			_, cas := rec.calls()
+			if len(cas) != 1 || cas[0] != at(tc.want) {
+				t.Errorf("FetchJSON read the CA file %v, want %q", cas, at(tc.want))
+			}
+		})
+	}
+}
+
+// Neither the file nor the installed copy: a CA file problem, no fetch.
+func TestLoginOIDCCAFileMissingBlocks(t *testing.T) {
+	rec := &fetchRecord{}
+	d := start(t, oidcDeps(t, answer(discoveryJSON(oidcIssuer, nil), nil, rec)), nil)
+	d.toLoginChoice()
+	d.chooseOIDC()
+	d.fillOIDCWithCA("certs/missing.pem")
+	d.waitFlat("certs/missing.pem does not exist")
+	d.focus("Private CA file")
+	if urls, _ := rec.calls(); len(urls) != 0 {
+		t.Errorf("fetched: %v", urls)
+	}
+	d.quit()
+}

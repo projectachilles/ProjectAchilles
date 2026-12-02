@@ -257,9 +257,14 @@ func checkProvider(ctx context.Context, sio installIO, root string, c config.Con
 	if sio.system == nil {
 		return stop("This installer cannot read the provider's discovery document.")
 	}
-	ca := c.OIDCCACertFile
-	if ca != "" && !filepath.IsAbs(ca) {
-		ca = filepath.Join(root, ca)
+	// Where the deploy script reads it: from the repository root, or the
+	// installed copy when the configured file is gone.
+	ca, usedCopy, err := sysprobe.ResolveCAFile(root, c.OIDCCACertFile)
+	if err != nil {
+		return stop(err.Error() + ".")
+	}
+	if usedCopy {
+		fmt.Fprintln(sio.stderr, tui.CACopyNote(c.OIDCCACertFile))
 	}
 	body, err := sio.system.FetchJSON(ctx, oidccheck.DiscoveryURL(c.OIDCIssuer), ca)
 	switch {

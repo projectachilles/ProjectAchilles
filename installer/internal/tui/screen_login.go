@@ -79,6 +79,7 @@ type loginScreen struct {
 	// OIDC answers. secret stays empty when the stored one is kept.
 	name, issuer, clientID, secret, roleMap, caFile string
 	problems                                        []string // blocking, shown under the form
+	caCopy                                          bool     // the last check read the installed CA copy
 	warnings                                        []string // loginOIDCConfirm
 	unreachable                                     bool     // loginOIDCConfirm is about an unreachable provider
 	post                                            bool     // the last check found a client_secret_post-only provider
@@ -93,10 +94,19 @@ type clerkProbeMsg struct {
 }
 
 // discoveryMsg is a discovery check's answer; gen ties it to the check.
+// usedCopy: the configured CA file was not there and the installed copy
+// was read (sysprobe.ResolveCAFile).
 type discoveryMsg struct {
-	gen  int
-	body []byte
-	err  error
+	gen      int
+	body     []byte
+	err      error
+	usedCopy bool
+}
+
+// CACopyNote is the line the wizard and the unattended install show when
+// sysprobe.ResolveCAFile used the installed copy.
+func CACopyNote(configured string) string {
+	return "The configured CA file " + shownValue(configured) + " is not there; using the installed copy deploy/oidc/ca.pem."
 }
 
 func newLogin(s *shared) *loginScreen { return &loginScreen{s: s} }
@@ -385,18 +395,23 @@ func (l *loginScreen) toConfirm() tea.Cmd {
 // startCheck reads the discovery document off the UI thread.
 func (l *loginScreen) startCheck() tea.Cmd {
 	l.stopCheck()
-	l.problems, l.warnings, l.unreachable, l.post = nil, nil, false, false
+	l.problems, l.warnings, l.unreachable, l.post, l.caCopy = nil, nil, false, false, false
 	l.checkGen++
 	l.step = loginOIDCCheck
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
-	gen, url, ca, sys := l.checkGen, oidccheck.DiscoveryURL(l.issuer), l.caFile, l.s.deps.System
+	gen, url, ca, sys, root := l.checkGen, oidccheck.DiscoveryURL(l.issuer), l.caFile, l.s.deps.System, l.s.checkout()
 	return func() tea.Msg {
 		if sys == nil {
 			return discoveryMsg{gen: gen, err: errors.New("this installer cannot read the provider's discovery document")}
 		}
-		body, err := sys.FetchJSON(ctx, url, ca)
-		return discoveryMsg{gen: gen, body: body, err: err}
+		// Where the deploy script reads it: from the repository root.
+		path, usedCopy, err := sysprobe.ResolveCAFile(root, ca)
+		if err != nil {
+			return discoveryMsg{gen: gen, err: err}
+		}
+		body, err := sys.FetchJSON(ctx, url, path)
+		return discoveryMsg{gen: gen, body: body, err: err, usedCopy: usedCopy}
 	}
 }
 
@@ -416,6 +431,7 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 		l.cancel()
 		l.cancel = nil
 	}
+	l.caCopy = m.usedCopy
 	switch err := m.err; {
 	case err == nil:
 		r := oidccheck.Check(l.issuer, m.body)
@@ -424,7 +440,7 @@ func (l *loginScreen) judge(m discoveryMsg) tea.Cmd {
 			return l.toOIDC()
 		}
 		l.warnings, l.post = r.Warnings, r.TokenAuthMethod == "post"
-		if len(l.warnings) == 0 && !l.post {
+		if len(l.warnings) == 0 && !l.post && !l.caCopy {
 			return done(l)
 		}
 		return l.toConfirm()
@@ -623,6 +639,9 @@ func (l *loginScreen) oidcView() string {
 	case loginOIDCConfirm:
 		var b strings.Builder
 		b.WriteString(top + "\n")
+		if l.caCopy {
+			b.WriteString(t.warn(wrapAll(CACopyNote(l.caFile), w)) + "\n")
+		}
 		if l.unreachable {
 			b.WriteString(t.warn(wrapAll(unreachableProvider, w)) + "\n")
 		}
