@@ -111,9 +111,10 @@ func (d *doneScreen) adminStep(url string) string {
 	}
 }
 
-// oidcSteps are an OIDC install's first "Next steps": register the redirect
-// URI, and who the first administrator is.
-func oidcSteps(c *config.Config) []string {
+// OIDCSteps are an OIDC install's first "Next steps": register the redirect
+// URI (the URI itself follows on its own line, oidccheck.RedirectURI), and who
+// the first administrator is. The unattended install prints the same two.
+func OIDCSteps(c *config.Config) []string {
 	return []string{
 		"Register this redirect URI at the provider:", // the URI follows on its own line
 		fmt.Sprintf("The first administrator is whoever holds the admin role value (%s) at %s.",
@@ -179,7 +180,7 @@ func (d *doneScreen) build(whole bool) []string {
 	add(t.Title.Render("Next steps"))
 	first := []string{d.adminStep(url)}
 	if c.IsOIDC() {
-		first = oidcSteps(c)
+		first = OIDCSteps(c)
 	}
 	for i, step := range append(first,
 		"Register an agent version in the web UI before enrolling.",

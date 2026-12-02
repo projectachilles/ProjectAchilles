@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -379,6 +380,76 @@ func TestBackupFileMode0600(t *testing.T) {
 		if !names[want] {
 			t.Errorf("archive lacks %s; has %v", want, names)
 		}
+	}
+	if !strings.Contains(out.String(), "WARNING: this file holds secrets (API keys, sign-in and session secrets, certificate keys) and the CA private keys.\n") {
+		t.Fatalf("closing warning: %q", out.String())
+	}
+	// A Clerk install (no deploy/oidc/ca.pem) archives exactly these files.
+	var files []string
+	for n := range names {
+		if strings.HasPrefix(n, "files/") {
+			files = append(files, n)
+		}
+	}
+	slices.Sort(files)
+	if want := []string{"files/", "files/.env", "files/backend.env", "files/deploy.config.env"}; !slices.Equal(files, want) {
+		t.Fatalf("files in a Clerk install's backup = %v, want %v", files, want)
+	}
+	if strings.Contains(out.String(), "oidc") {
+		t.Fatalf("a Clerk install's backup output mentions oidc: %q", out.String())
+	}
+}
+
+func TestBackupAndRestoreCarryThePrivateCAFile(t *testing.T) {
+	f := helperFake(false)
+	d := backupDeps(t, f)
+	ca := filepath.Join(d.RepoDir, "deploy", "oidc", "ca.pem")
+	if err := os.MkdirAll(filepath.Dir(ca), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ca, []byte("PEM-A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Backup(context.Background(), d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tarNames(t, p)["files/oidc-ca.pem"] {
+		t.Fatalf("archive lacks the CA file: %v", tarNames(t, p))
+	}
+	// A new server: no deploy/oidc directory at all.
+	if err := os.RemoveAll(filepath.Join(d.RepoDir, "deploy")); err != nil {
+		t.Fatal(err)
+	}
+	d.In = strings.NewReader("achilles.corp.example.com\n")
+	d.RunEngine = func(context.Context) error {
+		if b, err := os.ReadFile(ca); err != nil || string(b) != "PEM-A\n" {
+			t.Errorf("CA file when the engine runs: %q, %v", b, err)
+		}
+		return nil
+	}
+	if err := Restore(context.Background(), d, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(ca); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("restored mode: %v %v", fi, err)
+	}
+}
+
+// A backup made before the CA file was archived restores as it always did.
+func TestRestoreOldBackupWithoutCAFile(t *testing.T) {
+	f := helperFake(false)
+	d := backupDeps(t, f)
+	p, err := Backup(context.Background(), d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.In = strings.NewReader("achilles.corp.example.com\n")
+	if err := Restore(context.Background(), d, p, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(d.RepoDir, "deploy", "oidc")); err == nil {
+		t.Fatal("restore created deploy/oidc without a CA file in the backup")
 	}
 }
 

@@ -213,3 +213,79 @@ func TestRestoreEngineFailureSaysHowToFinish(t *testing.T) {
 		t.Fatalf("want %q in:\n%s", want, got)
 	}
 }
+
+const oidcCfgText = "ACHILLES_DOMAIN='achilles.test'\nTLS_MODE='internal'\nCADDY_BIND_IP='127.0.0.1'\nAUTH_MODE='oidc'\n" +
+	"OIDC_ISSUER='https://idp.corp.example.com'\nOIDC_CLIENT_ID='achilles'\nOIDC_CLIENT_SECRET='s3cr3t-Zk9Qw-not-for-output'\n"
+
+// An OIDC install's upgrade asks for no Clerk key and leaves the config as it is.
+func TestUpgradeOnOIDCConfigLeavesItByteIdentical(t *testing.T) {
+	var out, errb bytes.Buffer
+	repo := t.TempDir()
+	cfg := filepath.Join(repo, "deploy.config.env")
+	if err := os.WriteFile(cfg, []byte(oidcCfgText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	engineRuns := 0
+	r := NewRegistry("v2.4.0")
+	registerDay2(r, day2IO{
+		stdin: strings.NewReader(""), stdout: &out, stderr: &errb, cmd: releaseGit{},
+		newRunner: func(root, cfgPath, _ string) (engine.Starter, error) {
+			engineRuns++
+			if cfgPath != cfg {
+				t.Errorf("engine config = %q", cfgPath)
+			}
+			return okRun{}, nil
+		},
+	})
+	if code := r.Run([]string{"upgrade", "--repo", repo, "--yes"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, out.String(), errb.String())
+	}
+	if engineRuns != 1 {
+		t.Fatalf("engine runs = %d", engineRuns)
+	}
+	if got := readFileT(t, cfg); got != oidcCfgText {
+		t.Fatalf("config changed:\n%s", got)
+	}
+	if all := strings.ToLower(out.String() + errb.String()); strings.Contains(all, "clerk") || strings.Contains(all, "s3cr3t") {
+		t.Fatalf("Clerk text or the secret in the output:\n%s", all)
+	}
+}
+
+// restore of an OIDC install: the engine runs, nothing asks for a Clerk key,
+// the config is byte-identical, and the private CA file is back before the
+// engine runs.
+func TestRestoreOnOIDCConfig(t *testing.T) {
+	repo := t.TempDir()
+	p := restoreArchive(t, map[string]string{
+		"files/deploy.config.env": oidcCfgText,
+		"files/.env":              "COMPOSE_PROJECT_NAME=achilles-server\n",
+		"files/oidc-ca.pem":       "-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n",
+	})
+	var out, errb bytes.Buffer
+	var caAtEngine string
+	r := NewRegistry("test")
+	registerDay2(r, day2IO{
+		stdin: strings.NewReader(""), stdout: &out, stderr: &errb, cmd: recordCmd{new(bool)},
+		newRunner: func(root, _, _ string) (engine.Starter, error) {
+			b, _ := os.ReadFile(filepath.Join(root, "deploy", "oidc", "ca.pem"))
+			caAtEngine = string(b)
+			return okRun{}, nil
+		},
+	})
+	if code := r.Run([]string{"restore", p, "--yes", "--repo", repo, "--ca-dir", filepath.Join(t.TempDir(), "ca")}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d: %s\n%s", code, errb.String(), out.String())
+	}
+	if got := readFileT(t, filepath.Join(repo, "deploy.config.env")); got != oidcCfgText {
+		t.Fatalf("config changed:\n%s", got)
+	}
+	if !strings.Contains(caAtEngine, "BEGIN CERTIFICATE") {
+		t.Fatal("the CA file was not in place when the engine ran")
+	}
+	fi, err := os.Stat(filepath.Join(repo, "deploy", "oidc", "ca.pem"))
+	if err != nil || fi.Mode().Perm() != 0o644 {
+		t.Fatalf("ca.pem: %v %v", fi, err)
+	}
+	if all := strings.ToLower(out.String() + errb.String()); strings.Contains(all, "clerk") {
+		t.Fatalf("Clerk text:\n%s", all)
+	}
+}

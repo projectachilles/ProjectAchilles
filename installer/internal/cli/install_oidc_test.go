@@ -1,0 +1,280 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/projectachilles/ProjectAchilles/installer/internal/clerkadmin"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/config"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/engine"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/oidccheck"
+	"github.com/projectachilles/ProjectAchilles/installer/internal/sysprobe"
+)
+
+const testSecret = "s3cr3t-Zk9Qw-not-for-output"
+
+// fetchSys is a sysprobe.System whose FetchJSON is scripted.
+type fetchSys struct {
+	fetch func(ctx context.Context, url, caFile string) ([]byte, error)
+}
+
+func (f fetchSys) FetchJSON(ctx context.Context, url, ca string) ([]byte, error) {
+	return f.fetch(ctx, url, ca)
+}
+func (fetchSys) MemTotalBytes() (uint64, error)              { return 8 << 30, nil }
+func (fetchSys) DiskFreeBytes(string) (uint64, error)        { return 100 << 30, nil }
+func (fetchSys) PortFree(int) bool                           { return true }
+func (fetchSys) HTTPReachable(context.Context, string) error { return nil }
+func (fetchSys) DockerVersion() (string, error)              { return "27", nil }
+func (fetchSys) TimeSynced() (bool, error)                   { return true, nil }
+func (fetchSys) IsRoot() bool                                { return true }
+func (fetchSys) DirExists(string) bool                       { return false }
+func (fetchSys) OSRelease() (id, version string, err error)  { return "ubuntu", "24.04", nil }
+
+const goodIssuer = "https://idp.corp.example.com"
+
+func discovery(methods string) []byte {
+	return []byte(`{"issuer":"` + goodIssuer + `","authorization_endpoint":"` + goodIssuer + `/a","token_endpoint":"` + goodIssuer +
+		`/t","jwks_uri":"` + goodIssuer + `/j","token_endpoint_auth_methods_supported":` + methods +
+		`,"scopes_supported":["openid","offline_access"],"response_types_supported":["code"]}`)
+}
+
+func oidcConfig(t *testing.T, mutate func(*config.Config)) string {
+	t.Helper()
+	c := config.Config{
+		AchillesDomain: "achilles.corp.example.com", TLSMode: "achilles-ca", CaddyBindIP: "10.0.5.20", CAZone: "corp.example.com",
+		AuthMode: "oidc", OIDCIssuer: goodIssuer, OIDCClientID: "achilles", OIDCClientSecret: testSecret,
+		OIDCProviderName: "Corp SSO",
+	}
+	if mutate != nil {
+		mutate(&c)
+	}
+	p := filepath.Join(t.TempDir(), "deploy.config.env")
+	if err := c.Write(p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+type oidcRun struct {
+	code    int
+	bufs    *ioBufs
+	calls   *[]runnerCall
+	admin   *int
+	fetched *[][2]string
+}
+
+func runOIDC(t *testing.T, cfg, repo string, fetch func(ctx context.Context, url, ca string) ([]byte, error), args ...string) oidcRun {
+	t.Helper()
+	r, b := NewRegistry("dev"), &ioBufs{}
+	var calls []runnerCall
+	var fetched [][2]string
+	admin := 0
+	registerInstall(r, installIO{
+		stdin: strings.NewReader(""), stdout: &b.out, stderr: &b.err,
+		getenv: func(string) string { return "" },
+		newRunner: func(root, cfgPath, caDir string) (engine.Starter, error) {
+			calls = append(calls, runnerCall{root, cfgPath, caDir})
+			return scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}}, nil
+		},
+		admin: func(context.Context, config.Config) (clerkadmin.Result, error) {
+			admin++
+			return clerkadmin.Result{}, nil
+		},
+		system: fetchSys{fetch: func(ctx context.Context, u, ca string) ([]byte, error) {
+			fetched = append(fetched, [2]string{u, ca})
+			return fetch(ctx, u, ca)
+		}},
+	})
+	code := r.Run(append([]string{"install", "--config", cfg, "--yes", "--repo", repo}, args...), &b.out, &b.err)
+	return oidcRun{code, b, &calls, &admin, &fetched}
+}
+
+func answer(body []byte) func(context.Context, string, string) ([]byte, error) {
+	return func(context.Context, string, string) ([]byte, error) { return body, nil }
+}
+
+func fail(err error) func(context.Context, string, string) ([]byte, error) {
+	return func(context.Context, string, string) ([]byte, error) { return nil, err }
+}
+
+func (o oidcRun) all() string { return o.bufs.out.String() + o.bufs.err.String() }
+
+func TestUnattendedOIDCInstallPrintsOIDCLinesAndNoClerk(t *testing.T) {
+	repo := t.TempDir()
+	o := runOIDC(t, oidcConfig(t, nil), repo, answer(discovery(`["client_secret_basic"]`)))
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if *o.admin != 0 {
+		t.Fatal("clerkadmin was called in OIDC mode")
+	}
+	out := o.bufs.out.String()
+	for _, want := range []string{
+		"ProjectAchilles is installed: https://achilles.corp.example.com\n",
+		"Register this redirect URI at the provider:\n" + oidccheck.RedirectURI("achilles.corp.example.com") + "\n",
+		"The first administrator is whoever holds the admin role value (admin) at Corp SSO.\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(strings.ToLower(o.all()), "clerk") || strings.Contains(o.all(), "First admin:") {
+		t.Errorf("Clerk text in OIDC output:\n%s", o.all())
+	}
+	if len(*o.fetched) != 1 || (*o.fetched)[0][0] != goodIssuer+"/.well-known/openid-configuration" {
+		t.Errorf("fetched %v", *o.fetched)
+	}
+}
+
+func TestUnattendedOIDCNeverPrintsTheClientSecret(t *testing.T) {
+	for name, fetch := range map[string]func(context.Context, string, string) ([]byte, error){
+		"ok":          answer(discovery(`["client_secret_basic"]`)),
+		"problem":     answer([]byte(`{}`)),
+		"unreachable": fail(sysprobe.ErrUnreachable),
+		"post":        answer(discovery(`["client_secret_post"]`)),
+	} {
+		o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), fetch)
+		if strings.Contains(o.all(), testSecret) {
+			t.Errorf("%s: the client secret is in the output:\n%s", name, o.all())
+		}
+	}
+}
+
+func TestUnattendedOIDCCheckProblemsStopBeforeAnythingIsWritten(t *testing.T) {
+	repo := t.TempDir()
+	o := runOIDC(t, oidcConfig(t, nil), repo, answer([]byte(`{"issuer":"https://other.example.com"}`)))
+	if o.code != 1 {
+		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
+	}
+	if !strings.Contains(o.bufs.err.String(), "does not match the issuer") || !strings.Contains(o.bufs.err.String(), "no token_endpoint") {
+		t.Errorf("problems not printed as they are:\n%s", o.bufs.err.String())
+	}
+	if len(*o.calls) != 0 {
+		t.Error("the engine started")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
+		t.Error("the config was copied into the checkout")
+	}
+}
+
+func TestUnattendedOIDCFetchErrorsStopWithTheirText(t *testing.T) {
+	for _, err := range []error{sysprobe.ErrCAFile, sysprobe.ErrBadAnswer, sysprobe.ErrURLNotAllowed,
+		errors.Join(sysprobe.ErrUnreachable, sysprobe.ErrUntrustedCertificate)} {
+		repo := t.TempDir()
+		o := runOIDC(t, oidcConfig(t, nil), repo, fail(err))
+		if o.code != 1 {
+			t.Errorf("%v: exit %d, want 1", err, o.code)
+		}
+		if !strings.Contains(o.bufs.err.String(), err.Error()) {
+			t.Errorf("%v: stderr %q lacks the error's text", err, o.bufs.err.String())
+		}
+		if strings.Contains(o.all(), "Warning: this server could not reach") {
+			t.Errorf("%v: an untrusted certificate is not the unreachable warning", err)
+		}
+		if len(*o.calls) != 0 {
+			t.Errorf("%v: the engine started", err)
+		}
+		if _, e := os.Stat(filepath.Join(repo, "deploy.config.env")); e == nil {
+			t.Errorf("%v: the config was copied", err)
+		}
+	}
+}
+
+func TestUnattendedOIDCUnreachableWarnsAndContinues(t *testing.T) {
+	o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), fail(sysprobe.ErrUnreachable))
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	const w = "Warning: this server could not reach the provider now. The install continues, but nobody can sign in until it can.\n"
+	if !strings.Contains(o.bufs.err.String(), w) {
+		t.Errorf("stderr %q lacks the warning", o.bufs.err.String())
+	}
+	if len(*o.calls) != 1 {
+		t.Error("the engine did not run")
+	}
+}
+
+func TestUnattendedOIDCCheckWarningsDoNotStop(t *testing.T) {
+	body := []byte(`{"issuer":"` + goodIssuer + `","authorization_endpoint":"a","token_endpoint":"t","jwks_uri":"j","scopes_supported":["openid"]}`)
+	o := runOIDC(t, oidcConfig(t, nil), t.TempDir(), answer(body))
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if !strings.Contains(o.bufs.err.String(), "Warning: The provider does not list offline_access") {
+		t.Errorf("stderr %q", o.bufs.err.String())
+	}
+}
+
+func TestUnattendedOIDCPostMethodNeedsTheConfigToSayPost(t *testing.T) {
+	cfg := oidcConfig(t, nil)
+	before := readFileT(t, cfg)
+	repo := t.TempDir()
+	o := runOIDC(t, cfg, repo, answer(discovery(`["client_secret_post"]`)))
+	if o.code != 1 {
+		t.Fatalf("exit %d, want 1: %s", o.code, o.all())
+	}
+	const note = "Note: this provider wants the client secret in the request body. Add OIDC_TOKEN_AUTH_METHOD=post to the config.\n"
+	if !strings.Contains(o.all(), note) {
+		t.Errorf("output lacks the note:\n%s", o.all())
+	}
+	if len(*o.calls) != 0 || readFileT(t, cfg) != before {
+		t.Error("something ran or the operator's file changed")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "deploy.config.env")); err == nil {
+		t.Error("the config was copied")
+	}
+
+	// With the setting present, it goes on.
+	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCTokenAuthMethod = "post" }), t.TempDir(), answer(discovery(`["client_secret_post"]`)))
+	if o.code != 0 || strings.Contains(o.all(), "Note:") {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+}
+
+func TestUnattendedOIDCRelativeCAFileResolvedAgainstTheRepo(t *testing.T) {
+	repo := t.TempDir()
+	o := runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = "deploy/oidc-src/idp-ca.pem" }), repo, answer(discovery(`["client_secret_basic"]`)))
+	if o.code != 0 {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if got, want := (*o.fetched)[0][1], filepath.Join(repo, "deploy/oidc-src/idp-ca.pem"); got != want {
+		t.Errorf("CA file passed = %q, want %q", got, want)
+	}
+	abs := filepath.Join(t.TempDir(), "ca.pem")
+	o = runOIDC(t, oidcConfig(t, func(c *config.Config) { c.OIDCCACertFile = abs }), t.TempDir(), answer(discovery(`["client_secret_basic"]`)))
+	if got := (*o.fetched)[0][1]; got != abs {
+		t.Errorf("absolute CA file passed = %q, want %q", got, abs)
+	}
+}
+
+func TestUnattendedOIDCValidationStillFirst(t *testing.T) {
+	cfg := oidcConfig(t, func(c *config.Config) { c.OIDCClientSecret = "" })
+	o := runOIDC(t, cfg, t.TempDir(), answer(nil))
+	if o.code != 1 || !strings.Contains(o.bufs.err.String(), "OIDC_CLIENT_SECRET") {
+		t.Fatalf("exit %d: %s", o.code, o.all())
+	}
+	if len(*o.fetched) != 0 {
+		t.Error("the provider was asked although the config is invalid")
+	}
+}
+
+// The Clerk output is exactly what it was.
+func TestUnattendedClerkOutputUnchanged(t *testing.T) {
+	cfg := validConfig(t)
+	r, _, b := unattendedRegistry(t, scripted{events: []engine.Event{{Kind: engine.OK, ID: "up"}}})
+	var out, errb bytes.Buffer
+	if code := r.Run([]string{"install", "--config", cfg, "--yes", "--repo", t.TempDir()}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	want := "  ✓ up\nProjectAchilles is installed: https://achilles.corp.example.com\nFirst admin: " +
+		clerkadmin.ManualSteps("achilles.corp.example.com") + "\n"
+	if b.out.String() != want || b.err.String() != "" {
+		t.Fatalf("stdout %q stderr %q", b.out.String(), b.err.String())
+	}
+}

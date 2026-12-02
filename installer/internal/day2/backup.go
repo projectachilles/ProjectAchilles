@@ -30,6 +30,12 @@ var backedUpFiles = []struct{ rel, name string }{
 	{"backend/.env", "files/backend.env"},
 }
 
+// oidcCAFile is the private CA file an OIDC install may keep (the deploy
+// script copies OIDC_CA_CERT_FILE there). It is archived when it exists and
+// put back, mode 0644, before the engine re-runs: the backend cannot start
+// without it when the config names it.
+var oidcCAFile = struct{ rel, name string }{"deploy/oidc/ca.pem", "files/oidc-ca.pem"}
+
 // noConfigWarning is printed when a backup has no deploy.config.env: the
 // engine cannot be re-run from it, so it only suits the server it came from.
 const noConfigWarning = "WARNING: this backup has no deploy.config.env; it can be restored only onto this server."
@@ -135,6 +141,12 @@ func Backup(ctx context.Context, d Deps, out string) (path string, err error) {
 		}
 		fmt.Fprintf(w, "  %s\n", f.rel)
 	}
+	if src := filepath.Join(d.RepoDir, filepath.FromSlash(oidcCAFile.rel)); fileExists(src) {
+		if err := copyFile(src, filepath.Join(stage, filepath.FromSlash(oidcCAFile.name)), 0o600); err != nil {
+			return "", err
+		}
+		fmt.Fprintf(w, "  %s\n", oidcCAFile.rel)
+	}
 	mf := fmt.Sprintf("projectachilles backup\ncreated: %s\nhost: %s\ntls_mode: %s\nproject: %s\nvolumes: %s\n",
 		d.now().UTC().Format("2006-01-02T15:04:05Z"), d.Host, d.TLSMode, d.project(), strings.Join(included, " "))
 	if err := os.WriteFile(filepath.Join(stage, manifest), []byte(mf), 0o600); err != nil {
@@ -173,7 +185,7 @@ func Backup(ctx context.Context, d Deps, out string) (path string, err error) {
 		fmt.Fprintf(w, "Format: tar + gzip (the helper image has no zstd)\n")
 	}
 	fmt.Fprintf(w, "\nBackup written: %s\n", final)
-	fmt.Fprintln(w, "WARNING: this file holds secrets (API keys, Clerk and session secrets, certificate keys) and the CA private keys.")
+	fmt.Fprintln(w, "WARNING: this file holds secrets (API keys, sign-in and session secrets, certificate keys) and the CA private keys.")
 	fmt.Fprintln(w, "         Store it encrypted and off this server; anyone who reads it can impersonate your CA.")
 	if _, err := os.Stat(filepath.Join(d.RepoDir, "deploy.config.env")); err != nil {
 		fmt.Fprintln(w, noConfigWarning)
@@ -293,6 +305,15 @@ func Restore(ctx context.Context, d Deps, file string, yes bool) error {
 			return err
 		}
 		fmt.Fprintf(w, "  %s\n", f.rel)
+	}
+	if src := filepath.Join(stage, filepath.FromSlash(oidcCAFile.name)); fileExists(src) {
+		if err := requireRegular(src); err != nil {
+			return err
+		}
+		if err := copyFile(src, filepath.Join(d.RepoDir, filepath.FromSlash(oidcCAFile.rel)), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(w, "  %s\n", oidcCAFile.rel)
 	}
 	if err := setEnvFileValue(filepath.Join(d.RepoDir, ".env"), "COMPOSE_PROJECT_NAME", project); err != nil {
 		return fmt.Errorf("pinning the compose project in .env: %w", err)
@@ -429,6 +450,11 @@ func checkStage(stage string) error {
 func validArchiveName(n string) bool {
 	c := path.Clean(n)
 	return !(path.IsAbs(c) || c == ".." || strings.HasPrefix(c, "../") || strings.HasPrefix(n, "/"))
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func requireRegular(p string) error {
