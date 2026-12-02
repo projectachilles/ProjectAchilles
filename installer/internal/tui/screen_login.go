@@ -683,7 +683,7 @@ func (l *loginScreen) probeLine() string {
 // Apply stores the chosen mode's answers. The other mode's settings go back
 // to what the existing config held (blank without one): the wizard never
 // writes answers of a mode the operator left, and never clears what the
-// existing config held. A Clerk install over a file with no AUTH_MODE
+// existing config held, on Reconfigure and Fresh alike (carryOIDC). A Clerk install over a file with no AUTH_MODE
 // writes none (the file stays as it was before the choice existed).
 func (l *loginScreen) Apply(c *config.Config) {
 	var ex config.Config
@@ -708,6 +708,9 @@ func (l *loginScreen) Apply(c *config.Config) {
 		if l.post {
 			c.OIDCTokenAuthMethod = "post"
 		}
+		if mode, ok := installedMode(l.s); ok && mode == signInOIDC {
+			carryOIDC(c, ex)
+		}
 		c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = ex.ClerkPublishableKey, ex.ClerkSecretKey, ex.AdminEmail
 		return
 	}
@@ -717,6 +720,16 @@ func (l *loginScreen) Apply(c *config.Config) {
 	}
 	c.ClerkPublishableKey, c.ClerkSecretKey, c.AdminEmail = l.pk, l.sk, l.admin
 	restoreOIDC(c, ex)
+}
+
+// carryOIDC puts back the OIDC settings no screen asks for, from an OIDC
+// install's existing config: on Reconfigure they are there already, but Fresh
+// starts from blank, and without OIDC_ORG_ID the backend refuses to start,
+// without OIDC_ROLE_CLAIM nobody maps to a role. The token method has its own
+// rule (Apply).
+func carryOIDC(c *config.Config, ex config.Config) {
+	c.OIDCScopes, c.OIDCRoleClaim, c.OIDCOrgID, c.OIDCLogout = ex.OIDCScopes, ex.OIDCRoleClaim, ex.OIDCOrgID, ex.OIDCLogout
+	c.OIDCSessionIdleMinutes, c.OIDCSessionMaxHours, c.OIDCRevalidateMinutes = ex.OIDCSessionIdleMinutes, ex.OIDCSessionMaxHours, ex.OIDCRevalidateMinutes
 }
 
 // restoreOIDC puts every OIDC setting back to ex's.

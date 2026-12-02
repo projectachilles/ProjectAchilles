@@ -131,3 +131,14 @@ func mask(v string) string {
 	}
 	return maskMark + string(r[len(r)-4:])
 }
+
+// maskOIDCSecret shows the OIDC client secret as •••• plus its last four
+// characters only when it is at least 20 characters long: a shorter secret
+// loses too much to the tail. (mask, the Clerk key's rule, is unchanged.)
+func maskOIDCSecret(v string) string {
+	r := []rune(strings.TrimSpace(v))
+	if len(r) < 20 {
+		return maskMark
+	}
+	return maskMark + string(r[len(r)-4:])
+}
