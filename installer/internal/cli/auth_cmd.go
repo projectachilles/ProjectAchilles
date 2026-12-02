@@ -572,7 +572,11 @@ func authSetCmd(dio day2IO) Handler {
 		if switching {
 			env = []string{switchAuthModeEnv}
 		}
-		if err := writeAndRunAuth(ctx, dio, root, cfgPath, *caDir, nw, switching, env...); err != nil {
+		from, to := "", ""
+		if switching {
+			from, to = "clerk", "oidc"
+		}
+		if err := writeAndRunAuth(ctx, dio, root, cfgPath, *caDir, nw, from, to, env...); err != nil {
 			return err
 		}
 		if switching || old.OIDCIssuer != nw.OIDCIssuer || old.OIDCRoleMap != nw.OIDCRoleMap || old.AchillesDomain != nw.AchillesDomain {
@@ -631,7 +635,7 @@ func authSwitchToClerk(ctx context.Context, dio day2IO, root, cfgPath, caDir str
 		fmt.Fprintln(dio.stdout, authNothingChanged)
 		return nil
 	}
-	if err := writeAndRunAuth(ctx, dio, root, cfgPath, caDir, nw, false, switchAuthModeEnv); err != nil {
+	if err := writeAndRunAuth(ctx, dio, root, cfgPath, caDir, nw, "oidc", "clerk", switchAuthModeEnv); err != nil {
 		return err
 	}
 	fmt.Fprintln(dio.stdout, clerkAgain)
@@ -711,12 +715,13 @@ func interrupted(ctx context.Context) error {
 }
 
 // writeAndRunAuth writes nw (the previous file kept as .bak) and re-runs
-// the deploy script with env added to that run. When the run does not end
-// well it says why and how to go back (and, after a switch to OIDC, how to
-// go back to Clerk): the script ran and failed (its own lines are printed
-// above, exit 1); it could not be started (the cause, exit 1); or it was
-// interrupted (exit 130).
-func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, toOIDC bool, env ...string) error {
+// the deploy script with env added to that run. from and to are the
+// sign-in modes of a switch ("" for a plain auth set). When the run does not
+// end well it says why: the script ran and failed (its own lines are
+// printed above, exit 1); it could not be started (the cause, exit 1); or it
+// was interrupted (exit 130). Then how to go on: after a switch, the one
+// route that works, read from what backend/.env says now (switchRecovery).
+func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir string, nw config.Config, from, to string, env ...string) error {
 	if err := interrupted(ctx); err != nil {
 		return err
 	}
@@ -730,18 +735,18 @@ func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir strin
 	bin := filepath.Join(root, "achilles-installer")
 	back := " To go back: copy it over deploy.config.env and run " +
 		fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
-	if toOIDC {
-		back += " To go back to Clerk: " + strings.Join(tui.SwitchModeCommand(root, "clerk"), " ")
-	}
 	const newSettings = "The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak."
+	var lead, generic string
+	code := 1
 	var ee *exitError
 	switch {
 	case ctx.Err() != nil || (errors.As(err, &ee) && ee.code == 130):
-		return exitWith(130, errors.New("Interrupted. The settings in deploy.config.env are the new ones and the console has not been restarted with them; "+
-			"the previous file is deploy.config.env.bak."+back))
+		code, lead = 130, "Interrupted. "
+		generic = "The settings in deploy.config.env are the new ones and the console has not been restarted with them; " +
+			"the previous file is deploy.config.env.bak." + back
 	case errors.As(err, &ee):
 		// The script ran: its failure is in the lines printed above.
-		return exitWith(1, errors.New("The deploy script failed. "+newSettings+back))
+		lead, generic = "The deploy script failed. ", newSettings+back
 	default:
 		// It never started: the runner could not be made or the script
 		// could not be launched.
@@ -749,7 +754,54 @@ func writeAndRunAuth(ctx context.Context, dio day2IO, root, cfgPath, caDir strin
 		if !strings.HasSuffix(cause, ".") {
 			cause += "."
 		}
-		return exitWith(1, errors.New(cause+" "+newSettings+back))
+		lead, generic = cause+" ", newSettings+back
+	}
+	if from != "" {
+		if r := switchRecovery(root, cfgPath, from, to); r != "" {
+			return exitWith(code, errors.New(lead+r))
+		}
+	}
+	return exitWith(code, errors.New(lead+generic))
+}
+
+// modeName is a sign-in mode as the texts name it.
+func modeName(mode string) string {
+	if mode == "oidc" {
+		return "OIDC"
+	}
+	return "Clerk"
+}
+
+// switchRecovery is how to go on after a switch from one mode to another
+// whose run did not end well, read from backend/.env after the run ("" when
+// it cannot be read: the caller's generic text). Each sentence names only a
+// route the installer accepts in that state:
+//   - backend/.env says the new mode: the install and deploy.config.env
+//     agree, so auth set takes either way (the .bak must not be copied back:
+//     the install and the file would then disagree, and both install and
+//     auth set refuse that);
+//   - it says the old mode: only deploy.config.env changed, so undoing is
+//     copying the .bak back, and nothing needs to run.
+func switchRecovery(root, cfgPath, from, to string) string {
+	installed, ok := config.InstalledMode(root)
+	switch {
+	case !ok:
+		return ""
+	case installed == to:
+		bin := filepath.Join(root, "achilles-installer")
+		// A plain auth set changes OIDC settings; a Clerk install has none to
+		// change, so the deploy script is re-run on the file as it is.
+		retry := "sudo " + bin + " auth set"
+		if to == "clerk" {
+			retry = fmt.Sprintf("sudo %s install --config %s --yes", bin, cfgPath)
+		}
+		return fmt.Sprintf("The install is now set to %s, but the console did not start with it. "+
+			"To try again after fixing the cause: %s To go back to %s: %s",
+			modeName(to), retry, modeName(from), strings.Join(tui.SwitchModeCommand(root, from), " "))
+	default:
+		return "The install still signs in with " + modeName(from) + "; only deploy.config.env was changed. " +
+			"To undo: copy deploy.config.env.bak over deploy.config.env. " +
+			"To try the switch again after fixing the cause: copy it back first, then run this command again."
 	}
 }
 

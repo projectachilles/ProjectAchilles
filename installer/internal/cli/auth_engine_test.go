@@ -57,7 +57,8 @@ func TestAuthSetEngineEndings(t *testing.T) {
 			want := "achilles-installer auth set: " + ec.lead + ec.settings +
 				" To go back: copy it over deploy.config.env and run sudo " + bin + " install --config " + cfg + " --yes"
 			if switching {
-				want += " To go back to Clerk: sudo " + bin + " auth set --mode clerk"
+				// backend/.env untouched: the install still signs in with Clerk.
+				want = "achilles-installer auth set: " + ec.lead + stillOldRoute("Clerk")
 			}
 			want += "\n"
 			if res.code != ec.code || !strings.HasSuffix(res.err, want) {
@@ -76,7 +77,8 @@ func TestAuthSetEngineEndings(t *testing.T) {
 	}
 }
 
-// The switch to Clerk ends the same three ways, with no line about Clerk.
+// The switch to Clerk ends the same three ways; with backend/.env untouched
+// the install still signs in with OIDC, and only the undo route is named.
 func TestAuthSwitchToClerkEngineEndings(t *testing.T) {
 	for _, ec := range engineCases {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -85,7 +87,7 @@ func TestAuthSwitchToClerkEngineEndings(t *testing.T) {
 		repo := authRepo(t, "oidc", oidcWithClerkCfg)
 		res := runAuth(t, repo, o, "auth", "set", "--mode", "clerk", "--yes")
 		cancel()
-		if res.code != ec.code || !strings.Contains(res.err, ec.lead+ec.settings) || strings.Contains(res.err, "To go back to Clerk") {
+		if res.code != ec.code || !strings.Contains(res.err, ec.lead+stillOldRoute("OIDC")) || strings.Contains(res.err, "To go back") {
 			t.Errorf("%s: exit %d: %s", ec.name, res.code, res.all())
 		}
 	}

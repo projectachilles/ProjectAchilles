@@ -330,10 +330,8 @@ func TestAuthSwitchToOIDCPromptAndEngineFailure(t *testing.T) {
 
 	res = runAuth(t, repo, authOpts{stdin: newSecret + "\n", engineErr: exitCode(3)}, toOIDC...)
 	cfg := filepath.Join(repo, "deploy.config.env")
-	bin := filepath.Join(repo, "achilles-installer")
-	want := "The deploy script failed. The settings in deploy.config.env are the new ones; the previous file is deploy.config.env.bak. " +
-		"To go back: copy it over deploy.config.env and run sudo " + bin + " install --config " + cfg + " --yes" +
-		" To go back to Clerk: sudo " + bin + " auth set --mode clerk"
+	// backend/.env was not rewritten: the install still signs in with Clerk.
+	want := "The deploy script failed. " + stillOldRoute("Clerk")
 	if res.code != 1 || !strings.Contains(res.err, want) {
 		t.Fatalf("exit %d, stderr lacks %q:\n%s", res.code, want, res.all())
 	}
