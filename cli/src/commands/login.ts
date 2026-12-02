@@ -161,7 +161,7 @@ const LOGOUT_TIMEOUT_MS = 3000;
 
 /**
  * Ask the server to end the sign-in this refresh token belongs to. True only
- * when it confirmed; any failure (no answer in time, an older server without
+ * when it confirmed with `{"success":true}`; any failure (no answer in time, an older server without
  * the route, a 5xx) is false and never an error.
  */
 async function endSignInOnServer(serverUrl: string, refreshToken: string): Promise<boolean> {
@@ -174,7 +174,11 @@ async function endSignInOnServer(serverUrl: string, refreshToken: string): Promi
       body: JSON.stringify({ refresh_token: refreshToken }),
       signal: controller.signal,
     });
-    return response.ok;
+    if (!response.ok) return false;
+    // A proxy or captive portal can answer 200 for the server: only its own
+    // JSON confirmation counts. The body is read under the same time limit.
+    const body = (await response.json()) as { success?: unknown } | null;
+    return body?.success === true;
   } catch {
     return false;
   } finally {

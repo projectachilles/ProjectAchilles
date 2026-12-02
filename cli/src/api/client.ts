@@ -220,7 +220,10 @@ class HttpClient {
    * May the refreshed tokens be written over the file? Not when it is gone (a
    * logout) or holds another sign-in. A file that is there but cannot be read
    * is read once more; if it still cannot be read it is overwritten, because
-   * dropping the new tokens would lose the sign-in.
+   * dropping the new tokens would lose the sign-in. The cost: an unreadable
+   * file could be another sign-in, which is then overwritten; it is useless to
+   * this user while unreadable, and with atomic renames a file that stays
+   * unreadable is corruption or a permission problem.
    */
   private async stillOurs(stored: StoredTokens, authFile: string): Promise<boolean> {
     if (!existsSync(authFile)) return false;

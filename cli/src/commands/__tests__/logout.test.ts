@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, existsSync, readdirSync, writeFileSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -93,6 +93,17 @@ describe('achilles logout', () => {
     expect(lines).toEqual([{ kind: 'warn', text: NOT_TOLD }]);
   });
 
+  it.each([
+    ['a 200 with an HTML body (a captive portal)', () => Promise.resolve(new Response('<html>Welcome</html>', { status: 200, headers: { 'content-type': 'text/html' } }))],
+    ['a 200 with success false', () => Promise.resolve(json(200, { success: false }))],
+  ])('%s is not the server answering', async (_name, answer) => {
+    saveTokens(TOKENS);
+    fetchMock.mockImplementation(answer);
+    await logout();
+    expect(existsSync(AUTH_FILE())).toBe(false);
+    expect(lines).toEqual([{ kind: 'warn', text: NOT_TOLD }]);
+  });
+
   it('gives up on a server that does not answer within 3 seconds', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     saveTokens(TOKENS);
@@ -125,7 +136,10 @@ describe('achilles logout', () => {
 
   it('removes leftover temporary token files', async () => {
     saveTokens(TOKENS);
-    writeFileSync(join(dir.path, '.auth-123-abcdef0123456789.tmp'), JSON.stringify(TOKENS), { mode: 0o600 });
+    const old = join(dir.path, '.auth-123-abcdef0123456789.tmp');
+    writeFileSync(old, JSON.stringify(TOKENS), { mode: 0o600 });
+    const longAgo = new Date(Date.now() - 10 * 60_000);
+    utimesSync(old, longAgo, longAgo);
     writeFileSync(join(dir.path, 'config.json'), '{}');
     fetchMock.mockResolvedValue(json(200, { success: true }));
     await logout();

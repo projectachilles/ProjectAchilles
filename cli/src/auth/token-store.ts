@@ -3,7 +3,7 @@
  * Tokens are stored as plain JSON (file permissions 0600 restrict access).
  */
 
-import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync, readdirSync } from 'fs';
+import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, renameSync, chmodSync, readdirSync, statSync } from 'fs';
 import { dirname, join } from 'path';
 import { randomBytes } from 'crypto';
 import { CONFIG_DIR, TOKEN_REFRESH_MARGIN_MS, LAST_TOKEN_MARGIN_MS, LAST_TOKEN_SLACK_MS } from '../config/constants.js';
@@ -95,6 +95,12 @@ export function saveTokens(tokens: StoredTokens, authFile: string = getAuthFileP
   }
 }
 
+/**
+ * A temporary file younger than this may be another terminal's save in
+ * progress; a crash leftover is old by definition.
+ */
+const STALE_TMP_MS = 60_000;
+
 export function clearTokens(): void {
   const authFile = getAuthFilePath();
   if (existsSync(authFile)) {
@@ -107,7 +113,11 @@ export function clearTokens(): void {
   try { names = readdirSync(folder); } catch { /* no folder, nothing left over */ }
   for (const name of names) {
     if (!/^\.auth-.*\.tmp$/.test(name)) continue;
-    try { unlinkSync(join(folder, name)); } catch { /* already gone */ }
+    const path = join(folder, name);
+    try {
+      if (Date.now() - statSync(path).mtimeMs <= STALE_TMP_MS) continue;
+    } catch { continue; /* cannot be read: leave it alone */ }
+    try { unlinkSync(path); } catch { /* already gone */ }
   }
 }
 

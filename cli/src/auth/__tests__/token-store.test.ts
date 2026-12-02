@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, mkdirSync, readFileSync } from 'fs';
+import { mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, mkdirSync, readFileSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -20,7 +20,7 @@ vi.mock('fs', async (importOriginal) => {
 const realRename = (await vi.importActual<typeof import('fs')>('fs')).renameSync;
 const fsError = (code: string) => Object.assign(new Error(`${code}: busy`), { code });
 
-const { saveTokens, loadTokens } = await import('../token-store.js');
+const { saveTokens, loadTokens, clearTokens } = await import('../token-store.js');
 
 const TOKENS = {
   access_token: 'a', refresh_token: 'r', expires_at: '2030-01-01T00:00:00.000Z',
@@ -98,5 +98,19 @@ describe('saveTokens', () => {
       expect(() => saveTokens(NEW)).toThrow();
       expect(readdirSync(dir.path)).toEqual(['auth.json']);
     });
+  });
+});
+
+describe('clearTokens', () => {
+  it('removes the real file, and a leftover older than 60 seconds, but keeps a fresh temporary file', () => {
+    saveTokens(TOKENS);
+    const stale = join(dir.path, '.auth-1-aaaaaaaaaaaaaaaa.tmp');
+    const fresh = join(dir.path, '.auth-2-bbbbbbbbbbbbbbbb.tmp');
+    writeFileSync(stale, '{}');
+    writeFileSync(fresh, '{}');
+    const longAgo = new Date(Date.now() - 61_000);
+    utimesSync(stale, longAgo, longAgo);
+    clearTokens();
+    expect(readdirSync(dir.path)).toEqual(['.auth-2-bbbbbbbbbbbbbbbb.tmp']);
   });
 });
