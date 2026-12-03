@@ -274,7 +274,6 @@ export default function AgentsPage() {
   async function handleTriggerUpdate(agentIds: string[]): Promise<void> {
     try {
       const taskIds = await agentApi.triggerUpdate({
-        org_id: 'default',
         agent_ids: agentIds,
       });
       if (taskIds.length > 0) {
@@ -334,7 +333,7 @@ export default function AgentsPage() {
                 Generate enrollment tokens and per-platform install commands
               </DialogDescription>
             </DialogHeader>
-            <EnrollmentSection orgId="default" />
+            <EnrollmentSection />
           </DialogContent>
         </Dialog>
 

@@ -47,7 +47,6 @@ export default function UninstallDialog({
     setError(null);
     try {
       await agentApi.createUninstallTasks({
-        org_id: 'default',
         agent_ids: agents.map((a) => a.id),
         cleanup,
       });

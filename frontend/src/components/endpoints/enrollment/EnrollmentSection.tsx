@@ -25,7 +25,8 @@ import { ManagementToolPanel, type ManagementToolPanelProps } from './Management
 import { getLatestPerPlatform } from '@/pages/endpoints/utils/versionHelpers';
 
 interface EnrollmentSectionProps {
-  orgId: string;
+  /** Leave out to use the caller's organization (the server decides). */
+  orgId?: string;
 }
 
 type TokenStatus = 'expired' | 'exhausted' | 'active';
@@ -198,13 +199,16 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
   const platforms = readiness.status === 'ready' ? readiness.data.platforms : null;
   const noBinary = readiness.status === 'ready' && !readiness.data.any_ready;
 
+  const [tokensError, setTokensError] = useState(false);
   const fetchTokens = useCallback(async () => {
     setLoading(true);
     try {
       const result = await agentApi.listTokens(orgId);
       setTokens(result);
+      setTokensError(false);
     } catch (err) {
       console.error('Failed to fetch tokens:', err);
+      setTokensError(true);
     } finally {
       setLoading(false);
     }
@@ -218,7 +222,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
     setCreating(true);
     try {
       const result = await agentApi.createToken({
-        org_id: orgId,
+        ...(orgId ? { org_id: orgId } : {}),
         ttl_hours: parseInt(ttlHours) || 24,
         max_uses: parseInt(maxUses) || 1,
       });
@@ -338,6 +342,11 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
           </div>
         </CardHeader>
         <CardContent>
+          {tokensError && (
+            <Alert variant="destructive" className="mb-4">
+              Could not load the enrollment tokens.
+            </Alert>
+          )}
           <Table>
             <TableHeader>
               <TableRow>
@@ -350,7 +359,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
               </TableRow>
             </TableHeader>
             <TableBody>
-              {tokens.length === 0 ? (
+              {tokens.length === 0 && tokensError ? null : tokens.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-muted-foreground py-4">
                     No tokens found
