@@ -26,7 +26,7 @@ describe('EnrollmentSection and the organization', () => {
   it('shows an error, not an empty list, when the tokens cannot be loaded', async () => {
     api.listTokens.mockRejectedValue(new Error('403'));
     render(<EnrollmentSection />);
-    expect(await screen.findByText('Could not load the enrollment tokens.')).toBeTruthy();
+    expect(await screen.findByText('Could not load the enrollment tokens. 403')).toBeTruthy();
     expect(screen.queryByText(/no tokens found/i)).toBeNull();
   });
 
@@ -36,7 +36,7 @@ describe('EnrollmentSection and the organization', () => {
     render(<EnrollmentSection />);
     await screen.findByText(/no tokens found/i);
     await userEvent.click(screen.getByRole('button', { name: /generate token/i }));
-    expect(await screen.findByText('Could not create the enrollment token.')).toBeTruthy();
+    expect(await screen.findByText('Could not create the enrollment token. 403')).toBeTruthy();
   });
 
   it('sends no org_id when none is given: lists and creates in the caller organization', async () => {

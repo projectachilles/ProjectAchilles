@@ -15,6 +15,7 @@ import {
   TableHead,
   TableCell,
 } from '@/components/shared/ui/Table';
+import { errorText } from '@/pages/endpoints/utils/errorText';
 import { agentApi } from '@/services/api/agent';
 import type { AgentVersion, EnrollmentToken, PlatformReadiness } from '@/types/agent';
 import { useInstallReadiness } from '@/hooks/useInstallReadiness';
@@ -199,17 +200,17 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
   const platforms = readiness.status === 'ready' ? readiness.data.platforms : null;
   const noBinary = readiness.status === 'ready' && !readiness.data.any_ready;
 
-  const [tokensError, setTokensError] = useState(false);
-  const [createError, setCreateError] = useState(false);
+  const [tokensError, setTokensError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const fetchTokens = useCallback(async () => {
     setLoading(true);
     try {
       const result = await agentApi.listTokens(orgId);
       setTokens(result);
-      setTokensError(false);
+      setTokensError(null);
     } catch (err) {
       console.error('Failed to fetch tokens:', err);
-      setTokensError(true);
+      setTokensError(errorText('Could not load the enrollment tokens.', err));
     } finally {
       setLoading(false);
     }
@@ -221,7 +222,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
 
   async function handleCreate(): Promise<void> {
     setCreating(true);
-    setCreateError(false);
+    setCreateError(null);
     try {
       const result = await agentApi.createToken({
         ...(orgId ? { org_id: orgId } : {}),
@@ -234,7 +235,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
       fetchTokens();
     } catch (err) {
       console.error('Failed to create token:', err);
-      setCreateError(true);
+      setCreateError(errorText('Could not create the enrollment token.', err));
     } finally {
       setCreating(false);
     }
@@ -305,7 +306,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
           </div>
           {createError && (
             <Alert variant="destructive" className="mt-3">
-              Could not create the enrollment token.
+              {createError}
             </Alert>
           )}
           {noBinary && (
@@ -352,7 +353,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
         <CardContent>
           {tokensError && (
             <Alert variant="destructive" className="mb-4">
-              Could not load the enrollment tokens.
+              {tokensError}
             </Alert>
           )}
           <Table>
