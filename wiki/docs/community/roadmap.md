@@ -48,6 +48,7 @@ Carried over to Q3: agent groups and tagging, custom dashboard builder, enhanced
 - Console identity (code, name and colour per install)
 - Agent update safety checks, per-OS test binaries, and capacity work for fleets of thousands of agents
 - Console rebuilt on the f0 design language (single dark theme)
+- Sign-in through your organization's own identity provider (OpenID Connect: Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../deployment/oidc-active-directory); AD FS is not supported today) for server installs (the Server Installer; other one-origin installs by hand), with roles from a claim, break-glass access and installer support. Clerk stays the default and the only option on Vercel, and Entra ID can still be used through a Clerk enterprise connection ([Microsoft Entra ID SSO](../user-guide/authentication/entra-id-sso)). See [OIDC Sign-in](../deployment/oidc-sign-in)
 
 ## Planned
 
@@ -63,28 +64,6 @@ Not yet scheduled. The quarters these were first listed under have passed.
 - Community test marketplace
 
 *Deferred:* multi-tenancy. One install per organization is the supported separation model; what shared installs would need is tracked in [#715](https://github.com/projectachilles/ProjectAchilles/issues/715).
-
-## Built on request
-
-These are designed but not scheduled. Each one is built when an organization needs it, so tell us if you do.
-
-### Sign-in without Clerk (generic OIDC) \{#sign-in-without-clerk}
-
-ProjectAchilles signs people in with [Clerk](https://clerk.com). Today, organizations that use Microsoft Entra ID can keep their own accounts, MFA and Conditional Access through a Clerk enterprise connection: see [Microsoft Entra ID SSO](../user-guide/authentication/entra-id-sso).
-
-What that doesn't cover is an install that can't depend on a hosted sign-in service, such as an air-gapped network. For those, the plan is an alternative sign-in for self-hosted installs:
-
-- **Generic OpenID Connect**, so it works with Entra ID, AD FS, Keycloak and other providers. ProjectAchilles never handles passwords and does not connect to Active Directory over LDAP.
-- **Chosen per install.** Clerk stays the default, and the only option for Vercel and hosted installs.
-- **Roles from a claim** your identity provider sends, mapped to the existing `admin`, `operator`, `analyst` and `explorer` roles.
-
-It gets built when one of these happens:
-
-- an organization tells us Clerk prevents them from adopting ProjectAchilles;
-- someone needs an install with no internet access;
-- Clerk's pricing or terms change in a way that hurts self-hosted installs.
-
-If one of these is you, open a [GitHub Discussion](https://github.com/projectachilles/ProjectAchilles/discussions) with the "feature-request" label and say which identity provider you use.
 
 ## Contributing to the Roadmap
 

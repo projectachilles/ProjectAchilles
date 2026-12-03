@@ -6,10 +6,12 @@ description: Step-by-step Clerk Dashboard setup for ProjectAchilles — create t
 
 # Clerk Setup
 
-ProjectAchilles signs people in with [Clerk](https://clerk.com). Every
-deployment, from the [Server Installer](./server-installer) to Docker Compose,
-Fly.io, Render and Vercel, needs one Clerk application set up as on
-this page. It takes about 15 minutes in the Clerk Dashboard
+ProjectAchilles signs people in with [Clerk](https://clerk.com) by default.
+Every deployment that uses Clerk, from the [Server Installer](./server-installer)
+to Docker Compose, Fly.io, Render and Vercel, needs one Clerk application set up
+as on this page. Clerk is one of two sign-in modes: a server install can instead
+sign people in through your organization's own identity provider, with no
+Clerk application ([OIDC Sign-in](./oidc-sign-in)). It takes about 15 minutes in the Clerk Dashboard
 ([dashboard.clerk.com](https://dashboard.clerk.com)).
 
 When you're done you have:

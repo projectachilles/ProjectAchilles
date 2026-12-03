@@ -58,7 +58,7 @@ These features shipped since the v1.0.0 release:
 
 ---
 
-## Completed (Aug–Nov 2026)
+## Completed (Aug–Dec 2026)
 
 - &check; **EDR Integrations** — CrowdStrike Falcon, SentinelOne and Sophos Central next to Microsoft Defender, each with alert correlation and auto-resolve
 - &check; **Evidence-Based Verdicts** — Protected / Prevented / Detected from the EDR's own evidence per stage; EDR-killed runs and launch blocks counted as protection
@@ -71,6 +71,7 @@ These features shipped since the v1.0.0 release:
 - &check; **Console Identity** — Code, name and colour per install
 - &check; **Agent Hardening** — Update safety checks, per-OS test binaries, capacity work for fleets of thousands of agents
 - &check; **f0 Design Language** — Console rebuilt on a single dark theme
+- &check; **Sign-in without Clerk (OIDC)** — Server installs (the Server Installer; other one-origin installs by hand) can sign in through the organization's own identity provider over OpenID Connect (Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../wiki/docs/deployment/oidc-active-directory.md); AD FS is not supported today), with roles from a claim, break-glass access and installer support (`achilles-installer auth`). Clerk stays the default and the only option on Vercel; Entra ID can still be used through a Clerk enterprise connection ([guide](../wiki/docs/user-guide/authentication/entra-id-sso.md)). See [OIDC Sign-in](../wiki/docs/deployment/oidc-sign-in.md)
 
 ---
 
@@ -108,22 +109,6 @@ These features shipped since the v1.0.0 release:
 - &empty; SIEM connectors (Splunk, Microsoft Sentinel)
 - &empty; Microsoft Teams webhook notifications
 - &empty; Ticketing system integration (Jira, ServiceNow)
-
----
-
-## Built on Request
-
-Designed but not scheduled. Each is built when an organization needs it.
-
-### Sign-in without Clerk (generic OIDC)
-
-ProjectAchilles signs people in with Clerk. Organizations that use Microsoft Entra ID can already keep their own accounts, MFA and Conditional Access through a Clerk enterprise connection ([guide](../wiki/docs/user-guide/authentication/entra-id-sso.md)). That doesn't cover an install that can't depend on a hosted sign-in service, such as an air-gapped network.
-
-- &empty; **Generic OpenID Connect sign-in for self-hosted installs** — works with Entra ID, AD FS, Keycloak and other providers; no password handling and no LDAP in ProjectAchilles
-- &empty; Chosen per install; Clerk stays the default, and the only option for Vercel and hosted installs
-- &empty; Roles from an identity-provider claim, mapped to the existing `admin` / `operator` / `analyst` / `explorer` roles
-
-**Triggers:** an organization says Clerk prevents adoption; someone needs an install with no internet access; Clerk's pricing or terms change in a way that hurts self-hosted installs. If one of these is you, open a [GitHub Discussion](https://github.com/projectachilles/ProjectAchilles/discussions) and say which identity provider you use.
 
 ---
 
