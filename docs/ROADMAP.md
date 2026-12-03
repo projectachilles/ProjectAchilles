@@ -71,7 +71,7 @@ These features shipped since the v1.0.0 release:
 - &check; **Console Identity** — Code, name and colour per install
 - &check; **Agent Hardening** — Update safety checks, per-OS test binaries, capacity work for fleets of thousands of agents
 - &check; **f0 Design Language** — Console rebuilt on a single dark theme
-- &check; **Sign-in without Clerk (OIDC)** — Self-hosted installs can sign in through the organization's own identity provider over OpenID Connect (Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../wiki/docs/deployment/oidc-active-directory.md); AD FS is not supported today), with roles from a claim, break-glass access and installer support (`achilles-installer auth`). Clerk stays the default and the only option on Vercel; Entra ID can still be used through a Clerk enterprise connection ([guide](../wiki/docs/user-guide/authentication/entra-id-sso.md)). See [OIDC Sign-in](../wiki/docs/deployment/oidc-sign-in.md)
+- &check; **Sign-in without Clerk (OIDC)** — Server installs (the Server Installer; other one-origin installs by hand) can sign in through the organization's own identity provider over OpenID Connect (Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../wiki/docs/deployment/oidc-active-directory.md); AD FS is not supported today), with roles from a claim, break-glass access and installer support (`achilles-installer auth`). Clerk stays the default and the only option on Vercel; Entra ID can still be used through a Clerk enterprise connection ([guide](../wiki/docs/user-guide/authentication/entra-id-sso.md)). See [OIDC Sign-in](../wiki/docs/deployment/oidc-sign-in.md)
 
 ---
 

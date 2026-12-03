@@ -175,10 +175,13 @@ who the first administrator is: whoever holds `admin` in the `roles` claim.
 
 ### Unattended install
 
-In `deploy.config.env`:
+Write a full `deploy.config.env` (see
+[Server Installer: unattended install](./server-installer#unattended-install)),
+with these lines in place of the three Clerk lines (`CLERK_PUBLISHABLE_KEY`,
+`CLERK_SECRET_KEY`, `ADMIN_EMAIL`):
 
 ```bash
-AUTH_MODE=oidc
+AUTH_MODE='oidc'
 OIDC_ISSUER='https://login.microsoftonline.com/<tenant-id>/v2.0'
 OIDC_CLIENT_ID='<client-id>'
 OIDC_CLIENT_SECRET='<client-secret>'

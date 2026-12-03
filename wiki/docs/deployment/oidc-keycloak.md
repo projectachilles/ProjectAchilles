@@ -13,8 +13,9 @@ CLI, a disabled user losing access at the next re-check, a Keycloak outage,
 refresh-token rotation, break-glass, and Keycloak behind a private
 certificate authority.
 
-Keycloak is also the validated way to sign in with Active Directory
-accounts: see [Active Directory](./oidc-active-directory).
+Keycloak is also the supported way to sign in with Active Directory
+accounts, through LDAP user federation (not yet tested against AD): see
+[Active Directory](./oidc-active-directory).
 
 You need the console's address, for example `https://achilles.example.com`.
 The **redirect URI** is that address plus `/api/auth/oidc/callback`.
@@ -156,10 +157,13 @@ way as the ProjectAchilles root).
 In the installer wizard, choose **Your identity provider (OIDC)** on the
 Login screen and fill in the provider name, the issuer, the client ID, the
 client secret, the role map and, if needed, the private CA file. Unattended,
-in `deploy.config.env`:
+write a full `deploy.config.env` (see
+[Server Installer: unattended install](./server-installer#unattended-install)),
+with these lines in place of the three Clerk lines (`CLERK_PUBLISHABLE_KEY`,
+`CLERK_SECRET_KEY`, `ADMIN_EMAIL`):
 
 ```bash
-AUTH_MODE=oidc
+AUTH_MODE='oidc'
 OIDC_ISSUER='https://keycloak.example.org/realms/<realm>'
 OIDC_CLIENT_ID='achilles'
 OIDC_CLIENT_SECRET='<client-secret>'

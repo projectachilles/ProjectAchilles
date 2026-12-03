@@ -106,7 +106,7 @@ Collect these from IT before running the installer.
 | **Subnets and network firewalls** | Network | Endpoints and browsers must reach **TCP 80, TCP 443 and UDP 443** on the server. Port 80 carries the root download and the HTTPS redirect. | `10.0.0.0/16` |
 | **GPO owner** | AD / GPO | Imports `root.cer` into a GPO linked to the endpoint OUs (section 7). | |
 | **Clerk app** | You + whoever edits public DNS | Production keys need a public domain you own and Clerk's DNS records in its public zone; private-only names use development keys (section 4). | `pk_live_XXX` / `pk_test_XXX` |
-| **Outbound internet** from the server | Network | Image pulls and builds, GitHub, Clerk: see the allow-list below. Browsers need to reach Clerk too. | |
+| **Outbound internet** from the server | Network | Image pulls and builds, GitHub, Clerk (or, on an OIDC install, your identity provider): see the allow-list below. Browsers need to reach Clerk (or the provider) too. | |
 | **Or, instead of Clerk: an identity provider app** | Identity team | An application registered at your provider (Entra ID or Keycloak; for Active Directory, Keycloak in front of AD, see [OIDC with Active Directory](../../wiki/docs/deployment/oidc-active-directory.md); AD FS is not supported today): issuer URL, client ID and client secret, redirect URI `https://<hostname>/api/auth/oidc/callback`, and the console's roles assigned there. The Clerk rows then do not apply. See [OIDC Sign-in](../../wiki/docs/deployment/oidc-sign-in.md). | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
 | **Software distribution** (optional) | Endpoint team | Intune, SCCM or an RMM tool to run the bootstrap script at scale, with the enrollment token passed at run time. | |
 
@@ -124,6 +124,7 @@ Collect these from IT before running the installer.
 | `go.dev`, `dl.google.com` | The backend image build downloads Go from `go.dev/dl`, which redirects to `dl.google.com` |
 | `registry.npmjs.org`, `deb.debian.org`, `dl-cdn.alpinelinux.org` | npm and OS packages during the image builds |
 | `api.clerk.com`, your Clerk Frontend API host | Session verification; the installer also probes the Frontend API host (section 4) |
+| OIDC installs, instead of Clerk: your identity provider's issuer host (for Entra ID `login.microsoftonline.com`) | The provider's discovery document, keys and token endpoint (sign-in and the regular re-check). Browsers must reach the provider's sign-in page too |
 
 The server's own package mirrors (for `git`, `curl`, `make`) come on top.
 

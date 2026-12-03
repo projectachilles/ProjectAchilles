@@ -108,7 +108,7 @@ Let's Encrypt certificate, and agents connect over the internet.
 | **Network firewalls** | Network | Endpoints and browsers must reach **TCP 80, TCP 443 and UDP 443** on the server. Port 80 carries the root download and the HTTPS redirect. |
 | **GPO owner** | AD / GPO | Imports `root.cer` into a GPO linked to the endpoint OUs. |
 | **Clerk app** | You + whoever edits public DNS | Production keys need a public domain you own; private-only names use development keys. |
-| **Outbound internet** from the server | Network | Image pulls and builds, GitHub, Clerk: see the allow-list below. Browsers need to reach Clerk too. |
+| **Outbound internet** from the server | Network | Image pulls and builds, GitHub, Clerk (or, on an OIDC install, your identity provider): see the allow-list below. Browsers need to reach Clerk (or the provider) too. |
 
 **Outbound allow-list for the server** (HTTPS unless noted):
 
@@ -124,6 +124,7 @@ Let's Encrypt certificate, and agents connect over the internet.
 | `go.dev`, `dl.google.com` | The backend image build downloads Go from `go.dev/dl`, which redirects to `dl.google.com` |
 | `registry.npmjs.org`, `deb.debian.org`, `dl-cdn.alpinelinux.org` | npm and OS packages during the image builds |
 | `api.clerk.com`, your Clerk Frontend API host | Session verification; the installer also probes the Frontend API host |
+| OIDC installs, instead of Clerk: your identity provider's issuer host (for Entra ID `login.microsoftonline.com`) | The provider's discovery document, keys and token endpoint (sign-in and the regular re-check). Browsers must reach the provider's sign-in page too |
 
 The server's own package mirrors (for `git`, `curl`, `make`) come on top.
 

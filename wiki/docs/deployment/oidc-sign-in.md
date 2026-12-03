@@ -41,10 +41,22 @@ Clerk is still the right choice when:
 - you have no identity provider of your own, or want email, Google or GitHub
   sign-in for people outside your directory;
 - you deploy to Vercel, or to Render or Fly.io with the API on its own
-  address: OIDC mode needs the console and its API on **one origin**, which
-  the [Server Installer](./server-installer) gives you;
+  address (Render Starter, the default Fly.io setup): OIDC mode needs the
+  console and its API on **one origin**, which the
+  [Server Installer](./server-installer) gives you;
 - you want to invite people and set their roles inside ProjectAchilles. In
   OIDC mode, users and roles are managed at the provider only.
+
+### Where OIDC mode works \{#where-it-works}
+
+OIDC mode is validated and documented on the
+[Server Installer](./server-installer), which also gives you
+`achilles-installer auth` and `break-glass`. Other deployments that serve the
+console and its API from one `https` address (Docker Compose behind your own
+TLS proxy, or `http://localhost`; Render Standard or Fly.io with
+`BACKEND_HOST`) can set the same variables in `backend/.env` by hand, but were
+not tested and have no installer commands. Render Starter, the default Fly.io
+setup (`VITE_API_URL`) and Vercel stay Clerk.
 
 ## How it works \{#how-it-works}
 
@@ -348,9 +360,11 @@ previews open links. The link is a credential until it is used or expires.
   backend stopped too. An open tab of an ended session moves to "The
   break-glass session has ended."
 
-Without the installer, run the same script in the backend container, from
-`/opt/projectachilles`:
-`docker compose -f docker-compose.server.yml exec backend node dist/scripts/breakGlass.js`.
+Without the installer, run the same script in the backend container: on a
+server install, from `/opt/projectachilles`,
+`docker compose -f docker-compose.server.yml exec backend node dist/scripts/breakGlass.js`;
+on another deployment, `node dist/scripts/breakGlass.js` in its backend
+container.
 It prints one JSON line (`{"ok":true,"url":"…","expiresAt":…}`) instead of the
 text above; the link is its `url`. With `--end` it ends the sessions, but this
 way only while the backend runs: only the installer falls back to a one-off
@@ -474,8 +488,9 @@ be used.
 - **One provider and one organization per install.** Both modes at once,
   several providers, and installs shared by several organizations are not
   supported in OIDC mode.
-- **One origin.** The console and its API must be served from one address.
-  Vercel (`backend-serverless`) stays Clerk only.
+- **One origin.** The console and its API must be served from one address
+  (see [Where OIDC mode works](#where-it-works)). Render Starter, the default
+  Fly.io setup and Vercel (`backend-serverless`) stay Clerk only.
 - **No setting is changed from the console.** Sign-in settings are changed
   on the server only, with `achilles-installer auth`.
 - **No list of open break-glass sessions** in the console, and no alert when

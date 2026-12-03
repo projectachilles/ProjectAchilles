@@ -48,7 +48,7 @@ Carried over to Q3: agent groups and tagging, custom dashboard builder, enhanced
 - Console identity (code, name and colour per install)
 - Agent update safety checks, per-OS test binaries, and capacity work for fleets of thousands of agents
 - Console rebuilt on the f0 design language (single dark theme)
-- Sign-in through your organization's own identity provider (OpenID Connect: Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../deployment/oidc-active-directory); AD FS is not supported today) for self-hosted installs, with roles from a claim, break-glass access and installer support. Clerk stays the default and the only option on Vercel, and Entra ID can still be used through a Clerk enterprise connection ([Microsoft Entra ID SSO](../user-guide/authentication/entra-id-sso)). See [OIDC Sign-in](../deployment/oidc-sign-in)
+- Sign-in through your organization's own identity provider (OpenID Connect: Entra ID, Keycloak, or Active Directory through Keycloak, see [OIDC with Active Directory](../deployment/oidc-active-directory); AD FS is not supported today) for server installs (the Server Installer; other one-origin installs by hand), with roles from a claim, break-glass access and installer support. Clerk stays the default and the only option on Vercel, and Entra ID can still be used through a Clerk enterprise connection ([Microsoft Entra ID SSO](../user-guide/authentication/entra-id-sso)). See [OIDC Sign-in](../deployment/oidc-sign-in)
 
 ## Planned
 

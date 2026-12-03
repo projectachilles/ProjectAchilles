@@ -238,7 +238,7 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 |----------|:------:|:------:|:------:|:------:|
 | `CLERK_PUBLISHABLE_KEY` | Yes | Yes | Yes | Yes |
 | `CLERK_SECRET_KEY` | Yes | Yes | Yes | Yes |
-| `AUTH_MODE`, `OIDC_*` | Optional | Optional† | Optional† | Not supported |
+| `AUTH_MODE`, `OIDC_*` | Optional† | Standard+ with `BACKEND_HOST`† | With `BACKEND_HOST` only† | Not supported |
 | `CORS_ORIGIN` | Yes | Yes | Yes | Yes |
 | `ENCRYPTION_SECRET` | **Required** | **Required** | **Required** | **Required** |
 | `AGENT_SERVER_URL` | Prod | Yes | Yes | Yes |
@@ -264,4 +264,4 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 
 \* Render Standard plan supports `BACKEND_HOST`; Starter plan uses `VITE_API_URL` instead.
 
-† OIDC mode needs the console and its API on one origin; with the API on its own address (`VITE_API_URL`), use Clerk. With `AUTH_MODE=oidc`, the Clerk keys are not needed.
+† OIDC mode needs the console and its API on one origin. It is validated and documented on the [Server Installer](./server-installer), which also gives you `achilles-installer auth` and `break-glass`. Other deployments that serve the console and its API from one `https` address (Docker Compose behind your own TLS proxy, or `http://localhost`; Render Standard or Fly.io with `BACKEND_HOST`) can set the same variables in `backend/.env` by hand, but were not tested and have no installer commands. Render Starter, the default Fly.io setup (`VITE_API_URL`) and Vercel stay Clerk. With `AUTH_MODE=oidc`, the Clerk keys are not needed.
