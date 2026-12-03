@@ -22,7 +22,7 @@ const fake = (over: Partial<AuthImplementation> = {}): AuthImplementation => ({
   config: { mode: 'oidc', providerName: 'Contoso' },
   useAuthState: () => ({ isLoaded: true, isSignedIn: true, userId: 'ou_1' }),
   useAuthHeaders: () => async () => ({ 'X-CSRF-Token': 'c' }),
-  useCurrentUser: () => ({ isLoaded: true, user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', reload: async () => {} }),
+  useCurrentUser: () => ({ isLoaded: true, user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', sessionKind: 'user', reload: async () => {} }),
   useSignOut: () => async () => {},
   AuthProvider: ({ children }) => <div data-testid="provider">{children}</div>,
   SignedInOnly: ({ children }) => <>{children}</>,

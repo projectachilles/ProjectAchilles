@@ -23,17 +23,27 @@ export type SessionReadResult = 'signedIn' | 'signedOut' | 'unknown';
 /** A sign-out the backend confirmed, with where to go next, or one it did not. */
 export type SignOutResult = { ok: true; logoutUrl: string | null } | { ok: false };
 
+/** A user's session ('oidc'), or one opened on the server with a one-time link ('break_glass'). */
+export type OidcSessionKind = 'oidc' | 'break_glass';
+
 export interface OidcSession {
   user: AuthUser;
   role: AppRole;
   csrfToken: string;
   expiresAt: string;
+  kind: OidcSessionKind;
 }
 
 export interface SessionSnapshot {
   status: SessionStatus;
   /** The session for signedIn; for leaving, the one held when the sign-out began. Null otherwise. */
   session: OidcSession | null;
+  /**
+   * signedOut only, and only when the session that ended was a break-glass
+   * session: the tab says so instead of starting a sign-in (the provider may
+   * be the very thing that is down). Absent otherwise.
+   */
+  ended?: 'break_glass';
 }
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -41,6 +51,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const LOADING: SessionSnapshot = { status: 'loading', session: null };
 const SIGNED_OUT: SessionSnapshot = { status: 'signedOut', session: null };
 const UNKNOWN: SessionSnapshot = { status: 'unknown', session: null };
+const BREAK_GLASS_ENDED: SessionSnapshot = { status: 'signedOut', session: null, ended: 'break_glass' };
 
 let snapshot: SessionSnapshot = LOADING;
 const listeners = new Set<() => void>();
@@ -77,11 +88,11 @@ function sameSession(a: OidcSession | null, b: OidcSession | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.user.id === b.user.id && a.user.name === b.user.name && a.user.email === b.user.email
-    && a.role === b.role && a.csrfToken === b.csrfToken && a.expiresAt === b.expiresAt;
+    && a.role === b.role && a.csrfToken === b.csrfToken && a.expiresAt === b.expiresAt && a.kind === b.kind;
 }
 
 function setSnapshot(next: SessionSnapshot): void {
-  if (next.status === snapshot.status && sameSession(next.session, snapshot.session)) return;
+  if (next.status === snapshot.status && next.ended === snapshot.ended && sameSession(next.session, snapshot.session)) return;
   snapshot = next;
   for (const listener of [...listeners]) listener();
 }
@@ -90,10 +101,15 @@ function isRole(value: unknown): value is AppRole {
   return (APP_ROLES as readonly unknown[]).includes(value);
 }
 
-/** Reads the session body field by field; null when any field is missing or of the wrong kind. */
+/**
+ * Reads the session body field by field; null when any field is missing or of
+ * the wrong kind. An answer without `kind` is a user's session ('oidc'); any
+ * value other than the two known ones means the answer is not a session.
+ */
 function parseSession(body: unknown): OidcSession | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
-  const { user, role, csrfToken, expiresAt } = body as Record<string, unknown>;
+  const { user, role, csrfToken, expiresAt, kind = 'oidc' } = body as Record<string, unknown>;
+  if (kind !== 'oidc' && kind !== 'break_glass') return null;
   if (typeof user !== 'object' || user === null || Array.isArray(user)) return null;
   const { id, name, email } = user as Record<string, unknown>;
   if (typeof id !== 'string' || id === '') return null;
@@ -101,7 +117,7 @@ function parseSession(body: unknown): OidcSession | null {
   if (!isRole(role)) return null;
   if (typeof csrfToken !== 'string' || csrfToken === '') return null;
   if (typeof expiresAt !== 'string' || Number.isNaN(Date.parse(expiresAt))) return null;
-  return { user: { id, name, email }, role, csrfToken, expiresAt };
+  return { user: { id, name, email }, role, csrfToken, expiresAt, kind };
 }
 
 /**
@@ -167,6 +183,17 @@ async function readAnswer(): Promise<OidcSession | 'none' | null> {
   }
 }
 
+/**
+ * The signed-out state that follows `before`: marked as the end of a
+ * break-glass session when that is what the tab held (or had already seen
+ * end), so no sign-in starts by itself.
+ */
+function signedOutAfter(before: SessionSnapshot): SessionSnapshot {
+  const breakGlass = (before.status === 'signedIn' && before.session?.kind === 'break_glass')
+    || before.ended === 'break_glass';
+  return breakGlass ? BREAK_GLASS_ENDED : SIGNED_OUT;
+}
+
 async function load(): Promise<SessionReadResult> {
   const started = generation;
   const sentAt = Date.now();
@@ -174,7 +201,7 @@ async function load(): Promise<SessionReadResult> {
   // Dropped: the session was ended, a sign-out started or the store was reset meanwhile.
   if (started !== generation) return 'unknown';
   if (answer === 'none') {
-    setSnapshot(SIGNED_OUT);
+    setSnapshot(signedOutAfter(snapshot));
     return 'signedOut';
   }
   if (answer) {
@@ -255,7 +282,7 @@ export function markSignedOut(): void {
   if (snapshot.status === 'leaving') return;
   generation += 1;
   inFlight = null;
-  setSnapshot(SIGNED_OUT);
+  setSnapshot(signedOutAfter(snapshot));
 }
 
 /**

@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { getIdentityDirectory } from '../services/identity/directory.js';
 import { requireClerkAuth, requirePermission, getUserId } from '../middleware/clerk.middleware.js';
+import { resolveRequesterLabel } from '../services/agent/requesterLabel.js';
+import { BREAK_GLASS_USER_ID } from '../services/auth/breakGlass.js';
 // callerOrg, not the raw org claim: with REQUIRE_ORG_ISOLATION=true a caller
 // without an organization is refused (403) instead of reading and writing
 // install-wide risk acceptances that apply to every organization's score.
@@ -33,6 +35,19 @@ function getRiskService(): RiskAcceptanceService {
   return riskService;
 }
 
+// The name stored with an acceptance. A principal that is not a user and is
+// not in the directory (an API key `apikey:<id>`, the break-glass session)
+// gets its requester label (`API key · <name>`, `Break-glass (host)`); every
+// other caller is looked up in the identity directory exactly as before:
+// name, else email, else the id, and a failed lookup fails the request.
+async function callerLabel(userId: string): Promise<string> {
+  if (userId.startsWith('apikey:') || userId === BREAK_GLASS_USER_ID) {
+    return (await resolveRequesterLabel(userId)) ?? userId;
+  }
+  const user = await getIdentityDirectory().getUser(userId);
+  return user.name || user.email || userId;
+}
+
 // Exported so analytics routes can wire up cache invalidation
 export function getRiskAcceptanceService(): RiskAcceptanceService | null {
   return riskService;
@@ -45,9 +60,7 @@ router.post('/', requirePermission('analytics:risk:write'), validate(AcceptRiskS
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // The display name comes from the identity directory
-  const user = await getIdentityDirectory().getUser(userId);
-  const displayName = user.name || user.email || userId;
+  const displayName = await callerLabel(userId);
 
   const orgId = callerOrg(req);
 
@@ -80,9 +93,7 @@ router.post('/:id/revoke', requirePermission('analytics:risk:write'), validate(R
   const userId = getUserId(req.auth);
   if (!userId) throw new AppError('Authentication required', 401);
 
-  // The display name comes from the identity directory
-  const user = await getIdentityDirectory().getUser(userId);
-  const displayName = user.name || user.email || userId;
+  const displayName = await callerLabel(userId);
 
   const orgId = callerOrg(req);
 

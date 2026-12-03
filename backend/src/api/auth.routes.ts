@@ -15,8 +15,12 @@ import {
   createSession, csrfTokenMatches, revokeSession, revokeUserSessions, setUserSessionsRole,
 } from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
+import {
+  BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, isBreakGlassTokenShape, redeemBreakGlassToken,
+} from '../services/auth/breakGlass.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
+import { canonicalPath } from '../middleware/csrf.middleware.js';
 import type { OidcRequestSession, OidcUnverifiedSession } from '../middleware/oidcSession.middleware.js';
 import { isAuthUnavailable, PROVIDER_UNREACHABLE } from '../middleware/providerUnreachable.js';
 import { ipLimiterKey } from '../middleware/rateLimitKeys.js';
@@ -86,15 +90,18 @@ export function txCookiesToEvict(
   return evicted;
 }
 
-// Login and callback answer GET only. Without this, Express would run the GET
-// handler for a HEAD request.
-function getOnly(req: Request, res: Response, next: NextFunction): void {
-  if (req.method === 'GET') {
-    next();
-    return;
-  }
-  res.set('Allow', 'GET');
-  res.status(405).json({ success: false, error: 'Method not allowed' });
+// Login and callback answer GET only, break-glass GET and POST. Without this,
+// Express would run the GET handler for a HEAD request.
+function onlyMethods(...methods: string[]) {
+  const allow = methods.join(', ');
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (methods.includes(req.method)) {
+      next();
+      return;
+    }
+    res.set('Allow', allow);
+    res.status(405).json({ success: false, error: 'Method not allowed' });
+  };
 }
 
 function noStore(_req: Request, res: Response, next: NextFunction): void {
@@ -137,18 +144,79 @@ function openTx(sealed: string, now: number): SignInTx | null {
   return { state, nonce, verifier, returnTo, expiresAt };
 }
 
+// The paths whose query holds a secret, in canonical form.
+const SECRET_QUERY_PATHS: ReadonlySet<string> = new Set(['/api/auth/oidc/callback', '/api/auth/break-glass']);
+
 /**
  * A request URL as the request log may show it. The provider's callback
- * carries the authorization code and state in its query, so for that path
- * (matched as Express routes it: any case, an optional trailing slash) only
- * the path is kept.
+ * carries the authorization code and state in its query, and a break-glass
+ * link carries its token, so for those paths (matched in canonical form, as
+ * the CSRF guard matches its exempt paths: any case, any run of slashes, a
+ * trailing slash, a leading scheme and host) only the path is kept.
  */
 export function logSafeUrl(url: string): string {
   const q = url.indexOf('?');
   if (q < 0) return url;
   const path = url.slice(0, q);
-  return /^\/api\/auth\/oidc\/callback\/?$/i.test(path) ? `${path}?[redacted]` : url;
+  return SECRET_QUERY_PATHS.has(canonicalPath(path)) ? `${path}?[redacted]` : url;
 }
+
+const HTML_ESCAPES: Readonly<Record<string, string>> = {
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+};
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+}
+
+/**
+ * The page a break-glass link opens: what it does, and a form whose button
+ * sends the token in a POST. A page that only answers GET spends nothing, so a
+ * mail scanner or a chat preview that fetches the link cannot use it up. With
+ * no token (a link cut short) the page has no form. Plain HTML: no script, no
+ * style, nothing loaded from anywhere.
+ *
+ * Its referrer policy is strict-origin (BREAK_GLASS_PAGE_REFERRER), never
+ * no-referrer: by the Fetch standard a form POST (a non-CORS request) whose
+ * referrer policy is no-referrer sends `Origin: null`, which the CSRF guard
+ * refuses, so the button would do nothing. strict-origin sends the console's
+ * origin as Origin and Referer, never the path or query, so never the token.
+ */
+export function breakGlassPage(host: string, token: string | null): string {
+  const action = token === null
+    ? '<p>This link is not complete. Copy the whole link from the server.</p>'
+    : [
+      '<form method="post" action="/api/auth/break-glass">',
+      `<input type="hidden" name="t" value="${escapeHtml(token)}">`,
+      '<button type="submit">Open the break-glass session</button>',
+      '</form>',
+    ].join('\n');
+  return [
+    '<!doctype html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    `<meta name="referrer" content="${BREAK_GLASS_PAGE_REFERRER}">`,
+    '<meta name="robots" content="noindex">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>Break-glass session</title>',
+    '</head>',
+    '<body>',
+    '<h1>Break-glass session</h1>',
+    `<p>This opens a 60-minute administrator session on ${escapeHtml(host)}. The link works once.</p>`,
+    action,
+    '</body>',
+    '</html>',
+    '',
+  ].join('\n');
+}
+
+// The break-glass page's referrer policy: see breakGlassPage. Not no-referrer.
+const BREAK_GLASS_PAGE_REFERRER = 'strict-origin';
+
+// The page's own policy, stricter than the API's: nothing may load, and the
+// form may post only to this origin.
+const BREAK_GLASS_PAGE_CSP = "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 function queryOf(originalUrl: string): string {
   const q = originalUrl.indexOf('?');
@@ -200,7 +268,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   // provider's cross-site redirect back to the callback carries the cookie.
   const flags: CookieOptions = { httpOnly: true, sameSite: 'lax', path: '/', secure: config.secureCookies };
 
-  // The two routes a browser reaches before it is signed in. Counted per
+  // The three routes a browser reaches before it is signed in (login,
+  // callback, break-glass). Counted per
   // address; one limiter per router, so each app built has its own count.
   const signInLimiter = rateLimit({
     windowMs: 60_000,
@@ -232,7 +301,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     return [...stale, ...txCookiesToEvict(readable, newSize)];
   }
 
-  router.all(['/oidc/login', '/oidc/callback'], getOnly);
+  router.all(['/oidc/login', '/oidc/callback'], onlyMethods('GET'));
+  router.all('/break-glass', onlyMethods('GET', 'POST'));
 
   // Starts a sign-in: the transaction (state, nonce, PKCE verifier, where to
   // return) goes into a sealed cookie of its own, and the browser goes to the
@@ -345,7 +415,56 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
   });
 
-  // The signed-in user, role and CSRF token, for the frontend. A session the
+  // A one-time link made on the server host opens an administrator session of
+  // 60 minutes, for when the provider is down or everyone is locked out. The
+  // link itself (GET) only shows a page with a button: mail scanners and chat
+  // previews fetch links on their own, and must not spend the token or get
+  // the session. The page reads nothing and writes nothing.
+  const publicHost = new URL(config.publicUrl).host;
+  router.get('/break-glass', noStore, signInLimiter, (req: Request, res: Response) => {
+    res.set('Referrer-Policy', BREAK_GLASS_PAGE_REFERRER);
+    res.set('X-Robots-Tag', 'noindex');
+    res.set('Content-Security-Policy', BREAK_GLASS_PAGE_CSP);
+    const token = isBreakGlassTokenShape(req.query.t) ? req.query.t : null;
+    res.status(200).type('html').send(breakGlassPage(publicHost, token));
+  });
+
+  // The page's button. The CSRF guard has checked that the POST comes from the
+  // console's own page (Origin, Sec-Fetch-Site); it needs no CSRF token, since
+  // the person may hold no session. A refused link (unknown, expired or used)
+  // changes nothing and is told apart from no other: the browser goes to the
+  // signed-out page. A database error is not a refusal and reaches the error
+  // handler. The token never reaches a log.
+  router.post('/break-glass', noStore, signInLimiter, asyncHandler(async (req: Request, res: Response) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    const from = ipLimiterKey(req);
+    const t = (req.body as Record<string, unknown> | undefined)?.t;
+    const token = typeof t === 'string' ? t : '';
+    const result = redeemBreakGlassToken(token);
+    if (!result.ok) {
+      console.warn(`[auth] Break-glass link refused (${result.reason}) from ${from}`);
+      res.redirect(303, '/signed-out?reason=break-glass');
+      return;
+    }
+    // maxHours is one: the row's own expiry (created + 60 minutes) is the cap.
+    // The new session is made first: if that fails, the browser keeps the one
+    // it carried.
+    const session = createSession(
+      { userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
+      { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
+    );
+    // The link has worked: it ends the session the browser carried.
+    const carried = readCookie(req.headers.cookie, sessionName);
+    if (carried !== undefined) revokeSession(carried);
+    res.cookie(sessionName, session.cookieValue, { ...flags, maxAge: BREAK_GLASS_SESSION_MINUTES * 60_000 });
+    console.warn(`[auth] Break-glass session opened (link made ${result.createdAt}) from ${from}`);
+    // The dashboard: `/` is the console's public landing page, whose sign-in
+    // button would send the person to the provider.
+    res.redirect(303, '/dashboard');
+  }));
+
+  // The signed-in user, role, CSRF token and kind of session (`oidc`, or
+  // `break_glass`), for the frontend. A session the
   // provider could not confirm is a 503, never "not signed in": the console
   // would start a sign-in that fails at the same provider.
   router.get('/session', noStore, (_req: Request, res: Response) => {
@@ -363,6 +482,7 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
       role: s.role,
       csrfToken: s.csrfToken,
       expiresAt: s.expiresAt,
+      kind: s.kind,
     });
   });
 
@@ -397,7 +517,8 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
   });
 
   // Ends the session here; with OIDC_LOGOUT=provider the answer also names
-  // the provider's sign-out page for the browser to visit. A session the
+  // the provider's sign-out page for the browser to visit (never for a
+  // break-glass session, which the provider did not open). A session the
   // provider could not confirm can still be ended: it is no principal, so the
   // handler checks the CSRF token itself (the guard has checked the origin).
   router.post('/logout', noStore, asyncHandler(async (req: Request, res: Response) => {
@@ -415,6 +536,12 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     }
     revokeSession(s.cookieValue);
     res.clearCookie(sessionName, flags);
+    // A break-glass session has no provider session to end.
+    if (signedIn?.kind === 'break_glass') {
+      console.warn('[auth] Break-glass session ended by sign-out');
+      res.json({ success: true, logoutUrl: null });
+      return;
+    }
     // An unconfirmed session means the provider could not be reached: asking
     // it for its sign-out page could take up to 10 s, past the console's own
     // limit, and the console would report a sign-out that succeeded as failed.

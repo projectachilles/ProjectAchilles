@@ -44,6 +44,7 @@ import { processAutoRotation } from './services/agent/autoRotation.service.js';
 import { pruneHeartbeatHistory, detectOfflineAgents } from './services/agent/heartbeat.service.js';
 import { runRetentionTick } from './services/agent/retention.service.js';
 import { deleteExpiredSessions } from './services/auth/sessions.js';
+import { deleteExpiredBreakGlassTokens } from './services/auth/breakGlass.js';
 import { deleteExpiredCliRows } from './services/cliSessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
@@ -155,7 +156,8 @@ app.use(cors(corsOptions(authConfig)));
 
 // Request logging
 // The URL token is the default one (originalUrl, else url) less the query of
-// the OIDC callback, which holds the authorization code.
+// the OIDC callback, which holds the authorization code, and the break-glass
+// link, which holds its one-time token.
 morgan.token('url', (req) => logSafeUrl((req as express.Request).originalUrl || req.url || ''));
 app.use(morgan('dev'));
 
@@ -575,6 +577,11 @@ function startBackgroundJobs(httpServer?: http.Server) {
       deleteExpiredSessions();
     } catch (err) {
       console.error('[sessions] Expired session cleanup failed:', err);
+    }
+    try {
+      deleteExpiredBreakGlassTokens();
+    } catch (err) {
+      console.error('[break-glass] Expired token cleanup failed:', err);
     }
     try {
       deleteExpiredCliRows();

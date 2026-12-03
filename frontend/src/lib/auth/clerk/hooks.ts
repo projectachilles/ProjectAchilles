@@ -40,8 +40,9 @@ export function useCurrentUser(): CurrentUser {
     () => (present ? { id, name, email } : null),
     [present, id, name, email],
   );
+  // A Clerk session is always a user's: break-glass exists in OIDC mode only.
   return useMemo(
-    () => ({ isLoaded, user: authUser, role, reload }),
+    () => ({ isLoaded, user: authUser, role, sessionKind: 'user' as const, reload }),
     [isLoaded, authUser, role, reload],
   );
 }

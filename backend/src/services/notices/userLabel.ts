@@ -4,6 +4,7 @@
 
 import { getIdentityDirectory, toDirectoryUser } from '../identity/directory.js';
 import type { DirectoryUser } from '../identity/directory.js';
+import { BREAK_GLASS_LABEL, BREAK_GLASS_USER_ID } from '../auth/breakGlass.js';
 
 const CACHE_TTL_MS = 60 * 60_000;
 const LOOKUP_TIMEOUT_MS = 3_000;
@@ -34,11 +35,14 @@ export function formatUserLabel(u: ClerkUserLike, fallback: string): string {
 }
 
 /**
- * Resolves a user id to "Name (email)". Never throws and never waits more
+ * Resolves a user id to "Name (email)", and the break-glass session's id to
+ * "Break-glass (host)". Never throws and never waits more
  * than a few seconds: on any failure it returns the id, so an
  * identity provider outage can't hold up a notice. Successful lookups are cached for an hour.
  */
 export async function resolveUserLabel(userId: string, now = Date.now()): Promise<string> {
+  // A break-glass session acts for no user: it has a fixed name and no directory entry.
+  if (userId === BREAK_GLASS_USER_ID) return BREAK_GLASS_LABEL;
   if (!userId || !isUserId(userId)) return userId;
   const hit = cache.get(userId);
   if (hit && now - hit.at < CACHE_TTL_MS) return hit.label;

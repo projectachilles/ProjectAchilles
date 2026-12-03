@@ -68,7 +68,7 @@ beforeEach(() => {
     config: { mode: 'oidc', providerName: 'Example' },
     useAuthState: () => ({ isLoaded: true, isSignedIn: true, userId: 'ou_1' }),
     useAuthHeaders: () => async (): Promise<Record<string, string>> => (token ? { 'X-CSRF-Token': token } : {}),
-    useCurrentUser: () => ({ isLoaded: true, user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', reload: async () => {} }),
+    useCurrentUser: () => ({ isLoaded: true, user: { id: 'ou_1', name: 'Ana', email: 'a@example.org' }, role: 'admin', sessionKind: 'user', reload: async () => {} }),
     useSignOut: () => async () => {},
     AuthProvider: ({ children }) => <>{children}</>,
     SignedInOnly: ({ children }) => <>{children}</>,

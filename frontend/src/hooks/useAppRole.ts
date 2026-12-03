@@ -13,13 +13,17 @@ export function useAppRole(): AppRole | undefined {
 
 /**
  * Check if the current user has a specific permission.
+ *
+ * A break-glass session has an admin API key's permissions: an administrator's,
+ * less `settings:users:manage`, which the backend refuses it.
  */
 export function useHasPermission(...permissions: Permission[]): boolean {
-  const role = useAppRole();
+  const { role, sessionKind } = useCurrentUser();
   return useMemo(() => {
-    const granted = getPermissionsForRole(role);
+    const granted = new Set(getPermissionsForRole(role));
+    if (sessionKind === 'break_glass') granted.delete('settings:users:manage');
     return permissions.every(p => granted.has(p));
-  }, [role, ...permissions]);
+  }, [role, sessionKind, ...permissions]);
 }
 
 /**

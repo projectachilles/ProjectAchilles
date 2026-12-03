@@ -31,6 +31,27 @@
 	# intermediate) therefore need a container restart, not `caddy reload`.
 	admin off
 
+	# Caddy's error logger (a failed upstream: the console is restarting)
+	# writes the request's whole URI and its headers, and the site's `log`
+	# below governs the access logger only. This logger takes only
+	# http.log.error and redacts the same query parameters and the Referer.
+	log error_redacted {
+		include http.log.error
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace code REDACTED
+					replace state REDACTED
+					replace session_state REDACTED
+					replace iss REDACTED
+					replace t REDACTED
+				}
+				request>headers>Referer replace REDACTED
+			}
+		}
+	}
+
 	# Per-mode global options (e.g. the achilles-ca `pki` block).
 	import /etc/caddy/rendered/global*.caddy
 }
@@ -54,9 +75,10 @@
 	}
 
 	# The sign-in callback (/api/auth/oidc/callback) carries a one-time code
-	# and state in its query: their values are logged as REDACTED. The line
+	# and state in its query, and the break-glass link (/api/auth/break-glass)
+	# a one-time token `t`: their values are logged as REDACTED. The line
 	# keeps the console format and every field. The filter applies to every
-	# request URI, so another route's `state` parameter is redacted too, and
+	# request URI, so another route's `state` or `t` parameter is redacted too, and
 	# a logged query has its parameters in sorted order.
 	# Checked by scripts/tests/proxy-log-redaction.sh.
 	log {
@@ -69,7 +91,9 @@
 					replace state REDACTED
 					replace session_state REDACTED
 					replace iss REDACTED
+					replace t REDACTED
 				}
+				request>headers>Referer replace REDACTED
 			}
 		}
 	}

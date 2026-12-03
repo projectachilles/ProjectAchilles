@@ -59,6 +59,38 @@ describe('SignedOutPage', () => {
     if (reason) expect(screen.getByRole('main').textContent).not.toContain(reason);
   });
 
+  it('the signed-out page explains a refused link', async () => {
+    vi.useFakeTimers();
+    renderAt('/signed-out?reason=break-glass');
+    const heading = screen.getByRole('heading', {
+      name: 'This break-glass link can no longer be used. Links work once and for 10 minutes. '
+        + 'Make a new one on the server: achilles-installer break-glass, '
+        + 'or docker compose exec backend node dist/scripts/breakGlass.js',
+    });
+    // Both commands are shown as code.
+    const commands = [...heading.querySelectorAll('code')].map((c) => c.textContent);
+    expect(commands).toEqual(['achilles-installer break-glass', 'docker compose exec backend node dist/scripts/breakGlass.js']);
+    // No sign-in starts by itself: the person reached this page from a link, not from a sign-in.
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    window.dispatchEvent(new Event('focus'));
+    expect(assign).not.toHaveBeenCalled();
+    expect(noteSignInClick).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=break-glass');
+  });
+
+  it('says when a break-glass session has ended, and starts nothing', async () => {
+    vi.useFakeTimers();
+    renderAt('/signed-out?reason=break-glass-ended');
+    expect(screen.getByRole('heading', {
+      name: 'The break-glass session has ended. If you still need one, make a new link on the server.',
+    })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    window.dispatchEvent(new Event('focus'));
+    expect(assign).not.toHaveBeenCalled();
+    expect(noteSignInClick).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/signed-out?reason=break-glass-ended');
+  });
+
   it('puts the focus on the Sign in button', () => {
     renderAt('/signed-out');
     expect(screen.getByRole('button', { name: 'Sign in' })).toHaveFocus();

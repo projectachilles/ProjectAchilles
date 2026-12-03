@@ -156,7 +156,7 @@ describe('sign-in routes (OIDC mode)', () => {
     expect(me.status).toBe(200);
     expect(me.body).toEqual({
       user: { id: expect.stringMatching(/^ou_/), name: 'Ana', email: 'ana@example.org' },
-      role: 'admin', csrfToken: expect.any(String), expiresAt: expect.any(String),
+      role: 'admin', csrfToken: expect.any(String), expiresAt: expect.any(String), kind: 'oidc',
     });
     expect((await agent.post('/api/x')).status).toBe(403);
     expect((await agent.post('/api/x').set('X-CSRF-Token', me.body.csrfToken)).status).toBe(200);

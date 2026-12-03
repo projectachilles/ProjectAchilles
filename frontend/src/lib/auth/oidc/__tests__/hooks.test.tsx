@@ -116,6 +116,26 @@ describe('OIDC seam hooks', () => {
     expect(hook.result.current.state).toBe(first.state);
   });
 
+  it('gives the session kind and its end: break_glass for a break-glass session, user otherwise', async () => {
+    const hook = renderHook(() => useCurrentUser());
+    expect(hook.result.current.sessionKind).toBe('user');
+    expect(hook.result.current.sessionExpiresAt).toBeUndefined();
+
+    await signIn({ ...body, kind: 'break_glass' });
+    expect(hook.result.current.sessionKind).toBe('break_glass');
+    expect(hook.result.current.sessionExpiresAt).toBe(body.expiresAt);
+
+    await signIn({ ...body, kind: 'oidc' });
+    expect(hook.result.current.sessionKind).toBe('user');
+
+    await signIn(body);
+    expect(hook.result.current.sessionKind).toBe('user');
+
+    act(() => markSignedOut());
+    expect(hook.result.current.sessionKind).toBe('user');
+    expect(hook.result.current.sessionExpiresAt).toBeUndefined();
+  });
+
   it('reload reads the session again', async () => {
     const { result } = renderHook(() => useCurrentUser());
     fetchMock.mockResolvedValueOnce(json(200, body));

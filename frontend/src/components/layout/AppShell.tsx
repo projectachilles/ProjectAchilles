@@ -25,6 +25,7 @@ import { NoticeDeliveryBanner } from '@/components/layout/NoticeDeliveryBanner';
 import { NotificationBell } from '@/components/layout/NotificationBell';
 import { ShortcutsDialog } from '@/components/layout/ShortcutsDialog';
 import { AccountRow } from '@/components/layout/AccountRow';
+import { BreakGlassBanner } from '@/components/layout/BreakGlassBanner';
 import { AboutDialog, newerAgentVersion } from '@/components/layout/AboutDialog';
 import { useAbout } from '@/hooks/useAbout';
 import { useCapabilities } from '@/hooks/useCapabilities';
@@ -265,6 +266,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen bg-background">
       <IdentityRibbon />
+      <BreakGlassBanner />
 
       {/* Fixed sidebar ≥lg */}
       <aside className="fixed inset-y-0 left-0 z-40 print:hidden hidden w-60 border-r border-border bg-surface lg:block">

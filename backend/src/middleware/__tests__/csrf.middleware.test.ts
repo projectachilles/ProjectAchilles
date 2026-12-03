@@ -221,12 +221,20 @@ describe('csrfGuard', () => {
   });
 
   it.each([
+    // The doubled-slash spellings reach these routes only through the router
+    // mounted at /api/auth: auth.breakGlass.routes.test.ts covers them.
     '/api/auth/oidc/callback/', '/API/auth/oidc/callback', '/api/auth/oidc/Callback', '/api/auth/oidc/login/',
-  ])('exempts no other spelling of the sign-in paths: %s', async (path) => {
+  ])('exempts every spelling Express routes to the sign-in paths: %s', async (path) => {
     const res = await request(app).get(`${path}?code=x`).set('Cookie', cookie).set('Sec-Fetch-Site', 'cross-site');
-    expect(res.status).toBe(403);
-    expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
+    expect(res.status).toBe(200);
   });
+
+  it.each(['/api/auth/oidc/callbackx', '/api/auth/oidc', '/api/auth/oidc/callback/x'])(
+    'exempts no other path: %s', async (path) => {
+      const res = await request(app).get(`${path}?code=x`).set('Cookie', cookie).set('Sec-Fetch-Site', 'cross-site');
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ success: false, error: 'Cross-site request refused', code: 'cross_site' });
+    });
 
   it('exempts the callback for GET only, not HEAD', async () => {
     const res = await request(app).head('/api/auth/oidc/callback').set('Cookie', cookie).set('Sec-Fetch-Site', 'cross-site');
@@ -276,5 +284,19 @@ describe('cookie session and API key in one request', () => {
       .set('Sec-Fetch-Site', 'cross-site');
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ userId: `apikey:${key.id}` });
+  });
+});
+
+describe('canonicalPath (how the sign-in paths are matched)', () => {
+  it('collapses repeated slashes, drops one trailing slash and the origin, and lowers the case', async () => {
+    const { canonicalPath } = await import('../csrf.middleware.js');
+    expect(canonicalPath('/api/auth/break-glass')).toBe('/api/auth/break-glass');
+    expect(canonicalPath('//api//auth///break-glass')).toBe('/api/auth/break-glass');
+    expect(canonicalPath('/API/Auth/Break-Glass/')).toBe('/api/auth/break-glass');
+    expect(canonicalPath('/api/auth/break-glass//')).toBe('/api/auth/break-glass');
+    expect(canonicalPath('http://host.example:8080//api/auth/break-glass')).toBe('/api/auth/break-glass');
+    expect(canonicalPath('/')).toBe('/');
+    expect(canonicalPath('//')).toBe('/');
+    expect(canonicalPath('/api/auth/break-glassx')).toBe('/api/auth/break-glassx');
   });
 });

@@ -3,6 +3,8 @@ import express from 'express';
 import request from 'supertest';
 
 const getUser = vi.hoisted(() => vi.fn());
+// The session claims the stand-in Clerk session carries (none unless a test sets them).
+const claims = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 
 vi.mock('@clerk/express', () => ({
   clerkMiddleware: () => (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -13,7 +15,7 @@ vi.mock('@clerk/express', () => ({
 vi.mock('../../middleware/clerk.middleware.js', () => ({
   clerkAuth: (_req: unknown, _res: unknown, next: () => void) => next(),
   requireClerkAuth: () => (req: { auth?: unknown }, _res: unknown, next: () => void) => {
-    req.auth = { userId: 'user_42', sessionClaims: {} };
+    req.auth = { userId: 'user_42', sessionClaims: { ...claims.value } };
     next();
   },
   getUserId: (auth: { userId?: string }) => auth?.userId,
@@ -57,6 +59,7 @@ const acceptBody = { test_name: 'T1059-powershell', justification: 'Compensating
 
 beforeEach(() => {
   vi.clearAllMocks();
+  claims.value = {};
   mockAcceptRisk.mockResolvedValue({ acceptance_id: 'acc-1' });
   mockRevokeRisk.mockResolvedValue({ acceptance_id: 'acc-1' });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -94,6 +97,15 @@ describe('risk acceptance display name (name, else email, else user id)', () => 
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(res.body.success).toBe(false);
     expect(mockAcceptRisk).not.toHaveBeenCalled();
+  });
+
+  it('a user id is looked up in the directory, even when the session carries a name', async () => {
+    claims.value = { name: 'Name From The Session' };
+    getUser.mockResolvedValue({ firstName: 'Jane', lastName: 'Doe', emailAddresses: [] });
+    const res = await request(createApp()).post('/api/risk-acceptances').send(acceptBody);
+    expect(res.status).toBe(201);
+    expect(getUser).toHaveBeenCalledWith('user_42');
+    expect(mockAcceptRisk).toHaveBeenCalledWith(expect.objectContaining({ accepted_by: 'user_42', accepted_by_name: 'Jane Doe' }));
   });
 
   it('revoke uses the username when the user has only a username', async () => {

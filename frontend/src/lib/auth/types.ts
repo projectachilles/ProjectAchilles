@@ -18,6 +18,14 @@ export interface CurrentUser {
   isLoaded: boolean;
   user: AuthUser | null;
   role: AppRole | undefined;
+  /**
+   * 'break_glass' for a session opened on the server with a one-time link
+   * (OIDC mode): not a user's, never checked with the provider, and refused by
+   * every route only a signed-in user may use. 'user' otherwise, and always in Clerk mode.
+   */
+  sessionKind: 'user' | 'break_glass';
+  /** When the session ends at the latest (ISO time), when the implementation knows it; Clerk: undefined. */
+  sessionExpiresAt?: string;
   /** Re-reads the user from the provider; does nothing when there is no user. */
   reload: () => Promise<void>;
 }

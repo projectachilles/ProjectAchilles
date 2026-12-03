@@ -65,6 +65,7 @@ elif [ -n "${VITE_API_URL}" ]; then
   # "backend" DNS name on the internal network.
   sed -i '/location \/api\//,/}/d' /etc/nginx/conf.d/default.conf
   sed -i '/location \/ws/,/}/d' /etc/nginx/conf.d/default.conf
+  sed -i '/location ~\* \^\/+api\/+auth\/+/,/}/d' /etc/nginx/conf.d/default.conf
 fi
 
 exec "$@"

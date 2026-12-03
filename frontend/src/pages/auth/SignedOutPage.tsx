@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { noteSignInClick, useAuthConfig } from '@/lib/auth';
 import { AuthCard } from '@/components/auth/AuthCard';
@@ -10,10 +11,25 @@ const REASONS: Readonly<Record<string, string>> = {
   expired: 'Sign-in took too long or was already completed. Try again.',
   provider_unreachable: "Your organization's sign-in service could not be reached. Try again in a moment.",
   sign_in_failed: GENERIC,
+  // The tab's break-glass session ended (its hour, `--end`, or a sign-out elsewhere).
+  'break-glass-ended': 'The break-glass session has ended. If you still need one, make a new link on the server.',
 };
 
-function sentenceFor(reason: string | null): string {
+// A break-glass link the backend refused (spent, expired or unknown). The
+// commands are code the person types on the server: the installer's, and the
+// script itself for an install without the installer.
+const BREAK_GLASS_REFUSED = (
+  <>
+    {'This break-glass link can no longer be used. Links work once and for 10 minutes. Make a new one on the server: '}
+    <code className="font-mono">achilles-installer break-glass</code>
+    {', or '}
+    <code className="font-mono">docker compose exec backend node dist/scripts/breakGlass.js</code>
+  </>
+);
+
+function sentenceFor(reason: string | null): ReactNode {
   if (reason === null) return SIGNED_OUT;
+  if (reason === 'break-glass') return BREAK_GLASS_REFUSED;
   return Object.prototype.hasOwnProperty.call(REASONS, reason) ? REASONS[reason] : GENERIC;
 }
 

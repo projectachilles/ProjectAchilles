@@ -55,13 +55,18 @@ export function useCurrentUser(): CurrentUser {
   const name = session?.user.name ?? '';
   const email = session?.user.email ?? '';
   const role = session?.role;
+  const sessionKind = session?.kind === 'break_glass' ? 'break_glass' : 'user';
+  const sessionExpiresAt = session?.expiresAt;
   // The user object changes only when id, name or email do, not when the
   // CSRF token is renewed.
   const user = useMemo<AuthUser | null>(
     () => (present ? { id, name, email } : null),
     [present, id, name, email],
   );
-  return useMemo(() => ({ isLoaded, user, role, reload }), [isLoaded, user, role]);
+  return useMemo(
+    () => ({ isLoaded, user, role, sessionKind, sessionExpiresAt, reload }),
+    [isLoaded, user, role, sessionKind, sessionExpiresAt],
+  );
 }
 
 export const SIGN_OUT_NOT_CONFIRMED = 'Sign-out could not be confirmed. Your session may still be open. Try again.';

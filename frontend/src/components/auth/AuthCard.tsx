@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 
 // The centred card of the sign-in and sign-in result pages, after the CLI
 // authorization page. It renders outside the app's layout.
-export function AuthCard({ title, children }: { title: string; children?: ReactNode }) {
+export function AuthCard({ title, children }: { title: ReactNode; children?: ReactNode }) {
   return (
     <main className="min-h-screen bg-background text-foreground flex items-center justify-center p-4">
       <div className="w-full max-w-md">

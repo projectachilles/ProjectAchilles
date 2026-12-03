@@ -8,10 +8,11 @@
 
 import { useState } from 'react';
 import { isAxiosError } from 'axios';
-import { useAuthConfig, useAuthState } from '@/lib/auth';
+import { useAuthConfig, useAuthState, useCurrentUser } from '@/lib/auth';
 import { apiClient, clientErrorSentence } from '@/hooks/useAuthenticatedApi';
 import { useConsoleIdentity } from '@/hooks/useConsoleIdentity';
 import { IdentityChipFromContext } from '@/components/layout/ConsoleIdentity';
+import { NOT_IN_BREAK_GLASS } from '@/lib/breakGlass';
 
 /**
  * The API client's own sentence when it wrote one (a CSRF refusal, an answer
@@ -33,6 +34,9 @@ export default function CliAuthPage() {
   const [status, setStatus] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [errorMessage, setErrorMessage] = useState('');
   const { isSignedIn } = useAuthState();
+  // A break-glass session is no user's, so it cannot approve a CLI sign-in
+  // (the backend refuses it): the page says so instead of offering the form.
+  const breakGlass = useCurrentUser().sessionKind === 'break_glass';
   const { identity } = useConsoleIdentity();
   const config = useAuthConfig();
   const lifetime = config.mode === 'oidc'
@@ -80,7 +84,9 @@ export default function CliAuthPage() {
         </div>
 
         <div className="border border-border rounded-lg bg-card p-6 shadow-lg">
-          {status === 'success' ? (
+          {breakGlass ? (
+            <p className="text-center text-sm text-muted-foreground">{NOT_IN_BREAK_GLASS}</p>
+          ) : status === 'success' ? (
             <div className="text-center space-y-4">
               <div className="text-4xl">✓</div>
               <h2 className="text-xl font-semibold text-success">CLI Authorized</h2>
