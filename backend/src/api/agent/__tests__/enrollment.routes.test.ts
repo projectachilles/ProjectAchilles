@@ -124,14 +124,16 @@ describe('enrollment routes', () => {
       expect(res.body.data.max_uses).toBe(10);
     });
 
-    it('returns 400 without org_id', async () => {
+    it('uses the default organization without org_id for a caller with none', async () => {
       const app = createApp();
 
       const res = await request(app)
         .post('/agent/admin/tokens')
         .send({});
 
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(201);
+      const row = testDb.prepare('SELECT org_id FROM enrollment_tokens WHERE id = ?').get(res.body.data.id) as { org_id: string };
+      expect(row.org_id).toBe('default');
     });
   });
 
@@ -148,12 +150,16 @@ describe('enrollment routes', () => {
       expect(res.body.data).toHaveLength(1);
     });
 
-    it('returns 400 without org_id query', async () => {
+    it('lists the default organization without org_id for a caller with none', async () => {
       const app = createApp();
+      await createToken('default', 'user-001');
+      await createToken('org-001', 'user-001');
 
       const res = await request(app).get('/agent/admin/tokens');
 
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].org_id).toBe('default');
     });
   });
 
@@ -193,6 +199,65 @@ describe('enrollment routes', () => {
       const res = await request(createAppAs('org-002')).get('/agent/admin/tokens').query({ org_id: 'org-002' });
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
+    });
+
+    it('answers 400 for an org_id query that is not a string', async () => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as any).auth = { userId: 'user-003' };
+        next();
+      });
+      app.use('/agent/admin', adminEnrollmentRouter);
+      app.use(errorHandler);
+      expect((await request(app).get('/agent/admin/tokens?org_id[a]=b')).status).toBe(400);
+      expect((await request(app).get('/agent/admin/tokens?org_id=a&org_id=b')).status).toBe(400);
+    });
+
+    it('lists only the caller org tokens when org_id is omitted', async () => {
+      await createToken('org-002', 'user-002');
+      await createToken('default', 'user-002');
+      const res = await request(createAppAs('org-002')).get('/agent/admin/tokens');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].org_id).toBe('org-002');
+    });
+
+    it('creates the token in the caller org when org_id is omitted', async () => {
+      const res = await request(createAppAs('org-002')).post('/agent/admin/tokens').send({});
+      expect(res.status).toBe(201);
+      const row = testDb.prepare('SELECT org_id FROM enrollment_tokens WHERE id = ?').get(res.body.data.id) as { org_id: string };
+      expect(row.org_id).toBe('org-002');
+    });
+
+    it('treats an empty org_id as omitted: the token goes to the caller org', async () => {
+      const res = await request(createAppAs('org-002')).post('/agent/admin/tokens').send({ org_id: '' });
+      expect(res.status).toBe(201);
+      const row = testDb.prepare('SELECT org_id FROM enrollment_tokens WHERE id = ?').get(res.body.data.id) as { org_id: string };
+      expect(row.org_id).toBe('org-002');
+    });
+
+    it('still refuses a sent org_id that is not the caller org, "default" included', async () => {
+      const res = await request(createAppAs('org-002')).post('/agent/admin/tokens').send({ org_id: 'default' });
+      expect(res.status).toBe(403);
+    });
+
+    it('rejects an org-less caller without org_id when REQUIRE_ORG_ISOLATION=true', async () => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as any).auth = { userId: 'user-003' };
+        next();
+      });
+      app.use('/agent/admin', adminEnrollmentRouter);
+      app.use(errorHandler);
+      process.env.REQUIRE_ORG_ISOLATION = 'true';
+      try {
+        expect((await request(app).get('/agent/admin/tokens')).status).toBe(403);
+        expect((await request(app).post('/agent/admin/tokens').send({})).status).toBe(403);
+      } finally {
+        delete process.env.REQUIRE_ORG_ISOLATION;
+      }
     });
 
     it('rejects org-less callers when REQUIRE_ORG_ISOLATION=true', async () => {

@@ -395,11 +395,20 @@ func printAuth(w io.Writer, root string, c config.Config, installed bool) {
 }
 
 // caFileState says whether the configured CA file exists, read from the
-// repository root when relative, as the deploy script reads it.
+// repository root when relative, as the deploy script reads it. When it does
+// not exist, the installed copy deploy/oidc/ca.pem stands in for it by the
+// installer's one rule (sysprobe.ResolveCAFile), as the deploy script does
+// for a regular file only, so a symlinked copy does not count.
 func caFileState(root, configured string) string {
-	p := configured
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(root, p)
+	p, usedCopy, err := sysprobe.ResolveCAFile(root, configured)
+	if err == nil && usedCopy {
+		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode().IsRegular() {
+			return "not found; the installed copy deploy/oidc/ca.pem is used"
+		}
+		return "file not found"
+	}
+	if err != nil {
+		return "file not found"
 	}
 	switch _, err := os.Stat(p); {
 	case err == nil:

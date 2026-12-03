@@ -98,14 +98,14 @@ export const CreateCommandTaskSchema = z.object({
 // ── Create update tasks ──────────────────────────────────────────────────────
 
 export const CreateUpdateTaskSchema = z.object({
-  org_id: z.string().min(1, 'org_id is required'),
+  org_id: z.string().optional(),
   agent_ids: z.array(z.string()).min(1, 'At least one agent_id is required'),
 });
 
 // ── Create uninstall tasks ───────────────────────────────────────────────────
 
 export const CreateUninstallTaskSchema = z.object({
-  org_id: z.string().min(1, 'org_id is required'),
+  org_id: z.string().optional(),
   agent_ids: z.array(z.string()).min(1, 'At least one agent_id is required'),
   cleanup: z.boolean().optional(),
 });

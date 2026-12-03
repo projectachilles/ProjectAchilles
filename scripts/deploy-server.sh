@@ -352,7 +352,7 @@ existing_is_oidc() {
   local last
   [ -f "${REPO_ROOT}/backend/.env" ] || return 1
   last="$(grep -E "$AUTH_MODE_LINE" "${REPO_ROOT}/backend/.env" | tail -n 1)" || true
-  printf '%s\n' "$last" | grep -qE "$AUTH_MODE_OIDC_LINE"
+  grep -qE "$AUTH_MODE_OIDC_LINE" <<<"$last"
 }
 
 # sign_in_error_lines: reads the backend's log on stdin and prints its last

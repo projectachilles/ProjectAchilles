@@ -51,6 +51,7 @@ import { Alert, Toast } from '../../components/shared/ui/Alert';
 import { Button } from '../../components/shared/ui/Button';
 import { Loading } from '../../components/shared/ui/Spinner';
 import { agentApi } from '@/services/api/agent';
+import { errorText } from '@/pages/endpoints/utils/errorText';
 import { getLatestVersionMap } from '@/pages/endpoints/utils/versionHelpers';
 import type { AgentMetrics, FleetHealthMetrics, AgentSummary, ListAgentsRequest, Agent } from '@/types/agent';
 import { OutdatedAgentsRow } from '../../components/endpoints/agents/OutdatedAgentsRow';
@@ -274,15 +275,15 @@ export default function AgentsPage() {
   async function handleTriggerUpdate(agentIds: string[]): Promise<void> {
     try {
       const taskIds = await agentApi.triggerUpdate({
-        org_id: 'default',
         agent_ids: agentIds,
       });
       if (taskIds.length > 0) {
         showSuccess(`Update triggered for ${taskIds.length} agent(s)`);
         setSelectedAgents([]);
       }
-    } catch {
-      // Error handled by global interceptor
+    } catch (err) {
+      // Nothing else shows a refused update (404, 409, isolation 403): use the page's banner.
+      setTagError(errorText('Could not update the agents.', err));
     }
   }
 
@@ -334,7 +335,7 @@ export default function AgentsPage() {
                 Generate enrollment tokens and per-platform install commands
               </DialogDescription>
             </DialogHeader>
-            <EnrollmentSection orgId="default" />
+            <EnrollmentSection />
           </DialogContent>
         </Dialog>
 

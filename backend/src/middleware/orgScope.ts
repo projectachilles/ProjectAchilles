@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AppError } from './error.middleware.js';
-import { getUserOrgId } from './clerk.middleware.js';
+import { getUserOrgId, validateRequestOrgId } from './clerk.middleware.js';
 import { getDatabase } from '../services/agent/database.js';
 
 /**
@@ -29,6 +29,20 @@ export function callerOrg(req: Request): string | undefined {
     throw new AppError('Organization isolation required. Configure Clerk Organizations.', 403);
   }
   return undefined;
+}
+
+/**
+ * The organization a request acts in. The server decides: when the request
+ * sends no `org_id` (undefined or empty), it is the caller's own organization,
+ * or 'default' for a caller without one (callerOrg still throws 403 for that
+ * caller under REQUIRE_ORG_ISOLATION=true). An `org_id` that is sent is checked
+ * exactly as before: it must be the caller's own, 'default' included.
+ */
+export function requestOrgOrCaller(req: Request, sent: string | undefined): string {
+  const own = callerOrg(req);
+  if (sent === undefined || sent === '') return own ?? 'default';
+  validateRequestOrgId(sent, req.auth);
+  return sent;
 }
 
 /**

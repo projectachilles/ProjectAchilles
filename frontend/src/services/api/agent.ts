@@ -93,9 +93,9 @@ export const agentApi = {
     return response.data.data;
   },
 
-  async listTokens(orgId: string): Promise<EnrollmentToken[]> {
-    // The route requires org_id; without it every call was a 400 and the list stayed empty.
-    const response = await apiClient.get('/agent/admin/tokens', { params: { org_id: orgId } });
+  async listTokens(orgId?: string): Promise<EnrollmentToken[]> {
+    // Without org_id the server lists the caller's own organization.
+    const response = await apiClient.get('/agent/admin/tokens', { params: orgId ? { org_id: orgId } : {} });
     return response.data.data;
   },
 
@@ -124,12 +124,12 @@ export const agentApi = {
     return response.data.data.task_ids;
   },
 
-  async triggerUpdate(data: { org_id: string; agent_ids: string[] }): Promise<string[]> {
+  async triggerUpdate(data: { org_id?: string; agent_ids: string[] }): Promise<string[]> {
     const response = await apiClient.post('/agent/admin/tasks/update', data);
     return response.data.data.task_ids;
   },
 
-  async createUninstallTasks(data: { org_id: string; agent_ids: string[]; cleanup?: boolean }): Promise<string[]> {
+  async createUninstallTasks(data: { org_id?: string; agent_ids: string[]; cleanup?: boolean }): Promise<string[]> {
     const response = await apiClient.post('/agent/admin/tasks/uninstall', data);
     return response.data.data.task_ids;
   },
