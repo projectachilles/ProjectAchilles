@@ -18,6 +18,10 @@ This page consolidates all environment variables used across all deployment targ
 | `CLERK_SECRET_KEY` | Clerk secret key | `sk_live_xyz789...` |
 | `CORS_ORIGIN` | Allowed CORS origin (frontend URL) | `https://app.example.com` |
 
+The two Clerk keys are required in Clerk mode, the default. An install that
+signs in through its own identity provider (`AUTH_MODE=oidc`) needs no Clerk
+key: see [Sign-in](#sign-in).
+
 ### Required (Production)
 
 | Variable | Description | Notes |
@@ -26,6 +30,44 @@ This page consolidates all environment variables used across all deployment targ
 | `CLI_AUTH_SECRET` | JWT signing key for CLI device-flow sign-in (`achilles login`) | `openssl rand -base64 32`. Without it CLI sign-in returns an error. Not used on Vercel (no CLI sign-in routes) |
 | `AGENT_SERVER_URL` | External URL agents use to reach the backend. It is put in enrollment commands, and CLI tokens are bound to it: changing it invalidates outstanding CLI access tokens (the CLI gets a new one on its next refresh) | Must include `https://` |
 | `SESSION_SECRET` | Not read by the backend today. The setup scripts, `render.yaml` and the installer still generate it, and it is harmless to keep | `openssl rand -base64 32` |
+
+### Sign-in \{#sign-in}
+
+Which way people sign in to the console: [Clerk](./clerk-setup) (the default)
+or your organization's own identity provider over OpenID Connect
+([OIDC Sign-in](./oidc-sign-in), which explains each setting, roles, and when
+access ends). The `OIDC_*` variables are read only when `AUTH_MODE=oidc`; with
+Clerk, the backend warns at start when `OIDC_ISSUER` is set. OIDC mode needs the
+console and its API on one origin, as the [Server Installer](./server-installer)
+sets them up, and is not available on Vercel.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `AUTH_MODE` | `clerk` | `clerk` or `oidc`. Unset or empty means Clerk; any other value stops the backend at start |
+| `OIDC_ISSUER` | Required in OIDC mode | The provider's issuer URL. `https`, or `http` only for `localhost`, `127.0.0.1` and `[::1]`; no user info, query string or fragment. For Entra ID it must name the tenant (`https://login.microsoftonline.com/<tenant-id>/v2.0`): `common`, `organizations` and `consumers` are refused |
+| `OIDC_CLIENT_ID` | Required in OIDC mode | The console's client ID at the provider |
+| `OIDC_CLIENT_SECRET` | Required in OIDC mode | The client secret |
+| `OIDC_PROVIDER_NAME` | `your organization` | Name shown on the sign-in button and in messages |
+| `OIDC_SCOPES` | `openid profile email offline_access` | Scopes requested. Must include `openid`. Without `offline_access` the provider may issue no refresh token, and the backend warns at start |
+| `OIDC_ROLE_CLAIM` | `roles` | The ID-token claim that holds the person's roles |
+| `OIDC_ROLE_MAP` | `admin=admin,operator=operator,analyst=analyst,explorer=explorer` | Comma-separated `role=value` pairs: which provider value gives which console role. A person with no mapped value gets no access |
+| `OIDC_ORG_ID` | Unset | The organization every person signs in to. Required with `REQUIRE_ORG_ISOLATION=true`, and when the install already holds data under an organization; never `default` |
+| `OIDC_SESSION_IDLE_MINUTES` | `120` | Minutes without a request before a session ends. 1 to 43200, and at most `OIDC_SESSION_MAX_HOURS` × 60 |
+| `OIDC_SESSION_MAX_HOURS` | `12` | Hours a session lasts at most. 1 to 720 |
+| `OIDC_REVALIDATE_MINUTES` | `60` | Minutes between re-checks of a signed-in person with the provider. 1 to 1440 |
+| `OIDC_LOGOUT` | `local` | `local`: sign-out ends the console session only. `provider`: it also sends the browser to the provider's sign-out page |
+| `OIDC_TOKEN_AUTH_METHOD` | `basic` | How the client secret reaches the provider's token endpoint: `basic` (HTTP Basic header) or `post` (request body) |
+| `OIDC_CA_CERT_FILE` | Unset | PEM file with the certificate of a private certificate authority, trusted for requests to the provider only. There is no setting that skips the certificate check |
+
+In OIDC mode the backend also needs `PUBLIC_APP_URL` (one address, see
+[Server](#server)) and an `ENCRYPTION_SECRET` of at least 32 characters, which
+encrypts the stored refresh tokens. A setting the backend refuses stops it at
+start with the list of problems.
+
+On a server install these live in `deploy.config.env` (section "Sign-in"); the
+deploy script writes them into `backend/.env` on every run, so change them with
+`achilles-installer auth set` ([Changing the settings](./oidc-sign-in#changing-the-settings)),
+not in `backend/.env`.
 
 ### Retention
 
@@ -109,7 +151,7 @@ With the compose files (Docker Compose and server installs) and no `AGENT_REPO_U
 | `NODE_ENV` | Node environment | `development` |
 | `TRUST_PROXY_HOPS` | Number of reverse proxies in front of the backend (Express `trust proxy`). It decides which address the backend takes as the client IP. Server installs set `2` in `docker-compose.server.yml` (Caddy, then nginx); plain Docker Compose has nginx only and stays at 1 | `1` |
 | `CLUSTER_WORKERS` | `2` or more starts that many HTTP worker processes, and the primary process runs the background jobs. Unset, `0` or `1`: one process | Unset |
-| `PUBLIC_APP_URL` | Console URL used for the sign-up link in user invitations | `CORS_ORIGIN` |
+| `PUBLIC_APP_URL` | The address people open the console at. Clerk mode: used for the sign-up link in user invitations. OIDC mode: required, one `https` address (`http` only on localhost); the redirect URI is this address plus `/api/auth/oidc/callback`. Server installs write it from `ACHILLES_DOMAIN` | `CORS_ORIGIN` |
 | `AGENT_DOWNLOAD_BUDGET_MB_PER_MIN` | Test binary handouts per minute, in MB. Once a minute's worth of test binaries has been handed out, other agents get "no task" and pick theirs up at the next poll (agent update tasks are not paced). At 1500 MB/min, a 30-minute pre-execution notice pickup window covers about 2,600 agents with a 17 MB binary (about 1,100 with 40 MB); raise the budget or the window beyond that. `0` disables pacing. Read once at startup. Not used on Vercel. | `1500` |
 
 ### Organization
@@ -163,7 +205,7 @@ The Vercel backend does not read the retention, download budget, build, agent bu
 
 ### Server Install (Caddy)
 
-The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) reads its own settings from `deploy.config.env`: `ACHILLES_DOMAIN`, `TLS_MODE`, `ES_MODE`, `ADMIN_EMAIL`, `CADDY_BIND_IP`, `CA_ZONE` and others. The script writes `backend/.env` and the root `.env` from them. See the [Server Installer](./server-installer) guide and the comments in `deploy.config.env.example`.
+The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) reads its own settings from `deploy.config.env`: `ACHILLES_DOMAIN`, `TLS_MODE`, `ES_MODE`, `ADMIN_EMAIL`, `CADDY_BIND_IP`, `CA_ZONE`, the [sign-in](#sign-in) settings and others. The script writes `backend/.env` and the root `.env` from them. See the [Server Installer](./server-installer) guide and the comments in `deploy.config.env.example`.
 
 ### Local Tunnel (`./scripts/start.sh --tunnel`)
 
@@ -176,7 +218,7 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 
 | Variable | Description | Notes |
 |----------|-------------|-------|
-| `VITE_CLERK_PUBLISHABLE_KEY` | Clerk publishable key | **Must** have `VITE_` prefix |
+| `VITE_CLERK_PUBLISHABLE_KEY` | Clerk publishable key (Clerk mode only: the console reads the sign-in mode from the backend) | **Must** have `VITE_` prefix |
 | `VITE_BACKEND_PORT` | Backend port for Vite proxy | Default: `3000` (dev only) |
 | `VITE_API_URL` | Full backend URL | Production — direct CORS mode |
 | `VITE_BRAND_WORDMARK` | Wordmark shown in the console header | Build time. Default: `f0_csv` |
@@ -196,6 +238,7 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 |----------|:------:|:------:|:------:|:------:|
 | `CLERK_PUBLISHABLE_KEY` | Yes | Yes | Yes | Yes |
 | `CLERK_SECRET_KEY` | Yes | Yes | Yes | Yes |
+| `AUTH_MODE`, `OIDC_*` | Optional | Optional† | Optional† | Not supported |
 | `CORS_ORIGIN` | Yes | Yes | Yes | Yes |
 | `ENCRYPTION_SECRET` | **Required** | **Required** | **Required** | **Required** |
 | `AGENT_SERVER_URL` | Prod | Yes | Yes | Yes |
@@ -220,3 +263,5 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 | `VITE_API_URL` | — | Yes | Yes | Yes |
 
 \* Render Standard plan supports `BACKEND_HOST`; Starter plan uses `VITE_API_URL` instead.
+
+† OIDC mode needs the console and its API on one origin; with the API on its own address (`VITE_API_URL`), use Clerk. With `AUTH_MODE=oidc`, the Clerk keys are not needed.

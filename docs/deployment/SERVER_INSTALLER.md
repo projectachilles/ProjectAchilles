@@ -12,9 +12,11 @@ one it is on from the server's IP address and adapts its questions and defaults.
 | Read | Sections 2–14 | [Section 15](#15-cloud-servers-digitalocean-hetzner) first, then 3–5 and 9–13 |
 
 Both setups get the same platform, the same day-2 commands (`status`,
-`upgrade`, `backup`, `restore`) and the same Clerk sign-in, including the first
-admin the installer invites for you
-([section 4.1](#41-the-first-admin-and-roles)).
+`upgrade`, `backup`, `restore`) and the same choice of sign-in: Clerk, the
+default, including the first admin the installer invites for you
+([section 4.1](#41-the-first-admin-and-roles)), or your organization's own
+identity provider over OpenID Connect
+([OIDC Sign-in](../../wiki/docs/deployment/oidc-sign-in.md)).
 
 It shares its engine (`scripts/deploy-server.sh`, `docker-compose.server.yml`,
 Caddy) with the other server installs. For SSH-driven installs, Let's Encrypt
@@ -86,7 +88,11 @@ flowchart LR
   fetch it and check it against a pinned fingerprint. Every other HTTP path
   redirects (308) to HTTPS. The bootstrap scripts are never served.
 - **Clerk is in the cloud.** Browsers sign in through Clerk, so both the server
-  and the admins' browsers need internet access to Clerk.
+  and the admins' browsers need internet access to Clerk. An install that signs
+  in through your own identity provider
+  ([OIDC](../../wiki/docs/deployment/oidc-sign-in.md)) uses no Clerk: the server and the
+  browsers reach that provider instead, which on a LAN can be on the same
+  network.
 
 ## 3. Before you start
 
@@ -101,6 +107,7 @@ Collect these from IT before running the installer.
 | **GPO owner** | AD / GPO | Imports `root.cer` into a GPO linked to the endpoint OUs (section 7). | |
 | **Clerk app** | You + whoever edits public DNS | Production keys need a public domain you own and Clerk's DNS records in its public zone; private-only names use development keys (section 4). | `pk_live_XXX` / `pk_test_XXX` |
 | **Outbound internet** from the server | Network | Image pulls and builds, GitHub, Clerk: see the allow-list below. Browsers need to reach Clerk too. | |
+| **Or, instead of Clerk: an identity provider app** | Identity team | An application registered at your provider (Entra ID, Keycloak, AD FS): issuer URL, client ID and client secret, redirect URI `https://<hostname>/api/auth/oidc/callback`, and the console's roles assigned there. The Clerk rows then do not apply. See [OIDC Sign-in](../../wiki/docs/deployment/oidc-sign-in.md). | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
 | **Software distribution** (optional) | Endpoint team | Intune, SCCM or an RMM tool to run the bootstrap script at scale, with the enrollment token passed at run time. | |
 
 **Outbound allow-list for the server** (HTTPS unless noted):
@@ -158,6 +165,10 @@ from the server.
 > domain you own, or `.lan` / `.internal`.
 
 ### 4.1 The first admin and roles
+
+This section is for Clerk mode. With OIDC sign-in, the first administrator is
+whoever holds the admin role value at the provider, and there is no invitation
+([Roles and the role map](../../wiki/docs/deployment/oidc-sign-in.md#roles)).
 
 Every person signs in through Clerk. What they may do comes from a **role** in
 their Clerk user's **public metadata**, for example `{"role": "admin"}`. The
@@ -390,9 +401,23 @@ For the ProjectAchilles CA the screen then asks:
 On an existing install, changing the certificate mode shows a warning: browsers
 and enrolled agents must trust the new issuer before they can connect again.
 
-#### 5/10 Login (Clerk)
+#### 5/10 Login
 
-Paste the **Clerk publishable key** and **Clerk secret key** (from the Clerk
+On a new install the screen first asks **How do people sign in to the
+console?**: **Clerk**, or **Your identity provider (OIDC)**. On an existing
+install it follows the mode the install has; to change it, use
+`achilles-installer auth set --mode` (section 10).
+
+With **Your identity provider (OIDC)**, fill in **Provider name** (optional:
+the sign-in button's text), **Issuer URL**, **Client ID**, **Client secret**,
+**Role map** and, for a provider behind a private certificate authority,
+**Private CA file**. The screen shows the redirect URI to register at the
+provider and reads the provider's discovery document before you continue; when
+the provider cannot be reached it offers **Continue anyway** (nobody can sign
+in until it can). There is no Clerk step and no first-admin email. Field by
+field, for Entra ID: [In the installer wizard](../../wiki/docs/deployment/oidc-entra-id.md#configure).
+
+With **Clerk**, paste the **Clerk publishable key** and **Clerk secret key** (from the Clerk
 dashboard, API Keys). The screen decodes the publishable key offline, checks it
 against section 4's rules, and probes the Frontend API host from the server
 ("Frontend API: … · reachable from this server"). An error blocks Next; a
@@ -475,7 +500,10 @@ The hand-over screen (also printed to the terminal when you leave):
   and `bootstrap-unix.sh`, with the commands to run them;
 - the GPO path for the root (section 7) and the next steps: the first admin
   (the invitation it sent, or the steps to do by hand; section 4.1), register
-  an agent version, create an enrollment token;
+  an agent version, create an enrollment token. On an OIDC install the next
+  steps start with the redirect URI to register at the provider and who the
+  first administrator is: whoever holds the admin role value in the role
+  claim;
 - the day-2 commands.
 
 ![Done screen: URL, LAN IP, root CA files, SHA-256 fingerprint, Windows thumbprint and the bootstrap commands](../../wiki/static/img/screenshots/onprem-done.png)
@@ -491,7 +519,9 @@ prints both again at any time.
 1. Accept the invitation emailed to the first admin, or make the admin by hand
    (section 4.1). The link opens `https://achilles.corp.example.com/sign-up`, so
    use a machine that trusts the root (section 7). Then sign in at
-   `https://achilles.corp.example.com`.
+   `https://achilles.corp.example.com`. On an OIDC install, register the
+   redirect URI at the provider if you have not yet, give yourself the admin
+   role value there, and sign in at `https://achilles.corp.example.com`.
 2. Register an agent version under **Settings → Agent** (build or upload); it
    must appear under **Registered Versions**. Until then the agent download
    returns 404 and the bootstrap fails at "Downloading agent".
@@ -1009,10 +1039,20 @@ sudo ./achilles-installer <command>
 | `ca bootstrap --host NAME --out DIR` | Re-renders the bootstrap scripts (the engine does this on every run, into `deploy/onprem/`). |
 | `ca renew [--if-expiring 180d]` | Renews the intermediate if due (prints `renewed` or `not due`); then run `sudo systemctl start achilles-ca-renew.service` so Caddy drops its cached leaves and restarts (section 6). |
 | `ca init --zone ZONE [--ip IP --include-ip] [--rotate]` | Low-level CA creation, normally run by the engine. `--rotate` replaces the root. |
+| `auth show` | Prints the sign-in settings from `deploy.config.env`, each with its default. The client secret shows only as set or not set. |
+| `auth set [flags] [--yes]` | Changes the sign-in settings, or switches the install between Clerk and OIDC (`--mode oidc\|clerk`), then re-runs the engine. Checks the values and the provider's discovery document first (`--no-issuer-check` skips only the discovery check), prints the changes, asks before writing, and keeps the previous file as `deploy.config.env.bak`. The client secret is never a flag: `--rotate-secret` asks for it twice with nothing shown, `--secret-stdin` reads it from a pipe. A switch to OIDC first lists which organizations hold the install's data and may need `--org <id>`. See [Changing the settings](../../wiki/docs/deployment/oidc-sign-in.md#changing-the-settings) and [Switching an existing install](../../wiki/docs/deployment/oidc-sign-in.md#switching). |
+| `break-glass` | OIDC installs only. Prints a one-time link (10 minutes, works once) to a 60-minute administrator session that is not checked with the provider, for when the provider is down or every administrator is locked out. The session cannot manage users, API keys or CLI sign-ins. See [Break-glass](../../wiki/docs/deployment/oidc-sign-in.md#break-glass). |
+| `break-glass --end` | Ends every open break-glass session and cancels every unused link. Works with the backend stopped too. |
 | `version` | Prints the installer version. |
 
 `status`, `upgrade`, `backup` and `restore` accept `--repo DIR` and `--ca-dir DIR`;
 the `ca` commands take `--dir DIR` (default `/etc/projectachilles/ca`).
+
+> **Paste a break-glass link into your own browser only.** Never send it by
+> mail, chat or a ticket: link scanners and previews open links, and the link
+> is a credential until it is used or expires. Test break-glass once after an
+> OIDC install, while the provider works, so you know it works before you
+> need it.
 
 ### Upgrading
 
@@ -1196,6 +1236,25 @@ promotes) that address as described in section 4.1 and prints the outcome. If
 the Clerk call fails, the install still exits 0 and prints a warning with the
 manual steps.
 
+To sign in through your own identity provider instead, replace the three
+Clerk lines (`CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `ADMIN_EMAIL`) with:
+
+```ini
+AUTH_MODE='oidc'
+OIDC_ISSUER='https://login.microsoftonline.com/<tenant-id>/v2.0'
+OIDC_CLIENT_ID='<client-id>'
+OIDC_CLIENT_SECRET='<client-secret>'
+OIDC_PROVIDER_NAME='Microsoft Entra ID'
+```
+
+The other `OIDC_*` keys are optional (see `deploy.config.env.example`, section
+"Sign-in", and [Settings](../../wiki/docs/deployment/oidc-sign-in.md#settings)). With
+`--yes`, the command reads the provider's discovery document before anything
+is written and stops on a problem; a provider it cannot reach is a warning.
+After the install it prints the redirect URI to register and who the first
+administrator is. A config whose sign-in mode differs from the installed one
+is refused: switch with `auth set --mode` (section 10).
+
 Optional keys in the same file: `CONSOLE_ORG_CODE`, `CONSOLE_ORG_NAME` and `CONSOLE_ORG_COLOR` (console identity) and `ORG_NAMES` (display names for organization UUIDs). The engine copies them to `backend/.env`. Quote values with spaces, and single-quote the `ORG_NAMES` JSON. They are described in `deploy.config.env.example`.
 
 Then:
@@ -1343,7 +1402,8 @@ Run the one-command bootstrap (section 5.1) on the server, then, on the wizard:
    email for expiry notices. If port 80 must stay closed, pick **Let's Encrypt
    DNS-01** instead; Caddy has DNS plugins for both providers (`digitalocean`,
    `hetzner`).
-3. **Login (Clerk):** the keys, and the first admin's email (section 4.1).
+3. **Login:** with Clerk, the keys and the first admin's email (section 4.1);
+   with your identity provider, its settings (section 5.2, 5/10 Login).
 4. The rest of the wizard is the same as on a LAN; demo data stays off unless
    you want a trial install with sample results.
 

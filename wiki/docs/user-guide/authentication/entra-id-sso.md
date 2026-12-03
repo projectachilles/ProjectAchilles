@@ -24,6 +24,9 @@ With the connection on:
 :::info[Not the same as the Microsoft social login or the Azure integration]
 - **Microsoft social login** ([OAuth Providers](./oauth-providers)) lets anyone
   with any Microsoft account sign in. It doesn't tie sign-in to your tenant.
+- **OIDC sign-in with Entra ID** ([OIDC with Microsoft Entra ID](../../deployment/oidc-entra-id))
+  lets a self-hosted server install sign in to Entra ID directly, with no
+  Clerk, and takes each person's role from Entra ID.
 - The **[Azure / Entra ID integration](../integrations/azure-entra-id)** gives
   security tests credentials for your tenant. It has nothing to do with who can
   sign in to ProjectAchilles.
@@ -182,8 +185,9 @@ to recover:
 Accounts synced from Active Directory to Entra ID (Microsoft Entra Connect) work
 as described here. For AD FS, Clerk supports custom SAML providers; see
 [Clerk's enterprise connections guide](https://clerk.com/docs/authentication/enterprise-connections/overview).
-Signing in against an identity provider directly, with no Clerk, is on the
-[roadmap](../../community/roadmap#sign-in-without-clerk).
+A self-hosted server install can also sign in against an identity provider
+directly, with no Clerk: see [OIDC Sign-in](../../deployment/oidc-sign-in) and
+[OIDC with Active Directory](../../deployment/oidc-active-directory).
 :::
 
 ## Troubleshooting

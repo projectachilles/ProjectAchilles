@@ -18,6 +18,9 @@ Use this checklist before going live with any deployment target.
 
 ## Phase 1: Authentication (30 min)
 
+Do **Clerk Setup** (the default), or **OIDC Setup** for an install that signs
+in through your own identity provider ([OIDC Sign-in](./oidc-sign-in)).
+
 ### Clerk Setup
 
 - [ ] Created Clerk production instance
@@ -28,7 +31,7 @@ Use this checklist before going live with any deployment target.
 - [ ] Set **Configure → Access mode** to **Invite-only**, or enabled the allowlist ([details](./clerk-setup#restrict-sign-ups))
 - [ ] After the first sign-in: set `{"role": "admin"}` in the first admin's public metadata ([details](./clerk-setup#first-admin)); invite the rest from **Settings → Users**
 
-### OAuth Providers (Production Requires Custom Credentials)
+### OAuth Providers (Clerk; Production Requires Custom Credentials)
 
 :::danger[OAuth Configuration Required]
 Clerk development instances use shared OAuth credentials. **Production instances require your own.** Without them, social login buttons redirect with an empty `client_id`, resulting in a 404 error.
@@ -48,6 +51,18 @@ Clerk development instances use shared OAuth credentials. **Production instances
 - [ ] Registered app in [Azure Portal](https://portal.azure.com)
 - [ ] Added Clerk redirect URI
 - [ ] Entered Application ID and Client Secret in Clerk Dashboard
+
+### OIDC Setup
+
+- [ ] `AUTH_MODE=oidc` and the issuer, client ID and client secret set through the installer (`deploy.config.env`), not by hand in `backend/.env`
+- [ ] The issuer names your tenant or realm. For Entra ID: `https://login.microsoftonline.com/<tenant-id>/v2.0`, never `common` or `organizations` ([details](./oidc-entra-id#configure))
+- [ ] Redirect URI registered at the provider: `https://<your-domain>/api/auth/oidc/callback`
+- [ ] Roles assigned at the provider, with values that match `OIDC_ROLE_MAP`; in Entra ID, **Assignment required** on ([details](./oidc-entra-id#assignment))
+- [ ] The first administrator holds the admin value, and you know who at the provider can assign it ([details](./oidc-sign-in#roles))
+- [ ] `offline_access` kept in `OIDC_SCOPES`, so a person disabled at the provider loses access within `OIDC_REVALIDATE_MINUTES` ([details](./oidc-sign-in#when-access-ends))
+- [ ] A provider behind a private certificate authority: its CA certificate in `OIDC_CA_CERT_FILE` ([details](./oidc-keycloak#private-ca))
+- [ ] An account with no role tried once: it lands on "Your account has no role in this console."
+- [ ] Break-glass tested once while the provider works: `achilles-installer break-glass`, link pasted into your own browser, then `break-glass --end` ([details](./oidc-sign-in#break-glass))
 
 ## Phase 2: Infrastructure Setup (30 min)
 
@@ -88,7 +103,7 @@ Clerk development instances use shared OAuth credentials. **Production instances
 ### Basic Access
 
 - [ ] Frontend loads at production URL
-- [ ] Redirects to Clerk sign-in page
+- [ ] Redirects to the Clerk sign-in page (OIDC: to your provider)
 - [ ] No SSL certificate warnings
 - [ ] HTTPS enforced (HTTP redirects to HTTPS)
 
