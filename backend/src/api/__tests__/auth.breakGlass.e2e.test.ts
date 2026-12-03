@@ -277,6 +277,7 @@ describe('a break-glass session, end to end', () => {
     ['put', '/api/users/ou_x/role', NO_PERMISSION, { role: 'admin' }],
     ['delete', '/api/users/ou_x/role', NO_PERMISSION],
     ['delete', '/api/users/ou_x', NO_PERMISSION],
+    ['post', '/api/users/ou_x/sign-out', NO_PERMISSION],
     ['post', '/api/cli/auth/verify', USER_SESSION_ONLY, { user_code: 'ABCD-EFGH' }],
     ['put', '/api/settings/identity', USER_SESSION_ONLY, { code: 'PA', name: 'Achilles', color: '#336699' }],
     ['delete', '/api/settings/identity', USER_SESSION_ONLY],

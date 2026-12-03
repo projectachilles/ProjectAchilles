@@ -145,6 +145,19 @@ export function csrfTokenMatches(cookieValue: string, presented: unknown): boole
   return given.length === expected.length && crypto.timingSafeEqual(given, expected);
 }
 
+/**
+ * True while the session row for this cookie exists and is not revoked. A bare
+ * read of the row (no lifetime check, no touch) for a caller that already
+ * passed `findSession` and re-checks inside its own transaction.
+ */
+export function sessionRowIsLive(cookieValue: string): boolean {
+  if (!isCookieValue(cookieValue)) return false;
+  const row = getDatabase()
+    .prepare('SELECT 1 AS live FROM auth_sessions WHERE id_hash = ? AND revoked_at IS NULL')
+    .get(hashCookie(cookieValue));
+  return row !== undefined;
+}
+
 export function revokeSession(cookieValue: string, now: Date = new Date()): void {
   if (!isCookieValue(cookieValue)) return;
   getDatabase()

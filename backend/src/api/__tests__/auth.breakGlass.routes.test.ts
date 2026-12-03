@@ -457,7 +457,9 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     await open('D'.repeat(43));
     const lines = warn.mock.calls.map((c) => String(c[0]));
     expect(lines).toHaveLength(3);
-    expect(lines[0]).toMatch(new RegExp(`^\\[auth\\] Break-glass session opened \\(link made ${created.replace(/[.]/g, '\\.')}\\) from \\S+$`));
+    const opened = `[auth] Break-glass session opened (link made ${created}) from `;
+    expect(lines[0].startsWith(opened)).toBe(true);
+    expect(lines[0].slice(opened.length)).toMatch(/^\S+$/);
     expect(lines[1]).toMatch(/^\[auth\] Break-glass link refused \(used\) from \S+$/);
     expect(lines[2]).toMatch(/^\[auth\] Break-glass link refused \(unknown\) from \S+$/);
     expect(allLogs()).not.toContain(t);

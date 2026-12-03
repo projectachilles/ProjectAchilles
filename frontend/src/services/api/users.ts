@@ -53,4 +53,12 @@ export const usersApi = {
   async deleteUser(userId: string): Promise<void> {
     await apiClient.delete(`/users/${userId}`);
   },
+
+  /** Ends the user's console sessions and CLI sign-ins (OIDC mode). */
+  async signOutEverywhere(userId: string): Promise<{ sessions: number }> {
+    const res = await apiClient.post<{ success: boolean; data: { sessions: number } }>(
+      `/users/${encodeURIComponent(userId)}/sign-out`,
+    );
+    return res.data.data;
+  },
 };
