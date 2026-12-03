@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { asyncHandler, AppError } from '../../middleware/error.middleware.js';
-import { getUserId, requirePermission, validateRequestOrgId } from '../../middleware/clerk.middleware.js';
-import { callerOrg } from '../../middleware/orgScope.js';
+import { getUserId, requirePermission } from '../../middleware/clerk.middleware.js';
+import { callerOrg, requestOrgOrCaller } from '../../middleware/orgScope.js';
 import {
   createToken,
   enrollAgent,
@@ -131,11 +131,10 @@ adminEnrollmentRouter.post(
     }
 
     const { org_id, ttl_hours, max_uses, metadata } = req.body as CreateTokenRequest;
-    callerOrg(req);
-    validateRequestOrgId(org_id, req.auth);
+    const orgId = requestOrgOrCaller(req, org_id);
 
     const result = await createToken(
-      org_id,
+      orgId,
       userId,
       ttl_hours ?? 24,
       max_uses ?? 1,
@@ -154,13 +153,12 @@ adminEnrollmentRouter.get(
   '/tokens',
   requirePermission('endpoints:tokens:create'),
   asyncHandler(async (req, res) => {
-    const orgId = req.query.org_id as string;
-
-    if (!orgId) {
-      throw new AppError('Missing required query parameter: org_id', 400);
+    const sent = req.query.org_id;
+    // A repeated or nested query parameter (an array or an object) is not an organization.
+    if (sent !== undefined && typeof sent !== 'string') {
+      throw new AppError('org_id must be a single string', 400);
     }
-    callerOrg(req);
-    validateRequestOrgId(orgId, req.auth);
+    const orgId = requestOrgOrCaller(req, sent);
 
     const tokens = listTokens(orgId);
 

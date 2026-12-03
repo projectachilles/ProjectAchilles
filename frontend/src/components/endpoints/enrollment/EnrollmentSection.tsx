@@ -15,6 +15,7 @@ import {
   TableHead,
   TableCell,
 } from '@/components/shared/ui/Table';
+import { errorText } from '@/pages/endpoints/utils/errorText';
 import { agentApi } from '@/services/api/agent';
 import type { AgentVersion, EnrollmentToken, PlatformReadiness } from '@/types/agent';
 import { useInstallReadiness } from '@/hooks/useInstallReadiness';
@@ -25,7 +26,8 @@ import { ManagementToolPanel, type ManagementToolPanelProps } from './Management
 import { getLatestPerPlatform } from '@/pages/endpoints/utils/versionHelpers';
 
 interface EnrollmentSectionProps {
-  orgId: string;
+  /** Leave out to use the caller's organization (the server decides). */
+  orgId?: string;
 }
 
 type TokenStatus = 'expired' | 'exhausted' | 'active';
@@ -198,13 +200,17 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
   const platforms = readiness.status === 'ready' ? readiness.data.platforms : null;
   const noBinary = readiness.status === 'ready' && !readiness.data.any_ready;
 
+  const [tokensError, setTokensError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const fetchTokens = useCallback(async () => {
     setLoading(true);
     try {
       const result = await agentApi.listTokens(orgId);
       setTokens(result);
+      setTokensError(null);
     } catch (err) {
       console.error('Failed to fetch tokens:', err);
+      setTokensError(errorText('Could not load the enrollment tokens.', err));
     } finally {
       setLoading(false);
     }
@@ -216,9 +222,10 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
 
   async function handleCreate(): Promise<void> {
     setCreating(true);
+    setCreateError(null);
     try {
       const result = await agentApi.createToken({
-        org_id: orgId,
+        ...(orgId ? { org_id: orgId } : {}),
         ttl_hours: parseInt(ttlHours) || 24,
         max_uses: parseInt(maxUses) || 1,
       });
@@ -228,6 +235,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
       fetchTokens();
     } catch (err) {
       console.error('Failed to create token:', err);
+      setCreateError(errorText('Could not create the enrollment token.', err));
     } finally {
       setCreating(false);
     }
@@ -296,6 +304,11 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
               {creating ? 'Generating...' : noBinary ? 'Generate token anyway' : 'Generate Token'}
             </Button>
           </div>
+          {createError && (
+            <Alert variant="destructive" className="mt-3">
+              {createError}
+            </Alert>
+          )}
           {noBinary && (
             <p className="mt-3 text-xs text-muted">
               A token generated now stays valid for its TTL, so you can build the agent afterwards and install later.
@@ -338,6 +351,11 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
           </div>
         </CardHeader>
         <CardContent>
+          {tokensError && (
+            <Alert variant="destructive" className="mb-4">
+              {tokensError}
+            </Alert>
+          )}
           <Table>
             <TableHeader>
               <TableRow>
@@ -350,7 +368,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
               </TableRow>
             </TableHeader>
             <TableBody>
-              {tokens.length === 0 ? (
+              {tokens.length === 0 && tokensError ? null : tokens.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={6} className="text-center text-muted-foreground py-4">
                     No tokens found
