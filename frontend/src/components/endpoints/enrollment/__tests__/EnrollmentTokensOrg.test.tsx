@@ -30,6 +30,15 @@ describe('EnrollmentSection and the organization', () => {
     expect(screen.queryByText(/no tokens found/i)).toBeNull();
   });
 
+  it('shows an error when generating a token fails', async () => {
+    api.listTokens.mockResolvedValue([]);
+    api.createToken.mockRejectedValue(new Error('403'));
+    render(<EnrollmentSection />);
+    await screen.findByText(/no tokens found/i);
+    await userEvent.click(screen.getByRole('button', { name: /generate token/i }));
+    expect(await screen.findByText('Could not create the enrollment token.')).toBeTruthy();
+  });
+
   it('sends no org_id when none is given: lists and creates in the caller organization', async () => {
     api.listTokens.mockResolvedValue([]);
     render(<EnrollmentSection />);

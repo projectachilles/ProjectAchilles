@@ -200,6 +200,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
   const noBinary = readiness.status === 'ready' && !readiness.data.any_ready;
 
   const [tokensError, setTokensError] = useState(false);
+  const [createError, setCreateError] = useState(false);
   const fetchTokens = useCallback(async () => {
     setLoading(true);
     try {
@@ -220,6 +221,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
 
   async function handleCreate(): Promise<void> {
     setCreating(true);
+    setCreateError(false);
     try {
       const result = await agentApi.createToken({
         ...(orgId ? { org_id: orgId } : {}),
@@ -232,6 +234,7 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
       fetchTokens();
     } catch (err) {
       console.error('Failed to create token:', err);
+      setCreateError(true);
     } finally {
       setCreating(false);
     }
@@ -300,6 +303,11 @@ export default function EnrollmentSection({ orgId }: EnrollmentSectionProps): Re
               {creating ? 'Generating...' : noBinary ? 'Generate token anyway' : 'Generate Token'}
             </Button>
           </div>
+          {createError && (
+            <Alert variant="destructive" className="mt-3">
+              Could not create the enrollment token.
+            </Alert>
+          )}
           {noBinary && (
             <p className="mt-3 text-xs text-muted">
               A token generated now stays valid for its TTL, so you can build the agent afterwards and install later.
