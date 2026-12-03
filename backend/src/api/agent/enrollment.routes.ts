@@ -154,8 +154,11 @@ adminEnrollmentRouter.get(
   requirePermission('endpoints:tokens:create'),
   asyncHandler(async (req, res) => {
     const sent = req.query.org_id;
-    // A repeated query parameter arrives as an array and never matches the caller.
-    const orgId = requestOrgOrCaller(req, Array.isArray(sent) ? sent.join(',') : (sent as string | undefined));
+    // A repeated or nested query parameter (an array or an object) is not an organization.
+    if (sent !== undefined && typeof sent !== 'string') {
+      throw new AppError('org_id must be a single string', 400);
+    }
+    const orgId = requestOrgOrCaller(req, sent);
 
     const tokens = listTokens(orgId);
 

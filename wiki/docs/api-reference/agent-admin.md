@@ -78,7 +78,7 @@ POST /api/agent/admin/tokens
 
 | Field | Default | Notes |
 |-------|---------|-------|
-| `org_id` | required | The organization the enrolled agents will belong to. Must be the caller's organization (`403` otherwise) |
+| `org_id` | optional | The organization the enrolled agents will belong to. When left out, the caller's organization is used (`default` for a caller without one). A value you send must be the caller's organization (`403` otherwise) |
 | `ttl_hours` | `24` | 1 to 720 |
 | `max_uses` | `1` | 1 to 1000 |
 | `metadata` | `{}` | String key/value pairs |
@@ -90,7 +90,7 @@ GET    /api/agent/admin/tokens?org_id=<org>
 DELETE /api/agent/admin/tokens/:id
 ```
 
-The list needs `endpoints:tokens:create` and a required `org_id`; it returns the active tokens of that organization, never the token value. Revoking needs `endpoints:tokens:delete`; another organization's token returns `404`.
+The list needs `endpoints:tokens:create`. `org_id` is optional: left out, it lists the caller's own organization (`default` for a caller without one), and a value you send must be the caller's organization. It returns the active tokens of that organization, never the token value. Revoking needs `endpoints:tokens:delete`; another organization's token returns `404`.
 
 ### Create Task
 
@@ -132,8 +132,8 @@ Returns `201` with `{ "task_ids": [...] }`, one task per agent. When
 | Method | Path | Permission | Notes |
 |--------|------|------------|-------|
 | `POST` | `/tasks/command` | `endpoints:tasks:command` | Runs a shell command on the agents. Body: `org_id`, `agent_ids`, `command`, optional `execution_timeout`, `priority` |
-| `POST` | `/tasks/update` | `endpoints:tasks:create` | Asks agents to update themselves. Body: `org_id`, `agent_ids` |
-| `POST` | `/tasks/uninstall` | `endpoints:agents:delete` | Asks agents to uninstall. Body: `org_id`, `agent_ids`, optional `cleanup` |
+| `POST` | `/tasks/update` | `endpoints:tasks:create` | Asks agents to update themselves. Body: optional `org_id` (the caller's organization when left out), `agent_ids` |
+| `POST` | `/tasks/uninstall` | `endpoints:agents:delete` | Asks agents to uninstall. Body: optional `org_id` (the caller's organization when left out), `agent_ids`, optional `cleanup` |
 | `GET` | `/tasks` | `endpoints:tasks:read` | Flat list. Query: `agent_id`, `status`, `type`, `search`, `limit`, `offset` |
 | `GET` | `/tasks/:id` | `endpoints:tasks:read` | One task |
 | `POST` | `/tasks/:id/cancel` | `endpoints:tasks:cancel` | `400` (`Cannot cancel task in status: <status>`) for a task that can no longer be cancelled |

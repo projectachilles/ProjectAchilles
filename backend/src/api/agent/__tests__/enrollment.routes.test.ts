@@ -200,6 +200,19 @@ describe('enrollment routes', () => {
       expect(res.body.data).toHaveLength(1);
     });
 
+    it('answers 400 for an org_id query that is not a string', async () => {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        (req as any).auth = { userId: 'user-003' };
+        next();
+      });
+      app.use('/agent/admin', adminEnrollmentRouter);
+      app.use(errorHandler);
+      expect((await request(app).get('/agent/admin/tokens?org_id[a]=b')).status).toBe(400);
+      expect((await request(app).get('/agent/admin/tokens?org_id=a&org_id=b')).status).toBe(400);
+    });
+
     it('lists only the caller org tokens when org_id is omitted', async () => {
       await createToken('org-002', 'user-002');
       await createToken('default', 'user-002');
