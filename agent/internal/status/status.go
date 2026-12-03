@@ -126,15 +126,16 @@ func PrintStatus(configPath string, version string) {
 	}
 
 	// Last heartbeat from state file.
-	st, err := store.New(cfg.WorkDir)
-	if err == nil {
-		state := st.Get()
-		if state.LastHeartbeat != nil {
-			ago := time.Since(*state.LastHeartbeat).Truncate(time.Second)
-			fmt.Printf("  Last Heartbeat:  %s ago\n", formatDuration(ago))
-		} else {
-			fmt.Println("  Last Heartbeat:  never")
-		}
+	// Read-only: --status must not move a running agent's files.
+	state, err := store.Read(cfg.WorkDir)
+	switch {
+	case err != nil:
+		fmt.Printf("  Last Heartbeat:  unknown (%v)\n", err)
+	case state.LastHeartbeat != nil:
+		ago := time.Since(*state.LastHeartbeat).Truncate(time.Second)
+		fmt.Printf("  Last Heartbeat:  %s ago\n", formatDuration(ago))
+	default:
+		fmt.Println("  Last Heartbeat:  never")
 	}
 
 	fmt.Printf("  TLS Verify:      %s\n", yesNo(!cfg.SkipTLSVerify))
