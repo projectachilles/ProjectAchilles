@@ -11,7 +11,7 @@ RUN npx vite build
 
 # Stage 2: Serve via nginx
 # Pin updated: 2026-03-26. Run 'docker pull nginx:alpine' to get latest digest.
-FROM nginx:alpine@sha256:713fc2ebfd92e8217db451477182ee91944b123d2b1ee9fd5a8c6e91ca6c3a11
+FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
 # No `apk add` here: the image must build without reaching the Alpine package
 # CDN (some installs only allow Docker Hub and npm egress). The entrypoint
 # JSON-encodes env vars with busybox awk instead of jq.
