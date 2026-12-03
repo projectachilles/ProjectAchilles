@@ -3,7 +3,7 @@ import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 import { asyncHandler, AppError } from '../../middleware/error.middleware.js';
 import { getUserId, hasRequestPermission, requirePermission, validateRequestOrgId } from '../../middleware/clerk.middleware.js';
-import { assertAgentsInOrg, assertRowInOrg, callerOrg, listOrgScope } from '../../middleware/orgScope.js';
+import { assertAgentsInOrg, assertRowInOrg, callerOrg, listOrgScope, requestOrgOrCaller } from '../../middleware/orgScope.js';
 import {
   createTasks,
   createTasksBatch,
@@ -283,7 +283,7 @@ adminTasksRouter.post(
 /**
  * POST /admin/tasks/update
  * Create update_agent tasks for one or more agents.
- * Body: { org_id: string, agent_ids: string[] }
+ * Body: { org_id?: string, agent_ids: string[] } (org_id defaults to the caller's)
  */
 adminTasksRouter.post(
   '/tasks/update',
@@ -295,11 +295,11 @@ adminTasksRouter.post(
       throw new AppError('Unable to determine user identity', 401);
     }
 
-    const { org_id, agent_ids } = req.body as { org_id: string; agent_ids: string[] };
-    validateRequestOrgId(org_id, req.auth);
+    const { org_id, agent_ids } = req.body as { org_id?: string; agent_ids: string[] };
+    const orgId = requestOrgOrCaller(req, org_id);
     assertAgentsInOrg(agent_ids, callerOrg(req));
 
-    const taskIds = createUpdateTasks(agent_ids, org_id, userId);
+    const taskIds = createUpdateTasks(agent_ids, orgId, userId);
 
     res.status(201).json({ success: true, data: { task_ids: taskIds } });
   })
@@ -308,7 +308,7 @@ adminTasksRouter.post(
 /**
  * POST /admin/tasks/uninstall
  * Create uninstall tasks for one or more agents.
- * Body: { org_id: string, agent_ids: string[], cleanup?: boolean }
+ * Body: { org_id?: string, agent_ids: string[], cleanup?: boolean } (org_id defaults to the caller's)
  */
 adminTasksRouter.post(
   '/tasks/uninstall',
@@ -320,11 +320,11 @@ adminTasksRouter.post(
       throw new AppError('Unable to determine user identity', 401);
     }
 
-    const { org_id, agent_ids, cleanup } = req.body as { org_id: string; agent_ids: string[]; cleanup?: boolean };
-    validateRequestOrgId(org_id, req.auth);
+    const { org_id, agent_ids, cleanup } = req.body as { org_id?: string; agent_ids: string[]; cleanup?: boolean };
+    const orgId = requestOrgOrCaller(req, org_id);
     assertAgentsInOrg(agent_ids, callerOrg(req));
 
-    const taskIds = createUninstallTasks(agent_ids, org_id, userId, cleanup ?? false);
+    const taskIds = createUninstallTasks(agent_ids, orgId, userId, cleanup ?? false);
 
     res.status(201).json({ success: true, data: { task_ids: taskIds } });
   })

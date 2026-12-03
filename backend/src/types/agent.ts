@@ -88,7 +88,7 @@ export interface EnrollmentResponse {
 }
 
 export interface CreateTokenRequest {
-  org_id: string;
+  org_id?: string;
   ttl_hours?: number;
   max_uses?: number;
   metadata?: Record<string, string>;

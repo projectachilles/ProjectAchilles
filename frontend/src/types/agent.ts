@@ -181,7 +181,8 @@ export interface EnrollmentToken {
 // Request types
 
 export interface CreateTokenRequest {
-  org_id: string;
+  /** Omit to use the caller's organization (the server decides). */
+  org_id?: string;
   ttl_hours?: number;
   max_uses?: number;
 }
