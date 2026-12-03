@@ -159,6 +159,7 @@ describe('enrollment routes', () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].org_id).toBe('default');
     });
   });
 
@@ -224,6 +225,13 @@ describe('enrollment routes', () => {
 
     it('creates the token in the caller org when org_id is omitted', async () => {
       const res = await request(createAppAs('org-002')).post('/agent/admin/tokens').send({});
+      expect(res.status).toBe(201);
+      const row = testDb.prepare('SELECT org_id FROM enrollment_tokens WHERE id = ?').get(res.body.data.id) as { org_id: string };
+      expect(row.org_id).toBe('org-002');
+    });
+
+    it('treats an empty org_id as omitted: the token goes to the caller org', async () => {
+      const res = await request(createAppAs('org-002')).post('/agent/admin/tokens').send({ org_id: '' });
       expect(res.status).toBe(201);
       const row = testDb.prepare('SELECT org_id FROM enrollment_tokens WHERE id = ?').get(res.body.data.id) as { org_id: string };
       expect(row.org_id).toBe('org-002');

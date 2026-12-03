@@ -281,6 +281,15 @@ describe('tasks and schedules can never target another org agent', () => {
     }
   });
 
+  it('POST /tasks/update and /tasks/uninstall without org_id are refused for an org-less caller under REQUIRE_ORG_ISOLATION=true', async () => {
+    process.env.REQUIRE_ORG_ISOLATION = 'true';
+    for (const path of ['/admin/tasks/update', '/admin/tasks/uninstall']) {
+      const res = await request(appAs()).post(path).send({ agent_ids: ['a1'] });
+      expect(res.status).toBe(403);
+    }
+    expect(taskCount()).toBe(2);
+  });
+
   it('POST /tasks/update refuses an org_id that is not the caller org', async () => {
     const res = await request(appAs(ORG_A)).post('/admin/tasks/update').send({ org_id: ORG_B, agent_ids: ['b1'] });
     expect(res.status).toBe(403);
