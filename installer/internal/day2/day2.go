@@ -102,6 +102,9 @@ type Deps struct {
 	// OrgReportTimeout is the deadline ReadOrgReport's docker calls share;
 	// 0 means two minutes.
 	OrgReportTimeout time.Duration
+	// BreakGlassTimeout is the deadline BreakGlassLink and EndBreakGlass's
+	// docker calls share; 0 means one minute.
+	BreakGlassTimeout time.Duration
 }
 
 func (d Deps) now() time.Time {
