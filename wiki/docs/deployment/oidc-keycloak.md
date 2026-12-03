@@ -91,8 +91,9 @@ things keep that working:
 - **Keep `offline_access` in `OIDC_SCOPES`** (it is in the default). With it,
   Keycloak issues an offline token, which Keycloak's SSO session idle timeout
   (30 minutes by default) does not end. Without it, the refresh token ends
-  with the Keycloak session, the first re-check after that is refused, and the
-  person is signed out. The backend warns at start when `offline_access` is
+  with the Keycloak session, and the first re-check after that is refused: the
+  console marks the person inactive and ends their sessions, and they must
+  sign in again. The backend warns at start when `offline_access` is
   missing.
 - **Every person needs the `offline_access` realm role.** People get it
   through the realm's default roles (`default-roles-<realm>`); users created
@@ -184,4 +185,4 @@ For the log command and the general table, see
 | "Sign-in did not complete" for some users only | `error="not_allowed"` | Give the user the default roles or the `offline_access` realm role ([step 5](#refresh-tokens)). |
 | "Your account has no role in this console." | `refused (no-access): the claim "roles" holds no value mapped to an Achilles role` | Assign a client role ([step 3](#roles)); check the mapper adds `roles` to the ID token ([step 4](#roles-mapper)). |
 | "Your organization's sign-in service could not be reached" | `beginning the sign-in failed (provider_unreachable)` with `UNABLE_TO_VERIFY_LEAF_SIGNATURE` | Set `OIDC_CA_CERT_FILE` ([step 6](#private-ca)). |
-| People still allowed in Keycloak are signed out at a re-check | `refreshing a sign-in failed (refused)` | Put `offline_access` back in `OIDC_SCOPES` ([step 5](#refresh-tokens)). |
+| People still allowed in Keycloak are signed out at a re-check | `refreshing a sign-in failed (refused)`, then `was marked inactive: the provider refused the refresh token` | Put `offline_access` back in `OIDC_SCOPES` ([step 5](#refresh-tokens)). |

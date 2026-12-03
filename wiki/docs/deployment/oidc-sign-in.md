@@ -34,7 +34,7 @@ Choose OIDC when:
   to a console that can run commands as root or SYSTEM on every enrolled
   endpoint;
 - the install is on a LAN and should not depend on an internet sign-in
-  service (a Keycloak or AD FS on the same network is enough).
+  service (a Keycloak on the same network is enough).
 
 Clerk is still the right choice when:
 
@@ -174,7 +174,9 @@ every sign-in and every re-check:
   analyst, then explorer.
 - **No mapped value means no access**, not read-only access. The person lands
   on a page that says "Your account has no role in this console." and names
-  the four roles; no user row and no session are written. The backend logs
+  the four roles. At a first sign-in no user row and no session are written;
+  a person who signed in before and has lost their role is marked inactive,
+  and their sessions and CLI sign-ins end. The backend logs
   `[auth] Sign-in of subject "<subject>" refused (no-access): the claim "roles" holds no value mapped to an Achilles role`.
 
 The role map is a comma-separated list of `role=value` pairs. A role may be
@@ -191,8 +193,8 @@ Keep the provider's values equal to the default map (`admin`, `operator`,
 There is no invitation step: assign the admin role at the provider, then sign
 in.
 
-**Settings › Users** lists everyone who has signed in, with their role and
-when they were last seen. There is no invite, role change or delete:
+**Settings › Users** lists everyone who has signed in, with their role, their
+last sign-in and their status (active or inactive). There is no invite, role change or delete:
 "Users are managed in &lt;provider name&gt;". A role changed at the provider
 applies at the person's next sign-in or re-check; a changed role also ends
 their CLI sign-ins.
@@ -209,7 +211,7 @@ provider accordingly.
 Remove or disable a person **at the provider**. ProjectAchilles then ends
 their access on its own:
 
-- **Every request is checked.** The console and the CLI check a person with
+- **A request after the interval is checked first.** The console and the CLI check a person with
   the provider (by using the stored refresh token) when the last successful
   check is older than `OIDC_REVALIDATE_MINUTES` (default 60). The check runs
   on the person's next request after that interval, before the request is
@@ -312,7 +314,8 @@ with root on the server can start it. On the server:
 sudo /opt/projectachilles/achilles-installer break-glass
 ```
 
-It prints:
+It prints (the time is the server's local time, often UTC on a cloud
+server):
 
 ```text
 One-time break-glass link (valid until 14:05, about 10 minutes; it works once):
@@ -345,9 +348,13 @@ previews open links. The link is a credential until it is used or expires.
   backend stopped too. An open tab of an ended session moves to "The
   break-glass session has ended."
 
-Without the installer, run the same script in the backend container:
-`docker compose -f docker-compose.server.yml exec backend node dist/scripts/breakGlass.js`
-(add `--end` to end the sessions).
+Without the installer, run the same script in the backend container, from
+`/opt/projectachilles`:
+`docker compose -f docker-compose.server.yml exec backend node dist/scripts/breakGlass.js`.
+It prints one JSON line (`{"ok":true,"url":"…","expiresAt":…}`) instead of the
+text above; the link is its `url`. With `--end` it ends the sessions, but this
+way only while the backend runs: only the installer falls back to a one-off
+container when the backend is stopped.
 
 **What stays after a session.** The session ends, but what it set up does
 not: enrollment tokens, an agent's rotated key, agent versions, signing
@@ -368,8 +375,9 @@ alert settings, the Elasticsearch connection, and commands it ran on agents.
 `… sessions ended from the server (<n> sessions, <m> unused links)` and
 `… session ended by sign-out`. The token itself is left out of the backend's
 and both proxies' logs. Every break-glass session acts as the user
-`break-glass`, labelled `Break-glass (host)`, so one session cannot be told
-from another afterwards except by time.
+`break-glass`, labelled `Break-glass (host)`, so the console cannot tell one
+session's actions from another's: match them against the log's open times and
+addresses.
 
 Test break-glass once after the install, while the provider works, so you
 know it works before you need it.
@@ -391,29 +399,40 @@ sudo /opt/projectachilles/achilles-installer auth set --mode oidc \
 The client secret is asked for after the checks (or piped with
 `--secret-stdin`).
 
+**Before you switch:** register `https://<your-host>/api/auth/oidc/callback`
+at the provider, and give at least one person the admin role there. Without
+the first, nobody can sign in after the switch; without the second, nobody
+signs in as administrator.
+
 **The organization report.** Before anything is written, the installer asks
 the install which organizations hold its data (a read-only report, no
-migration) and prints it, for example:
+migration), and chooses `OIDC_ORG_ID` from it:
 
-```text
-  org_example01   1 rows, no settings
-  (no organization)  1 rows
-```
-
-- No data under an organization: `OIDC_ORG_ID` stays unset.
+- No data under an organization: `OIDC_ORG_ID` stays unset. Nothing is
+  listed.
 - Data under one organization only: `OIDC_ORG_ID` is set to it, and the
-  summary says so.
-- Data under several organizations: the switch is refused until you name one
-  with `--org <id>`. The others' data stays in place, out of reach.
-- One organization **and** rows that belong to no organization: the switch
-  waits for `--org <id>`, even with `--yes`, because of the next point.
+  summary names it.
+- Data under several organizations: the installer lists them and stops,
+  changing nothing, until you name one with `--org <id>`. The others' data
+  stays in place, out of reach.
+- One organization **and** rows that belong to no organization: the installer
+  stops, changing nothing, and asks you to run it again with `--org <id>`
+  (even with `--yes`), because of the next point. It prints, for example:
 
-**Rows that belong to no organization** (created by people who signed in to
-Clerk without an active organization) stay in the database but nobody sees
-them in the console after the switch, because every person then signs in to
-`OIDC_ORG_ID`. Schedules among them keep running. There is no step that moves
-them into the chosen organization: review and stop those schedules in Clerk
-mode before you switch.
+  ```text
+    org_example01  1 rows
+    (no organization)  1 rows
+  ```
+
+**Rows that belong to no organization** were created by people who signed in
+to Clerk without an active organization. When the install holds no data
+under an organization, `OIDC_ORG_ID` stays unset and everyone keeps seeing
+these rows after the switch, as before. When `OIDC_ORG_ID` is set (the
+install holds data under one or more organizations), every person signs in
+to that organization, so nobody sees the rows of no organization in the
+console; they stay in the database, and schedules among them keep running.
+There is no step that moves them into the chosen organization: in that case,
+review and stop those schedules in Clerk mode before you switch.
 
 Nothing in the database is rewritten: every row, setting and result keeps
 its organization id. The backend also refuses to start in OIDC mode when the
@@ -429,8 +448,7 @@ warns when data exists under other ids.
 - API keys keep working, with the organization they were created with:
   review them in Settings › API keys;
 - the first administrator is whoever holds the admin value at the provider;
-- register the redirect URI the success message shows at the provider, if
-  you have not yet.
+- the success message repeats the redirect URI to register at the provider.
 
 ### From OIDC back to Clerk \{#oidc-to-clerk}
 
@@ -464,7 +482,8 @@ be used.
   one opens. The backend log is the record, and every session has the user id
   `break-glass`.
 - **Rows that belong to no organization** cannot be brought into the chosen
-  organization on a switch (see [Switching](#clerk-to-oidc)).
+  organization on a switch (installs where `OIDC_ORG_ID` is set; see
+  [Switching](#clerk-to-oidc)).
 - **Logs.**
   - nginx's error log cannot be filtered. The callback and break-glass paths
     have their own quiet error log, but nginx error lines for other `/api`
@@ -497,7 +516,8 @@ sudo docker compose -f /opt/projectachilles/docker-compose.server.yml logs --tai
 | The console shows | Look for in the log | Usual cause |
 |---|---|---|
 | "Your account has no role in this console." | `refused (no-access): the claim "roles" holds no value mapped to an Achilles role` | The person holds no role at the provider, or its value differs from `OIDC_ROLE_MAP` (case counts), or the claim is not in the ID token. |
-| "Sign-in did not complete. Try again, or ask your administrator." | `[oidc] completing the sign-in failed (sign_in_failed) …` with the provider's error | A wrong client secret (`invalid_client`), a redirect URI not registered, or a provider-side refusal. |
+| "Sign-in did not complete. Try again, or ask your administrator." | `[oidc] completing the sign-in failed (sign_in_failed) …` with the provider's error | A wrong client secret (`invalid_client`), or a provider-side refusal. |
+| The provider's own page reports a redirect URI error | nothing (the console's callback is never reached) | Register `PUBLIC_APP_URL` + `/api/auth/oidc/callback` exactly at the provider. |
 | "Your organization's sign-in service could not be reached. Try again in a moment." | `[oidc] beginning the sign-in failed (provider_unreachable) …` | The server cannot reach the provider, or does not trust its certificate (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`: set `OIDC_CA_CERT_FILE`). |
 | "Sign-in took too long or was already completed. Try again." | | The sign-in took more than 10 minutes, or the browser went back to an old callback. |
 

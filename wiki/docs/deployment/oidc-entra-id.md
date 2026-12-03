@@ -55,6 +55,13 @@ chat, a ticket or mail.
 
 Note the secret's expiry date. Before it expires, create a new secret and
 give it to the console with `achilles-installer auth set --rotate-secret`.
+Once it has expired:
+
+- every re-check fails, and the backend logs
+  `[oidc] the provider refuses this console's client credentials (OIDC_CLIENT_ID / OIDC_CLIENT_SECRET)`;
+- people already signed in keep access for one more re-check interval, then
+  every request answers 503, as when the provider is down;
+- new sign-ins show "Sign-in did not complete" (`invalid_client` in the log).
 
 ## 3. Grant admin consent \{#admin-consent}
 
@@ -129,9 +136,9 @@ Things to know:
 
 The console shows each person's email from the ID token's `email` claim. An
 account without a mail address arrives with no email (the console does not
-use `preferred_username` for it). Either accept a blank email for such
-accounts, or add the `email` optional claim to the ID token in the app
-registration. The name shown comes from `name`, else `preferred_username`.
+use `preferred_username` for it). Give the account a mail address in Entra
+ID, or accept a blank email. The name comes from `name`, else
+`preferred_username`.
 
 ## 7. Configure the console \{#configure}
 
@@ -166,7 +173,7 @@ the issuer's discovery document before you continue. There is no Clerk step
 and no first-admin email. The final screen names the redirect URI and says
 who the first administrator is: whoever holds `admin` in the `roles` claim.
 
-### Unattended, or on an existing install
+### Unattended install
 
 In `deploy.config.env`:
 
@@ -178,7 +185,15 @@ OIDC_CLIENT_SECRET='<client-secret>'
 OIDC_PROVIDER_NAME='Microsoft Entra ID'
 ```
 
-To switch an install that signs in with Clerk today, use
+then run:
+
+```bash
+sudo /opt/projectachilles/achilles-installer install --config /opt/projectachilles/deploy.config.env --yes
+```
+
+On an install that already signs in with OIDC, change settings with
+`achilles-installer auth set` (see
+[Changing the settings](./oidc-sign-in#changing-the-settings)). To switch an install that signs in with Clerk today, use
 `achilles-installer auth set --mode oidc` instead: see
 [Switching an existing install](./oidc-sign-in#switching).
 

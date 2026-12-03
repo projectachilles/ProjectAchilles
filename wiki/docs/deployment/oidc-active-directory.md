@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2.9
 title: OIDC with Active Directory
-description: Sign in to ProjectAchilles with Active Directory accounts by putting an OpenID Connect provider in front of AD - Keycloak with LDAP user federation, or AD FS - and mapping AD groups to console roles.
+description: Sign in to ProjectAchilles with Active Directory accounts by putting Keycloak, with LDAP user federation, in front of AD and mapping AD groups to console roles. AD FS is not supported today.
 ---
 
 # OIDC with Active Directory
@@ -9,12 +9,12 @@ description: Sign in to ProjectAchilles with Active Directory accounts by puttin
 Active Directory on its own does not speak OpenID Connect, and ProjectAchilles
 never takes a password or binds to LDAP itself. To sign in with AD accounts,
 put an OIDC provider in front of AD and point the console's
-[OIDC sign-in](./oidc-sign-in) at that provider. Two common choices:
+[OIDC sign-in](./oidc-sign-in) at that provider:
 
 - **[Keycloak with LDAP user federation](#keycloak)**: Keycloak reads users
-  and groups from AD and signs people in with their AD password.
-  **Recommended.**
-- **[AD FS](#ad-fs)**, if your organization already runs it.
+  and groups from AD and signs people in with their AD password. This is the
+  supported route.
+- **[AD FS](#ad-fs)** is not supported today.
 
 If your AD is already synchronised to Microsoft Entra ID, use
 [Entra ID](./oidc-entra-id) directly instead: that route is validated end to
@@ -23,13 +23,12 @@ end.
 :::info[What was validated]
 Keycloak was validated live with ProjectAchilles (see
 [Keycloak](./oidc-keycloak)), with users of its own. The LDAP federation
-step on this page, and AD FS, were **not** tested against Active Directory
-with ProjectAchilles. Try a sign-in for each role, a person with no role, and
-a disabled account (below) before you rely on either.
+step on this page was **not** tested against Active Directory with
+ProjectAchilles. Try a sign-in for each role, a person with no role, and a
+disabled account ([below](#check-before-going-live)) before you rely on it.
 :::
 
-Whatever sits in front of AD, the console needs the same four things from
-it:
+Whatever sits in front of AD, the console needs four things from it:
 
 1. a **confidential client** with a client secret, using the authorization
    code flow, with the redirect URI
@@ -94,7 +93,7 @@ Values are compared case for case, so write them exactly as the groups are
 named. You can delete the four client roles you created by hand on the
 Keycloak page, or keep them for people who are not in AD.
 
-### Check before going live
+### Check before going live \{#check-before-going-live}
 
 - **The `offline_access` role.** Federated users may not get the realm's
   default roles. A user without the `offline_access` role cannot sign in
@@ -111,56 +110,25 @@ Keycloak page, or keep them for people who are not in AD.
 
 ## AD FS \{#ad-fs}
 
-:::warning[Check the roles claim first]
-The console reads roles from the **ID token** only, and its callback accepts
-the provider's answer in the address (the default `query` response mode);
-it does not accept `response_mode=form_post`. Microsoft documents that AD FS
-adds extra claims, such as roles, to the ID token only with
-`response_mode=form_post` (and the `allatclaims` scope)
-([AD FS OpenID Connect/OAuth concepts](https://learn.microsoft.com/windows-server/identity/ad-fs/development/ad-fs-openid-connect-oauth-concepts#customize-id-token-extra-claims-in-id-token)).
-If your AD FS does not put the role claim into the ID token for this
-client, every person lands on "Your account has no role in this console.",
-and you should use [Keycloak](#keycloak) in front of AD instead.
+:::warning[AD FS is not supported today]
+The console cannot get a role from AD FS, for two reasons:
+
+- **Roles in the ID token.** The console reads the role from the ID token
+  only. AD FS adds extra claims, such as roles, to the ID token only when the
+  sign-in asks for `response_mode=form_post` (and the `allatclaims` scope).
+  The console's callback accepts the provider's answer in the address only
+  (a GET), never a form post.
+- **No configurable rules.** The console sends no `resource` parameter, so
+  AD FS issues its tokens for its default resource, `urn:microsoft:userinfo`,
+  whose issuance rules cannot be configured. A rule that sends AD groups as
+  roles never applies to the console's sign-in. Also, `offline_access`, which
+  the console asks for to get a refresh token, is not an AD FS scope.
+
+Both come from Microsoft's
+[AD FS OpenID Connect/OAuth concepts](https://learn.microsoft.com/windows-server/identity/ad-fs/development/ad-fs-openid-connect-oauth-concepts)
+and the console's code. Put [Keycloak in front of AD](#keycloak) instead. If
+your AD is synchronised to Entra ID, use [Entra ID](./oidc-entra-id).
 :::
-
-The outline, for AD FS 2019 or later:
-
-1. **Application group.** In AD FS Management, right-click **Application
-   Groups** → **Add Application Group** → template **Server application
-   accessing a web API**.
-   - **Server application:** note the **Client Identifier**
-     (`<client-id>`) and add the redirect URI
-     `https://achilles.example.com/api/auth/oidc/callback`.
-   - **Configure Application Credentials:** **Generate a shared secret**
-     (`<client-secret>`). Copy it straight into the installer or
-     `deploy.config.env`.
-   - **Configure Web API:** use the Client Identifier as the identifier.
-   - **Access control policy:** permit the people who may use the console.
-   - **Configure Application Permissions:** `openid`, `profile`, `email`,
-     `allatclaims`.
-2. **Role claim.** On the web API's **Issuance Transform Rules**, add a rule
-   from the template **Send Group Membership as a Claim** for each console
-   role: the AD group, outgoing claim type **Role**, and the value (for
-   example `admin`). Find out which name the claim has in the ID token
-   (AD FS writes the Role claim type as `role`) and set `OIDC_ROLE_CLAIM` to
-   it.
-3. **Issuer.** `https://adfs.example.org/adfs`. If AD FS uses a certificate
-   from your organization's own certificate authority, give that CA's
-   certificate in `OIDC_CA_CERT_FILE` (see
-   [Keycloak: a private CA](./oidc-keycloak#private-ca); the same rules
-   apply). Never turn certificate checks off.
-4. **Refresh tokens.** Microsoft documents that, without device
-   authentication or "keep me signed in", AD FS issues one refresh token and
-   no new ones on refresh, valid for its SSO lifetime
-   ([refresh token lifetimes](https://learn.microsoft.com/windows-server/identity/ad-fs/development/ad-fs-openid-connect-oauth-concepts#refresh-token-lifetimes)).
-   The console keeps using that one token; once AD FS stops accepting it,
-   the person's next re-check fails and they sign in again.
-5. Configure the console as for any provider (installer wizard, or
-   `deploy.config.env`), with `OIDC_ROLE_CLAIM` and `OIDC_ROLE_MAP` set to
-   what step 2 produces.
-
-Run the same checks as for Keycloak: a sign-in per role, a person with no
-role, and a disabled account.
 
 ## Claim names \{#claim-names}
 
@@ -168,5 +136,4 @@ role, and a disabled account.
 |---|---|---|---|
 | Keycloak, role-ldap-mapper + User Client Role mapper | `roles` (a list) | `roles` (default) | the AD group names |
 | Keycloak, realm roles instead of client roles | `realm_access.roles`, if your mapper adds it to the ID token | `realm_access.roles` | the role names |
-| AD FS, Send Group Membership as a Claim | the Role claim (`role`) | `role` | the values the rules send |
 | Entra ID (AD synchronised to Entra) | `roles` | `roles` (default) | the app role Values |
