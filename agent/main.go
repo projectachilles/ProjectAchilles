@@ -174,14 +174,16 @@ func main() {
 			service.RemoveReplacedLeftover(exePath)
 		}
 
+		// log, not only stderr: under the service manager stderr is a null
+		// handle, and an exit here otherwise shows up only as "error 1053".
 		st, err := store.New(cfg.WorkDir)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "error initializing store: %v\n", err)
+			log.Printf("error initializing store: %v", err)
 			os.Exit(1)
 		}
 
 		if err := service.RunService(cfg, st, version); err != nil {
-			fmt.Fprintf(os.Stderr, "agent error: %v\n", err)
+			log.Printf("agent error: %v", err)
 			os.Exit(1)
 		}
 		os.Exit(0)
