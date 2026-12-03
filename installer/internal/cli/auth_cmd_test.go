@@ -897,3 +897,37 @@ func TestAuthCommandsAreListed(t *testing.T) {
 		}
 	}
 }
+
+func TestCAFileStateNamesInstalledCopy(t *testing.T) {
+	const copyUsed = "not found; the installed copy deploy/oidc/ca.pem is used"
+	cases := map[string]struct {
+		setup func(t *testing.T, root string)
+		want  string
+	}{
+		"configured present": {func(t *testing.T, root string) {
+			writeT(t, filepath.Join(root, "deploy", "idp-ca.pem"), "x\n")
+		}, "file present"},
+		"missing, copy present": {func(t *testing.T, root string) {
+			writeT(t, filepath.Join(root, "deploy", "oidc", "ca.pem"), "x\n")
+		}, copyUsed},
+		"missing, copy is a symlink": {func(t *testing.T, root string) {
+			writeT(t, filepath.Join(root, "elsewhere.pem"), "x\n")
+			if err := os.MkdirAll(filepath.Join(root, "deploy", "oidc"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(root, "elsewhere.pem"), filepath.Join(root, "deploy", "oidc", "ca.pem")); err != nil {
+				t.Fatal(err)
+			}
+		}, "file not found"},
+		"missing, no copy": {func(t *testing.T, root string) {}, "file not found"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			tc.setup(t, root)
+			if got := caFileState(root, "deploy/idp-ca.pem"); got != tc.want {
+				t.Errorf("caFileState = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
