@@ -103,8 +103,17 @@ function listed(root: string, source: string): ValidatedTest[] {
   }));
 }
 
+export interface ValidateOptions {
+  /**
+   * Check the path as the console's local folder source (CUSTOM_TESTS_PATH):
+   * categories or tests at its top, never a repository root (no tests_source/,
+   * no kit check: the console exempts the folder source from it).
+   */
+  folder?: boolean;
+}
+
 /** `path` may be a repository root (has tests_source/), a tests_source folder, another folder of tests, or one test folder. */
-export function validateLibrary(input: string): ValidationReport {
+export function validateLibrary(input: string, options: ValidateOptions = {}): ValidationReport {
   const root = path.resolve(input);
   const base = path.basename(root);
   const minKitVersion = MIN_KIT_VERSION;
@@ -114,7 +123,10 @@ export function validateLibrary(input: string): ValidationReport {
   let kitVersion: number | null = null;
   let kitOutdated = false;
 
-  if (UUID_PATTERN.test(base) && isDir(root)) {
+  if (options.folder) {
+    layout = checkSourceLayout(root);
+    tests = listed(root, root);
+  } else if (UUID_PATTERN.test(base) && isDir(root)) {
     const parent = path.basename(path.dirname(root));
     const category = (KNOWN_CATEGORIES as readonly string[]).includes(parent) ? parent : null;
     tests = [{ uuid: base, category, path: '.', warnings: checkTestFolder(root, base) }];
@@ -138,6 +150,11 @@ export function validateLibrary(input: string): ValidationReport {
     tests = listed(root, root);
   }
 
-  const ok = (tests.length > 0 || isLibraryPath(root)) && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
+  // An empty library passes only when it is laid out: a repository or tests_source
+  // folder, or (with --folder) a folder with a category folder at its top.
+  const laidOut = options.folder
+    ? KNOWN_CATEGORIES.some(c => isRealDir(path.join(root, c)))
+    : isLibraryPath(root);
+  const ok = (tests.length > 0 || laidOut) && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
   return { root, kitVersion, minKitVersion, kitOutdated, layout, tests, ok };
 }

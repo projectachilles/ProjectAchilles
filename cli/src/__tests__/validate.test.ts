@@ -201,6 +201,42 @@ describe('validateLibrary: repositories the console refuses', () => {
   });
 });
 
+describe('validateLibrary: --folder (a local folder source, CUSTOM_TESTS_PATH)', () => {
+  function gitFolder(): string {
+    const folder = path.join(tmp, 'custom');
+    fs.mkdirSync(path.join(folder, '.git'), { recursive: true });
+    writeTest(path.join(folder, 'intel-driven', UUID));
+    return folder;
+  }
+
+  it('a Git checkout with categories at its top passes as a folder, with no kit check', () => {
+    const r = validateLibrary(gitFolder(), { folder: true });
+    expect(r).toMatchObject({ ok: true, layout: [], kitVersion: null, kitOutdated: false });
+    expect(r.tests.map(t => [t.uuid, t.category, t.path])).toEqual([[UUID, 'intel-driven', `intel-driven/${UUID}`]]);
+  });
+
+  it('a flat folder passes too', () => {
+    const folder = path.join(tmp, 'flat');
+    writeTest(path.join(folder, UUID));
+    fs.writeFileSync(path.join(folder, 'KIT_VERSION'), '0\n');
+    expect(validateLibrary(folder, { folder: true })).toMatchObject({ ok: true, kitOutdated: false, tests: [{ uuid: UUID, category: null }] });
+  });
+
+  it('an empty folder passes only with a category folder at its top', () => {
+    const folder = path.join(tmp, 'fresh');
+    fs.mkdirSync(folder);
+    expect(validateLibrary(folder, { folder: true }).ok).toBe(false);
+    fs.mkdirSync(path.join(folder, 'mitre-top10'));
+    expect(validateLibrary(folder, { folder: true })).toMatchObject({ ok: true, tests: [] });
+  });
+
+  it('never reads tests_source/: the console reads the folder itself', () => {
+    const r = validateLibrary(cleanRepo(), { folder: true });
+    expect(r.tests).toEqual([]);
+    expect(r.ok).toBe(false);
+  });
+});
+
 describe('validateLibrary: empty libraries', () => {
   it('a laid-out repository with no tests yet is ok', () => {
     const repo = path.join(tmp, 'fresh');
@@ -261,6 +297,26 @@ describe('achilles tests validate', () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain('source_root_refused  tests_source');
     expect(r.err).toContain('0 tests checked, 1 finding');
+  });
+
+  it('a refused repository root suggests --folder', async () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    writeTest(path.join(repo, 'intel-driven', UUID));
+    const r = await run(['tests', 'validate', repo]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('If this folder is your CUSTOM_TESTS_PATH, use --folder');
+  });
+
+  it('--folder after or before the path checks it as a folder source: exit 0', async () => {
+    for (const args of [['REPO', '--folder'], ['--folder', 'REPO']]) {
+      const repo = path.join(tmp, `repo-${args[0]}`);
+      fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+      writeTest(path.join(repo, 'intel-driven', UUID));
+      const r = await run(['tests', 'validate', ...args.map(a => (a === 'REPO' ? repo : a))]);
+      expect(r.code, args.join(' ')).toBe(0);
+      expect(r.out).toContain('1 test checked, 0 findings');
+    }
   });
 
   it('an empty library exits 0 and says 0 tests', async () => {

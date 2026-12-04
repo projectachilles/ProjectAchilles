@@ -83,6 +83,12 @@ export interface ParsedArgs {
   subcommand?: string;
   positional: string[];
   flags: Record<string, unknown>;
+  /**
+   * For a flag that took the next argument as its value: where that argument
+   * stood among the positionals (`at`) and in what order (`seq`), so a flag
+   * declared boolean can give it back (`--folder path` keeps `path`).
+   */
+  flagValueAt?: Record<string, { at: number; seq: number }>;
   globalFlags: {
     json: boolean;
     help: boolean;
@@ -126,6 +132,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
         // Check if next arg is a value or another flag
         if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
           result.flags[key] = argv[i + 1];
+          (result.flagValueAt ??= {})[key] = { at: positionals.length, seq: i };
           i++;
         } else {
           result.flags[key] = true;
@@ -135,6 +142,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
       const key = arg.slice(1);
       if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
         result.flags[key] = argv[i + 1];
+        (result.flagValueAt ??= {})[key] = { at: positionals.length, seq: i };
         i++;
       } else {
         result.flags[key] = true;
@@ -155,6 +163,28 @@ export function parseArgs(argv: string[]): ParsedArgs {
 }
 
 // ─── Validation ─────────────────────────────────────────────────────────────
+
+/**
+ * A boolean flag takes no value: an argument the parser read as one is a
+ * positional again, in its place (`tests validate --folder path`).
+ * `offset` is how many positionals came before the command's own.
+ */
+function returnBooleanFlagValues(parsed: ParsedArgs, defs: Record<string, FlagDef>, offset: number): void {
+  const back: Array<{ name: string; value: string; at: number; seq: number }> = [];
+  for (const [name, def] of Object.entries(defs)) {
+    const where = parsed.flagValueAt?.[name];
+    const value = parsed.flags[name];
+    if (def.type !== 'boolean' || where === undefined || typeof value !== 'string') continue;
+    if (['true', 'false', '1', '0'].includes(value)) continue;
+    back.push({ name, value, at: Math.max(0, where.at - offset), seq: where.seq });
+  }
+  // Insert from the end, so the places recorded for the earlier ones still hold.
+  back.sort((a, b) => b.at - a.at || b.seq - a.seq);
+  for (const b of back) {
+    parsed.positional.splice(b.at, 0, b.value);
+    parsed.flags[b.name] = true;
+  }
+}
 
 function validateFlags(
   flags: Record<string, unknown>,
@@ -383,6 +413,7 @@ export async function dispatch(parsed: ParsedArgs): Promise<void> {
     process.exit(1);
   }
 
+  if (sub.flags) returnBooleanFlagValues(parsed, sub.flags, 2);
   const flags = sub.flags ? validateFlags(parsed.flags, sub.flags) : parsed.flags;
   const args = sub.args ? resolveArgs(parsed.positional, sub.args) : {};
   const commandPath = `${cmd.name} ${parsed.subcommand}`;

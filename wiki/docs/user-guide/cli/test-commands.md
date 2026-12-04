@@ -23,6 +23,7 @@ Checks a test repository with the console's own code: the functions the console 
 achilles tests validate .                                   # a repository root
 achilles tests validate tests_source                        # the tests_source folder
 achilles tests validate tests_source/intel-driven/<uuid>    # one test
+achilles tests validate /srv/achilles-tests --folder        # a local folder source (CUSTOM_TESTS_PATH)
 ```
 
 `path` defaults to the current folder. It can be:
@@ -33,6 +34,9 @@ achilles tests validate tests_source/intel-driven/<uuid>    # one test
 | A `tests_source` folder | The layout of the folder and every test in it. When its parent is a repository (`.git` or `KIT_VERSION`) and the folder is a symbolic link, it is refused: `source_root_refused`, no test |
 | Another folder of tests, with no `.git` and no `KIT_VERSION` (for example a local custom folder, `CUSTOM_TESTS_PATH`) | The layout of the folder and every test in it, category folders at its top included |
 | One test folder (named by its UUID) | That test only |
+| Any folder, with `--folder` | The folder as the console's local folder source (`CUSTOM_TESTS_PATH`) reads it: the layout of the folder and every test at its top (in category folders, or directly when there is none). It is never read as a repository root: no `tests_source/` is looked for and `KIT_VERSION` is not checked, as the console does not check it for a folder source |
+
+`--folder` is for a `CUSTOM_TESTS_PATH` folder that is also a Git checkout or holds a `KIT_VERSION` file: without the flag the CLI reads such a folder as a repository root and refuses it (`source_root_refused`), while the console's folder source lists its tests. When the CLI refuses a repository root it says so, and that `--folder` is the way to check a `CUSTOM_TESTS_PATH` folder. A repository synced from Git (`TESTS_REPO_URL`, `CUSTOM_TESTS_REPO_URL`) is checked without `--folder`: the console reads it from `tests_source/` only.
 
 It reports:
 
@@ -58,7 +62,7 @@ One line per finding, with the code, the path and the link to the code's entry, 
 
 Layout paths are relative to the folder whose layout is checked (`tests_source/` for a repository root); test paths are relative to the path you gave.
 
-A path that holds no test and is not recognisably a library (no `tests_source/`, not named `tests_source`, not a test folder) fails with a hint, so a mistyped path is never a silent pass. A repository or `tests_source` folder with no test yet passes: a fresh copy of the template is clean.
+A path that holds no test and is not recognisably a library (no `tests_source/`, not named `tests_source`, not a test folder) fails with a hint, so a mistyped path is never a silent pass. A repository or `tests_source` folder with no test yet passes: a fresh copy of the template is clean. With `--folder`, an empty folder passes only when a category folder sits at its top.
 
 ### Exit codes
 

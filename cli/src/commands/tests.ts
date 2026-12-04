@@ -14,15 +14,19 @@ registerCommand({
     validate: {
       description: 'Check a test repository against the console\'s contract (offline)',
       args: [{ name: 'path', description: 'Repository root, tests_source folder or one test folder (default: .)' }],
+      flags: {
+        folder: { type: 'boolean', description: 'Check the path as a local folder source (CUSTOM_TESTS_PATH): tests at its top, no tests_source/, no KIT_VERSION check' },
+      },
       handler: async (ctx) => {
         const target = ctx.args.path ?? '.';
+        const folder = ctx.flags.folder === true;
         if (!fs.existsSync(target)) {
           if (ctx.output.isJson) console.error(JSON.stringify({ error: `Path does not exist: ${target}` }));
           else ctx.output.error(`Path does not exist: ${target}`);
           process.exitCode = 2;
           return;
         }
-        const report = validateLibrary(target);
+        const report = validateLibrary(target, { folder });
         process.exitCode = report.ok ? 0 : 1;
         if (ctx.output.isJson) {
           ctx.output.raw(JSON.stringify(report, null, 2));
@@ -38,7 +42,12 @@ registerCommand({
         for (const t of report.tests) for (const w of t.warnings) line(w, t.path);
         const findings = report.layout.length + report.tests.reduce((n, t) => n + t.warnings.length, 0)
           + (report.kitOutdated ? 1 : 0);
-        if (report.tests.length === 0 && !isLibraryPath(target)) {
+        const refusedRepository = report.layout.some(f => f.code === 'source_root_refused' && f.path === 'tests_source');
+        if (refusedRepository) {
+          ctx.output.raw('  This is a repository root (it holds .git, KIT_VERSION or tests_source): the console reads its tests from a real tests_source/ folder only. If this folder is your CUSTOM_TESTS_PATH, use --folder.');
+        } else if (folder && report.tests.length === 0) {
+          ctx.output.raw(`  No tests found. Looked for category folders holding UUID-named test folders, or UUID-named test folders, at the top of ${report.root}`);
+        } else if (report.tests.length === 0 && !isLibraryPath(target)) {
           ctx.output.raw(`  No tests found. Looked for a repository with tests_source/, a tests_source folder, or a folder named by a test UUID under ${report.root}`);
         }
         const summary = `${report.tests.length} test${report.tests.length === 1 ? '' : 's'} checked, ${findings} finding${findings === 1 ? '' : 's'}`;
