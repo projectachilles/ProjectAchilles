@@ -140,7 +140,7 @@ All fields are documented inline in `deploy.config.env.example`. Highlights:
 | `ES_MODE` | `self` (bundled ES container) or `cloud` (Elastic Cloud). |
 | `ELASTICSEARCH_CLOUD_ID` / `ELASTICSEARCH_API_KEY` | Required when `ES_MODE=cloud`. |
 | `SEED_ES` | `true` to seed ~1000 synthetic records on first provision (self ES). |
-| `TESTS_REPO_URL` / `AGENT_REPO_URL` | Git-synced test library + agent source. |
+| `TESTS_REPO_URL` / `AGENT_REPO_URL` | Git-synced test library + agent source. For your own library (`TESTS_REPO_URL`, or `CUSTOM_TESTS_REPO_URL` beside f0_library, with `*_TOKEN` / `*_USERNAME`) see `wiki/docs/user-guide/test-browser/own-test-library.md`; `deploy.config.env.example` lists the keys. |
 | `GITHUB_TOKEN` | Only for private repos. |
 
 Generated files (gitignored, mode 600): `backend/.env` (app config) and `.env`
