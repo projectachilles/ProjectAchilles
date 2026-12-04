@@ -130,6 +130,7 @@ What it does:
 
 It refuses, and writes nothing, when:
 
+- the root (`--root`, or the current folder) has no `tests_source/` folder;
 - the category is not one of the four, or `--from` is not a UUID, or no test with that UUID is found;
 - the repository keeps its tests directly in `tests_source/`, with no category folders (a new category folder would hide them from the console);
 - `tests_source/` or the category folder is a symbolic link or a file;
@@ -170,9 +171,11 @@ jobs:
     permissions:
       contents: read
     env:
-      ACHILLES_REF: vX.Y.Z   # the ProjectAchilles release your console runs
+      ACHILLES_REF: vX.Y.Z   # a ProjectAchilles release with CLI binaries, ideally the one your console runs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: achilles tests validate
         run: |
           base="https://github.com/projectachilles/ProjectAchilles/releases/download/$ACHILLES_REF"
@@ -183,4 +186,4 @@ jobs:
           ./achilles-cli-linux-x64 tests validate .
 ```
 
-On other CI systems the same five shell lines work on any Linux x64 runner. Pin actions by commit SHA if your organization requires it.
+The first ProjectAchilles release to carry the CLI binaries is the next release after this page was written (the one that adds the `tests` commands). Earlier release tags have no `achilles-cli-*` assets, so `ACHILLES_REF` must name that release or a later one. On other CI systems the same five shell lines work on any Linux x64 runner.

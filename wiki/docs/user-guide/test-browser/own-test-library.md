@@ -80,8 +80,10 @@ You can also combine the two settings: a private main library (`TESTS_REPO_URL` 
 
 Public repositories need no token. For a private one, create a read-only access token on your Git host and set it in `*_REPO_TOKEN`:
 
-- **GitHub**: a fine-grained personal access token limited to the repository, with the repository permission **Contents: read**.
-- **GitLab**: a token with the `read_repository` scope whose user is a member of the project (a project access token is). The backend sends it to Git as HTTP Basic credentials, `<username>:<token>`. It tries the repository **without** the token first and uses the token only when anonymous access fails, so an expired token never breaks a public repository.
+- **GitHub**: a fine-grained personal access token limited to the repository, with the repository permission **Contents: read**, or a classic token authorised for your organization's SSO.
+- **GitLab**: a token with the `read_repository` scope whose user is a member of the project (a project access token is).
+
+The backend sends it to Git as HTTP Basic credentials, `<username>:<token>`. It tries the repository **without** the token first and uses the token only when anonymous access fails, so an expired token never breaks a public repository.
 
 Hosts want different user names. Set `*_REPO_USERNAME` when the default does not fit:
 

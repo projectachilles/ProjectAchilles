@@ -128,7 +128,7 @@ The vendored Prelude endpoint library maps `Endpoint.UnexpectedTestError` to exi
 
 Two codes come from the agent, never from a test:
 
-- **`260`**: on Windows, the operating system refused to start the test binary ("Access is denied"): an EDR or antivirus, or an application-control rule such as Microsoft Defender ASR, blocked the launch. The technique never ran, so it is not scored, unless a connected EDR's own alert proves the EDR blocked it: then it becomes `126`.
+- **`260`**: on Windows, the operating system refused to start the test binary ("Access is denied"): an EDR or antivirus, or an application-control rule such as Microsoft Defender ASR, blocked the launch. The technique never ran, so it is not scored, unless a connected EDR's own alert proves the EDR blocked it: then it becomes `126`. Microsoft Defender never supplies that evidence, so a launch blocked by a Defender ASR rule stays `260`.
 - **`259`**: the run exceeded its time limit. Counted in the error rate.
 
 `0` and `1` from a test are not results either: they count in the error rate. The full reference, with EDR correlation and every label, is [Exit Codes & Outcomes](../analytics/exit-codes-and-outcomes.md); how the score is computed is [Defense Score](../analytics/defense-score.md).
