@@ -139,3 +139,7 @@ deploy/offline-kit/out/
 
 # Local scratch folder
 /temp/
+
+# Compiled CLI binaries: ci.yml writes cli/achilles-cli-<target>, release.yml cli-dist/
+cli/achilles-cli-*
+/cli-dist/
