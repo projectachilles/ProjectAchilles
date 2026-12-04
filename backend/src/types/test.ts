@@ -1,6 +1,6 @@
 // Type definitions for F0RT1KA security tests
 
-export type TestSourceProvenance = 'upstream' | 'custom';
+export type TestSourceProvenance = 'upstream' | 'custom' | 'own';
 
 export interface TestSource {
   path: string;
@@ -35,7 +35,7 @@ export interface TestMetadata {
   cobitObjectives?: string[];  // COBIT 2019 management objectives (e.g. 'DSS05.04')
   lastModifiedDate?: string;   // ISO 8601 date from Git history
   lastCommitMessage?: string;  // First line of last commit touching this test
-  source?: TestSourceProvenance; // 'upstream' (f0_library) or 'custom' (user-created)
+  source?: TestSourceProvenance; // 'upstream' (f0_library), 'custom' (user-created) or 'own' (the organization's own repository)
 }
 
 export interface SyncStatus {
@@ -103,4 +103,41 @@ export interface TestDetails extends TestMetadata {
 export interface FileContent {
   content: string;
   type: string;
+}
+
+export type LibrarySourceKind = 'main' | 'own' | 'folder';
+
+/** One test library source as the sync routes describe it (precedence order: folder, own, main). */
+export interface LibrarySourceStatus {
+  kind: LibrarySourceKind;
+  provenance: TestSourceProvenance;
+  url: string | null;
+  branch: string | null;
+  commitHash: string | null;
+  lastSyncTime: string | null;
+  status: 'synced' | 'syncing' | 'error' | 'never_synced';
+  error: string | null;
+  testCount: number;
+}
+
+export type LayoutFindingCode = 'uuid_outside_category' | 'near_category_name' | 'near_uuid_name' | 'source_root_refused';
+export type TestWarningCode =
+  | 'no_main_go' | 'no_metadata_header' | 'id_mismatch' | 'no_overview' | 'no_score'
+  | 'kit_marker_below_min' | 'embeds_left_out';
+
+/** `GET /api/browser/library` */
+export interface LibraryReport {
+  minKitVersion: number;
+  /** The main library is the organization's own repository (a `TESTS_REPO_URL` other than f0_library): its findings are theirs to fix. */
+  mainIsOwn: boolean;
+  sources: Array<LibrarySourceStatus & {
+    kitVersion: number | null;
+    kitOutdated: boolean;
+    layout: Array<{ code: LayoutFindingCode; path: string }>;
+  }>;
+  overrides: Array<{ uuid: string; name: string; winner: TestSourceProvenance; hidden: TestSourceProvenance }>;
+  problems: Array<{
+    uuid: string; name: string; source: TestSourceProvenance; warnings: TestWarningCode[];
+    buildFailure: { failedAt: string; message?: string } | null;
+  }>;
 }

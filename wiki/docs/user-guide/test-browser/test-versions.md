@@ -66,11 +66,19 @@ The backend checks the test repository:
 
 The check contacts only the configured test repository, the same way Sync does. It downloads what is published to compare it, and never changes the synced files: your library stays as it is until you click **Sync**.
 
-If a check fails, the line above the list says **Could not check for updates**. Hover it for the reason: **Could not reach the test repository**, **The test repository rejected the credentials**, **The test repository is too large to check for updates** or **The update check failed**. Tests keep the result of the last check that worked, or read **Built, not checked** if none has. The same line, with the reason **The test library could not be read**, appears when the console can't read its own synced library.
+If a check fails, the line above the list says **Could not check for updates**. Hover it for the reason: **Could not reach the test repository**, **The test repository rejected the credentials**, **The test repository or branch was not found**, **The test repository is too large to check for updates** or **The update check failed**. Tests keep the result of the last check that worked, or read **Built, not checked** if none has. The same line, with the reason **The test library could not be read**, appears when the console can't read its own synced library.
 
 **Too large** means the published repository is far beyond the size of a test library: its file listing is over 64 MB (about 500,000 files and folders), or it has so many test categories and files that comparing them would hold the server up. The console stops reading at that point instead of working through it, because the check runs in the same process that serves agents and the console. The library today is about 2,000 files, so a real library does not get near either limit; if yours does, check what the repository and branch configured for the test library contain.
 
+:::note[Upgrading from a release without own repositories]
+The result of the last check is now stored per repository. A result stored by an earlier release is kept only when the main library is the default f0_library repository on branch `main`. On a fork of f0_library or another branch it is dropped, and tests read **Built, not checked** until the first check, about 2 minutes after the backend starts.
+:::
+
 To turn off the timed check, set `TESTS_UPDATE_CHECK=off` in the backend's environment and restart the backend. **Check now** still works, and a Sync still records what it downloaded.
+
+### With an own test repository
+
+When the console also syncs your organization's own test repository (see [Your Own Test Library](./own-test-library)), that repository is checked the same way and on the same schedule, and each of its tests is compared with what the own repository publishes. After a Sync, only the repositories whose pull worked record what it downloaded: a repository whose Sync failed keeps its last check, and its error, until a check or Sync of it works. A test of your own repository that has the same ID as an f0_library test replaces it, so it is compared with your repository's published version, never with the f0_library one. Results of runs built from the f0_library version read **older** once your own version is synced. On the **Version** card, **View changes on GitHub** for such a test opens your repository's changes, and appears only when your repository is on GitHub.
 
 ## Versions on results
 

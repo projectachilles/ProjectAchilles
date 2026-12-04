@@ -74,7 +74,7 @@ describe.skipIf(process.platform === 'win32')('createGit (real simple-git)', () 
   it('passes the token to git as command-scoped config, without throwing', async () => {
     // v4 treats GIT_CONFIG_COUNT as unsafe; a guard that rejects it would
     // break every authenticated clone and fetch.
-    const output = await createGit(dir, 'test-token').customBinary(fakeGit).raw(['fetch']);
+    const output = await createGit(dir, { token: 'test-token', username: 'x-access-token' }).customBinary(fakeGit).raw(['fetch']);
 
     const basic = Buffer.from('x-access-token:test-token', 'utf8').toString('base64');
     const lines = output.split('\n');

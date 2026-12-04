@@ -1,4 +1,5 @@
 import { Pause, Play, Trash2, Clock, Calendar } from 'lucide-react';
+import { useMissingTests } from '@/hooks/useMissingTests';
 import { Button } from '@/components/shared/ui/Button';
 import type { Schedule, RandomizeMode, ScheduleConfigDaily, ScheduleConfigWeekly, ScheduleConfigMonthly, ScheduleConfigOnce } from '@/types/agent';
 
@@ -75,6 +76,7 @@ interface ScheduleListProps {
 }
 
 export default function ScheduleList({ schedules, onTogglePause, onDelete }: ScheduleListProps) {
+  const { missing } = useMissingTests();
   if (schedules.length === 0) {
     return (
       <div className="border border-border rounded-lg bg-card p-8 text-center">
@@ -96,6 +98,14 @@ export default function ScheduleList({ schedules, onTogglePause, onDelete }: Sch
               <span className={`text-[10px] px-1.5 py-0.5 rounded-full border ${STATUS_STYLES[schedule.status] ?? ''}`}>
                 {schedule.status}
               </span>
+              {missing?.has(schedule.test_uuid) && (
+                <span
+                  className="text-[10px] px-1.5 py-0.5 rounded-full border bg-warning-dim text-warning border-warning/30"
+                  title="No library source has this test any more. Pause or remove this schedule, or add the test back."
+                >
+                  Not in the library
+                </span>
+              )}
               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-raised text-muted-foreground border border-border capitalize">
                 {schedule.schedule_type}
               </span>

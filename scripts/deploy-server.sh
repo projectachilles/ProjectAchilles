@@ -240,6 +240,9 @@ CA_ROTATE="${CA_ROTATE:-false}"
 AUTH_MODE="${AUTH_MODE:-clerk}"
 
 # OIDC sign-in settings, in the order backend/.env gets them (AUTH_MODE=oidc).
+# Own test library keys: written single-quoted in every sign-in mode.
+OWN_LIBRARY_KEYS=(TESTS_REPO_TOKEN TESTS_REPO_USERNAME CUSTOM_TESTS_REPO_URL
+  CUSTOM_TESTS_REPO_BRANCH CUSTOM_TESTS_REPO_TOKEN CUSTOM_TESTS_REPO_USERNAME)
 OIDC_KEYS=(OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_PROVIDER_NAME
   OIDC_SCOPES OIDC_ROLE_CLAIM OIDC_ROLE_MAP OIDC_ORG_ID OIDC_SESSION_IDLE_MINUTES
   OIDC_SESSION_MAX_HOURS OIDC_REVALIDATE_MINUTES OIDC_LOGOUT
@@ -428,6 +431,10 @@ case "$AUTH_MODE" in
   clerk|oidc) : ;;
   *) die 'AUTH_MODE must be "clerk" or "oidc"' ;;
 esac
+# Messages name the key, never the value: it may be a token.
+for _k in "${OWN_LIBRARY_KEYS[@]}"; do
+  if unquotable "${!_k:-}"; then die "${_k} ${UNQUOTABLE_RULE}"; fi
+done
 # backend/.env is rewritten from the config on every run, so a config that
 # lost AUTH_MODE (an old copy, a hand-made one) would quietly switch an OIDC
 # install to Clerk.
@@ -746,6 +753,15 @@ private_temp "${REPO_ROOT}/backend/.env"
   [ -n "${AGENT_REPO_URL:-}" ]  && echo "AGENT_REPO_URL=${AGENT_REPO_URL}"
   [ -n "${AGENT_REPO_URL:-}" ]  && echo "AGENT_REPO_BRANCH=${AGENT_REPO_BRANCH}"
   [ -n "${GITHUB_TOKEN:-}" ]    && echo "GITHUB_TOKEN=${GITHUB_TOKEN}"
+  # Own test library: single-quoted (checked in validate), only when set.
+  [ -n "${TESTS_REPO_TOKEN:-}" ]    && env_line TESTS_REPO_TOKEN "$TESTS_REPO_TOKEN"
+  [ -n "${TESTS_REPO_USERNAME:-}" ] && env_line TESTS_REPO_USERNAME "$TESTS_REPO_USERNAME"
+  if [ -n "${CUSTOM_TESTS_REPO_URL:-}" ]; then
+    env_line CUSTOM_TESTS_REPO_URL "$CUSTOM_TESTS_REPO_URL"
+    [ -n "${CUSTOM_TESTS_REPO_BRANCH:-}" ] && env_line CUSTOM_TESTS_REPO_BRANCH "$CUSTOM_TESTS_REPO_BRANCH"
+  fi
+  [ -n "${CUSTOM_TESTS_REPO_TOKEN:-}" ]    && env_line CUSTOM_TESTS_REPO_TOKEN "$CUSTOM_TESTS_REPO_TOKEN"
+  [ -n "${CUSTOM_TESTS_REPO_USERNAME:-}" ] && env_line CUSTOM_TESTS_REPO_USERNAME "$CUSTOM_TESTS_REPO_USERNAME"
   # Sign-in, OIDC mode: single-quoted (checked in validate), empty keys left
   # out so the backend's defaults apply.
   if [ "$AUTH_MODE" = oidc ]; then

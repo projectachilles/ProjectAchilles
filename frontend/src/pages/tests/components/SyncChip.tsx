@@ -1,6 +1,8 @@
 import { GitBranch, RefreshCw, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import type { LibrarySourceStatus } from '@/types/test';
+import { sourceLabel, sourceTooltipLine, worstStatus } from '@/lib/librarySource';
 
 interface SyncChipProps {
   branch?: string;
@@ -16,18 +18,31 @@ interface SyncChipProps {
   checking?: boolean;
   /** Quiet secondary text after the library line, e.g. why published versions are not checked. */
   note?: string;
+  /** Every test source; with more than one the chip shows the worst state and lists each in its tooltip. */
+  sources?: LibrarySourceStatus[];
 }
 
-export function SyncChip({ branch, commit, lastSyncedAgo, checkedAgo, syncing, canSync, onSync, onCheck, checking, note }: SyncChipProps) {
+export function SyncChip({ branch, commit, lastSyncedAgo, checkedAgo, syncing, canSync, onSync, onCheck, checking, note, sources }: SyncChipProps) {
+  const multi = sources && sources.length > 1 ? sources : null;
+  const state = multi ? worstStatus(multi) : null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {branch && (
-        <span className="flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-muted">
+      {(branch || multi) && (
+        <span
+          {...(multi && { 'data-testid': 'sync-chip-state', 'data-state': state, title: multi.map(sourceTooltipLine).join('\n') })}
+          className={cn('flex items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-1.5 font-mono text-xs text-muted',
+            state === 'error' && 'border-danger text-danger',
+            state === 'syncing' && 'text-accent',
+          )}
+        >
           <GitBranch className="h-3.5 w-3.5 text-accent" />
           {branch}
           {commit && <span>({commit.slice(0, 7)})</span>}
           {lastSyncedAgo && <span>· {lastSyncedAgo}</span>}
           {checkedAgo && <span>· checked {checkedAgo}</span>}
+          {multi && state !== 'synced' && (
+            <span>· {sourceLabel(multi.find((x) => x.status === state)!)}: {state!.replace('_', ' ')}</span>
+          )}
         </span>
       )}
       {note && <span className="text-xs text-muted">{note}</span>}

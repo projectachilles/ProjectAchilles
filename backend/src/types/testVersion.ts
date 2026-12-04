@@ -1,3 +1,4 @@
+import type { TestSourceProvenance } from './test.js';
 // Types for tracking which version of a security test's source a built binary
 // and a result came from.
 
@@ -13,7 +14,7 @@ export interface TestVersionIdentity {
   commit: string | null;
   /** ISO 8601 */
   commit_date: string | null;
-  provenance: 'upstream' | 'custom';
+  provenance: TestSourceProvenance;
 }
 
 export interface BuildVersionStamp extends TestVersionIdentity {
@@ -94,6 +95,12 @@ export interface TestVersionRow {
   published: VersionRef | null;
   synced: VersionRef | null;
   built: (VersionRef & { builtAt: string; signed: boolean }) | null;
+  /**
+   * Only on a test of the own repository: that repository's
+   * https://github.com/<owner>/<repo>, null when it is not on github.com.
+   * Absent: the library's `repoWebUrl` applies.
+   */
+  repoWebUrl?: string | null;
 }
 
 export interface TestVersionsResponse {

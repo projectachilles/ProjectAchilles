@@ -24,7 +24,7 @@ export interface TestMetadata {
   integrations?: string[];     // Required integrations (e.g. 'azure')
   lastModifiedDate?: string;   // ISO 8601 date from Git history
   lastCommitMessage?: string;  // First line of last commit touching this test
-  source?: 'upstream' | 'custom'; // 'upstream' (f0_library) or 'custom' (user-created)
+  source?: 'upstream' | 'custom' | 'own'; // 'upstream' (f0_library), 'custom' (user-created) or 'own' (the organization's own repository)
   // Computed properties from API
   stageCount?: number;
   hasAttackFlow?: boolean;
@@ -44,6 +44,8 @@ export interface SyncStatus {
   status: 'synced' | 'syncing' | 'error' | 'never_synced';
   error?: string;
   testCount?: number;
+  /** Every test source, in precedence order (folder, own, main); absent on an older backend. */
+  sources?: LibrarySourceStatus[];
 }
 
 export interface ScoreBreakdown {
@@ -133,4 +135,48 @@ export interface EmbedDependency {
   sourceFile: string;
   exists: boolean;
   sourceBuilt: boolean;
+}
+
+export type LibrarySourceKind = 'main' | 'own' | 'folder';
+
+/** One test library source as the sync routes describe it (precedence order: folder, own, main). */
+export interface LibrarySourceStatus {
+  kind: LibrarySourceKind;
+  provenance: NonNullable<TestMetadata['source']>;
+  url: string | null;
+  branch: string | null;
+  commitHash: string | null;
+  lastSyncTime: string | null;
+  status: 'synced' | 'syncing' | 'error' | 'never_synced';
+  error: string | null;
+  testCount: number;
+}
+
+export type LayoutFindingCode = 'uuid_outside_category' | 'near_category_name' | 'near_uuid_name' | 'source_root_refused';
+export type TestWarningCode =
+  | 'no_main_go' | 'no_metadata_header' | 'id_mismatch' | 'no_overview' | 'no_score'
+  | 'kit_marker_below_min' | 'embeds_left_out';
+
+/** `GET /api/browser/library` */
+export interface LibraryReport {
+  minKitVersion: number;
+  /** The main library is the organization's own repository (a `TESTS_REPO_URL` other than f0_library): its findings are theirs to fix. */
+  mainIsOwn: boolean;
+  sources: Array<LibrarySourceStatus & {
+    kitVersion: number | null;
+    kitOutdated: boolean;
+    layout: Array<{ code: LayoutFindingCode; path: string }>;
+  }>;
+  overrides: Array<{ uuid: string; name: string; winner: LibrarySourceStatus['provenance']; hidden: LibrarySourceStatus['provenance'] }>;
+  problems: Array<{
+    uuid: string; name: string; source: LibrarySourceStatus['provenance']; warnings: TestWarningCode[];
+    buildFailure: { failedAt: string; message?: string } | null;
+  }>;
+}
+
+/** `GET /api/browser/library/missing`: what refers to tests no library source lists. */
+export interface MissingReport {
+  schedules: Array<{ id: string; name: string | null; status: 'active' | 'paused'; testUuid: string; testName: string }>;
+  campaigns: Array<{ id: string; name: string; missingTestUuids: string[] }>;
+  builds: string[];
 }

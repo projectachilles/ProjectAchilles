@@ -16,9 +16,11 @@ import { embeddedFilesLeftOut } from './embeddedFiles.js';
 import type { PrivateTempFile } from './privateTempFile.js';
 import { isUsableSourceRoot } from '../browser/repositoryRoot.js';
 import { hashFiles, isBuildInput } from '../browser/versionIdentity.js';
-import { sanitizeGitError } from '../browser/gitSyncService.js';
+import { sanitizeLibraryGitError } from '../browser/librarySources.js';
+import { recordBuildFailure, clearBuildFailure } from './lastBuildFailure.js';
 import { AppError } from '../../middleware/error.middleware.js';
 import type { BuildVersionStamp, TestVersionIdentity } from '../../types/testVersion.js';
+import { KNOWN_CATEGORIES } from '../browser/categories.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -113,7 +115,6 @@ class BuildSlot {
 const SETTINGS_DIR = path.join(os.homedir(), '.projectachilles');
 const BUILDS_DIR = path.join(SETTINGS_DIR, 'builds');
 
-const KNOWN_CATEGORIES = ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned'];
 
 /**
  * Determine whether an embedded binary is compiled from Go source by build_all.sh.
@@ -274,8 +275,13 @@ export class BuildService {
     // running immediately, so polling works even while a build waits its turn.
     return this.jobs.run(uuid, () => this.buildSlot.run(async () => {
       try {
-        return await this.buildAndSign(uuid);
+        const info = await this.buildAndSign(uuid);
+        this.noteOutcome(() => clearBuildFailure(uuid), uuid);
+        return info;
       } catch (err) {
+        if (err instanceof BuildError && !(err instanceof BuildSupersededError)) {
+          this.noteOutcome(() => recordBuildFailure(uuid, err.message), uuid);
+        }
         // A background build has no request to fail, so the error middleware
         // never sees it; log here so the host keeps a record of every failure.
         // Constant format string: console.error treats the first argument as
@@ -284,6 +290,15 @@ export class BuildService {
         throw err;
       }
     }));
+  }
+
+  /** Keeping the last-failure record must never change a build's result. */
+  private noteOutcome(write: () => void, uuid: string): void {
+    try {
+      write();
+    } catch (e) {
+      console.warn('Could not update the last build failure for %s: %s', uuid, e instanceof Error ? e.message : String(e));
+    }
   }
 
   /** Latest build job for `uuid` since this process started, if any. */
@@ -1136,7 +1151,7 @@ const ARTIFACT_DIR = \`${artifactDir}\`
       } catch (err) {
         versionBefore = null;
         console.warn('Build of %s will not record its version: %s', uuid,
-          sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN));
+          sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
       }
     }
 

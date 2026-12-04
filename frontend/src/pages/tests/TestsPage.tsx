@@ -42,6 +42,7 @@ import { TestListHeader, TestListRow } from './components/TestListRow';
 import { fleetResultText, type FleetState } from './components/fleetResult';
 import { FacetRail } from './components/FacetRail';
 import { SyncChip } from './components/SyncChip';
+import { labelsByProvenance } from '@/lib/librarySource';
 import { VersionBanner, unrecordedBuildCount, versionBannerVisible } from './components/VersionBanner';
 import { BuildQueueBar } from './components/BuildQueueBar';
 import { BuildSelectedDialog } from './components/BuildSelectedDialog';
@@ -144,6 +145,8 @@ export default function TestsPage() {
     [searchParams, setSearchParams],
   );
 
+  const sourceLabels = useMemo(() => labelsByProvenance(syncStatus?.sources), [syncStatus]);
+
   const filters = useMemo<TestFilters>(
     () => ({
       ...DEFAULT_FILTERS,
@@ -152,6 +155,7 @@ export default function TestsPage() {
       tacticSlug,
       target: searchParams.get('platform'),
       threatActor: searchParams.get('actor'),
+      source: searchParams.get('source'),
       notRunYet,
       hasBinary,
       versionStatus: versions ? versionStatus : null,
@@ -167,6 +171,7 @@ export default function TestsPage() {
     (filters.category ? 1 : 0) +
     (filters.target ? 1 : 0) +
     (filters.threatActor ? 1 : 0) +
+    (filters.source ? 1 : 0) +
     (filters.tacticSlug ? 1 : 0) +
     (filters.notRunYet ? 1 : 0) +
     (filters.hasBinary ? 1 : 0) +
@@ -180,6 +185,13 @@ export default function TestsPage() {
         const next = new URLSearchParams(searchParams);
         if (patch.target) next.set('platform', patch.target);
         else next.delete('platform');
+        setSearchParams(next, { replace: true });
+        return;
+      }
+      if ('source' in patch) {
+        const next = new URLSearchParams(searchParams);
+        if (patch.source) next.set('source', patch.source);
+        else next.delete('source');
         setSearchParams(next, { replace: true });
         return;
       }
@@ -355,6 +367,7 @@ export default function TestsPage() {
           onSync={() => void handleSync()}
           onCheck={versions?.library.gitEnabled ? () => void versionState.checkNow() : undefined}
           checking={versionState.checking}
+          sources={syncStatus?.sources}
           note={versions && !versions.library.gitEnabled ? 'Git sync is off: published versions are not checked' : undefined}
         />
       </PageHeader>
@@ -493,6 +506,9 @@ export default function TestsPage() {
           {!isDesktop && filters.threatActor && (
             <FacetChip label={filters.threatActor} onClear={() => handleFilterChange({ threatActor: null })} />
           )}
+          {!isDesktop && filters.source && (
+            <FacetChip label={sourceLabels[filters.source] ?? filters.source} onClear={() => handleFilterChange({ source: null })} />
+          )}
           {!isDesktop && filters.notRunYet && (
             <FacetChip label="not run yet" onClear={() => handleFilterChange({ notRunYet: false })} />
           )}
@@ -516,6 +532,7 @@ export default function TestsPage() {
             showNotRunYet={esConfigured && executedUuids != null}
             showHasBinary={builtUuids != null}
             onChange={handleFilterChange}
+            sourceLabels={sourceLabels}
           />
         )}
 
@@ -592,6 +609,8 @@ export default function TestsPage() {
               showHasBinary={builtUuids != null}
 
               onChange={handleFilterChange}
+
+              sourceLabels={sourceLabels}
 
             />
 

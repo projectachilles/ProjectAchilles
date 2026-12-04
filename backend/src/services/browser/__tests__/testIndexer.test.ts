@@ -18,9 +18,10 @@ vi.mock('fs', async () => {
 });
 
 const mockExtractTestMetadata = vi.fn();
-vi.mock('../metadataExtractor.js', () => ({
-  MetadataExtractor: { extractTestMetadata: mockExtractTestMetadata },
-}));
+vi.mock('../metadataExtractor.js', async () => {
+  const actual = await vi.importActual<typeof import('../metadataExtractor.js')>('../metadataExtractor.js');
+  return { ...actual, MetadataExtractor: { extractTestMetadata: mockExtractTestMetadata } };
+});
 
 const { TestIndexer } = await import('../testIndexer.js');
 

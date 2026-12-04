@@ -11,6 +11,8 @@ export interface TestFilters {
   /** Platform/target value; null = all. */
   target: string | null;
   threatActor: string | null;
+  /** Test source provenance (`custom`, `own`, `upstream`); null = all. */
+  source: string | null;
   /** MITRE tactic slug; null = all. */
   tacticSlug: string | null;
   notRunYet: boolean;
@@ -27,6 +29,7 @@ export const DEFAULT_FILTERS: TestFilters = {
   category: null,
   target: null,
   threatActor: null,
+  source: null,
   tacticSlug: null,
   notRunYet: false,
   hasBinary: false,
@@ -89,6 +92,10 @@ export function filterTests(
 
   if (filters.threatActor) {
     filtered = filtered.filter((test) => test.threatActor === filters.threatActor);
+  }
+
+  if (filters.source) {
+    filtered = filtered.filter((test) => test.source === filters.source);
   }
 
   if (filters.tacticSlug) {
@@ -168,6 +175,8 @@ export interface FacetCounts {
   categories: Array<{ value: string; count: number }>;
   targets: Array<{ value: string; count: number }>;
   threatActors: Array<{ value: string; count: number }>;
+  /** By provenance key. */
+  sources?: Array<{ value: string; count: number }>;
 }
 
 /**
@@ -202,5 +211,6 @@ export function computeFacetCounts(
     categories: countBy(without({ category: null }), (t) => t.category),
     targets: countBy(without({ target: null }), (t) => t.target),
     threatActors: countBy(without({ threatActor: null }), (t) => t.threatActor),
+    sources: countBy(without({ source: null }), (t) => t.source),
   };
 }

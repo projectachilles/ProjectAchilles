@@ -107,8 +107,8 @@ POST /api/browser/tests/sync
 POST /api/browser/tests/refresh
 ```
 
-- `sync/status` returns `syncStatus` (`lastSyncTime`, `commitHash`, `branch`, `status`, `testCount`).
-- `sync` pulls the test library from Git and re-indexes it (the **Sync** button on the Tests page). `409` while a sync is running, `503` when Git sync is not configured (always the case on Vercel, where the library is cloned at build time).
+- `sync/status` returns `syncStatus` (`lastSyncTime`, `commitHash`, `branch`, `status`, `testCount`) for the main library, and `sources`: one entry per source in precedence order (local folder, own repository, main library) with `kind`, `provenance`, `url` (without credentials), `branch`, `commitHash`, `lastSyncTime`, `status`, `error` and `testCount`. A failed source's `error` is one fixed text, never Git's message: `The test repository rejected the credentials`, `Could not reach the test repository`, `The test repository or branch was not found` or `The sync failed`.
+- `sync` pulls every configured repository and re-indexes the library (the **Sync** button on the Tests page), and answers with `syncStatus` and `sources` too. One repository failing does not stop the other (`200`, `Sync completed with errors`); `500` only when every repository fails. `409` while a sync is running, `503` when Git sync is not configured (always the case on Vercel, where the library is cloned at build time).
 - `refresh` re-reads the library folder without pulling.
 
 ### Test Versions
@@ -166,7 +166,7 @@ Both answer `{ "success": true, "data": { "library": {...}, "tests": {...} } }`:
 | `repoWebUrl` | `https://github.com/<owner>/<repo>` for a github.com remote, never with credentials; `null` for any other remote. |
 | `syncedCommit`, `syncedCommitDate` | The commit the synced library is at; `null` without git. |
 | `publishedCommit`, `publishedCommitDate`, `checkedAt` | The published commit and when the last successful check or Sync recorded it; `null` until one has. |
-| `checkError` | `null`, or one fixed text (never git's own message): `The test library could not be read` (git can't read the synced library; it wins over the others), `Could not reach the test repository`, `The test repository rejected the credentials`, `The test repository is too large to check for updates` or `The update check failed`. |
+| `checkError` | `null`, or one fixed text (never git's own message): `The test library could not be read` (git can't read the synced library; it wins over the others), `Could not reach the test repository`, `The test repository rejected the credentials`, `The test repository or branch was not found`, `The test repository is too large to check for updates` or `The update check failed`. |
 | `updatesAvailable` | Tests in `update_available`, plus `not_built` tests with `updateNote`. |
 | `rebuildsNeeded` | Tests in `rebuild_needed`. |
 | `newTests` | Tests in the published tree that this library does not have. |

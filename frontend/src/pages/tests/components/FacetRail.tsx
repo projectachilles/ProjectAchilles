@@ -9,6 +9,8 @@ interface FacetRailProps {
   showNotRunYet: boolean;
   showHasBinary: boolean;
   onChange: (patch: Partial<TestFilters>) => void;
+  /** Facet labels by provenance key; the key itself is shown without one. */
+  sourceLabels?: Record<string, string>;
 }
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -46,13 +48,18 @@ function FacetRow({
   );
 }
 
+/** The selected source stays listed (count 0) when no test has it, so a stale address can be cleared. */
+function withSelected(list: Array<{ value: string; count: number }>, selected: string | null) {
+  return selected && !list.some((x) => x.value === selected) ? [...list, { value: selected, count: 0 }] : list;
+}
+
 const VIEWS: Array<{ value: ViewFilter; label: string }> = [
   { value: 'all', label: 'All tests' },
   { value: 'favorites', label: 'Favorites' },
   { value: 'recent', label: 'Recently viewed' },
 ];
 
-export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onChange }: FacetRailProps) {
+export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onChange, sourceLabels }: FacetRailProps) {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -113,6 +120,21 @@ export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onCha
               onClick={() =>
                 onChange({ threatActor: filters.threatActor === a.value ? null : a.value })
               }
+            />
+          ))}
+        </div>
+      )}
+
+      {(filters.source || (counts.sources?.length ?? 0) > 1) && (
+        <div>
+          <SectionLabel>Source</SectionLabel>
+          {withSelected(counts.sources ?? [], filters.source).map((src) => (
+            <FacetRow
+              key={src.value}
+              label={sourceLabels?.[src.value] ?? src.value}
+              count={src.count}
+              active={filters.source === src.value}
+              onClick={() => onChange({ source: filters.source === src.value ? null : src.value })}
             />
           ))}
         </div>

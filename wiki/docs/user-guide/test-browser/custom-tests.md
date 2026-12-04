@@ -10,10 +10,13 @@ ProjectAchilles supports a hybrid test library that combines upstream tests (fro
 
 ## How It Works
 
-The test indexer scans two sources and merges them into one library:
+The test indexer scans up to three sources and merges them into one library:
 
 1. **Custom source** — Tests in `~/.projectachilles/custom-tests/` on the backend (created on first start). Set `CUSTOM_TESTS_PATH` to use another folder.
-2. **Upstream source** — Tests from the configured Git repository (`TESTS_REPO_URL`, branch `TESTS_REPO_BRANCH`), synced with the **Sync** button on the Tests page.
+2. **Your own repository** (optional) — Tests from your organization's Git repository (`CUSTOM_TESTS_REPO_URL`), see [Your Own Test Library](./own-test-library).
+3. **Upstream source** — Tests from the configured Git repository (`TESTS_REPO_URL`, branch `TESTS_REPO_BRANCH`), synced with the **Sync** button on the Tests page.
+
+To keep your tests in a Git repository instead of a folder, see [Your Own Test Library](./own-test-library).
 
 Custom tests live outside the Git clone, so a sync never touches them. In Docker and server installs `~/.projectachilles` is the backend's persistent volume, so they also survive an upgrade.
 
@@ -35,7 +38,7 @@ A test is a folder **named with its UUID**, inside one of the category folders `
 
 Folders whose name is not a UUID are ignored. Without category folders, UUID folders placed directly in the custom folder are indexed with no category.
 
-The layout is the same as the upstream library's, so the simplest start is to copy an upstream test and give the folder and its files a new UUID (`uuidgen`).
+The layout is the same as inside the upstream library's `tests_source/` folder (in this folder the categories sit at the top), so the simplest start is to copy an upstream test and give the folder and its files a new UUID (`uuidgen`).
 
 ### Metadata
 
@@ -67,17 +70,17 @@ The build picks the target operating system from the Go build tags of the test's
 
 ### Making it appear
 
-After adding or changing a custom test, click **Sync** on the Tests page (it pulls the upstream repository and re-reads both sources), or restart the backend. With Git sync turned off, Sync is not available: restart the backend.
+After adding or changing a custom test, click **Sync** on the Tests page (it pulls every configured repository and re-reads every source), or restart the backend. With Git sync turned off, Sync is not available: restart the backend.
 
 ## Overriding an Upstream Test
 
-The custom source is read first, and the first test found for a UUID wins. A custom test with the **same UUID** as an upstream test therefore replaces it in the library. Use this to adapt an upstream test without forking the repository. Remove the custom folder to get the upstream version back.
+The custom folder is read first, then your own Git repository if you set one ([Your Own Test Library](./own-test-library)), then the upstream library. The first test found for a UUID wins. A custom test with the **same UUID** as an upstream test therefore replaces it in the library. Use this to adapt an upstream test without forking the repository. Remove the custom folder to get the upstream version back.
 
 A custom test with a UUID of its own never conflicts with upstream tests.
 
 ## Auto-Bootstrap
 
-When the backend starts and finds no test library, it clones the upstream repository. `TESTS_REPO_URL` defaults to the public f0_library; set it to an empty value to turn Git sync off and read tests from `TESTS_SOURCE_PATH` instead. Custom tests are indexed in both cases.
+When the backend starts and finds no test library, it clones the upstream repository. `TESTS_REPO_URL` defaults to the public f0_library; set it to an empty value to turn Git sync off and read tests from `TESTS_SOURCE_PATH` instead. Custom tests are indexed in both cases. To use your own repository instead of f0_library, or beside it, see [Your Own Test Library](./own-test-library).
 
 ## Availability
 

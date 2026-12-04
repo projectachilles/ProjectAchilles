@@ -1,12 +1,21 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { TestVersionsResponse } from '@/types/testVersion';
-import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo } from '@/types/test';
+import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo, MissingReport, LibraryReport } from '@/types/test';
 
 export interface SyncResult {
   success: boolean;
   message: string;
+  /** The main library's status, with every source in `sources` (when the backend sends them). */
   syncStatus: SyncStatus;
   testCount: number;
+}
+
+/**
+ * The backend sends `sources` beside `syncStatus`; the page reads them from
+ * the status, so carry them into it (an older backend sends none).
+ */
+function withSources(data: { syncStatus: SyncStatus; sources?: SyncStatus['sources'] }): SyncStatus {
+  return Array.isArray(data.sources) ? { ...data.syncStatus, sources: data.sources } : data.syncStatus;
 }
 
 export const browserApi = {
@@ -34,13 +43,13 @@ export const browserApi = {
   // Trigger sync from GitHub repository
   async syncTests(): Promise<SyncResult> {
     const response = await apiClient.post('/browser/tests/sync');
-    return response.data;
+    return { ...response.data, syncStatus: withSources(response.data) };
   },
 
   // Get current sync status
   async getSyncStatus(): Promise<SyncStatus> {
     const response = await apiClient.get('/browser/tests/sync/status');
-    return response.data.syncStatus;
+    return withSources(response.data);
   },
 
   // Get test details
@@ -103,6 +112,18 @@ export const browserApi = {
   // Get UUIDs of tests that currently have a built or uploaded binary
   async getBuiltTestUuids(): Promise<string[]> {
     const response = await apiClient.get('/tests/builds');
+    return response.data.data;
+  },
+
+  // Sources, overrides and problems of the test library
+  async getLibraryReport(): Promise<LibraryReport> {
+    const response = await apiClient.get('/browser/library');
+    return response.data.data;
+  },
+
+  // Schedules, campaigns and builds that refer to tests no library source lists
+  async getMissingReferences(): Promise<MissingReport> {
+    const response = await apiClient.get('/browser/library/missing');
     return response.data.data;
   },
 

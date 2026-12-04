@@ -5,9 +5,10 @@ import * as path from 'path';
 import type { TestDetails, TestFile, TestSource, TestSourceProvenance } from '../../types/test.js';
 import { MetadataExtractor } from './metadataExtractor.js';
 import { isUsableSourceRoot } from './repositoryRoot.js';
+import { KNOWN_CATEGORIES, UUID_PATTERN } from './categories.js';
+import { checkSourceLayout, checkTestFolder } from './testContract.js';
+import type { LayoutFinding, TestWarningCode } from './testContract.js';
 
-// Known category folders in the new structure
-const KNOWN_CATEGORIES = ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned'];
 
 interface UuidCategoryEntry {
   category: string;
@@ -19,7 +20,12 @@ export class TestIndexer {
   private testCache: Map<string, TestDetails> = new Map();
   // Maps UUID -> { category, sourcePath } for efficient lookup on cache miss
   private uuidToCategory: Map<string, UuidCategoryEntry> = new Map();
-  private static readonly UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+  // Recorded by scanAllTests(), cleared by refresh(); never read per request.
+  private overrides: Array<{ uuid: string; winner: TestSourceProvenance; hidden: TestSourceProvenance }> = [];
+  private overrideKeys: Set<string> = new Set();
+  private layoutFindings: Array<LayoutFinding & { provenance: TestSourceProvenance }> = [];
+  private testWarnings: Map<string, TestWarningCode[]> = new Map();
 
   constructor(sources: TestSource[] | string) {
     if (typeof sources === 'string') {
@@ -207,7 +213,7 @@ export class TestIndexer {
    */
   private isValidTestDirectory(dirName: string): boolean {
     // UUID format: 8-4-4-4-12 characters
-    return TestIndexer.UUID_PATTERN.test(dirName);
+    return UUID_PATTERN.test(dirName);
   }
 
   /**
@@ -340,6 +346,12 @@ export class TestIndexer {
    * Scan a single source directory for tests
    */
   private scanSource(source: TestSource, tests: TestDetails[]): void {
+    // Recorded first: a root that is missing (a repository whose tests are
+    // not under tests_source/) or refused is reported as source_root_refused,
+    // not left to read as a source with no tests.
+    for (const finding of checkSourceLayout(source.path)) {
+      this.layoutFindings.push({ ...finding, provenance: source.provenance });
+    }
     if (!fs.existsSync(source.path)) return;
     // A Git-synced root that is a link, or is reached through one, is
     // repository content pointing somewhere else: index nothing from it.
@@ -354,10 +366,13 @@ export class TestIndexer {
 
         const entries = fs.readdirSync(categoryPath);
         for (const entry of entries) {
-          // Skip if UUID already indexed (first source wins)
-          if (this.testCache.has(entry)) continue;
-
           const fullPath = path.join(categoryPath, entry);
+          // Skip if UUID already indexed (first source wins)
+          if (this.testCache.has(entry)) {
+            this.noteOverride(entry, fullPath, source);
+            continue;
+          }
+
           if (this.isRealDirectory(fullPath) && this.isValidTestDirectory(entry)) {
             this.uuidToCategory.set(entry, { category, sourcePath: source.path });
 
@@ -365,6 +380,7 @@ export class TestIndexer {
             if (testDetails) {
               tests.push(testDetails);
               this.testCache.set(entry, testDetails);
+              this.noteWarnings(entry, fullPath);
             }
           }
         }
@@ -373,19 +389,68 @@ export class TestIndexer {
       const entries = fs.readdirSync(source.path);
 
       for (const entry of entries) {
-        // Skip if UUID already indexed (first source wins)
-        if (this.testCache.has(entry)) continue;
-
         const fullPath = path.join(source.path, entry);
+        // Skip if UUID already indexed (first source wins)
+        if (this.testCache.has(entry)) {
+          this.noteOverride(entry, fullPath, source);
+          continue;
+        }
+
         if (this.isRealDirectory(fullPath) && this.isValidTestDirectory(entry)) {
           const testDetails = this.scanTestDirectory(entry, fullPath, undefined, source.provenance, source.path);
           if (testDetails) {
             tests.push(testDetails);
             this.testCache.set(entry, testDetails);
+            this.noteWarnings(entry, fullPath);
           }
         }
       }
     }
+  }
+
+  /** Contract warnings for the folder that was listed (the winner) only. */
+  private noteWarnings(uuid: string, dir: string): void {
+    const warnings = checkTestFolder(dir, uuid);
+    if (warnings.length > 0) this.testWarnings.set(uuid, warnings);
+  }
+
+  /**
+   * A later source has a valid test folder for a uuid an earlier source
+   * listed. The same source holding it twice (two categories) is not one.
+   */
+  private noteOverride(uuid: string, dir: string, source: TestSource): void {
+    const winnerEntry = this.uuidToCategory.get(uuid);
+    if (!winnerEntry || winnerEntry.sourcePath === source.path) return;
+    if (!this.isRealDirectory(dir) || !this.isValidTestDirectory(uuid)) return;
+    const key = `${uuid}|${source.path}`;
+    if (this.overrideKeys.has(key)) return;
+    this.overrideKeys.add(key);
+    this.overrides.push({
+      uuid,
+      winner: this.getProvenanceForPath(winnerEntry.sourcePath),
+      hidden: source.provenance,
+    });
+  }
+
+  private clearFindings(): void {
+    this.overrides = [];
+    this.overrideKeys.clear();
+    this.layoutFindings = [];
+    this.testWarnings = new Map();
+  }
+
+  public getOverrides(): Array<{ uuid: string; winner: TestSourceProvenance; hidden: TestSourceProvenance }> {
+    return this.overrides.map(o => ({ ...o }));
+  }
+
+  public getFindings(): {
+    layout: Array<LayoutFinding & { provenance: TestSourceProvenance }>;
+    tests: Map<string, TestWarningCode[]>;
+  } {
+    return {
+      layout: this.layoutFindings.map(f => ({ ...f })),
+      tests: new Map([...this.testWarnings].map(([k, v]) => [k, [...v]])),
+    };
   }
 
   /**
@@ -426,6 +491,7 @@ export class TestIndexer {
   public scanAllTests(): TestDetails[] {
     this.testCache.clear();
     this.uuidToCategory.clear();
+    this.clearFindings();
 
     const tests: TestDetails[] = [];
 
@@ -461,6 +527,7 @@ export class TestIndexer {
   public refresh(): TestDetails[] {
     this.testCache.clear();
     this.uuidToCategory.clear();
+    this.clearFindings();
     return this.scanAllTests();
   }
 

@@ -36,6 +36,8 @@ vi.mock('@/services/api/campaigns', () => ({
     })),
   },
 }));
+const missingState = vi.hoisted(() => ({ missing: null as ReadonlySet<string> | null }));
+vi.mock('@/hooks/useMissingTests', () => ({ useMissingTests: () => ({ missing: missingState.missing }) }));
 vi.mock('@/hooks/useAppRole', () => ({ useHasPermission: () => true }));
 vi.mock('../CampaignEditorDialog', () => ({ CampaignEditorDialog: () => null }));
 
@@ -54,7 +56,19 @@ function setup() {
 }
 
 describe('CampaignsPage', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); missingState.missing = null; });
+
+  it('marks a campaign with the number of its tests no library has, and no mark without a report', async () => {
+    missingState.missing = new Set(['a', 'c', 'zzz']);
+    const first = setup();
+    expect(await screen.findByText('Not in the library: 2 tests')).toBeInTheDocument();
+    expect(screen.getByText('Not in the library: 1 test')).toBeInTheDocument();
+    first.unmount();
+    missingState.missing = null;
+    setup();
+    await screen.findByText('CIS Baseline');
+    expect(screen.queryByText(/Not in the library/)).toBeNull();
+  });
 
   it('renders name, label, size and last run', async () => {
     setup();

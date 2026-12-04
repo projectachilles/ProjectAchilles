@@ -78,6 +78,12 @@ describe('identitiesFromTree', () => {
     });
   });
 
+  it('stamps the provenance it is given (an own repository\'s tests read own)', () => {
+    const map = identitiesFromTree(baseEntries(), [{ uuid: UUID_A, relPath: REL_A }], COMMIT, { provenance: 'own' });
+    expect(map.get(UUID_A)!.provenance).toBe('own');
+    expect(map.get(UUID_A)!.fingerprint).toBe(idOf(baseEntries()).fingerprint);
+  });
+
   it.each([
     `${REL_A}/README.md`,
     `${REL_A}/info.html`,

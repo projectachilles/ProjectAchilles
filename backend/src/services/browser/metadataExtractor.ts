@@ -26,6 +26,13 @@ export function parseLegacyScoreBreakdown(content: string): ScoreBreakdown {
   return breakdown;
 }
 
+/** README `**Test Score**: **n/10**` line. */
+export const README_SCORE = /\*\*Test Score\*\*:\s*\*\*(\d+(?:\.\d+)?)\/10\*\*/i;
+/** README `## Overview` section. */
+export const README_OVERVIEW = /##\s*Overview\s*\n([\s\S]*?)(?=\n##|$)/i;
+/** Info card `## Test Score: n/10` heading. */
+export const INFO_CARD_SCORE = /##\s*Test Score:\s*(\d+(?:\.\d+)?)\/10/i;
+
 const TECHNIQUE_ID = /\bT\d{4}(?:\.\d{3})?\b/g;
 
 /** A `Stage N` heading of an info card: the techniques it names and its title. */
@@ -234,13 +241,13 @@ export class MetadataExtractor {
     const metadata: Partial<TestMetadata> = {};
 
     // Extract score from header
-    const scoreMatch = content.match(/\*\*Test Score\*\*:\s*\*\*(\d+(?:\.\d+)?)\/10\*\*/i);
+    const scoreMatch = content.match(README_SCORE);
     if (scoreMatch) {
       metadata.score = parseFloat(scoreMatch[1]);
     }
 
     // Extract description from Overview section
-    const overviewMatch = content.match(/##\s*Overview\s*\n([\s\S]*?)(?=\n##|$)/i);
+    const overviewMatch = content.match(README_OVERVIEW);
     if (overviewMatch) {
       const overview = overviewMatch[1].trim();
       // Get first paragraph as description
@@ -289,7 +296,7 @@ export class MetadataExtractor {
     }
 
     // Extract score
-    const scoreMatch = content.match(/##\s*Test Score:\s*(\d+(?:\.\d+)?)\/10/i);
+    const scoreMatch = content.match(INFO_CARD_SCORE);
     if (scoreMatch) {
       metadata.score = parseFloat(scoreMatch[1]);
     }

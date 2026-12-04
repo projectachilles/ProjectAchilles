@@ -6,9 +6,9 @@ import fs from 'fs';
 import path from 'path';
 import { MetadataExtractor } from '../browser/metadataExtractor.js';
 import { isUsableSourceRoot } from '../browser/repositoryRoot.js';
+import { KNOWN_CATEGORIES } from '../browser/categories.js';
 import type { TestMetadata, TestSource } from '../../types/test.js';
 
-const CATEGORY_DIRS = ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned'];
 
 let catalog: Map<string, TestMetadata> = new Map();
 let directories: Map<string, string> = new Map();
@@ -26,7 +26,7 @@ function scanSourcePath(
   // A Git-synced root that is a link is refused (see repositoryRoot.ts).
   if (!isUsableSourceRoot(sourcePath)) return;
 
-  for (const category of CATEGORY_DIRS) {
+  for (const category of KNOWN_CATEGORIES) {
     const categoryDir = path.join(sourcePath, category);
 
     if (!fs.existsSync(categoryDir)) continue;

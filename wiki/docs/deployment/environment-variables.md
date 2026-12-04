@@ -119,7 +119,14 @@ For local development, `start.sh` creates this key automatically from the `elast
 | `TESTS_REPO_URL` | Git URL for the test library. Unset: the public `f0_library` (`https://github.com/ubercylon8/f0_library.git`). Set it to an empty value to turn Git sync off and use `TESTS_SOURCE_PATH` |
 | `TESTS_REPO_BRANCH` | Branch to sync (default: `main`) |
 | `TESTS_LOCAL_PATH` | Folder the test library is cloned into |
-| `GITHUB_TOKEN` | PAT for private repos (test library and agent source) |
+| `TESTS_REPO_TOKEN` | Access token for the main test library repository. Sent only over `https://`, and only after anonymous access fails |
+| `TESTS_REPO_USERNAME` | User name sent with the token (default `x-access-token`; GitLab `oauth2`, Bitbucket `x-token-auth`). See [Your Own Test Library](../user-guide/test-browser/own-test-library#tokens) |
+| `CUSTOM_TESTS_REPO_URL` | Your organization's own test repository, read beside the main library. Its tests win when a UUID is in both |
+| `CUSTOM_TESTS_REPO_BRANCH` | Branch of the own repository (default `main`) |
+| `CUSTOM_TESTS_REPO_TOKEN` | Access token for the own repository. With an `http://` URL the own repository is not synced |
+| `CUSTOM_TESTS_REPO_USERNAME` | User name sent with the token (default `x-access-token`) |
+| `CUSTOM_TESTS_REPO_LOCAL_PATH` | Folder the own repository is cloned into (default `data/custom-library`) |
+| `GITHUB_TOKEN` | PAT for private repos (agent source). For the test library it is used only when `TESTS_REPO_TOKEN` is unset and `TESTS_REPO_URL` is `https://` on `github.com`; never for the own repository |
 | `TESTS_SOURCE_PATH` | Local `tests_source` folder, used when Git sync is off |
 | `CUSTOM_TESTS_PATH` | Folder for your own tests. They are listed before the synced library and win when two tests share a UUID (default: `~/.projectachilles/custom-tests`) |
 | `TESTS_UPDATE_CHECK` | `off` turns off the timed check of the published test versions (2 minutes after start, then every 6 hours) and the check after a re-index of the library. **Check now** still works, and a Sync still records what it fetched as the published version. Restart the backend after changing it. Not used on Vercel. See [Test Versions](../user-guide/test-browser/test-versions#how-the-console-knows-what-is-published). Default: on |

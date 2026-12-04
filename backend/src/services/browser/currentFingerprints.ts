@@ -3,7 +3,7 @@
 // report). Kept out of testVersions.service.ts so callers' tests can mock that
 // module's getTestVersionsService and still exercise this rule.
 import { getTestVersionsService } from './testVersions.service.js';
-import type { TestVersionsService } from './testVersions.service.js';
+import type { VersionsService } from './libraryVersions.js';
 import type { CurrentTestVersion } from '../../types/testVersion.js';
 
 /** Longest wait for the library read, per caller; a caller may pass a shorter limit. */
@@ -16,7 +16,7 @@ type FingerprintMap = Map<string, CurrentTestVersion> | undefined;
  * the service it reads, so a replaced service starts its own). Cleared when it
  * settles, so the next caller reads again.
  */
-let inFlight: { service: TestVersionsService; read: Promise<FingerprintMap>; timedOutLogged: boolean } | undefined;
+let inFlight: { service: VersionsService; read: Promise<FingerprintMap>; timedOutLogged: boolean } | undefined;
 
 function warnUnreadable(reason: string): void {
   // Fixed text and the error class only: git messages can carry a remote URL.
@@ -24,7 +24,7 @@ function warnUnreadable(reason: string): void {
 }
 
 /** One read of the library. Never rejects: a failure is undefined, logged once for all its callers. */
-async function readFingerprints(service: TestVersionsService): Promise<FingerprintMap> {
+async function readFingerprints(service: VersionsService): Promise<FingerprintMap> {
   try {
     const map = new Map<string, CurrentTestVersion>();
     for (const [uuid, identity] of await service.synced()) {

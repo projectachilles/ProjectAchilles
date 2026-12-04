@@ -6,6 +6,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TestVersionIdentity } from '../../types/testVersion.js';
+import type { TestSourceProvenance } from '../../types/test.js';
 
 export interface TreeEntry {
   type: 'blob' | 'tree';
@@ -154,9 +155,11 @@ export function identitiesFromTree(
   entries: TreeEntry[],
   tests: TestLocation[],
   commit: { hash: string; date: string },
-  opts: { maxWork?: number } = {},
+  opts: { maxWork?: number; provenance?: TestSourceProvenance } = {},
 ): Map<string, TestVersionIdentity> {
   const maxWork = opts.maxWork ?? MAX_IDENTITY_WORK;
+  // The repository's provenance: the main library's tests are upstream, an own repository's own.
+  const provenance = opts.provenance ?? 'upstream';
   let work = 0;
   const spend = (units: number): void => {
     work += units;
@@ -232,7 +235,7 @@ export function identitiesFromTree(
       test_tree: treeByPath.get(relPath) ?? null,
       commit: commit.hash,
       commit_date: commit.date,
-      provenance: 'upstream',
+      provenance,
     });
   }
   return result;

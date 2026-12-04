@@ -84,7 +84,9 @@ export default function VersionCard({ uuid, versions, building, missingDeps, onB
 
   const sameAsPublished = !!published?.fingerprint && published.fingerprint === synced?.fingerprint;
   const showPublished = !row.custom && library.gitEnabled;
-  const range = library.repoWebUrl ? comparison(row) : null;
+  // A test of the own repository links to that repository (null: not on github.com).
+  const webUrl = row.repoWebUrl !== undefined ? row.repoWebUrl : library.repoWebUrl;
+  const range = webUrl ? comparison(row) : null;
 
   const wantsBuild = status === 'not_built' || status === 'rebuild_needed' || status === 'unknown_build';
 
@@ -150,9 +152,9 @@ export default function VersionCard({ uuid, versions, building, missingDeps, onB
                 Check now
               </Button>
             )}
-            {range && library.repoWebUrl && (
+            {range && webUrl && (
               <a
-                href={`${library.repoWebUrl}/compare/${range[0]}...${range[1]}`}
+                href={`${webUrl}/compare/${range[0]}...${range[1]}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs text-accent hover:underline"

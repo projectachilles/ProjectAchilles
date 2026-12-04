@@ -22,15 +22,17 @@ interface IntegrationGridCardProps {
   children: ReactNode;
 }
 
-const STATUS_VARIANT: Record<IntegrationStatus, 'accent' | 'default' | 'high'> = {
+const STATUS_VARIANT: Record<IntegrationStatus, 'accent' | 'default' | 'medium' | 'high'> = {
   connected: 'accent',
   'not-configured': 'default',
+  warning: 'medium',
   error: 'high',
 };
 
 const STATUS_LABEL: Record<IntegrationStatus, string> = {
   connected: 'connected',
   'not-configured': 'not configured',
+  warning: 'attention',
   error: 'error',
 };
 

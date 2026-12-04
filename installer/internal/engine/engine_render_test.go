@@ -1816,3 +1816,47 @@ exec "$(dirname "$0")/docker-stub" "$@"
 		}
 	})
 }
+
+func TestEngineOwnLibraryKeysWritten(t *testing.T) {
+	t.Run("all keys single-quoted", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "TESTS_REPO_TOKEN=tok-main\nTESTS_REPO_USERNAME=main-user\n"+
+			"CUSTOM_TESTS_REPO_URL=https://git.example.com/example-org/achilles-tests.git\n"+
+			"CUSTOM_TESTS_REPO_BRANCH=release\nCUSTOM_TESTS_REPO_TOKEN=tok-own\nCUSTOM_TESTS_REPO_USERNAME=own-user\n")
+		s.mustRun(t, nil)
+		be := readFile(t, s.path("backend", ".env"))
+		for k, v := range map[string]string{
+			"TESTS_REPO_TOKEN":           "tok-main",
+			"TESTS_REPO_USERNAME":        "main-user",
+			"CUSTOM_TESTS_REPO_URL":      "https://git.example.com/example-org/achilles-tests.git",
+			"CUSTOM_TESTS_REPO_BRANCH":   "release",
+			"CUSTOM_TESTS_REPO_TOKEN":    "tok-own",
+			"CUSTOM_TESTS_REPO_USERNAME": "own-user",
+		} {
+			if got, ok := envValue(be, k); !ok || got != "'"+v+"'" {
+				t.Errorf("%s = %q (found %v), want '%s'", k, got, ok, v)
+			}
+		}
+	})
+	t.Run("branch needs the URL", func(t *testing.T) {
+		s := newSandbox(t, "acme-http", "CUSTOM_TESTS_REPO_BRANCH=release\n")
+		s.mustRun(t, nil)
+		be := readFile(t, s.path("backend", ".env"))
+		for _, k := range []string{"CUSTOM_TESTS_REPO_BRANCH", "CUSTOM_TESTS_REPO_URL", "TESTS_REPO_TOKEN"} {
+			if _, ok := envValue(be, k); ok {
+				t.Errorf("%s written without being set", k)
+			}
+		}
+	})
+	t.Run("unquotable value refused in Clerk mode", func(t *testing.T) {
+		secret := "tok'en-secret"
+		s := newSandbox(t, "acme-http", "CUSTOM_TESTS_REPO_TOKEN=\""+secret+"\"\n")
+		r := s.run(t, map[string]string{"ACHILLES_PROGRESS": "1"}, s.cfg)
+		want := "CUSTOM_TESTS_REPO_TOKEN must not contain a single quote or a line break, or end in a backslash."
+		if e, ok := failEvent(t, r); r.code == 0 || !ok || e.id != "validate" || e.text != want {
+			t.Fatalf("want ::fail validate %s\n%s", want, r)
+		}
+		if strings.Contains(r.String(), secret) {
+			t.Errorf("value echoed in output")
+		}
+	})
+}
