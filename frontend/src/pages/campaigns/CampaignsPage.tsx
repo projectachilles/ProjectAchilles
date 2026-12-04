@@ -8,6 +8,7 @@ import { Badge } from '@/components/shared/ui/Badge';
 import { Alert } from '@/components/shared/ui/Alert';
 import { Spinner } from '@/components/shared/ui/Spinner';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/shared/ui/Tabs';
+import { useMissingTests } from '@/hooks/useMissingTests';
 import { useHasPermission } from '@/hooks/useAppRole';
 import { campaignsApi, type AllRunsItem, type CampaignListItem, type PageParams } from '@/services/api/campaigns';
 import { CampaignEditorDialog } from './CampaignEditorDialog';
@@ -33,6 +34,7 @@ function allRunsLead(r: AllRunsItem) {
 
 export default function CampaignsPage() {
   const canWrite = useHasPermission('endpoints:tasks:create');
+  const { missing } = useMissingTests();
   const [campaigns, setCampaigns] = useState<CampaignListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editorOpen, setEditorOpen] = useState(false);
@@ -113,6 +115,17 @@ export default function CampaignsPage() {
                         <div className="flex items-center gap-2">
                           <span className="font-medium">{c.name}</span>
                           {c.framework_label && <Badge variant="outline">{c.framework_label}</Badge>}
+                          {(() => {
+                            const k = missing ? c.test_uuids.filter((u) => missing.has(u)).length : 0;
+                            return k > 0 ? (
+                              <Badge
+                                variant="warning"
+                                title="No library source has these tests any more. Edit this campaign, or add the tests back."
+                              >
+                                {`Not in the library: ${k} ${k === 1 ? 'test' : 'tests'}`}
+                              </Badge>
+                            ) : null;
+                          })()}
                         </div>
                         <div className="mt-1 text-sm text-muted">
                           {`${c.test_uuids.length} ${c.test_uuids.length === 1 ? 'test' : 'tests'} × ${c.agent_ids.length} ${c.agent_ids.length === 1 ? 'host' : 'hosts'}`}

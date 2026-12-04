@@ -1,6 +1,6 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { TestVersionsResponse } from '@/types/testVersion';
-import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo } from '@/types/test';
+import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo, MissingReport } from '@/types/test';
 
 export interface SyncResult {
   success: boolean;
@@ -104,6 +104,12 @@ export const browserApi = {
   async getBuiltTestUuids(): Promise<string[]> {
     const response = await apiClient.get('/tests/builds');
     return response.data.data;
+  },
+
+  // Schedules, campaigns and builds that refer to tests no library source lists
+  async getMissingReferences(): Promise<MissingReport> {
+    const response = await apiClient.get('/browser/library/missing');
+    return response.data;
   },
 
   // Published / synced / built version of every test
