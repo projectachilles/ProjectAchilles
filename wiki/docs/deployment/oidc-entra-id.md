@@ -41,9 +41,15 @@ Select **Register**. On the application's **Overview**, note the
 **Application (client) ID** (`<client-id>`) and the **Directory (tenant) ID**
 (`<tenant-id>`).
 
+The redirect URI then appears under the application's **Authentication** page, platform **Web**:
+
+![The application's Authentication page in the Microsoft Entra admin center: one Web redirect URI, https://achilles.example.com/api/auth/oidc/callback](/img/screenshots/entra-oidc/entra-redirect-uri.png)
+
 ## 2. Create a client secret \{#client-secret}
 
 Open **Certificates & secrets** and add a **New client secret**.
+
+![Certificates & secrets, Client secrets tab: one client secret with its description, expiry date, Value (shown masked after creation) and Secret ID](/img/screenshots/entra-oidc/entra-client-secret.png)
 
 :::warning[Copy the Value, once, straight into the config]
 Entra ID shows a secret's **Value** only once, right after you create it.
@@ -69,6 +75,8 @@ Open **API permissions**. Make sure these **Microsoft Graph** delegated
 permissions are listed, adding the missing ones: `openid`, `profile`,
 `email`, `offline_access`, `User.Read`. Then select **Grant admin consent
 for &lt;your organization&gt;**.
+
+![API permissions: the Microsoft Graph delegated permissions email, offline_access, openid, profile and User.Read, each with the status Granted for the organization](/img/screenshots/entra-oidc/entra-api-permissions.png)
 
 Without this step, a person's first sign-in can stop at Microsoft's
 "Approval required" page (depending on the tenant's user-consent policy),
@@ -103,6 +111,8 @@ to match, exactly and case for case:
 OIDC_ROLE_MAP='admin=Achilles.Admin,operator=Achilles.Operator,analyst=Achilles.Analyst,explorer=Achilles.Explorer'
 ```
 
+![App roles: four roles allowed for Users/Groups, with the Values explorer, analyst, operator and admin. The display names can be anything; the Value is what the console reads](/img/screenshots/entra-oidc/entra-app-roles.png)
+
 ## 5. Require assignment and assign people \{#assignment}
 
 Open **Enterprise applications**, then the application of the same name.
@@ -111,6 +121,10 @@ Open **Enterprise applications**, then the application of the same name.
    Only people assigned to the application can then sign in to it; everyone
    else is stopped by Microsoft (`AADSTS50105`) and never reaches the
    console.
+
+
+   ![The enterprise application's Properties page: Assignment required? set to Yes](/img/screenshots/entra-oidc/entra-assignment-required.png)
+
 2. Under **Users and groups**, select **Add user/group**, choose the people
    and the **role** for them, and assign. Assigning a group, rather than
    single users, needs Entra ID P1 or P2.
