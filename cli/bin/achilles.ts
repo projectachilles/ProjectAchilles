@@ -7,4 +7,6 @@
 
 import { main } from '../src/index.js';
 
-main(process.argv);
+// Bun puts the runtime and the program's path first, run as a script or compiled
+// (a compiled binary's path is `/$bunfs/root/…`, or `B:/~BUN/root/…` on Windows).
+main(process.argv.slice(2));

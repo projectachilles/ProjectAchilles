@@ -103,12 +103,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
     globalFlags: { json: false, help: false, version: false },
   };
 
+  // argv holds the arguments alone: bin/achilles.ts drops the runtime and the program's path.
   let i = 0;
-  // Skip 'bun' and script path if present
-  while (i < argv.length && (argv[i].includes('bun') || argv[i].endsWith('.ts') || argv[i].endsWith('.js'))) {
-    i++;
-  }
-
   const positionals: string[] = [];
 
   while (i < argv.length) {
