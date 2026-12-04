@@ -46,7 +46,7 @@ curl -fsSL https://bun.sh/install | bash
 
 ### Release binaries
 
-Each platform release publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
+Every ProjectAchilles release (the `v*` tags; agent releases are separate and do not carry these) publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download the binary for your platform and `SHA256SUMS` from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
 
 | Platform | Asset |
 |----------|-------|
@@ -54,7 +54,7 @@ Each platform release publishes compiled `achilles` binaries that need no Bun an
 | macOS Intel / Apple silicon | `achilles-cli-darwin-x64`, `achilles-cli-darwin-arm64` |
 | Windows x64 | `achilles-cli-windows-x64.exe` |
 
-Verify the download against `SHA256SUMS` from the same release, then put the binary on your `PATH`:
+#### Linux
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS
@@ -63,11 +63,33 @@ sudo mv achilles-cli-linux-x64 /usr/local/bin/achilles
 achilles tests validate --help
 ```
 
-On Windows, keep the `.exe` and add its folder to `PATH`. The macOS binaries are unsigned (ad-hoc at most), so Gatekeeper blocks a downloaded copy; clear the quarantine flag once:
+#### macOS
+
+The binaries are unsigned, so Gatekeeper blocks a downloaded copy until you clear the quarantine flag.
 
 ```bash
+shasum -a 256 -c --ignore-missing SHA256SUMS
+chmod +x achilles-cli-darwin-arm64
 xattr -d com.apple.quarantine achilles-cli-darwin-arm64
+sudo mv achilles-cli-darwin-arm64 /usr/local/bin/achilles
+achilles tests validate --help
 ```
+
+Use `achilles-cli-darwin-x64` on an Intel Mac.
+
+#### Windows (PowerShell)
+
+The binary is unsigned, so SmartScreen may warn: choose More info, then Run anyway, or run `Unblock-File` as below.
+
+```powershell
+# Compare the hash with the line for this file in SHA256SUMS
+(Get-FileHash .\achilles-cli-windows-x64.exe -Algorithm SHA256).Hash
+Select-String achilles-cli-windows-x64.exe SHA256SUMS
+Unblock-File .\achilles-cli-windows-x64.exe
+.\achilles-cli-windows-x64.exe tests validate --help
+```
+
+Put the folder holding the `.exe` on your `PATH` to call it as `achilles-cli-windows-x64` from anywhere (rename it to `achilles.exe` if you prefer).
 
 The `achilles tests` commands run offline and need no server URL or sign-in.
 
