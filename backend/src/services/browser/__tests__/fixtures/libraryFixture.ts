@@ -12,7 +12,7 @@ const LINKED_CATEGORY_TEST = '55555555-5555-4555-8555-555555555555';
 const LINKED_TEST = '66666666-6666-4666-8666-666666666666';
 const FILE_UUID = '77777777-7777-4777-8777-777777777777';
 
-/** Writes the library under `root`; returns the UUIDs that must be listed, in listing order. */
+/** Writes the library under `root`; it also makes a sibling temp dir beside `root`, so always pass `<tmp>/tests_source` and remove `<tmp>` afterwards; returns the UUIDs that must be listed, in listing order. */
 export function makeLibraryFixture(root: string): { listed: string[] } {
   const mk = (...p: string[]) => fs.mkdirSync(path.join(root, ...p), { recursive: true });
   mk('cyber-hygiene', A);
