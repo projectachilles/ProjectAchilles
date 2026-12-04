@@ -73,15 +73,6 @@ export class TestIndexer {
     return this.isRealDirectory(dir) ? dir : null;
   }
 
-  /** Used by listLocations(); scanSource() goes through listTestFolders(). */
-  private detectStructure(basePath: string): 'categorical' | 'flat' {
-    for (const category of KNOWN_CATEGORIES) {
-      const categoryPath = path.join(basePath, category);
-      if (fs.existsSync(categoryPath) && this.isRealDirectory(categoryPath)) return 'categorical';
-    }
-    return 'flat';
-  }
-
   /**
    * Categorize a file based on its name and extension
    */
@@ -422,25 +413,10 @@ export class TestIndexer {
    */
   public listLocations(): Array<{ uuid: string; dir: string; provenance: TestSourceProvenance }> {
     const found = new Map<string, { uuid: string; dir: string; provenance: TestSourceProvenance }>();
-    const add = (uuid: string, dir: string, provenance: TestSourceProvenance): void => {
-      if (!found.has(uuid) && this.isRealDirectory(dir) && this.isValidTestDirectory(uuid)) {
-        found.set(uuid, { uuid, dir, provenance });
-      }
-    };
     for (const source of this.sources) {
-      if (!fs.existsSync(source.path) || !isUsableSourceRoot(source.path)) continue;
-      if (this.detectStructure(source.path) === 'categorical') {
-        for (const category of KNOWN_CATEGORIES) {
-          const categoryPath = path.join(source.path, category);
-          if (!this.isRealDirectory(categoryPath)) continue;
-          for (const entry of fs.readdirSync(categoryPath)) {
-            add(entry, path.join(categoryPath, entry), source.provenance);
-          }
-        }
-      } else {
-        for (const entry of fs.readdirSync(source.path)) {
-          add(entry, path.join(source.path, entry), source.provenance);
-        }
+      // listTestFolders lists nothing for a missing or refused root.
+      for (const { uuid, dir } of listTestFolders(source.path)) {
+        if (!found.has(uuid)) found.set(uuid, { uuid, dir, provenance: source.provenance });
       }
     }
     return [...found.values()];

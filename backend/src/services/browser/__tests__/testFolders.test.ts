@@ -1,9 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { listTestFolders } from '../testFolders.js';
 import { makeLibraryFixture } from './fixtures/libraryFixture.js';
+import { TestIndexer } from '../testIndexer.js';
 
 const tmp: string[] = [];
 function temp(): string {
@@ -12,6 +13,7 @@ function temp(): string {
   return d;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
   while (tmp.length) fs.rmSync(tmp.pop()!, { recursive: true, force: true });
 });
 
@@ -71,6 +73,40 @@ describe('listTestFolders', () => {
       expect(listTestFolders(root)).toEqual([]);
     } finally {
       clearRepositoryRoots();
+    }
+  });
+});
+
+describe('the indexer lists what listTestFolders lists', () => {
+  function fixtureWithSources(): { root: string; listed: string[] } {
+    const root = path.join(temp(), 'tests_source');
+    fs.mkdirSync(root);
+    const { listed } = makeLibraryFixture(root);
+    // A main Go file with a header, so the scan reads every listed folder as a test.
+    for (const f of listTestFolders(root)) {
+      fs.writeFileSync(path.join(f.dir, `${f.uuid}.go`), `/*\nID: ${f.uuid}\nNAME: Test ${f.uuid}\n*/\npackage main\n`);
+    }
+    return { root, listed };
+  }
+
+  it('scanAllTests and listLocations list exactly the fixture\'s tests', () => {
+    const { root, listed } = fixtureWithSources();
+    const indexer = new TestIndexer(root);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect(indexer.scanAllTests().map(t => t.uuid)).toEqual(listed);
+    expect(indexer.listLocations().map(t => t.uuid)).toEqual(listed);
+    expect(listTestFolders(root).map(t => t.uuid)).toEqual(listed);
+  });
+
+  it('listLocations skips a category it cannot read, as listTestFolders does', () => {
+    const { root } = fixtureWithSources();
+    const locked = path.join(root, 'intel-driven');
+    fs.chmodSync(locked, 0o000);
+    try {
+      const expected = listTestFolders(root).map(t => t.uuid);
+      expect(new TestIndexer(root).listLocations().map(t => t.uuid)).toEqual(expected);
+    } finally {
+      fs.chmodSync(locked, 0o755);
     }
   });
 });
