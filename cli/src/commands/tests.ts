@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { registerCommand } from './registry.js';
 import { colors } from '../output/colors.js';
-import { validateLibrary, problemUrl } from '../tests/validate.js';
+import { validateLibrary, problemUrl, isLibraryPath } from '../tests/validate.js';
 import { newTest, NewTestError } from '../tests/newTest.js';
 
 // Works offline: the handler reads the folder only, and never builds the API
@@ -38,7 +38,7 @@ registerCommand({
         for (const t of report.tests) for (const w of t.warnings) line(w, t.path);
         const findings = report.layout.length + report.tests.reduce((n, t) => n + t.warnings.length, 0)
           + (report.kitOutdated ? 1 : 0);
-        if (report.tests.length === 0) {
+        if (report.tests.length === 0 && !isLibraryPath(target)) {
           ctx.output.raw(`  No tests found. Looked for a repository with tests_source/, a tests_source folder, or a folder named by a test UUID under ${report.root}`);
         }
         const summary = `${report.tests.length} test${report.tests.length === 1 ? '' : 's'} checked, ${findings} finding${findings === 1 ? '' : 's'}`;

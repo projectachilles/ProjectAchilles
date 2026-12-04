@@ -48,6 +48,12 @@ function isDir(p: string): boolean {
   }
 }
 
+/** A repository root (has tests_source/) or a tests_source folder: an empty one is a fresh library, not a mistake. */
+export function isLibraryPath(input: string): boolean {
+  const root = path.resolve(input);
+  return path.basename(root) === 'tests_source' ? isDir(root) : isDir(path.join(root, 'tests_source'));
+}
+
 const rel = (from: string, to: string) => path.relative(from, to).split(path.sep).join('/');
 
 /** `path` may be a repository root (has tests_source/), a tests_source folder, or one test folder. */
@@ -82,6 +88,6 @@ export function validateLibrary(input: string): ValidationReport {
     }));
   }
 
-  const ok = tests.length > 0 && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
+  const ok = (tests.length > 0 || isLibraryPath(root)) && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
   return { root, kitVersion, minKitVersion, kitOutdated, layout, tests, ok };
 }

@@ -131,6 +131,20 @@ describe('validateLibrary: wrong targets', () => {
   });
 });
 
+describe('validateLibrary: empty libraries', () => {
+  it('a laid-out repository with no tests yet is ok', () => {
+    const repo = path.join(tmp, 'fresh');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'KIT_VERSION'), '1\n');
+    for (const c of ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned']) {
+      fs.mkdirSync(path.join(repo, 'tests_source', c), { recursive: true });
+      fs.writeFileSync(path.join(repo, 'tests_source', c, '.gitkeep'), '');
+    }
+    expect(validateLibrary(repo)).toMatchObject({ ok: true, tests: [] });
+    expect(validateLibrary(path.join(repo, 'tests_source')).ok).toBe(true);
+  });
+});
+
 describe('problemUrl', () => {
   it('uses the problem code as the anchor', () => {
     expect(problemUrl('no_score')).toBe(`${URL_BASE}no_score`);
@@ -166,6 +180,15 @@ describe('achilles tests validate', () => {
     expect(r.err).toContain('0 tests');
     expect(r.out + r.err).toMatch(/tests_source/);
     expect(r.out + r.err).toMatch(/UUID/);
+  });
+
+  it('an empty library exits 0 and says 0 tests', async () => {
+    const repo = path.join(tmp, 'fresh');
+    fs.mkdirSync(path.join(repo, 'tests_source', 'mitre-top10'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'KIT_VERSION'), '1\n');
+    const r = await run(['tests', 'validate', repo]);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('0 tests');
   });
 
   it('--json prints the report', async () => {

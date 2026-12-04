@@ -63,9 +63,10 @@ export function newTest(opts: NewTestOptions): NewTestResult {
   if (opts.name !== undefined && (/[\r\n]/.test(opts.name) || opts.name.includes('*/') || opts.name.trim() === '')) {
     throw new NewTestError('--name must be one line of text and cannot contain "*/"');
   }
-  let isDir = false;
-  try { isDir = fs.statSync(source).isDirectory(); } catch { /* handled below */ }
-  if (!isDir) throw new NewTestError(`${root} has no tests_source/ folder (use --root <repository>)`);
+  const lst = (p: string) => { try { return fs.lstatSync(p); } catch { return null; } };
+  const srcStat = lst(source);
+  if (!srcStat) throw new NewTestError(`${root} has no tests_source/ folder (use --root <repository>)`);
+  if (srcStat.isSymbolicLink() || !srcStat.isDirectory()) throw new NewTestError(`${source} is not a real folder (a symlink or a file); nothing was written`);
 
   const found = listTestFolders(source).find(t => t.uuid.toLowerCase() === from.toLowerCase());
   if (!found) throw new NewTestError(`No test ${from} found under ${source}`);
@@ -75,6 +76,10 @@ export function newTest(opts: NewTestOptions): NewTestResult {
 
   const uuid = crypto.randomUUID().toLowerCase();
   const categoryDir = path.join(source, category);
+  const catStat = lst(categoryDir);
+  if (catStat && (catStat.isSymbolicLink() || !catStat.isDirectory())) {
+    throw new NewTestError(`${categoryDir} is not a real folder (a symlink or a file); nothing was written`);
+  }
   const dest = path.join(categoryDir, uuid);
   if (fs.existsSync(dest)) throw new NewTestError(`${dest} already exists; nothing was written`);
 
@@ -123,19 +128,21 @@ export function newTest(opts: NewTestOptions): NewTestResult {
       const out = path.join(tmp, ...swap(e.rel).split('/'));
       if (e.dir) { fs.mkdirSync(out, { recursive: true }); continue; }
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, swap(fs.readFileSync(e.abs, 'utf8')), { mode: fs.statSync(e.abs).mode & 0o777 });
+      fs.writeFileSync(out, swap(fs.readFileSync(e.abs, 'latin1')), 'latin1');
+      fs.chmodSync(out, fs.statSync(e.abs).mode & 0o777);
     }
 
     if (opts.name !== undefined) {
-      const name = opts.name.trim();
+      // Files are handled as latin1 (byte-safe); the name's UTF-8 bytes go through the same way.
+      const name = Buffer.from(opts.name.trim(), 'utf8').toString('latin1');
       const goFile = path.join(tmp, `${uuid}.go`);
       let edited = false;
       if (fs.existsSync(goFile)) {
-        const src = fs.readFileSync(goFile, 'utf8');
+        const src = fs.readFileSync(goFile, 'latin1');
         const header = /\/\*[\s\S]*?\*\//.exec(src);
         if (header && /^[ \t]*NAME:/im.test(header[0])) {
           const next = header[0].replace(/^([ \t]*NAME:[ \t]*)(.*)$/im, (_m, label: string) => `${label}${name}`);
-          fs.writeFileSync(goFile, src.slice(0, header.index) + next + src.slice(header.index + header[0].length));
+          fs.writeFileSync(goFile, src.slice(0, header.index) + next + src.slice(header.index + header[0].length), 'latin1');
           edited = true;
         }
       }
@@ -143,9 +150,9 @@ export function newTest(opts: NewTestOptions): NewTestResult {
       const readme = path.join(tmp, 'README.md');
       let headed = false;
       if (fs.existsSync(readme)) {
-        const src = fs.readFileSync(readme, 'utf8');
+        const src = fs.readFileSync(readme, 'latin1');
         if (/^# .*$/m.test(src)) {
-          fs.writeFileSync(readme, src.replace(/^# .*$/m, () => `# ${name}`));
+          fs.writeFileSync(readme, src.replace(/^# .*$/m, () => `# ${name}`), 'latin1');
           headed = true;
         }
       }
@@ -153,6 +160,7 @@ export function newTest(opts: NewTestOptions): NewTestResult {
     }
 
     if (fs.existsSync(dest)) throw new NewTestError(`${dest} already exists; nothing was written`);
+    fs.chmodSync(tmp, fs.statSync(found.dir).mode & 0o777);
     fs.renameSync(tmp, dest);
   } catch (err) {
     fs.rmSync(tmp, { recursive: true, force: true });

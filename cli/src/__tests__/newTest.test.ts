@@ -123,6 +123,41 @@ describe('newTest', () => {
     expect(() => newTest({ category: 'mitre-top10', from: OLD, root: r })).toThrow(/exist/);
   });
 
+  it('a symlinked destination category is refused, link target untouched', () => {
+    const r = repo();
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    fs.symlinkSync(elsewhere, path.join(r, 'tests_source', 'intel-driven'));
+    expect(() => newTest({ category: 'intel-driven', from: OLD, root: r })).toThrow(/not a real folder|symlink/i);
+    expect(fs.readdirSync(elsewhere)).toEqual([]);
+  });
+
+  it('a symlinked tests_source is refused', () => {
+    const r = repo();
+    const real = path.join(tmp, 'real_src');
+    fs.renameSync(path.join(r, 'tests_source'), real);
+    fs.symlinkSync(real, path.join(r, 'tests_source'));
+    const before = tree(real);
+    expect(() => newTest({ category: 'mitre-top10', from: OLD, root: r })).toThrow(/not a real folder|symlink/i);
+    expect(tree(real)).toEqual(before);
+  });
+
+  it('the new folder has the source folder mode', () => {
+    const r = repo();
+    fs.chmodSync(path.join(target(r), OLD), 0o755);
+    const res = newTest({ category: 'mitre-top10', from: OLD, root: r });
+    expect(fs.statSync(res.dir).mode & 0o777).toBe(0o755);
+  });
+
+  it('keeps the bytes of a non-UTF-8 text file', () => {
+    const r = repo();
+    fs.writeFileSync(path.join(target(r), OLD, 'latin.txt'), Buffer.concat([Buffer.from('caf'), Buffer.from([0xe9]), Buffer.from(` ${OLD}\n`)]));
+    const res = newTest({ category: 'mitre-top10', from: OLD, root: r });
+    const out = fs.readFileSync(path.join(res.dir, 'latin.txt'));
+    expect(out[3]).toBe(0xe9);
+    expect(out.toString('latin1')).toBe(`caf\xe9 ${res.uuid}\n`);
+  });
+
   it('writes a new category folder when the category has none yet', () => {
     const r = repo();
     const res = newTest({ category: 'intel-driven', from: OLD, root: r });
