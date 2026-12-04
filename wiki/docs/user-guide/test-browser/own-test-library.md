@@ -99,3 +99,16 @@ If `CUSTOM_TESTS_REPO_URL` and `TESTS_REPO_URL` name the same repository and bra
 Git error messages are cleaned of tokens before they are logged or shown.
 
 On github.com repositories reached over https with a token, the console also reads modification dates from the GitHub API. Other hosts show no such dates.
+
+## Switching libraries
+
+When you move an install to another library (for example from f0_library to your own repository), schedules and campaigns that use tests the new library does not have are not removed or paused. The console marks them so you can decide.
+
+1. Set the repository keys (`TESTS_REPO_URL`, `CUSTOM_TESTS_REPO_URL` and, for a private repository, the token) in your configuration.
+2. Run the deploy script again, or restart the backend.
+3. Click **Sync** on the Tests page.
+4. Schedules and campaigns that use a test no source has any more now show **Not in the library**: see Tasks, then Schedules, and Tasks, then Campaigns. The backend also logs `[library] Not in the library: …` at start-up and after each sync.
+5. Pause or remove those schedules and campaigns, or add the tests back to your repository and sync again.
+6. Rebuild the tests from the new library, because earlier builds came from the old one.
+
+Nothing is paused or deleted automatically. A schedule marked **Not in the library** stays as it is until you act on it.
