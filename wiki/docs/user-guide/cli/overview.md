@@ -46,7 +46,7 @@ curl -fsSL https://bun.sh/install | bash
 
 ### Release binaries
 
-Every ProjectAchilles release (the `v*` tags; agent releases are separate and do not carry these) publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download the binary for your platform and `SHA256SUMS` from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
+Every ProjectAchilles release from v2.13.0 on (the `v*` tags; agent releases are separate and do not carry these) publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download the binary for your platform and `SHA256SUMS` from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
 
 | Platform | Asset |
 |----------|-------|

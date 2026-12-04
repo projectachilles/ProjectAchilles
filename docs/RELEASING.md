@@ -82,7 +82,7 @@ It walks you through the entire process interactively:
    ```
 
 6. **Verify**: the tag starts two workflows.
-   - `release.yml`: checks the tag is on `main`, builds and tests `backend` and `frontend`, builds `achilles-installer` for linux amd64 and arm64 (stamped with the tag), and creates the GitHub Release with the changelog excerpt, both installer binaries and their `SHA256SUMS`. `scripts/install-onprem.sh` downloads the installer from this release and verifies it against that file.
+   - `release.yml`: checks the tag is on `main`, builds and tests `backend` and `frontend`, builds `achilles-installer` for linux amd64 and arm64 (stamped with the tag), compiles the `achilles` CLI for linux x64/arm64, macOS x64/arm64 and Windows x64 (`achilles-cli-*`, stamped with the tag), and creates the GitHub Release with the changelog excerpt, the installer and CLI binaries and their `SHA256SUMS`. `scripts/install-onprem.sh` downloads the installer from this release and verifies it against that file.
    - `appliance.yml`: builds the Windows Hyper-V appliance image from the tag, runs the full boot test (install, backup, restore), uploads the Hyper-V zip to the R2 bucket, and attaches `appliance-SHA256SUMS` and `Import-Achilles.ps1` to the GitHub Release. It waits up to 20 minutes for the release to exist, and fails if the R2 configuration is missing (see [GitHub Actions Secrets](#github-actions-secrets)).
 
    Deployments are separate from the tag: `deploy-flyio.yml` runs on every push to `main`, and `deploy-render.yml` after CI passes on `main` (only when its deploy-hook secrets are set).
