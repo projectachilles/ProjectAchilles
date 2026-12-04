@@ -120,7 +120,8 @@ export function newTest(opts: NewTestOptions): NewTestResult {
   };
   walk(found.dir, '');
 
-  const re = new RegExp(from.replace(/[-]/g, '\\-'), 'gi');
+  // `from` is a UUID today; every pattern character is escaped all the same.
+  const re = new RegExp(from.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&'), 'gi');
   const swap = (s: string) => s.replace(re, uuid);
   const notes: string[] = [];
 
