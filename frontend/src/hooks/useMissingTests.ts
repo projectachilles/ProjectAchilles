@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useHasPermission } from '@/hooks/useAppRole';
 import { browserApi } from '@/services/api/browser';
 
 /**
@@ -7,8 +8,10 @@ import { browserApi } from '@/services/api/browser';
  */
 export function useMissingTests(): { missing: ReadonlySet<string> | null } {
   const [missing, setMissing] = useState<ReadonlySet<string> | null>(null);
+  const canRead = useHasPermission('tests:library:read');
 
   useEffect(() => {
+    if (!canRead) return;
     let cancelled = false;
     browserApi.getMissingReferences().then(
       (report) => {
@@ -23,7 +26,7 @@ export function useMissingTests(): { missing: ReadonlySet<string> | null } {
       },
     );
     return () => { cancelled = true; };
-  }, []);
+  }, [canRead]);
 
   return { missing };
 }

@@ -1,0 +1,132 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+vi.mock('@/services/api/browser', () => ({
+  browserApi: { getLibraryReport: vi.fn(), getMissingReferences: vi.fn() },
+}));
+
+import { browserApi } from '@/services/api/browser';
+import type { LibraryReport, MissingReport } from '@/types/test';
+import { TestLibraryPanel } from '../TestLibraryPanel';
+
+const report = vi.mocked(browserApi.getLibraryReport);
+const missing = vi.mocked(browserApi.getMissingReferences);
+
+const src = (over: Partial<LibraryReport['sources'][number]>): LibraryReport['sources'][number] => ({
+  kind: 'own', provenance: 'custom', url: 'https://example.com/org/mine.git', branch: 'main',
+  commitHash: 'abcdef1234567', lastSyncTime: new Date().toISOString(), status: 'synced', error: null,
+  testCount: 3, kitVersion: 1, kitOutdated: false, layout: [], ...over,
+});
+
+const base = (over: Partial<LibraryReport> = {}): LibraryReport => ({
+  minKitVersion: 2,
+  sources: [src({}), src({ kind: 'main', provenance: 'upstream', url: 'https://github.com/org/f0_library.git', commitHash: '1234567890' })],
+  overrides: [], problems: [], ...over,
+});
+
+const empty: MissingReport = { schedules: [], campaigns: [], builds: [] };
+
+function renderPanel() {
+  return render(<MemoryRouter><TestLibraryPanel /></MemoryRouter>);
+}
+
+describe('TestLibraryPanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    missing.mockResolvedValue(empty);
+  });
+
+  it('renders sources in precedence order', async () => {
+    report.mockResolvedValue(base());
+    renderPanel();
+    const items = await screen.findAllByRole('listitem');
+    const sources = within(screen.getByRole('heading', { name: 'Sources' }).closest('section')!).getAllByRole('listitem');
+    expect(items.length).toBeGreaterThan(1);
+    expect(sources[0]).toHaveTextContent('Your library');
+    expect(sources[0]).toHaveTextContent('abcdef1');
+    expect(sources[0]).not.toHaveTextContent('abcdef12');
+    expect(sources[1]).toHaveTextContent('f0_library');
+  });
+
+  it('shows the kit warning', async () => {
+    report.mockResolvedValue(base({ sources: [src({ kitVersion: 1, kitOutdated: true })] }));
+    renderPanel();
+    expect(await screen.findByText("This library's kit is older than this console expects (kit 1, needs 2)")).toBeInTheDocument();
+  });
+
+  it('words a missing KIT_VERSION file', async () => {
+    report.mockResolvedValue(base({ sources: [src({ kitVersion: null, kitOutdated: true })] }));
+    renderPanel();
+    expect(await screen.findByText('This library has no KIT_VERSION file (needs kit 2).')).toBeInTheDocument();
+  });
+
+  it('shows compiler output only when present', async () => {
+    report.mockResolvedValue(base({
+      problems: [
+        { uuid: 'u1', name: 'With', source: 'custom', warnings: [], buildFailure: { failedAt: new Date().toISOString(), message: 'undefined: foo' } },
+        { uuid: 'u2', name: 'Without', source: 'custom', warnings: [], buildFailure: { failedAt: new Date().toISOString() } },
+      ],
+    }));
+    const { container } = renderPanel();
+    await screen.findByText('With');
+    const pres = container.querySelectorAll('pre');
+    expect(pres).toHaveLength(1);
+    expect(pres[0]).toHaveTextContent('undefined: foo');
+    expect(screen.getAllByText(/The last build failed/)).toHaveLength(2);
+  });
+
+  it('empty problems shows "No problems"', async () => {
+    report.mockResolvedValue(base());
+    renderPanel();
+    const section = (await screen.findByRole('heading', { name: 'Problems' })).closest('section')!;
+    expect(within(section).getByText('No problems')).toBeInTheDocument();
+  });
+
+  it('links each problem to the wiki anchor', async () => {
+    report.mockResolvedValue(base({
+      sources: [src({ layout: [{ code: 'near_category_name', path: 'Intel_Driven' }] })],
+      problems: [{ uuid: 'u1', name: 'T', source: 'custom', warnings: ['no_main_go', 'no_score'], buildFailure: null }],
+    }));
+    renderPanel();
+    for (const code of ['no_main_go', 'no_score', 'near_category_name']) {
+      const link = await screen.findByRole('link', { name: code });
+      expect(link).toHaveAttribute('href', `https://docs.projectachilles.io/docs/user-guide/test-browser/library-problems#${code}`);
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    }
+  });
+
+  it('lists what is not in the library with links', async () => {
+    report.mockResolvedValue(base());
+    missing.mockResolvedValue({
+      schedules: [{ id: 's1', name: 'Nightly', status: 'active', testUuid: 'u1', testName: 'Gone' }],
+      campaigns: [{ id: 'c1', name: 'Q4', missingTestUuids: ['u1'] }],
+      builds: ['b-uuid'],
+    });
+    renderPanel();
+    expect(await screen.findByRole('link', { name: /Schedule Nightly/ })).toHaveAttribute('href', '/tasks/schedules');
+    expect(screen.getByRole('link', { name: /Campaign Q4/ })).toHaveAttribute('href', '/tasks/campaigns');
+    expect(screen.getByRole('link', { name: /b-uuid/ })).toHaveAttribute('href', '/tests/b-uuid');
+  });
+
+  it('says so when nothing is missing', async () => {
+    report.mockResolvedValue(base());
+    renderPanel();
+    expect(await screen.findByText('Every schedule and campaign uses a test the library has.')).toBeInTheDocument();
+  });
+
+  it('renders nothing when the route answers 404', async () => {
+    report.mockRejectedValue({ response: { status: 404 } });
+    const { container } = renderPanel();
+    await waitFor(() => expect(report).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('shows one error line on another failure', async () => {
+    report.mockRejectedValue({ response: { status: 500 } });
+    renderPanel();
+    expect(await screen.findByText('Could not load the library report.')).toBeInTheDocument();
+  });
+});

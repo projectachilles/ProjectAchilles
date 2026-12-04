@@ -4,8 +4,10 @@ import { useHasPermission } from '@/hooks/useAppRole';
 import { IntegrationCard, type IntegrationStatus } from './IntegrationCard';
 import { PlatformConfig } from './PlatformConfig';
 import { CertificateConfig } from './CertificateConfig';
+import { TestLibraryPanel } from './TestLibraryPanel';
 
 export function TestsTab() {
+  const canReadLibrary = useHasPermission('tests:library:read');
   const canDeleteCert = useHasPermission('settings:certificates:delete');
   const [certStatus, setCertStatus] = useState<IntegrationStatus>('not-configured');
 
@@ -42,6 +44,8 @@ export function TestsTab() {
       >
         <CertificateConfig canDelete={canDeleteCert} onStatusChange={handleCertStatusChange} />
       </IntegrationCard>
+
+      {canReadLibrary && <TestLibraryPanel />}
     </div>
   );
 }

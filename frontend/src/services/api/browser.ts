@@ -1,6 +1,6 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { TestVersionsResponse } from '@/types/testVersion';
-import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo, MissingReport } from '@/types/test';
+import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, BuildInfo, MissingReport, LibraryReport } from '@/types/test';
 
 export interface SyncResult {
   success: boolean;
@@ -103,6 +103,12 @@ export const browserApi = {
   // Get UUIDs of tests that currently have a built or uploaded binary
   async getBuiltTestUuids(): Promise<string[]> {
     const response = await apiClient.get('/tests/builds');
+    return response.data.data;
+  },
+
+  // Sources, overrides and problems of the test library
+  async getLibraryReport(): Promise<LibraryReport> {
+    const response = await apiClient.get('/browser/library');
     return response.data.data;
   },
 

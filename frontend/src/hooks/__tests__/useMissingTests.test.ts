@@ -31,3 +31,17 @@ describe('useMissingTests', () => {
     expect(result.current.missing).toBeNull();
   });
 });
+
+describe('useMissingTests without permission', () => {
+  it('makes no request without tests:library:read', async () => {
+    vi.resetModules();
+    vi.doMock('@/hooks/useAppRole', () => ({ useHasPermission: () => false }));
+    const { useMissingTests: guarded } = await import('../useMissingTests');
+    mocked.mockClear();
+    const { result } = renderHook(() => guarded());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(mocked).not.toHaveBeenCalled();
+    expect(result.current.missing).toBeNull();
+    vi.doUnmock('@/hooks/useAppRole');
+  });
+});
