@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { validateLibrary, problemUrl } from '../tests/validate.js';
+import { validateLibrary, problemUrl, isLibraryPath } from '../tests/validate.js';
 import { makeLibraryFixture } from '../../../backend/src/services/browser/__tests__/fixtures/libraryFixture.js';
 import { listTestFolders } from '../../../backend/src/services/browser/testFolders.js';
 import { parseArgs, dispatch } from '../commands/registry.js';
@@ -131,6 +131,76 @@ describe('validateLibrary: wrong targets', () => {
   });
 });
 
+describe('validateLibrary: repositories the console refuses', () => {
+  const REFUSED = [{ code: 'source_root_refused', path: 'tests_source' }];
+
+  it('a tests_source that is a symbolic link is refused, and no test is listed', () => {
+    const repo = cleanRepo();
+    const real = path.join(tmp, 'elsewhere');
+    fs.renameSync(path.join(repo, 'tests_source'), real);
+    fs.symlinkSync(real, path.join(repo, 'tests_source'), 'dir');
+    const r = validateLibrary(repo);
+    expect(r.layout).toEqual(REFUSED);
+    expect(r.tests).toEqual([]);
+    expect(r.ok).toBe(false);
+    expect(isLibraryPath(repo)).toBe(false);
+    // Given directly: still the repository's folder, still refused.
+    const direct = validateLibrary(path.join(repo, 'tests_source'));
+    expect(direct.layout).toEqual([{ code: 'source_root_refused', path: '' }]);
+    expect(direct.tests).toEqual([]);
+    expect(direct.ok).toBe(false);
+    expect(isLibraryPath(path.join(repo, 'tests_source'))).toBe(false);
+  });
+
+  it('a tests_source that is a file is refused', () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'KIT_VERSION'), '1\n');
+    fs.writeFileSync(path.join(repo, 'tests_source'), 'x');
+    const r = validateLibrary(repo);
+    expect(r.layout).toEqual(REFUSED);
+    expect(r.ok).toBe(false);
+  });
+
+  it('a Git repository with category folders at the top and no tests_source is refused, kit still checked', () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    writeTest(path.join(repo, 'intel-driven', UUID));
+    const r = validateLibrary(repo);
+    expect(r.layout).toEqual(REFUSED);
+    expect(r.tests).toEqual([]);
+    expect(r).toMatchObject({ kitVersion: null, kitOutdated: true, ok: false });
+  });
+
+  it('KIT_VERSION alone marks a repository root too', () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo);
+    fs.writeFileSync(path.join(repo, 'KIT_VERSION'), '1\n');
+    writeTest(path.join(repo, 'intel-driven', UUID));
+    const r = validateLibrary(repo);
+    expect(r).toMatchObject({ layout: REFUSED, tests: [], kitVersion: 1, kitOutdated: false, ok: false });
+  });
+
+  it('a plain folder of tests (no .git, no KIT_VERSION) with category folders still passes', () => {
+    const folder = path.join(tmp, 'custom');
+    writeTest(path.join(folder, 'intel-driven', UUID));
+    const r = validateLibrary(folder);
+    expect(r).toMatchObject({ ok: true, layout: [], kitOutdated: false });
+    expect(r.tests.map(t => t.uuid)).toEqual([UUID]);
+  });
+
+  it('a linked tests_source outside any repository is an operator folder and passes', () => {
+    const real = path.join(tmp, 'real');
+    writeTest(path.join(real, 'intel-driven', UUID));
+    const linked = path.join(tmp, 'mount', 'tests_source');
+    fs.mkdirSync(path.dirname(linked));
+    fs.symlinkSync(real, linked, 'dir');
+    const r = validateLibrary(linked);
+    expect(r).toMatchObject({ ok: true, layout: [] });
+    expect(r.tests.map(t => t.uuid)).toEqual([UUID]);
+  });
+});
+
 describe('validateLibrary: empty libraries', () => {
   it('a laid-out repository with no tests yet is ok', () => {
     const repo = path.join(tmp, 'fresh');
@@ -180,6 +250,17 @@ describe('achilles tests validate', () => {
     expect(r.err).toContain('0 tests');
     expect(r.out + r.err).toMatch(/tests_source/);
     expect(r.out + r.err).toMatch(/UUID/);
+  });
+
+  it('a Git repository with its categories at the top: exit 1, source_root_refused', async () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'KIT_VERSION'), '1\n');
+    writeTest(path.join(repo, 'intel-driven', UUID));
+    const r = await run(['tests', 'validate', repo]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('source_root_refused  tests_source');
+    expect(r.err).toContain('0 tests checked, 1 finding');
   });
 
   it('an empty library exits 0 and says 0 tests', async () => {

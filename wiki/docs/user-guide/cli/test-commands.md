@@ -29,8 +29,9 @@ achilles tests validate tests_source/intel-driven/<uuid>    # one test
 
 | Path | What is checked |
 |------|-----------------|
-| A repository root (it holds `tests_source/`) | `KIT_VERSION`, the layout of `tests_source/`, and every test in it |
-| A `tests_source` folder, or another folder of tests (for example a local custom folder) | The layout of the folder and every test in it |
+| A repository root: it holds `tests_source`, `.git` or `KIT_VERSION` | `KIT_VERSION`, the layout of `tests_source/`, and every test in it. When `tests_source/` is missing, a symbolic link or a file, the console lists no test from the repository, so this reports `source_root_refused` (path `tests_source`) and lists no test, even when category folders sit at the top of the repository |
+| A `tests_source` folder | The layout of the folder and every test in it. When its parent is a repository (`.git` or `KIT_VERSION`) and the folder is a symbolic link, it is refused: `source_root_refused`, no test |
+| Another folder of tests, with no `.git` and no `KIT_VERSION` (for example a local custom folder, `CUSTOM_TESTS_PATH`) | The layout of the folder and every test in it, category folders at its top included |
 | One test folder (named by its UUID) | That test only |
 
 It reports:

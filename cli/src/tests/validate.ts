@@ -47,15 +47,63 @@ function isDir(p: string): boolean {
   }
 }
 
-/** A repository root (has tests_source/) or a tests_source folder: an empty one is a fresh library, not a mistake. */
+/** A folder, and not a link to one. */
+function isRealDir(p: string): boolean {
+  try {
+    const st = fs.lstatSync(p);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function exists(p: string): boolean {
+  try {
+    fs.lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A repository root: it holds `tests_source` (in any form), `.git` or `KIT_VERSION`.
+ * The console reads a repository's tests from a real `tests_source/` folder only
+ * (`registerRepositoryRoot`), never from category folders at the top.
+ */
+function isRepositoryRoot(root: string): boolean {
+  return ['tests_source', '.git', 'KIT_VERSION'].some(n => exists(path.join(root, n)));
+}
+
+/**
+ * A folder given as `tests_source`: repository content when its parent is a
+ * repository (.git or KIT_VERSION), so usable only as a real folder; otherwise
+ * an operator's folder, which may be a link (as TESTS_SOURCE_PATH may be).
+ */
+function usableTestsSource(dir: string): boolean {
+  const parent = path.dirname(dir);
+  const inRepository = exists(path.join(parent, '.git')) || exists(path.join(parent, 'KIT_VERSION'));
+  return inRepository ? isRealDir(dir) : isDir(dir);
+}
+
+/** A repository root with a usable tests_source/, or a usable tests_source folder: an empty one is a fresh library, not a mistake. */
 export function isLibraryPath(input: string): boolean {
   const root = path.resolve(input);
-  return path.basename(root) === 'tests_source' ? isDir(root) : isDir(path.join(root, 'tests_source'));
+  return path.basename(root) === 'tests_source' ? usableTestsSource(root) : isRealDir(path.join(root, 'tests_source'));
 }
 
 const rel = (from: string, to: string) => path.relative(from, to).split(path.sep).join('/');
 
-/** `path` may be a repository root (has tests_source/), a tests_source folder, or one test folder. */
+function listed(root: string, source: string): ValidatedTest[] {
+  return listTestFolders(source).map(t => ({
+    uuid: t.uuid,
+    category: t.category,
+    path: rel(root, t.dir),
+    warnings: checkTestFolder(t.dir, t.uuid),
+  }));
+}
+
+/** `path` may be a repository root (has tests_source/), a tests_source folder, another folder of tests, or one test folder. */
 export function validateLibrary(input: string): ValidationReport {
   const root = path.resolve(input);
   const base = path.basename(root);
@@ -70,21 +118,24 @@ export function validateLibrary(input: string): ValidationReport {
     const parent = path.basename(path.dirname(root));
     const category = (KNOWN_CATEGORIES as readonly string[]).includes(parent) ? parent : null;
     tests = [{ uuid: base, category, path: '.', warnings: checkTestFolder(root, base) }];
-  } else {
-    const nested = path.join(root, 'tests_source');
-    const isRepo = isDir(nested);
-    const source = isRepo ? nested : root;
-    if (isRepo) {
-      kitVersion = readKitVersion(root);
-      kitOutdated = kitVersion === null || kitVersion < minKitVersion;
+  } else if (base === 'tests_source' && !usableTestsSource(root)) {
+    layout = [{ code: 'source_root_refused', path: '' }];
+    tests = [];
+  } else if (base !== 'tests_source' && isRepositoryRoot(root)) {
+    kitVersion = readKitVersion(root);
+    kitOutdated = kitVersion === null || kitVersion < minKitVersion;
+    const source = path.join(root, 'tests_source');
+    if (isRealDir(source)) {
+      layout = checkSourceLayout(source);
+      tests = listed(root, source);
+    } else {
+      // Missing, a link or a file: the console lists no test from this repository.
+      layout = [{ code: 'source_root_refused', path: 'tests_source' }];
+      tests = [];
     }
-    layout = checkSourceLayout(source);
-    tests = listTestFolders(source).map(t => ({
-      uuid: t.uuid,
-      category: t.category,
-      path: rel(root, t.dir),
-      warnings: checkTestFolder(t.dir, t.uuid),
-    }));
+  } else {
+    layout = checkSourceLayout(root);
+    tests = listed(root, root);
   }
 
   const ok = (tests.length > 0 || isLibraryPath(root)) && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
