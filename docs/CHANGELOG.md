@@ -42,6 +42,7 @@ This project uses two version streams:
 
 ### Security
 - **`ws` updated in the backend** (GHSA-37g9-w4hg-h9qr, high), with `cross-spawn` (GHSA-ghv9-86vm-4v8m, critical) in the frontend's and `backend-serverless`' build tooling and the wiki's development server's advisories. No source change. (#887)
+- **DOMPurify updated to 3.5.1** in the console and the wiki (GHSA-hrxw-jjj6-2g2j, high: a `SAFE_FOR_TEMPLATES` bypass), and `websocket-driver` to 0.8.2 in the wiki's development server (GHSA-j7r2-xppq-m353, high). No source change. (#914)
 
 ## Agent [0.7.7] - 2026-12-04
 
