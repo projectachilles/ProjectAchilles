@@ -218,7 +218,7 @@ export class TestVersionsService implements VersionsService {
       const commit = await this.headCommit(this.gitSync, fresh);
       if (!(this.gitCache && this.gitCache.commit.hash === commit.hash)) {
         const entries = await this.gitSync.listTree('HEAD');
-        this.gitCache = { commit, ids: identitiesFromTree(entries, gitTests, commit) };
+        this.gitCache = { commit, ids: identitiesFromTree(entries, gitTests, commit, { provenance: this.gitProvenance }) };
       }
       this.syncedFailure = null;
       return this.gitCache;
@@ -425,7 +425,7 @@ export class TestVersionsService implements VersionsService {
       gitSync.listTree(ref),
       gitSync.commitInfo(ref),
     ]);
-    const byTest = identitiesFromTree(entries, this.publishedLocations(entries), commit);
+    const byTest = identitiesFromTree(entries, this.publishedLocations(entries), commit, { provenance: this.gitProvenance });
     const local = new Set(this.listedUuids());
     let newTests = 0;
     for (const uuid of byTest.keys()) if (!local.has(uuid)) newTests++;

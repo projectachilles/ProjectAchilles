@@ -114,4 +114,14 @@ describe('TestVersionsService repository key', () => {
     const upstreamTest = await make({ gitProvenance: 'own' }).synced();
     expect(upstreamTest.get(UUID)?.commit).not.toBe(COMMIT.hash);
   });
+
+  it('identities of an own repository carry provenance own, synced and published', async () => {
+    const svc = make({ provenance: 'own', gitProvenance: 'own' });
+    expect((await svc.synced()).get(UUID)?.provenance).toBe('own');
+    const state = await svc.check();
+    expect(state.byTest.get(UUID)?.provenance).toBe('own');
+    expect((await svc.current(UUID))?.identity.provenance).toBe('own');
+    const main = make();
+    expect((await main.synced()).get(UUID)?.provenance).toBe('upstream');
+  });
 });
