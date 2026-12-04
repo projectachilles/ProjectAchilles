@@ -39,6 +39,10 @@ vi.mock('../../services/browser/testIndexer.js', () => ({
     getSourceRoots() { return ['/nonexistent']; }
   },
 }));
+vi.mock('../../services/browser/missingTests.js', async (orig) => ({
+  ...(await orig<typeof import('../../services/browser/missingTests.js')>()),
+  logMissingReferences: vi.fn(),
+}));
 vi.mock('../../services/agent/test-catalog.service.js', () => ({ initCatalog: vi.fn() }));
 
 const { createBrowserRouter } = await import('../browser.routes.js');

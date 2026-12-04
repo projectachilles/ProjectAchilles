@@ -3,6 +3,9 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { listOrgScope } from '../middleware/orgScope.js';
+import { getDatabase } from '../services/agent/database.js';
+import { findMissingReferences, logMissingReferences, type MissingReport } from '../services/browser/missingTests.js';
 import { requireClerkAuth, requirePermission, hasRequestPermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
@@ -88,6 +91,9 @@ export function createBrowserRouter(options: {
     run(ownGithubMetadataService, all.filter(t => t.source === 'own'));
   };
 
+  /** Uuids of the tests some source lists now. */
+  const indexedUuids = (): Set<string> => new Set((testIndexer?.getAllTests() ?? []).map(t => t.uuid));
+
   // Initial scan on startup (if tests directory exists)
   console.log(`Scanning tests from ${options.testSources.length} source(s)`);
   try {
@@ -100,6 +106,7 @@ export function createBrowserRouter(options: {
     console.warn('⚠ Tests directory not found - browser module will have no tests available');
     console.warn('  Tests will be available after sync completes');
   }
+  logMissingReferences(getDatabase, indexedUuids, () => options.buildService?.listBuiltUuids() ?? []);
 
   // ============ SYNC ENDPOINTS ============
 
@@ -197,6 +204,25 @@ export function createBrowserRouter(options: {
   }));
 
   /**
+   * GET /api/browser/library/missing
+   * Schedules, campaigns and build folders that refer to tests no source lists.
+   * Reports only: nothing is paused, deleted or changed.
+   */
+  router.get('/library/missing', asyncHandler(async (req: Request, res: Response) => {
+    const orgId = listOrgScope(req);
+    const canBuilds = hasRequestPermission(req, 'tests:builds:read');
+    const full = findMissingReferences(
+      getDatabase(), indexedUuids(), canBuilds ? options.buildService?.listBuiltUuids() ?? [] : [], orgId,
+    );
+    const report: MissingReport = {
+      schedules: hasRequestPermission(req, 'endpoints:schedules:read') ? full.schedules : [],
+      campaigns: hasRequestPermission(req, 'endpoints:tasks:read') ? full.campaigns : [],
+      builds: canBuilds ? full.builds : [],
+    };
+    res.json(report);
+  }));
+
+  /**
    * POST /api/browser/tests/sync
    * Sync every configured repository (main library, then own repository)
    */
@@ -245,6 +271,8 @@ export function createBrowserRouter(options: {
       console.warn('Could not record the published test versions after the sync: %s',
         sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
     }
+
+    logMissingReferences(getDatabase, indexedUuids, () => options.buildService?.listBuiltUuids() ?? []);
 
     // Reload agent test catalog so new tests are available for enrichment
     initCatalog(options.testSources);

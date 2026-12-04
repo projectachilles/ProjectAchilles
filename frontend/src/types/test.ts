@@ -169,3 +169,10 @@ export interface LibraryReport {
     buildFailure: { failedAt: string; message?: string } | null;
   }>;
 }
+
+/** `GET /api/browser/library/missing`: what refers to tests no library source lists. */
+export interface MissingReport {
+  schedules: Array<{ id: string; name: string | null; status: 'active' | 'paused'; testUuid: string; testName: string }>;
+  campaigns: Array<{ id: string; name: string; missingTestUuids: string[] }>;
+  builds: string[];
+}
