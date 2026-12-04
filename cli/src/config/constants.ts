@@ -1,7 +1,25 @@
 import { join } from 'path';
 import { homedir } from 'os';
+import pkg from '../../package.json';
 
-export const VERSION = '0.1.0';
+/**
+ * Set by the release when it compiles the binaries
+ * (`bun build --define ACHILLES_CLI_VERSION='"<version>"'`); undefined when
+ * the CLI runs from source.
+ */
+declare const ACHILLES_CLI_VERSION: string | undefined;
+
+/** The stamped version (a leading `v` dropped) when it is one, else the package version. */
+export function resolveVersion(stamped: unknown, fallback: string): string {
+  if (typeof stamped !== 'string') return fallback;
+  const version = stamped.replace(/^v/, '');
+  return /^\d+\.\d+\.\d+([-+][0-9A-Za-z.-]+)?$/.test(version) ? version : fallback;
+}
+
+export const VERSION = resolveVersion(
+  typeof ACHILLES_CLI_VERSION === 'undefined' ? undefined : ACHILLES_CLI_VERSION,
+  pkg.version,
+);
 export const CLI_NAME = 'achilles';
 export const CLI_DESCRIPTION = 'ProjectAchilles CLI — purple team platform management';
 
