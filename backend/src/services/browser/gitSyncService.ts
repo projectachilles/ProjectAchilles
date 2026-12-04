@@ -158,6 +158,18 @@ export interface SyncStatus {
   testCount?: number;
 }
 
+/**
+ * A failed clone or pull. `message` is fixed ('Clone failed' / 'Pull failed');
+ * `detail` is git's own text with credentials redacted, for the log and for
+ * choosing a fixed category (checkErrorCategory). Never send `detail` to a client.
+ */
+export class GitSyncError extends Error {
+  constructor(message: string, readonly detail: string) {
+    super(message);
+    this.name = 'GitSyncError';
+  }
+}
+
 export interface GitSyncConfig {
   repoUrl: string;
   branch: string;
@@ -170,6 +182,8 @@ export interface GitSyncConfig {
 export class GitSyncService {
   private config: GitSyncConfig;
   private syncStatus: SyncStatus;
+  /** The last failure's git text, credentials redacted (null after a success). Never sent to a client. */
+  private lastErrorDetail: string | null = null;
 
   constructor(config: GitSyncConfig) {
     this.config = {
@@ -196,6 +210,11 @@ export class GitSyncService {
   /** Redact this service's credential (and URL userinfo) from a git error message. */
   public sanitize(message: string): string {
     return sanitizeGitError(message, this.config.credential);
+  }
+
+  /** Git's text of the last failed clone or pull, credentials redacted; null after a success. Never send it to a client. */
+  public getLastErrorDetail(): string | null {
+    return this.lastErrorDetail;
   }
 
   /** The configured remote URL (may carry credentials: never send it to a client as is). */
@@ -292,6 +311,7 @@ export class GitSyncService {
 
       // Update status
       await this.updateStatus();
+      this.lastErrorDetail = null;
       console.log(`✓ Repository cloned successfully (sparse checkout: ${sparsePaths.join(', ')})`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error during clone';
@@ -301,8 +321,9 @@ export class GitSyncService {
         status: 'error',
         error: 'Clone failed',
       };
+      this.lastErrorDetail = sanitizedError;
       console.error(`✗ Failed to clone repository: ${sanitizedError}`);
-      throw new Error('Clone failed');
+      throw new GitSyncError('Clone failed', sanitizedError);
     }
   }
 
@@ -336,6 +357,7 @@ export class GitSyncService {
 
       // Update status
       await this.updateStatus();
+      this.lastErrorDetail = null;
       console.log(`✓ Repository synced successfully (${this.syncStatus.commitHash?.substring(0, 7)})`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error during pull';
@@ -345,8 +367,9 @@ export class GitSyncService {
         status: 'error',
         error: 'Pull failed',
       };
+      this.lastErrorDetail = sanitizedError;
       console.error(`✗ Failed to pull repository: ${sanitizedError}`);
-      throw new Error('Pull failed');
+      throw new GitSyncError('Pull failed', sanitizedError);
     }
   }
 

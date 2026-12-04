@@ -9,7 +9,7 @@ import { findMissingReferences, logMissingReferences, type MissingReport } from 
 import { requireClerkAuth, requirePermission, hasRequestPermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
-import { CheckBusyError, checkErrorCategory, getTestVersionsService } from '../services/browser/testVersions.service.js';
+import { CheckBusyError, checkErrorCategory, getTestVersionsService, SYNC_FAILED_ERROR } from '../services/browser/testVersions.service.js';
 import type { RepositoryKind, VersionsService } from '../services/browser/libraryVersions.js';
 import { deriveStatus, embedsLeftOutFiles } from '../services/browser/testVersionStatus.js';
 import type { BuildService } from '../services/tests/buildService.js';
@@ -17,7 +17,7 @@ import type {
   TestVersionIdentity, TestVersionRow, TestVersionsResponse, VersionRef,
 } from '../types/testVersion.js';
 import { FileService } from '../services/browser/fileService.js';
-import { GitSyncService, SyncStatus } from '../services/browser/gitSyncService.js';
+import { GitSyncError, GitSyncService, SyncStatus } from '../services/browser/gitSyncService.js';
 import { sanitizeLibraryGitError, DEFAULT_TESTS_REPO_URL } from '../services/browser/librarySources.js';
 import { MIN_KIT_VERSION, readKitVersion } from '../services/browser/kitVersion.js';
 import { readBuildFailure } from '../services/tests/lastBuildFailure.js';
@@ -111,8 +111,24 @@ export function createBrowserRouter(options: {
 
   // ============ SYNC ENDPOINTS ============
 
-  /** Per source: the folder (when configured), the own repository, the main library. */
-  const describeSources = (failed: Set<GitSyncService> = new Set()): LibrarySourceStatus[] => {
+  /**
+   * The fixed category of a failed sync, from git's text (credentials
+   * redacted first). Never git's text itself: the answer goes to every
+   * library reader.
+   */
+  const syncErrorCategory = (detail: string): string =>
+    checkErrorCategory(sanitizeLibraryGitError(detail), SYNC_FAILED_ERROR);
+
+  /** The text to categorise for a caught sync error: GitSyncService's detail, else its message. */
+  const caughtDetail = (error: unknown): string =>
+    error instanceof GitSyncError ? error.detail : error instanceof Error ? error.message : '';
+
+  /**
+   * Per source: the folder (when configured), the own repository, the main
+   * library. `failed` holds the repositories whose sync just failed, with the
+   * caught error's text.
+   */
+  const describeSources = (failed: Map<GitSyncService, string> = new Map()): LibrarySourceStatus[] => {
     const all = testIndexer?.getAllTests() ?? [];
     const countOf = (provenance: TestSourceProvenance): number => all.filter(t => (t.source ?? 'upstream') === provenance).length;
     const sources: LibrarySourceStatus[] = [];
@@ -126,6 +142,7 @@ export function createBrowserRouter(options: {
       if (!service) return;
       const st = service.getStatus();
       const isError = st.status === 'error' || failed.has(service);
+      const detail = failed.get(service) ?? service.getLastErrorDetail?.() ?? st.error ?? '';
       sources.push({
         kind, provenance,
         url: redactRepoUrl(service.getRepoUrl()),
@@ -133,7 +150,7 @@ export function createBrowserRouter(options: {
         commitHash: st.commitHash ?? null,
         lastSyncTime: st.lastSyncTime ?? null,
         status: isError ? 'error' : st.status,
-        error: isError ? checkErrorCategory(st.error ?? '') : null,
+        error: isError ? syncErrorCategory(detail) : null,
         testCount: countOf(provenance),
       });
     };
@@ -241,13 +258,13 @@ export function createBrowserRouter(options: {
     overviewMemo.clear();
 
     // One failing repository does not stop the other.
-    const failed = new Set<GitSyncService>();
+    const failed = new Map<GitSyncService, string>();
     const errors: string[] = [];
     for (const repo of repos) {
       try {
         await repo.sync();
       } catch (error) {
-        failed.add(repo);
+        failed.set(repo, caughtDetail(error));
         errors.push(error instanceof Error ? error.message : 'Unknown sync error');
       }
     }

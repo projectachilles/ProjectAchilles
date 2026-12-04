@@ -179,6 +179,9 @@ describe('TestVersionsService', () => {
       ["fatal: unable to access 'https://example.invalid/lib.git/': The requested URL returned error: 403", 'The test repository rejected the credentials'],
       ["remote: Invalid username or token.\nfatal: Authentication failed for 'https://example.invalid/lib.git/'", 'The test repository rejected the credentials'],
       ["fatal: could not read Username for 'https://example.invalid': terminal prompts disabled", 'The test repository rejected the credentials'],
+      ["remote: Repository not found.\nfatal: repository 'https://example.invalid/lib.git/' not found", 'The test repository or branch was not found'],
+      ['fatal: Remote branch release not found in upstream origin', 'The test repository or branch was not found'],
+      ["fatal: couldn't find remote ref refs/heads/release", 'The test repository or branch was not found'],
       ["fatal: Unable to create '/srv/clone/.git/shallow.lock': File exists.", 'The update check failed'],
       ['fatal: bad object refs/remotes/origin/main', 'The update check failed'],
     ])('%s -> %s', async (message, expected) => {

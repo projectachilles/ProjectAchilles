@@ -37,7 +37,7 @@ vi.mock('simple-git', () => ({
   CleanOptions: { FORCE: 1, RECURSIVE: 2 },
 }));
 
-const { GitSyncService } = await import('../gitSyncService.js');
+const { GitSyncService, GitSyncError } = await import('../gitSyncService.js');
 const { simpleGit } = await import('simple-git');
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -319,6 +319,42 @@ describe('GitSyncService', () => {
       } finally {
         consoleError.mockRestore();
       }
+    });
+  });
+
+  // ── The cause of a failure, for its category ───────────────
+
+  describe('failure detail', () => {
+    it('a failed pull carries git\'s text, credentials redacted, beside the fixed message', async () => {
+      mockExistsSync.mockImplementation((p: string) => p === `${LOCAL_PATH}/.git`);
+      mockGitInstance.fetch
+        .mockRejectedValueOnce(new Error('could not read Username'))
+        .mockRejectedValueOnce(new Error('fatal: Authentication failed for https://x-access-token:ghp_detailToken1@github.com/repo'));
+      const svc = createService('ghp_detailToken1');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      const err = await svc.pull().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitSyncError);
+      expect((err as Error).message).toBe('Pull failed');
+      expect((err as InstanceType<typeof GitSyncError>).detail).toContain('Authentication failed');
+      expect((err as InstanceType<typeof GitSyncError>).detail).not.toContain('ghp_detailToken1');
+      expect(svc.getLastErrorDetail()).toBe((err as InstanceType<typeof GitSyncError>).detail);
+      expect(JSON.stringify(svc.getStatus())).not.toContain('Authentication');
+    });
+
+    it('a failed clone carries the detail too, and a later success clears it', async () => {
+      mockExistsSync.mockReturnValue(false);
+      mockGitInstance.clone.mockRejectedValueOnce(new Error("fatal: repository 'https://github.com/repo/' not found"));
+      const svc = createService();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      const err = await svc.clone().catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitSyncError);
+      expect((err as Error).message).toBe('Clone failed');
+      expect(svc.getLastErrorDetail()).toContain('not found');
+
+      await svc.clone();
+      expect(svc.getLastErrorDetail()).toBeNull();
     });
   });
 

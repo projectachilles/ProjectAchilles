@@ -38,14 +38,18 @@ const { createBrowserRouter } = await import('../browser.routes.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
 const { LibraryVersions } = await import('../../services/browser/libraryVersions.js');
 
-function fakeSync(url: string, opts: { fail?: string; syncing?: boolean } = {}) {
+/**
+ * `statusError` is what the status keeps (GitSyncService keeps only the fixed
+ * 'Clone failed' / 'Pull failed'); by default the thrown text.
+ */
+function fakeSync(url: string, opts: { fail?: string; syncing?: boolean; statusError?: string } = {}) {
   let status: any = {
     lastSyncTime: '2026-12-01T00:00:00.000Z', commitHash: 'abc123', branch: 'main', status: 'synced',
   };
   return {
     sync: vi.fn(async () => {
       if (opts.fail) {
-        status = { ...status, status: 'error', error: opts.fail };
+        status = { ...status, status: 'error', error: opts.statusError ?? opts.fail };
         throw new Error(opts.fail);
       }
     }),
@@ -128,6 +132,44 @@ describe('browser sync: every source', () => {
     expect(own.sync).toHaveBeenCalledTimes(1);
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(initCatalogSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('names the cause of a failed sync from the caught error, never from the fixed status text', async () => {
+    const own = fakeSync('https://git.example.com/o/own.git', {
+      fail: 'fatal: Authentication failed for https://x-access-token:SECRET@git.example.com/o/own.git/',
+      statusError: 'Pull failed',
+    });
+    const main = fakeSync('https://github.com/o/main.git', {
+      fail: "fatal: unable to access 'https://github.com/o/main.git/': Could not resolve host: github.com",
+      statusError: 'Pull failed',
+    });
+    const ok = await request(makeApp({ gitSync: fakeSync('https://github.com/o/main.git'), ownSync: own }))
+      .post('/api/browser/tests/sync');
+    expect(ok.status).toBe(200);
+    expect(ok.body.sources[0]).toMatchObject({ kind: 'own', status: 'error', error: 'The test repository rejected the credentials' });
+    expect(JSON.stringify(ok.body)).not.toMatch(/SECRET|Authentication failed|fatal/);
+
+    const other = await request(makeApp({ gitSync: main, ownSync: fakeSync('https://git.example.com/o/own.git') }))
+      .post('/api/browser/tests/sync');
+    expect(other.status).toBe(200);
+    expect(other.body.sources[1]).toMatchObject({ kind: 'main', status: 'error', error: 'Could not reach the test repository' });
+  });
+
+  it('a missing repository reads as not found', async () => {
+    const own = fakeSync('https://git.example.com/o/own.git', {
+      fail: "remote: Repository not found.\nfatal: repository 'https://git.example.com/o/own.git/' not found",
+      statusError: 'Clone failed',
+    });
+    const res = await request(makeApp({ gitSync: fakeSync('https://github.com/o/main.git'), ownSync: own }))
+      .post('/api/browser/tests/sync');
+    expect(res.body.sources[0]).toMatchObject({ kind: 'own', status: 'error', error: 'The test repository or branch was not found' });
+  });
+
+  it('an unrecognised sync failure reads as a failed sync, not a failed update check', async () => {
+    const own = fakeSync('https://git.example.com/o/own.git', { fail: 'fatal: something odd', statusError: 'Pull failed' });
+    const res = await request(makeApp({ gitSync: fakeSync('https://github.com/o/main.git'), ownSync: own }))
+      .post('/api/browser/tests/sync');
+    expect(res.body.sources[0]).toMatchObject({ kind: 'own', status: 'error', error: 'The sync failed' });
   });
 
   it('both failing answers 500', async () => {

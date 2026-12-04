@@ -85,15 +85,21 @@ function timedCheckEnabled(): boolean {
  * text (it names the repository URL and local paths, and the versions route
  * is readable by every library reader).
  */
-export function checkErrorCategory(message: string): string {
+export function checkErrorCategory(message: string, fallback = 'The update check failed'): string {
   if (/\b40[13]\b|authentication|could not read (username|password)|invalid (username|credentials)|bad credentials|terminal prompts disabled|permission denied \(publickey/i.test(message)) {
     return 'The test repository rejected the credentials';
   }
   if (/could not resolve|name resolution|timed out|timeout|failed to connect|couldn't connect|connection (refused|reset|closed)|network is unreachable|no route to host|remote end hung up|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH/i.test(message)) {
     return 'Could not reach the test repository';
   }
-  return 'The update check failed';
+  if (/repository not found|repository '[^']*' not found|remote branch \S+ not found|couldn't find remote ref/i.test(message)) {
+    return 'The test repository or branch was not found';
+  }
+  return fallback;
 }
+
+/** The fallback category of a failed clone or pull (a sync, not an update check). */
+export const SYNC_FAILED_ERROR = 'The sync failed';
 
 /** What a check stores when the published tree is over the size limits (TreeTooLargeError). */
 export const TREE_TOO_LARGE_ERROR = 'The test repository is too large to check for updates';
