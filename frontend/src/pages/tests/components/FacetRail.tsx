@@ -48,6 +48,11 @@ function FacetRow({
   );
 }
 
+/** The selected source stays listed (count 0) when no test has it, so a stale address can be cleared. */
+function withSelected(list: Array<{ value: string; count: number }>, selected: string | null) {
+  return selected && !list.some((x) => x.value === selected) ? [...list, { value: selected, count: 0 }] : list;
+}
+
 const VIEWS: Array<{ value: ViewFilter; label: string }> = [
   { value: 'all', label: 'All tests' },
   { value: 'favorites', label: 'Favorites' },
@@ -120,10 +125,10 @@ export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onCha
         </div>
       )}
 
-      {counts.sources && counts.sources.length > 1 && (
+      {(filters.source || (counts.sources?.length ?? 0) > 1) && (
         <div>
           <SectionLabel>Source</SectionLabel>
-          {counts.sources.map((src) => (
+          {withSelected(counts.sources ?? [], filters.source).map((src) => (
             <FacetRow
               key={src.value}
               label={sourceLabels?.[src.value] ?? src.value}

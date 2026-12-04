@@ -2,7 +2,7 @@ import { GitBranch, RefreshCw, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { LibrarySourceStatus } from '@/types/test';
-import { sourceTooltipLine, worstStatus } from '@/lib/librarySource';
+import { sourceLabel, sourceTooltipLine, worstStatus } from '@/lib/librarySource';
 
 interface SyncChipProps {
   branch?: string;
@@ -40,7 +40,9 @@ export function SyncChip({ branch, commit, lastSyncedAgo, checkedAgo, syncing, c
           {commit && <span>({commit.slice(0, 7)})</span>}
           {lastSyncedAgo && <span>· {lastSyncedAgo}</span>}
           {checkedAgo && <span>· checked {checkedAgo}</span>}
-          {state && state !== 'synced' && <span>· {state.replace('_', ' ')}</span>}
+          {multi && state !== 'synced' && (
+            <span>· {sourceLabel(multi.find((x) => x.status === state)!)}: {state!.replace('_', ' ')}</span>
+          )}
         </span>
       )}
       {note && <span className="text-xs text-muted">{note}</span>}

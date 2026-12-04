@@ -23,6 +23,11 @@ describe('SyncChip with several sources', () => {
     expect(screen.getByTestId('sync-chip-state').getAttribute('data-state')).toBe('error');
   });
 
+  it('names the source behind a state that is not synced', () => {
+    renderChip([folder, { ...own, status: 'error' }, main]);
+    expect(screen.getByTestId('sync-chip-state').textContent).toContain('· Your library: error');
+  });
+
   it('syncing beats never synced and synced', () => {
     renderChip([folder, src({ status: 'never_synced' }), own, src({ status: 'syncing' })]);
     expect(screen.getByTestId('sync-chip-state').getAttribute('data-state')).toBe('syncing');

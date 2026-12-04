@@ -40,4 +40,14 @@ describe('Source facet', () => {
     const out = filterTests(tests, { ...DEFAULT_FILTERS, source: 'own' }, ctx);
     expect(out.map((x) => x.uuid)).toEqual(['c']);
   });
+
+  it('a stale source filter stays visible and can be cleared', () => {
+    const onChange = rail([{ value: 'upstream', count: 4 }], vi.fn(), 'own');
+    expect(screen.getByText('Source')).toBeTruthy();
+    const row = screen.getByText('Your library').closest('button')!;
+    expect(row.className).toContain('bg-accent-dim');
+    row.click();
+    expect(onChange).toHaveBeenCalledWith({ source: null });
+    expect(filterTests(tests, { ...DEFAULT_FILTERS, source: null }, ctx)).toHaveLength(4);
+  });
 });
