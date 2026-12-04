@@ -346,14 +346,16 @@ export class TestIndexer {
    * Scan a single source directory for tests
    */
   private scanSource(source: TestSource, tests: TestDetails[]): void {
+    // Recorded first: a root that is missing (a repository whose tests are
+    // not under tests_source/) or refused is reported as source_root_refused,
+    // not left to read as a source with no tests.
+    for (const finding of checkSourceLayout(source.path)) {
+      this.layoutFindings.push({ ...finding, provenance: source.provenance });
+    }
     if (!fs.existsSync(source.path)) return;
     // A Git-synced root that is a link, or is reached through one, is
     // repository content pointing somewhere else: index nothing from it.
     if (!isUsableSourceRoot(source.path)) return;
-
-    for (const finding of checkSourceLayout(source.path)) {
-      this.layoutFindings.push({ ...finding, provenance: source.provenance });
-    }
 
     const structure = this.detectStructure(source.path);
 

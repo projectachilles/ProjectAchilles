@@ -1,8 +1,9 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { TestIndexer } from '../testIndexer.js';
+import { registerRepositoryRoot, clearRepositoryRoots } from '../repositoryRoot.js';
 
 const UUID = '7659eeba-f315-440e-9882-4aa015d68b27';
 const OTHER = '11111111-2222-3333-4444-555555555555';
@@ -25,6 +26,8 @@ function goodTest(parent: string, uuid = UUID): string {
 }
 
 afterEach(() => {
+  clearRepositoryRoots();
+  vi.restoreAllMocks();
   while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
@@ -119,5 +122,34 @@ describe('TestIndexer findings and overrides', () => {
     const tests = indexer.scanAllTests();
     expect(tests.map(t => `${t.uuid}:${t.source}`).sort()).toEqual([`${OTHER}:upstream`, `${UUID}:own`].sort());
     expect(indexer.getAllTests().map(t => t.uuid).sort()).toEqual([OTHER, UUID].sort());
+  });
+
+  it('reports a missing source root (a repository with no tests_source/ folder)', () => {
+    const clone = tmp();
+    goodTest(path.join(clone, 'intel-driven'));
+    const root = path.join(clone, 'tests_source');
+    registerRepositoryRoot(root, clone);
+    const indexer = new TestIndexer([{ path: root, provenance: 'own' }]);
+    expect(indexer.scanAllTests()).toEqual([]);
+    expect(indexer.getFindings().layout).toEqual([
+      { code: 'source_root_refused', path: '', provenance: 'own' },
+    ]);
+  });
+
+  it('reports a Git-synced root that is a link, and lists nothing from it', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const base = fs.realpathSync(tmp());
+    const clone = path.join(base, 'clone');
+    const outside = path.join(base, 'outside');
+    goodTest(path.join(outside, 'intel-driven'));
+    fs.mkdirSync(clone);
+    const root = path.join(clone, 'tests_source');
+    fs.symlinkSync(outside, root, 'dir');
+    registerRepositoryRoot(root, clone);
+    const indexer = new TestIndexer([{ path: root, provenance: 'own' }]);
+    expect(indexer.scanAllTests()).toEqual([]);
+    expect(indexer.getFindings().layout).toEqual([
+      { code: 'source_root_refused', path: '', provenance: 'own' },
+    ]);
   });
 });
