@@ -368,6 +368,7 @@ async function startServer() {
   const testVersions: TestVersionsService = new TestVersionsService({
     gitSync: gitSyncService,
     sourceSubdir: 'tests_source',
+    repoKey: libraryConfig.main?.key,
     listTests: () => versionIndexer.listLocations(),
     // A cluster worker spreads its first timed check over a minute.
     startJitterMs: cluster.isWorker ? 60_000 : undefined,

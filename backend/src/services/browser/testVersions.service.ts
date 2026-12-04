@@ -9,7 +9,8 @@ import * as path from 'path';
 import type { TestVersionIdentity } from '../../types/testVersion.js';
 import type { TestSourceProvenance } from '../../types/test.js';
 import type { BuildVersionSource } from '../tests/buildService.js';
-import { sanitizeLibraryGitError } from './librarySources.js';
+import { sanitizeLibraryGitError, DEFAULT_TESTS_REPO_URL } from './librarySources.js';
+import { normalizeRepo } from './repoCredentials.js';
 import type { GitSyncService } from './gitSyncService.js';
 import {
   FINGERPRINT_RULE_VERSION,
@@ -42,6 +43,10 @@ export interface TestVersionsOptions {
   stateFile?: string;
   /** The first timed check runs at 2 min plus a random delay below this (spreads cluster workers). */
   startJitterMs?: number;
+  /** Provenance of the tests inside this service's clone whose version comes from git (default 'upstream'). */
+  gitProvenance?: TestSourceProvenance;
+  /** Identity of the repository (`normalizeRepo(url, branch)`): a state file recorded for another one is ignored. */
+  repoKey?: string;
 }
 
 export class CheckBusyError extends Error {
@@ -107,6 +112,8 @@ function matchesPrefix(p: string, prefix: string): boolean {
 type StoredState = Omit<PublishedState, 'byTest'> & {
   byTest: Record<string, TestVersionIdentity>;
   fingerprintRule: number;
+  /** The repository the state was recorded for; absent in files written before repositories were keyed. */
+  repoKey?: string;
 };
 
 interface SyncedSnapshot {
@@ -131,6 +138,8 @@ export class TestVersionsService implements BuildVersionSource {
   private readonly stateFile: string;
   private loadedMtimeMs = -1;
   private readonly startJitterMs: number;
+  private readonly gitProvenance: TestSourceProvenance;
+  private readonly repoKey?: string;
   private rerunWanted = false;
   /** recordPublishedFromLocal() ran during a check: read the local ref again once it ends. */
   private localRecordWanted = false;
@@ -146,6 +155,8 @@ export class TestVersionsService implements BuildVersionSource {
     this.listTests = opts.listTests;
     this.embedDependencyFiles = opts.embedDependencyFiles ?? (() => []);
     this.startJitterMs = opts.startJitterMs ?? 0;
+    this.gitProvenance = opts.gitProvenance ?? 'upstream';
+    this.repoKey = opts.repoKey;
     this.stateFile = opts.stateFile
       ?? path.join(os.homedir(), '.projectachilles', 'test-versions-published.json');
   }
@@ -165,7 +176,7 @@ export class TestVersionsService implements BuildVersionSource {
 
   /** Where a test is in the repository when its version comes from git; null when it comes from its folder. */
   private gitRelPath(t: { dir: string; provenance: TestSourceProvenance }): string | null {
-    return t.provenance === 'upstream' ? this.repoRelPath(t.dir) : null;
+    return t.provenance === this.gitProvenance ? this.repoRelPath(t.dir) : null;
   }
 
   /**
@@ -296,7 +307,7 @@ export class TestVersionsService implements BuildVersionSource {
         const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as Partial<StoredState>;
         // Made under another fingerprint rule (or before rules were numbered):
         // no published result until the next check.
-        this.state = raw.fingerprintRule !== FINGERPRINT_RULE_VERSION ? emptyState() : {
+        this.state = raw.fingerprintRule !== FINGERPRINT_RULE_VERSION || !this.storedForThisRepo(raw.repoKey) ? emptyState() : {
           checkedAt: raw.checkedAt ?? null,
           commit: raw.commit ?? null,
           commitDate: raw.commitDate ?? null,
@@ -313,12 +324,24 @@ export class TestVersionsService implements BuildVersionSource {
     return this.state;
   }
 
+  /**
+   * A state recorded for another repository is no published result. Without a
+   * key (no repoKey option) nothing is checked; a file with no key predates
+   * keyed states and belongs to the default library only.
+   */
+  private storedForThisRepo(stored: string | undefined): boolean {
+    if (this.repoKey === undefined) return true;
+    if (stored === undefined) return this.repoKey === normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
+    return stored === this.repoKey;
+  }
+
   private persist(): void {
     try {
       const stored: StoredState = {
         ...this.state,
         byTest: Object.fromEntries(this.state.byTest),
         fingerprintRule: FINGERPRINT_RULE_VERSION,
+        ...(this.repoKey !== undefined ? { repoKey: this.repoKey } : {}),
       };
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
       const tmp = `${this.stateFile}.${process.pid}.tmp`;
