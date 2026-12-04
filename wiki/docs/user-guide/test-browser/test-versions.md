@@ -72,6 +72,10 @@ If a check fails, the line above the list says **Could not check for updates**. 
 
 To turn off the timed check, set `TESTS_UPDATE_CHECK=off` in the backend's environment and restart the backend. **Check now** still works, and a Sync still records what it downloaded.
 
+### With an own test repository
+
+When the console also syncs your organization's own test repository (see [Your Own Test Library](./own-test-library)), that repository is checked the same way and on the same schedule, and each of its tests is compared with what the own repository publishes. A test of your own repository that has the same ID as an f0_library test replaces it, so it is compared with your repository's published version, never with the f0_library one. Results of runs built from the f0_library version read **older** once your own version is synced. On the **Version** card, **View changes on GitHub** for such a test opens your repository's changes, and appears only when your repository is on GitHub.
+
 ## Versions on results
 
 When a test task is created, the console copies the version of the binary it sends into the task, and every result of that run carries it. A result's version is in one of four states:
