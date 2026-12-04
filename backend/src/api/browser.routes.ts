@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
-import { CheckBusyError, getTestVersionsService } from '../services/browser/testVersions.service.js';
+import { CheckBusyError, checkErrorCategory, getTestVersionsService } from '../services/browser/testVersions.service.js';
 import type { TestVersionsService } from '../services/browser/testVersions.service.js';
 import { deriveStatus, embedsLeftOutFiles } from '../services/browser/testVersionStatus.js';
 import type { BuildService } from '../services/tests/buildService.js';
@@ -16,10 +16,11 @@ import type {
 import { FileService } from '../services/browser/fileService.js';
 import { GitSyncService, SyncStatus } from '../services/browser/gitSyncService.js';
 import { sanitizeLibraryGitError } from '../services/browser/librarySources.js';
+import { redactRepoUrl } from '../services/browser/repoCredentials.js';
 import { GitHubMetadataService, parseGitHubRepo } from '../services/browser/githubMetadataService.js';
 import { initCatalog } from '../services/agent/test-catalog.service.js';
 import { extractOverview } from '../services/browser/overviewExtractor.js';
-import type { TestSource, TestOverview, TestMetadata } from '../types/test.js';
+import type { TestSource, TestOverview, TestMetadata, TestSourceProvenance, LibrarySourceStatus } from '../types/test.js';
 
 // Get __dirname equivalent in ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -28,6 +29,7 @@ const __dirname = path.dirname(__filename);
 // Module-level state (initialized by createBrowserRouter)
 let testIndexer: TestIndexer | null = null;
 let gitSyncService: GitSyncService | null = null;
+let ownSyncService: GitSyncService | null = null;
 let githubMetadataService: GitHubMetadataService | null = null;
 let ownGithubMetadataService: GitHubMetadataService | null = null;
 
@@ -40,6 +42,8 @@ export function createBrowserRouter(options: {
   testSources: TestSource[];
   testsSourcePath: string;     // scopes git sync operations (upstream path only)
   gitSync?: GitSyncService;
+  /** The organization's own repository (synced beside the main library). */
+  ownSync?: GitSyncService;
   githubMetadata?: GitHubMetadataService;
   /** Modification dates for tests of the own repository (github.com only). */
   ownGithubMetadata?: GitHubMetadataService;
@@ -63,6 +67,7 @@ export function createBrowserRouter(options: {
   // Initialize the test indexer with multi-source support
   testIndexer = new TestIndexer(options.testSources);
   gitSyncService = options.gitSync || null;
+  ownSyncService = options.ownSync || null;
   githubMetadataService = options.githubMetadata || null;
   ownGithubMetadataService = options.ownGithubMetadata || null;
 
@@ -94,58 +99,102 @@ export function createBrowserRouter(options: {
 
   // ============ SYNC ENDPOINTS ============
 
+  /** Per source: the folder (when configured), the own repository, the main library. */
+  const describeSources = (failed: Set<GitSyncService> = new Set()): LibrarySourceStatus[] => {
+    const all = testIndexer?.getAllTests() ?? [];
+    const countOf = (provenance: TestSourceProvenance): number => all.filter(t => (t.source ?? 'upstream') === provenance).length;
+    const sources: LibrarySourceStatus[] = [];
+    if (options.testSources.some(s => s.provenance === 'custom')) {
+      sources.push({
+        kind: 'folder', provenance: 'custom', url: null, branch: null, commitHash: null,
+        lastSyncTime: null, status: 'synced', error: null, testCount: countOf('custom'),
+      });
+    }
+    const repo = (kind: 'own' | 'main', provenance: TestSourceProvenance, service: GitSyncService | null): void => {
+      if (!service) return;
+      const st = service.getStatus();
+      const isError = st.status === 'error' || failed.has(service);
+      sources.push({
+        kind, provenance,
+        url: redactRepoUrl(service.getRepoUrl()),
+        branch: st.branch ?? null,
+        commitHash: st.commitHash ?? null,
+        lastSyncTime: st.lastSyncTime ?? null,
+        status: isError ? 'error' : st.status,
+        error: isError ? checkErrorCategory(st.error ?? '') : null,
+        testCount: countOf(provenance),
+      });
+    };
+    repo('own', 'own', ownSyncService);
+    repo('main', 'upstream', gitSyncService);
+    return sources;
+  };
+
   /**
    * POST /api/browser/tests/sync
-   * Trigger a sync from the GitHub repository
+   * Sync every configured repository (main library, then own repository)
    */
   router.post('/tests/sync', requirePermission('tests:sync:execute'), asyncHandler(async (_req: Request, res: Response) => {
-    if (!gitSyncService) {
+    const repos = [gitSyncService, ownSyncService].filter((s): s is GitSyncService => s !== null);
+    if (repos.length === 0) {
       throw new AppError('Git sync is not configured', 503);
     }
 
-    if (gitSyncService.isSyncing()) {
+    if (repos.some(s => s.isSyncing())) {
       throw new AppError('Sync already in progress', 409);
     }
 
     console.log('Manual sync triggered...');
     overviewMemo.clear();
 
-    try {
-      // Pull latest changes
-      await gitSyncService.sync();
-
-      // Re-scan tests after sync
-      const tests = testIndexer?.refresh() || [];
-      overviewMemo.clear();
-
-      // The pull just fetched the published branch: record it as the
-      // published version before answering, so the page never compares the
-      // new synced commit with an older published one.
+    // One failing repository does not stop the other.
+    const failed = new Set<GitSyncService>();
+    const errors: string[] = [];
+    for (const repo of repos) {
       try {
-        await versionsService()?.recordPublishedFromLocal();
-      } catch (err) {
-        console.warn('Could not record the published test versions after the sync: %s',
-          sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
+        await repo.sync();
+      } catch (error) {
+        failed.add(repo);
+        errors.push(error instanceof Error ? error.message : 'Unknown sync error');
       }
+    }
 
-      // Reload agent test catalog so new tests are available for enrichment
-      initCatalog(options.testSources);
-
-      // Re-fetch GitHub metadata in background
-      fetchGithubMetadata(tests, true, 'Post-sync');
-
-      const status = gitSyncService.getStatus();
-      res.json({
-        success: true,
-        message: 'Sync completed successfully',
-        syncStatus: status,
-        testCount: tests.length,
-      });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown sync error';
+    if (failed.size === repos.length) {
+      const errorMessage = sanitizeLibraryGitError(errors[0]);
       console.error('Sync failed:', errorMessage);
       throw new AppError(`Sync failed: ${errorMessage}`, 500);
     }
+    for (const message of errors) console.error('Sync failed:', sanitizeLibraryGitError(message));
+
+    // Re-scan tests after sync
+    const tests = testIndexer?.refresh() || [];
+    overviewMemo.clear();
+
+    // The pull just fetched the published branch: record it as the
+    // published version before answering, so the page never compares the
+    // new synced commit with an older published one.
+    try {
+      await versionsService()?.recordPublishedFromLocal();
+    } catch (err) {
+      console.warn('Could not record the published test versions after the sync: %s',
+        sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
+    }
+
+    // Reload agent test catalog so new tests are available for enrichment
+    initCatalog(options.testSources);
+
+    // Re-fetch GitHub metadata in background
+    fetchGithubMetadata(tests, true, 'Post-sync');
+
+    // Top-level fields describe the main library (older clients)
+    const main = gitSyncService ?? ownSyncService!;
+    res.json({
+      success: true,
+      message: failed.size ? 'Sync completed with errors' : 'Sync completed successfully',
+      syncStatus: main.getStatus(),
+      sources: describeSources(failed),
+      testCount: tests.length,
+    });
   }));
 
   /**
@@ -167,6 +216,7 @@ export function createBrowserRouter(options: {
     res.json({
       success: true,
       syncStatus: status,
+      sources: describeSources(),
     });
   }));
 

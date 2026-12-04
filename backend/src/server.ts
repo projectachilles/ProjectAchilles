@@ -250,12 +250,14 @@ async function startServer() {
 
   // ============ GITHUB METADATA SERVICE ============
   let githubMetadata: GitHubMetadataService | undefined;
-  if (libraryConfig.main && process.env.GITHUB_TOKEN) {
+  // Only a credentialed https github.com repository: a token is never sent elsewhere.
+  const mainRepo = libraryConfig.main;
+  if (mainRepo?.credential && mainRepo.url.startsWith('https:') && repoHost(mainRepo.url) === 'github.com') {
     try {
       githubMetadata = new GitHubMetadataService({
-        repoUrl: libraryConfig.main.url,
-        branch: libraryConfig.main.branch,
-        githubToken: process.env.GITHUB_TOKEN,
+        repoUrl: mainRepo.url,
+        branch: mainRepo.branch,
+        githubToken: mainRepo.credential.token,
       });
       console.log('✓ GitHub metadata service initialized');
     } catch (error) {
@@ -389,6 +391,7 @@ async function startServer() {
     testSources,
     testsSourcePath,         // git sync scope (upstream path only)
     gitSync: gitSyncService,
+    ownSync: library.ownSync,
     githubMetadata,
     ownGithubMetadata,
     testVersions,

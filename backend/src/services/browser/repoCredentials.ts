@@ -16,7 +16,7 @@ export function repoHost(url: string): string | null {
   }
 }
 
-/** The URL without userinfo, query and fragment. Unparseable input is returned as is. */
+/** The URL without userinfo, query and fragment. Unparseable input has its userinfo, query and fragment stripped by pattern. */
 export function redactRepoUrl(url: string): string {
   try {
     const parsed = new URL(url);
@@ -26,7 +26,7 @@ export function redactRepoUrl(url: string): string {
     parsed.hash = '';
     return parsed.toString();
   } catch {
-    return url;
+    return url.replace(/\/\/[^/@]*@/, '//').replace(/[?#].*$/, '');
   }
 }
 

@@ -104,3 +104,18 @@ export interface FileContent {
   content: string;
   type: string;
 }
+
+export type LibrarySourceKind = 'main' | 'own' | 'folder';
+
+/** One test library source as the sync routes describe it (precedence order: folder, own, main). */
+export interface LibrarySourceStatus {
+  kind: LibrarySourceKind;
+  provenance: TestSourceProvenance;
+  url: string | null;
+  branch: string | null;
+  commitHash: string | null;
+  lastSyncTime: string | null;
+  status: 'synced' | 'syncing' | 'error' | 'never_synced';
+  error: string | null;
+  testCount: number;
+}

@@ -2,6 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { normalizeRepo, redactRepoUrl, repoHost } from '../repoCredentials.js';
 
 describe('repoCredentials', () => {
+  it('strips userinfo and query from input that does not parse', () => {
+    const out = redactRepoUrl('https://u:tok@[bad/x?y');
+    expect(out).not.toContain('u:tok');
+    expect(out).not.toContain('?y');
+  });
+
   it('normalizes equivalent URLs', () => {
     expect(normalizeRepo('https://user:pw@GitHub.com/Org/Lib.git/', 'main'))
       .toBe(normalizeRepo('https://github.com/Org/Lib', 'main'));
