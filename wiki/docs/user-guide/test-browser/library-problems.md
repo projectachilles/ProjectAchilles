@@ -1,0 +1,58 @@
+---
+sidebar_position: 7
+title: "Library Problems and How to Fix Them"
+description: "What the library report says about your own test library, and how to fix each finding."
+---
+
+# Library Problems and How to Fix Them
+
+When your organization uses [its own test library](./own-test-library.md), the console checks the library and reports what it finds: the sources it reads, tests that override others, and problems in individual tests. A problem never removes a test from the library. It tells you what to fix so the test is read correctly.
+
+The report is available at `GET /api/browser/library` for anyone who can read the test library. A view of it in Settings is coming.
+
+## Where the report comes from
+
+- **Sources.** One entry per source (folder, own repository, main library), with its sync state, commit, test count, kit version and layout findings.
+- **Overrides.** Tests of your library that have the same UUID as a test in a source with lower precedence. Yours is the one listed.
+- **Problems.** Every listed test with at least one warning, or whose last build failed.
+
+## Layout findings (per source)
+
+| Code | What it means | How to fix |
+|------|---------------|------------|
+| `uuid_outside_category` | A test folder (named by UUID) sits at the top of the repository while other folders are categories. The console reads tests inside category folders only. | Move the folder into a category folder such as `intel-driven/`. |
+| `near_category_name` | A folder looks like a category but is spelled differently (for example `Intel_Driven`). | Rename it to the exact category name, lowercase with hyphens. |
+| `near_uuid_name` | A folder name is almost a UUID (wrong length or characters), so it is not read as a test. | Rename it to the test's exact UUID. |
+| `source_root_refused` | The source's root folder is missing, unreadable, or not accepted as a test source. | Check that the repository synced and that its root is a normal folder, not a link. |
+
+## Test warnings
+
+| Code | What it means | How to fix |
+|------|---------------|------------|
+| `no_main_go` | `<uuid>.go` is missing from the test folder. | Add the test's main Go file, named by its UUID. |
+| `no_metadata_header` | The main Go file has no leading `/* ... */` comment with a `NAME:` line. | Add the metadata header comment with `NAME:` and the other fields. |
+| `id_mismatch` | The `ID:` in the header differs from the folder's UUID. | Make the header's `ID:` equal the folder name. |
+| `no_overview` | `README.md` has no `## Overview` section. | Add an `## Overview` section describing the test. |
+| `no_score` | No test score was found. | Add `**Test Score**: **n/10**` to `README.md`, or a `## Test Score: n/10` heading to the `<uuid>_info.md` card. |
+| `kit_marker_below_min` | A kit file in the test (`test_logger*.go` or `org_resolver.go`) carries a `// achilles-kit: <n>` marker below the minimum. | Update the kit files from the current shared test kit. |
+| `embeds_left_out` | The test embeds a file that the version fingerprint leaves out, so a change to it is not seen as a new version. | Embed the file by an explicit path that is a build input, or accept that its changes are not tracked. |
+
+## The shared test kit and `KIT_VERSION`
+
+Tests use a shared kit: the logger and the organization resolver. A library states which kit version it carries in a `KIT_VERSION` file at the repository root (one positive integer). Each kit file in a test also carries a marker line, `// achilles-kit: <n>`. The minimum version is `1`.
+
+A Git source whose `KIT_VERSION` is missing, unreadable or below the minimum is reported as outdated. A marker below the minimum in one test is the `kit_marker_below_min` warning.
+
+:::note[f0_library]
+Until f0_library carries a `KIT_VERSION` file, the console does not report it as outdated.
+:::
+
+## Build failures
+
+When a build of a test fails, the console keeps the time and the failure message with the test. The report lists the test under Problems.
+
+:::info[Who sees the message]
+Only users who can build tests see the failure message. Everyone who can read the library sees that a build failed and when.
+:::
+
+A new successful build is the way to clear it: fix the cause, then build the test again.
