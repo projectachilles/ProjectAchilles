@@ -143,11 +143,18 @@ describe('GET /api/browser/library', () => {
     expect(res.body.data.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: true });
   });
 
-  it('the default f0_library is not outdated while it carries no KIT_VERSION', async () => {
+  it('the default f0_library is checked like any other library', async () => {
     const key = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
-    const res = await request(makeApp({ mainRepoKey: key })).get('/api/browser/library');
-    expect(res.body.data.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: false });
-    expect(res.body.data.sources[1].kitOutdated).toBe(true);
+    let res = await request(makeApp({ mainRepoKey: key })).get('/api/browser/library');
+    expect(res.body.data.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: true });
+    fs.writeFileSync(path.join(mainDir, 'KIT_VERSION'), '1\n');
+    res = await request(makeApp({ mainRepoKey: key })).get('/api/browser/library');
+    expect(res.body.data.sources[2]).toMatchObject({ kitVersion: 1, kitOutdated: false });
+  });
+
+  it('the local folder has no kit version to check', async () => {
+    const res = await request(makeApp()).get('/api/browser/library');
+    expect(res.body.data.sources[0]).toMatchObject({ kind: 'folder', kitVersion: null, kitOutdated: false });
   });
 
   it('mainIsOwn: true only for a main repository other than f0_library', async () => {

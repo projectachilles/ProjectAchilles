@@ -57,7 +57,7 @@ A Git source whose `KIT_VERSION` is missing, unreadable or below the minimum is 
 Found by the console (for each Git source) and by `achilles tests validate` (when you give it a repository root, the folder that holds `tests_source/`).
 
 :::note[f0_library]
-Until f0_library carries a `KIT_VERSION` file, the console does not report it as outdated.
+f0_library is checked like any other Git source; it carries `KIT_VERSION` 1. A console whose copy of f0_library was last synced before that file was added reports it as outdated until the next **Sync**. When f0_library is not your organization's library, that finding is listed but the card stays **OK**.
 :::
 
 ## Build failures

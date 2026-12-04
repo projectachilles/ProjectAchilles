@@ -173,7 +173,6 @@ export function createBrowserRouter(options: {
     const byNameThenUuid = (a: { name: string; uuid: string }, b: { name: string; uuid: string }): number =>
       a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid);
 
-    // Until f0_library carries KIT_VERSION it is not called outdated (Plan 2 removes this).
     const defaultMainKey = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
     // With Git off there is no main repository: the local copy is not called the organization's.
     const mainIsOwn = options.mainRepoKey !== undefined && options.mainRepoKey !== defaultMainKey;
@@ -184,7 +183,8 @@ export function createBrowserRouter(options: {
     const sources: LibraryReport['sources'] = describeSources().map(s => {
       const root = repoRoot(s.kind);
       const kitVersion = root ? readKitVersion(root) : null;
-      const exempt = s.kind === 'folder' || (s.kind === 'main' && options.mainRepoKey === defaultMainKey);
+      // The local folder is not a repository, so it has no KIT_VERSION to check.
+      const exempt = s.kind === 'folder';
       return {
         ...s,
         kitVersion,
