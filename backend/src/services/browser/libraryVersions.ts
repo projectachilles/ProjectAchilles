@@ -9,6 +9,8 @@ import type { BuildVersionSource } from '../tests/buildService.js';
 import { CheckBusyError } from './testVersions.service.js';
 import type { PublishedState } from './testVersions.service.js';
 
+export type RepositoryKind = 'main' | 'own';
+
 /** What the routes, the build service and the result version states read. */
 export interface VersionsService extends BuildVersionSource {
   readonly gitEnabled: boolean;
@@ -21,7 +23,12 @@ export interface VersionsService extends BuildVersionSource {
   /** The repository whose published state a test is judged by: the one the console lists it from (custom: main). */
   publishedSourceOf(uuid: string): 'main' | 'own';
   check(): Promise<PublishedState>;
-  recordPublishedFromLocal(): Promise<void>;
+  /**
+   * Record each repository's local published ref as its published version.
+   * `succeeded` names the repositories whose pull just succeeded (undefined:
+   * all): one whose pull failed keeps its state, never reads as checked now.
+   */
+  recordPublishedFromLocal(succeeded?: ReadonlySet<RepositoryKind>): Promise<void>;
   afterSync(): void;
   start(): void;
   stop(): void;
@@ -162,10 +169,14 @@ export class LibraryVersions implements VersionsService {
     return this.published();
   }
 
-  /** Records both repositories, then passes on the first failure. */
-  async recordPublishedFromLocal(): Promise<void> {
-    if (!this.own) return this.main.recordPublishedFromLocal();
-    const results = await Promise.allSettled(this.children().map(c => c.recordPublishedFromLocal()));
+  /** Records the repositories in `succeeded` (all when undefined), then passes on the first failure. */
+  async recordPublishedFromLocal(succeeded?: ReadonlySet<RepositoryKind>): Promise<void> {
+    const wanted = (kind: RepositoryKind): boolean => !succeeded || succeeded.has(kind);
+    if (!this.own) return wanted('main') ? this.main.recordPublishedFromLocal() : undefined;
+    const children: VersionsService[] = [];
+    if (wanted('main')) children.push(this.main);
+    if (wanted('own')) children.push(this.own);
+    const results = await Promise.allSettled(children.map(c => c.recordPublishedFromLocal()));
     const error = firstRejection(results);
     if (error !== undefined) throw error;
   }

@@ -36,6 +36,7 @@ vi.mock('../../services/agent/test-catalog.service.js', () => ({ initCatalog: (.
 
 const { createBrowserRouter } = await import('../browser.routes.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
+const { LibraryVersions } = await import('../../services/browser/libraryVersions.js');
 
 function fakeSync(url: string, opts: { fail?: string; syncing?: boolean } = {}) {
   let status: any = {
@@ -54,7 +55,27 @@ function fakeSync(url: string, opts: { fail?: string; syncing?: boolean } = {}) 
   } as any;
 }
 
-function makeApp(o: { gitSync?: any; ownSync?: any; folder?: boolean }) {
+/** A repository's versions service: recording sets checkedAt to now and clears the error. */
+function fakeVersions(name: string) {
+  const state: any = {
+    checkedAt: '2026-11-01T00:00:00.000Z', commit: `${name}-old`, commitDate: null,
+    error: 'Could not reach the test repository', errorAt: '2026-11-01T00:00:00.000Z', byTest: new Map(), newTests: 0,
+  };
+  return {
+    state,
+    gitEnabled: true,
+    published: () => state,
+    publishedBySource: () => [{ kind: name, state }],
+    recordPublishedFromLocal: vi.fn(async () => {
+      state.checkedAt = new Date().toISOString();
+      state.error = null;
+      state.errorAt = null;
+    }),
+    afterSync: vi.fn(), start: vi.fn(), stop: vi.fn(),
+  } as any;
+}
+
+function makeApp(o: { gitSync?: any; ownSync?: any; folder?: boolean; testVersions?: any }) {
   const app = express();
   app.use(express.json());
   const testSources: any[] = [];
@@ -65,6 +86,7 @@ function makeApp(o: { gitSync?: any; ownSync?: any; folder?: boolean }) {
     testsSourcePath: '/nonexistent',
     gitSync: o.gitSync,
     ownSync: o.ownSync,
+    testVersions: o.testVersions,
   }));
   app.use(errorHandler);
   return app;
@@ -148,5 +170,56 @@ describe('browser sync: every source', () => {
       expect(text).not.toMatch(/secret|glpat|zzz|user:/);
       expect(res.body.sources.length).toBe(2);
     }
+  });
+
+  describe('published versions after a partial sync', () => {
+    function setup(fail: { main?: string; own?: string }) {
+      const mainV = fakeVersions('main');
+      const ownV = fakeVersions('own');
+      const lib = new LibraryVersions({ main: mainV, own: ownV, winner: () => undefined });
+      const app = makeApp({
+        gitSync: fakeSync('https://github.com/o/main.git', { fail: fail.main }),
+        ownSync: fakeSync('https://git.example.com/o/own.git', { fail: fail.own }),
+        testVersions: lib,
+      });
+      return { app, mainV, ownV };
+    }
+
+    it('main fails, own syncs: only own is recorded; main keeps its published state', async () => {
+      const { app, mainV, ownV } = setup({ main: 'fatal: unable to access' });
+      const res = await request(app).post('/api/browser/tests/sync');
+      expect(res.status).toBe(200);
+      expect(ownV.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+      expect(mainV.recordPublishedFromLocal).not.toHaveBeenCalled();
+      expect(mainV.state.checkedAt).toBe('2026-11-01T00:00:00.000Z');
+      expect(mainV.state.error).toBe('Could not reach the test repository');
+      expect(ownV.state.error).toBeNull();
+    });
+
+    it('own fails, main syncs: only main is recorded; own keeps its published state', async () => {
+      const { app, mainV, ownV } = setup({ own: 'fatal: Authentication failed' });
+      const res = await request(app).post('/api/browser/tests/sync');
+      expect(res.status).toBe(200);
+      expect(mainV.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+      expect(ownV.recordPublishedFromLocal).not.toHaveBeenCalled();
+      expect(ownV.state.checkedAt).toBe('2026-11-01T00:00:00.000Z');
+      expect(ownV.state.error).toBe('Could not reach the test repository');
+    });
+
+    it('both fail: 500 with sanitized text, no refresh and nothing recorded', async () => {
+      const { app, mainV, ownV } = setup({
+        main: 'fatal: Authentication failed for https://x-access-token:SECRET1@github.com/o/main.git',
+        own: 'fatal: Authentication failed for https://x-access-token:SECRET2@git.example.com/o/own.git',
+      });
+      const res = await request(app).post('/api/browser/tests/sync');
+      expect(res.status).toBe(500);
+      expect(res.body.success).toBe(false);
+      expect(res.body.error).toMatch(/^Sync failed: /);
+      expect(JSON.stringify(res.body)).not.toMatch(/SECRET/);
+      expect(refreshSpy).not.toHaveBeenCalled();
+      expect(initCatalogSpy).not.toHaveBeenCalled();
+      expect(mainV.recordPublishedFromLocal).not.toHaveBeenCalled();
+      expect(ownV.recordPublishedFromLocal).not.toHaveBeenCalled();
+    });
   });
 });

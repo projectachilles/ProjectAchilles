@@ -10,7 +10,7 @@ import { requireClerkAuth, requirePermission, hasRequestPermission } from '../mi
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
 import { CheckBusyError, checkErrorCategory, getTestVersionsService } from '../services/browser/testVersions.service.js';
-import type { VersionsService } from '../services/browser/libraryVersions.js';
+import type { RepositoryKind, VersionsService } from '../services/browser/libraryVersions.js';
 import { deriveStatus, embedsLeftOutFiles } from '../services/browser/testVersionStatus.js';
 import type { BuildService } from '../services/tests/buildService.js';
 import type {
@@ -265,9 +265,13 @@ export function createBrowserRouter(options: {
 
     // The pull just fetched the published branch: record it as the
     // published version before answering, so the page never compares the
-    // new synced commit with an older published one.
+    // new synced commit with an older published one. Only for the
+    // repositories that synced: a failed one's local ref was not fetched.
+    const succeeded = new Set<RepositoryKind>();
+    if (gitSyncService && !failed.has(gitSyncService)) succeeded.add('main');
+    if (ownSyncService && !failed.has(ownSyncService)) succeeded.add('own');
     try {
-      await versionsService()?.recordPublishedFromLocal();
+      await versionsService()?.recordPublishedFromLocal(succeeded);
     } catch (err) {
       console.warn('Could not record the published test versions after the sync: %s',
         sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));

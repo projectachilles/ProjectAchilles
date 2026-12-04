@@ -193,6 +193,30 @@ describe('LibraryVersions', () => {
     expect(own.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
   });
 
+  it('recordPublishedFromLocal(succeeded) records only the repositories that synced', async () => {
+    const main = fake('main', state());
+    const own = fake('own', state());
+    const lib = new LibraryVersions({ main, own, winner });
+    await lib.recordPublishedFromLocal(new Set<'main' | 'own'>(['own']));
+    expect(own.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+    expect(main.recordPublishedFromLocal).not.toHaveBeenCalled();
+    await lib.recordPublishedFromLocal(new Set<'main' | 'own'>(['main']));
+    expect(main.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+    expect(own.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+    await lib.recordPublishedFromLocal(new Set<'main' | 'own'>());
+    expect(main.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+    expect(own.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+  });
+
+  it('without an own repository, recordPublishedFromLocal(succeeded) skips a main that did not sync', async () => {
+    const main = fake('main', state());
+    const lib = new LibraryVersions({ main, winner });
+    await lib.recordPublishedFromLocal(new Set<'main' | 'own'>());
+    expect(main.recordPublishedFromLocal).not.toHaveBeenCalled();
+    await lib.recordPublishedFromLocal(new Set<'main' | 'own'>(['main']));
+    expect(main.recordPublishedFromLocal).toHaveBeenCalledTimes(1);
+  });
+
   it('afterSync, start and stop reach both repositories', () => {
     const main = fake('main', state());
     const own = fake('own', state());
