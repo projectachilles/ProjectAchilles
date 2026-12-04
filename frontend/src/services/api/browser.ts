@@ -5,8 +5,17 @@ import type { TestMetadata, TestDetails, FileContent, TestFile, SyncStatus, Buil
 export interface SyncResult {
   success: boolean;
   message: string;
+  /** The main library's status, with every source in `sources` (when the backend sends them). */
   syncStatus: SyncStatus;
   testCount: number;
+}
+
+/**
+ * The backend sends `sources` beside `syncStatus`; the page reads them from
+ * the status, so carry them into it (an older backend sends none).
+ */
+function withSources(data: { syncStatus: SyncStatus; sources?: SyncStatus['sources'] }): SyncStatus {
+  return Array.isArray(data.sources) ? { ...data.syncStatus, sources: data.sources } : data.syncStatus;
 }
 
 export const browserApi = {
@@ -34,13 +43,13 @@ export const browserApi = {
   // Trigger sync from GitHub repository
   async syncTests(): Promise<SyncResult> {
     const response = await apiClient.post('/browser/tests/sync');
-    return response.data;
+    return { ...response.data, syncStatus: withSources(response.data) };
   },
 
   // Get current sync status
   async getSyncStatus(): Promise<SyncStatus> {
     const response = await apiClient.get('/browser/tests/sync/status');
-    return response.data.syncStatus;
+    return withSources(response.data);
   },
 
   // Get test details
