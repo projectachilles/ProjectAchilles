@@ -7,8 +7,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { TestVersionIdentity } from '../../types/testVersion.js';
+import type { TestSourceProvenance } from '../../types/test.js';
 import type { BuildVersionSource } from '../tests/buildService.js';
-import { sanitizeGitError } from './gitSyncService.js';
+import { sanitizeLibraryGitError } from './librarySources.js';
 import type { GitSyncService } from './gitSyncService.js';
 import {
   FINGERPRINT_RULE_VERSION,
@@ -34,7 +35,7 @@ export interface TestVersionsOptions {
   gitSync?: GitSyncService;
   /** Folder of the test library inside the repository, e.g. 'tests_source' */
   sourceSubdir: string;
-  listTests: () => Array<{ uuid: string; dir: string; provenance: 'upstream' | 'custom' }>;
+  listTests: () => Array<{ uuid: string; dir: string; provenance: TestSourceProvenance }>;
   /** Uploaded embed dependencies of a test (relative to its folder): not source. */
   embedDependencyFiles?: (uuid: string) => string[];
   /** Where the published state is shared between processes (default: the settings directory). */
@@ -158,12 +159,12 @@ export class TestVersionsService implements BuildVersionSource {
     return posix.startsWith(`${this.sourceSubdir}/`) ? posix : null;
   }
 
-  private diskIdentity(uuid: string, dir: string, provenance: 'upstream' | 'custom'): TestVersionIdentity {
+  private diskIdentity(uuid: string, dir: string, provenance: TestSourceProvenance): TestVersionIdentity {
     return { ...identityFromDisk(dir, uuid, this.embedDependencyFiles(uuid)), provenance };
   }
 
   /** Where a test is in the repository when its version comes from git; null when it comes from its folder. */
-  private gitRelPath(t: { dir: string; provenance: 'upstream' | 'custom' }): string | null {
+  private gitRelPath(t: { dir: string; provenance: TestSourceProvenance }): string | null {
     return t.provenance === 'upstream' ? this.repoRelPath(t.dir) : null;
   }
 
@@ -197,7 +198,7 @@ export class TestVersionsService implements BuildVersionSource {
       this.syncedFailure = null;
       return this.gitCache;
     } catch (error) {
-      const detail = sanitizeGitError(error instanceof Error ? error.message : String(error), process.env.GITHUB_TOKEN);
+      const detail = sanitizeLibraryGitError(error instanceof Error ? error.message : String(error));
       // Every request reads this: log a failure once, not on every request.
       if (detail !== this.syncedFailure) {
         console.warn('Could not read the synced test library at HEAD: %s', detail);
@@ -408,7 +409,7 @@ export class TestVersionsService implements BuildVersionSource {
       const ref = await this.gitSync.fetchPublished();
       await this.readPublished(this.gitSync, ref);
     } catch (err) {
-      const detail = sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN);
+      const detail = sanitizeLibraryGitError(err instanceof Error ? err.message : String(err));
       console.warn('Published test version check failed: %s', detail);
       // Another process (or a Sync here) may have recorded a good result
       // since this check started: a late failure must not overwrite it.
@@ -430,7 +431,7 @@ export class TestVersionsService implements BuildVersionSource {
       this.localRecordWanted = false;
       await this.recordPublishedFromLocal().catch((err: unknown) => {
         console.warn('Could not record the synced published version: %s',
-          sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN));
+          sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
       });
     }
     if (this.rerunWanted) {

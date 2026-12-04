@@ -14,11 +14,12 @@ import type {
   TestVersionIdentity, TestVersionRow, TestVersionsResponse, VersionRef,
 } from '../types/testVersion.js';
 import { FileService } from '../services/browser/fileService.js';
-import { GitSyncService, SyncStatus, sanitizeGitError } from '../services/browser/gitSyncService.js';
+import { GitSyncService, SyncStatus } from '../services/browser/gitSyncService.js';
+import { sanitizeLibraryGitError } from '../services/browser/librarySources.js';
 import { GitHubMetadataService, parseGitHubRepo } from '../services/browser/githubMetadataService.js';
 import { initCatalog } from '../services/agent/test-catalog.service.js';
 import { extractOverview } from '../services/browser/overviewExtractor.js';
-import type { TestSource, TestOverview } from '../types/test.js';
+import type { TestSource, TestOverview, TestMetadata } from '../types/test.js';
 
 // Get __dirname equivalent in ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -28,6 +29,7 @@ const __dirname = path.dirname(__filename);
 let testIndexer: TestIndexer | null = null;
 let gitSyncService: GitSyncService | null = null;
 let githubMetadataService: GitHubMetadataService | null = null;
+let ownGithubMetadataService: GitHubMetadataService | null = null;
 
 /**
  * Create and configure the browser router
@@ -39,6 +41,8 @@ export function createBrowserRouter(options: {
   testsSourcePath: string;     // scopes git sync operations (upstream path only)
   gitSync?: GitSyncService;
   githubMetadata?: GitHubMetadataService;
+  /** Modification dates for tests of the own repository (github.com only). */
+  ownGithubMetadata?: GitHubMetadataService;
   testVersions?: TestVersionsService;
   buildService?: BuildService;
 }): Router {
@@ -60,6 +64,20 @@ export function createBrowserRouter(options: {
   testIndexer = new TestIndexer(options.testSources);
   gitSyncService = options.gitSync || null;
   githubMetadataService = options.githubMetadata || null;
+  ownGithubMetadataService = options.ownGithubMetadata || null;
+
+  // Each metadata service reads dates for the tests of its own repository only.
+  const fetchGithubMetadata = (all: TestMetadata[], clear: boolean, label: string): void => {
+    const run = (service: GitHubMetadataService | null, tests: TestMetadata[]): void => {
+      if (!service || tests.length === 0) return;
+      if (clear) service.clearCache();
+      service.fetchAllModificationDates(tests).catch(err => {
+        console.warn(`⚠ ${label} GitHub metadata fetch failed:`, err instanceof Error ? err.message : err);
+      });
+    };
+    run(githubMetadataService, all.filter(t => t.source !== 'own'));
+    run(ownGithubMetadataService, all.filter(t => t.source === 'own'));
+  };
 
   // Initial scan on startup (if tests directory exists)
   console.log(`Scanning tests from ${options.testSources.length} source(s)`);
@@ -68,12 +86,7 @@ export function createBrowserRouter(options: {
     console.log('✓ Tests scanned successfully');
 
     // Trigger background GitHub metadata fetch
-    if (githubMetadataService) {
-      const allTests = testIndexer.getAllTests();
-      githubMetadataService.fetchAllModificationDates(allTests).catch(err => {
-        console.warn('⚠ Background GitHub metadata fetch failed:', err instanceof Error ? err.message : err);
-      });
-    }
+    fetchGithubMetadata(testIndexer.getAllTests(), false, 'Background');
   } catch (error) {
     console.warn('⚠ Tests directory not found - browser module will have no tests available');
     console.warn('  Tests will be available after sync completes');
@@ -112,19 +125,14 @@ export function createBrowserRouter(options: {
         await versionsService()?.recordPublishedFromLocal();
       } catch (err) {
         console.warn('Could not record the published test versions after the sync: %s',
-          sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN));
+          sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
       }
 
       // Reload agent test catalog so new tests are available for enrichment
       initCatalog(options.testSources);
 
       // Re-fetch GitHub metadata in background
-      if (githubMetadataService && tests.length > 0) {
-        githubMetadataService.clearCache();
-        githubMetadataService.fetchAllModificationDates(tests).catch(err => {
-          console.warn('⚠ Post-sync GitHub metadata fetch failed:', err instanceof Error ? err.message : err);
-        });
-      }
+      fetchGithubMetadata(tests, true, 'Post-sync');
 
       const status = gitSyncService.getStatus();
       res.json({
@@ -189,7 +197,7 @@ export function createBrowserRouter(options: {
       // A git problem must not turn into a 500: answer with what can be built.
       // The detail (paths, repository URL) goes to the log, not to readers.
       console.warn('Could not read the synced test versions: %s',
-        sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN));
+        sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
       syncError = 'The test library could not be read';
     }
     const commit = await versions.syncedCommit().catch(() => null);
@@ -330,7 +338,7 @@ export function createBrowserRouter(options: {
 
     // Return simplified test list (without full file details)
     const testList = tests.map(test => {
-      const gitInfo = githubMetadataService?.getCommitInfo(test.uuid);
+      const gitInfo = (test.source === 'own' ? ownGithubMetadataService : githubMetadataService)?.getCommitInfo(test.uuid);
       return {
         uuid: test.uuid,
         name: test.name,
@@ -411,7 +419,7 @@ export function createBrowserRouter(options: {
     }
 
     // Merge GitHub metadata if available
-    const gitInfo = githubMetadataService?.getCommitInfo(uuid);
+    const gitInfo = (test.source === 'own' ? ownGithubMetadataService : githubMetadataService)?.getCommitInfo(uuid);
     const enrichedTest = gitInfo
       ? { ...test, lastModifiedDate: gitInfo.lastModifiedDate, lastCommitMessage: gitInfo.lastCommitMessage }
       : test;

@@ -1,6 +1,11 @@
 // The test library settings, read from the environment once.
-// Pure: reads only `env` and `defaults`. Must not import testVersions.service.ts.
+// `resolveLibraryConfig` is pure: it reads only `env` and `defaults`.
+// `initLibrarySources` clones. Must not import testVersions.service.ts.
 
+import * as fs from 'fs';
+import { GitSyncService, sanitizeGitError } from './gitSyncService.js';
+import { registerRepositoryRoot } from './repositoryRoot.js';
+import type { TestSource } from '../../types/test.js';
 import { normalizeRepo, repoHost, redactRepoUrl, type RepoCredential } from './repoCredentials.js';
 
 export const DEFAULT_TESTS_REPO_URL = 'https://github.com/ubercylon8/f0_library.git';
@@ -40,7 +45,7 @@ function protocolOf(url: string): string | null {
 }
 
 /** Operators set `*_USERNAME` for hosts that want another name (GitLab `oauth2`, Bitbucket `x-token-auth`). */
-const DEFAULT_USERNAME = 'x-access-token';
+export const DEFAULT_USERNAME = 'x-access-token';
 
 export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDefaults): LibraryConfig {
   const warnings: string[] = [];
@@ -57,7 +62,7 @@ export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDe
       credential = { token: explicit, username: env.TESTS_REPO_USERNAME || DEFAULT_USERNAME };
     } else if (env.GITHUB_TOKEN) {
       if (protocolOf(mainUrl) === 'https:' && repoHost(mainUrl) === 'github.com') {
-        credential = { token: env.GITHUB_TOKEN, username: 'x-access-token' };
+        credential = { token: env.GITHUB_TOKEN, username: DEFAULT_USERNAME };
       } else {
         warnings.push(
           `GITHUB_TOKEN is set but TESTS_REPO_URL (${label}) is not on github.com over https, so the token is not sent. Set TESTS_REPO_TOKEN to authenticate to that repository.`,
@@ -115,4 +120,79 @@ export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDe
     customFolderPath: env.CUSTOM_TESTS_PATH || defaults.customFolderPath,
     warnings,
   };
+}
+
+export interface LibrarySources {
+  config: LibraryConfig;
+  mainSync?: GitSyncService;
+  ownSync?: GitSyncService;
+  /** custom first (wins UUID collisions), then own, then upstream */
+  testSources: TestSource[];
+  /** The main library's source folder (or the local folder when Git is off). */
+  testsSourcePath: string;
+}
+
+// Credentials of the libraries initLibrarySources set up, for sanitizeLibraryGitError.
+let libraryCredentials: RepoCredential[] = [];
+
+/** Redacts every library credential and GITHUB_TOKEN from a Git error message. */
+export function sanitizeLibraryGitError(message: string): string {
+  return sanitizeGitError(message, ...libraryCredentials, process.env.GITHUB_TOKEN);
+}
+
+async function cloneLibrary(repo: GitRepoConfig, label: string): Promise<GitSyncService> {
+  const sync = new GitSyncService({
+    repoUrl: repo.url,
+    branch: repo.branch,
+    localPath: repo.localPath,
+    credential: repo.credential,
+  });
+  // `<clone>/tests_source` is repository content, not an operator path: it
+  // must stay a real folder inside the clone (checked on every use).
+  registerRepositoryRoot(sync.getTestsSourcePath(), sync.getRepoPath());
+  console.log(`📦 Initializing ${label} test repository sync (${redactRepoUrl(repo.url)})...`);
+  try {
+    await sync.ensureRepo();
+    console.log(`✓ ${label} test repository ready at: ${sync.getTestsSourcePath()}`);
+  } catch (error) {
+    const message = sanitizeGitError(error instanceof Error ? error.message : String(error), repo.credential);
+    console.warn(`⚠ Failed to sync the ${label} test repository: ${message}`);
+    console.warn('  Its tests will be missing until a sync succeeds.');
+  }
+  return sync;
+}
+
+/** Clone (or reuse) the configured repositories and list the folders tests are read from. */
+export async function initLibrarySources(config: LibraryConfig): Promise<LibrarySources> {
+  libraryCredentials = [config.main?.credential, config.own?.credential].filter(
+    (c): c is RepoCredential => !!c,
+  );
+
+  let mainSync: GitSyncService | undefined;
+  let ownSync: GitSyncService | undefined;
+  let testsSourcePath: string;
+
+  if (config.main) {
+    console.log('');
+    mainSync = await cloneLibrary(config.main, 'main');
+    testsSourcePath = mainSync.getTestsSourcePath();
+  } else {
+    testsSourcePath = config.localSourcePath as string;
+    console.log(`📁 Using local tests source: ${testsSourcePath}`);
+  }
+
+  if (config.own) {
+    ownSync = await cloneLibrary(config.own, 'own');
+  }
+
+  // Create the custom tests folder on first run (follows the ~/.projectachilles pattern)
+  if (!fs.existsSync(config.customFolderPath)) {
+    fs.mkdirSync(config.customFolderPath, { recursive: true });
+  }
+
+  const testSources: TestSource[] = [{ path: config.customFolderPath, provenance: 'custom' }];
+  if (ownSync) testSources.push({ path: ownSync.getTestsSourcePath(), provenance: 'own' });
+  testSources.push({ path: testsSourcePath, provenance: 'upstream' });
+
+  return { config, mainSync, ownSync, testSources, testsSourcePath };
 }

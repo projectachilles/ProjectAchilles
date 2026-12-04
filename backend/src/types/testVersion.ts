@@ -1,3 +1,4 @@
+import type { TestSourceProvenance } from './test.js';
 // Types for tracking which version of a security test's source a built binary
 // and a result came from.
 
@@ -13,7 +14,7 @@ export interface TestVersionIdentity {
   commit: string | null;
   /** ISO 8601 */
   commit_date: string | null;
-  provenance: 'upstream' | 'custom';
+  provenance: TestSourceProvenance;
 }
 
 export interface BuildVersionStamp extends TestVersionIdentity {

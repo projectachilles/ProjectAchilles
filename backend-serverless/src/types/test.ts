@@ -28,7 +28,7 @@ export interface TestMetadata {
   cobitObjectives?: string[];  // COBIT 2019 management objectives (e.g. 'DSS05.04')
   lastModifiedDate?: string;   // ISO 8601 date from Git history
   lastCommitMessage?: string;  // First line of last commit touching this test
-  source?: 'upstream' | 'custom'; // 'upstream' (f0_library) or 'custom' (user-created)
+  source?: 'upstream' | 'custom' | 'own'; // 'upstream' (f0_library), 'custom' (user-created) or 'own' (the organization's own repository)
 }
 
 export interface SyncStatus {

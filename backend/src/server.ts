@@ -9,7 +9,6 @@ import { esTimingMiddleware } from './services/analytics/esTiming.js';
 import rateLimit from 'express-rate-limit';
 import http from 'http';
 import path from 'path';
-import fs from 'fs';
 import os from 'os';
 import { fileURLToPath } from 'url';
 import { getBuildInfo } from './lib/buildInfo.js';
@@ -34,8 +33,9 @@ import { TestVersionsService, setTestVersionsService, getTestVersionsService } f
 import { BuildService } from './services/tests/buildService.js';
 import { TestsSettingsService } from './services/tests/settings.js';
 import { GitHubMetadataService } from './services/browser/githubMetadataService.js';
+import { resolveLibraryConfig, initLibrarySources } from './services/browser/librarySources.js';
+import { repoHost } from './services/browser/repoCredentials.js';
 import { localTestsSourceWarning } from './services/browser/testsSource.js';
-import { registerRepositoryRoot } from './services/browser/repositoryRoot.js';
 import { createAgentRouter } from './api/agent/index.js';
 import usersRoutes from './api/users.routes.js';
 import integrationsRoutes, { alertsService } from './api/integrations.routes.js';
@@ -48,7 +48,6 @@ import { deleteExpiredBreakGlassTokens } from './services/auth/breakGlass.js';
 import { deleteExpiredCliRows } from './services/cliSessions.js';
 import { initCatalog } from './services/agent/test-catalog.service.js';
 import { startIngestionRetryWorker, stopIngestionRetryWorker } from './services/agent/ingestionWorker.service.js';
-import type { TestSource } from './types/test.js';
 import { IntegrationsSettingsService } from './services/integrations/settings.js';
 import { defenderSyncService } from './api/integrations.routes.js';
 import { prepareConfiguredEdrEs } from './services/edr/es-readiness.js';
@@ -229,76 +228,55 @@ app.use('/api', apiLimiter);
 async function startServer() {
   if (authConfig.mode === 'oidc') checkOidcOrganizations(authConfig);
 
-  // ============ GIT SYNC INITIALIZATION ============
-  let gitSyncService: GitSyncService | undefined;
-  let testsSourcePath: string;
+  // ============ TEST LIBRARY (main + own repository + custom folder) ============
+  const libraryConfig = resolveLibraryConfig(process.env, {
+    mainClonePath: path.resolve(__dirname, '../../data/f0_library'),
+    ownClonePath: path.resolve(__dirname, '../../data/custom-library'),
+    testsSourcePath: path.resolve(__dirname, '../../tests_source'),
+    customFolderPath: path.join(os.homedir(), '.projectachilles', 'custom-tests'),
+  });
+  for (const warning of libraryConfig.warnings) console.warn(`⚠ ${warning}`);
 
-  // Check if Git sync is configured (defaults to f0_library — zero-config once public)
-  const DEFAULT_TESTS_REPO_URL = 'https://github.com/ubercylon8/f0_library.git';
-  const repoUrl = process.env.TESTS_REPO_URL ?? DEFAULT_TESTS_REPO_URL;
-  if (repoUrl) {
-    console.log('');
-    console.log('📦 Initializing test repository sync...');
-
-    gitSyncService = new GitSyncService({
-      repoUrl,
-      branch: process.env.TESTS_REPO_BRANCH || 'main',
-      localPath: process.env.TESTS_LOCAL_PATH || path.resolve(__dirname, '../../data/f0_library'),
-      credential: process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN, username: 'x-access-token' } : undefined,
-    });
-    // `<clone>/tests_source` is repository content, not an operator path: it
-    // must stay a real folder inside the clone (checked on every use).
-    registerRepositoryRoot(gitSyncService.getTestsSourcePath(), gitSyncService.getRepoPath());
-
-    try {
-      // Ensure repo is cloned (clone if missing, use existing if present)
-      await gitSyncService.ensureRepo();
-      testsSourcePath = gitSyncService.getTestsSourcePath();
-      console.log(`✓ Test repository ready at: ${testsSourcePath}`);
-    } catch (error) {
-      console.warn('⚠ Failed to sync test repository:', error instanceof Error ? error.message : error);
-      console.warn('  Browser module will start without tests. Use /api/browser/tests/sync to retry.');
-      // Fallback to the repo's tests_source path even if sync failed
-      testsSourcePath = gitSyncService.getTestsSourcePath();
-    }
-  } else {
-    // No Git sync configured - use local TESTS_SOURCE_PATH
-    testsSourcePath = process.env.TESTS_SOURCE_PATH || path.resolve(__dirname, '../../tests_source');
-    console.log(`📁 Using local tests source: ${testsSourcePath}`);
-    const sourceWarning = localTestsSourceWarning(testsSourcePath);
+  const library = await initLibrarySources(libraryConfig);
+  const gitSyncService = library.mainSync;
+  const { testSources, testsSourcePath } = library;
+  if (!libraryConfig.main && libraryConfig.localSourcePath) {
+    const sourceWarning = localTestsSourceWarning(libraryConfig.localSourcePath);
     if (sourceWarning) console.warn(sourceWarning);
   }
-
-  // ============ MULTI-SOURCE TEST LIBRARY ============
-  const customTestsPath = process.env.CUSTOM_TESTS_PATH
-    || path.join(os.homedir(), '.projectachilles', 'custom-tests');
-
-  // Create custom tests dir on first run (follows ~/.projectachilles pattern)
-  if (!fs.existsSync(customTestsPath)) {
-    fs.mkdirSync(customTestsPath, { recursive: true });
-  }
-
-  // Custom source listed first → custom tests win UUID collisions
-  const testSources: TestSource[] = [
-    { path: customTestsPath, provenance: 'custom' },
-    { path: testsSourcePath, provenance: 'upstream' },
-  ];
 
   // ============ TEST CATALOG ============
   initCatalog(testSources);
 
   // ============ GITHUB METADATA SERVICE ============
   let githubMetadata: GitHubMetadataService | undefined;
-  if (repoUrl && process.env.GITHUB_TOKEN) {
+  if (libraryConfig.main && process.env.GITHUB_TOKEN) {
     try {
       githubMetadata = new GitHubMetadataService({
-        repoUrl,
-        branch: process.env.TESTS_REPO_BRANCH || 'main',
+        repoUrl: libraryConfig.main.url,
+        branch: libraryConfig.main.branch,
         githubToken: process.env.GITHUB_TOKEN,
       });
       console.log('✓ GitHub metadata service initialized');
     } catch (error) {
       console.warn('⚠ GitHub metadata service unavailable:', error instanceof Error ? error.message : error);
+    }
+  }
+
+  // Dates for the own repository's tests: only on github.com over https with a token.
+  // Elsewhere the clone is shallow, so `git log` cannot supply them.
+  let ownGithubMetadata: GitHubMetadataService | undefined;
+  const ownRepo = libraryConfig.own;
+  if (ownRepo?.credential && repoHost(ownRepo.url) === 'github.com' && ownRepo.url.startsWith('https:')) {
+    try {
+      ownGithubMetadata = new GitHubMetadataService({
+        repoUrl: ownRepo.url,
+        branch: ownRepo.branch,
+        githubToken: ownRepo.credential.token,
+      });
+      console.log('✓ GitHub metadata service initialized (own repository)');
+    } catch (error) {
+      console.warn('⚠ GitHub metadata service unavailable (own repository):', error instanceof Error ? error.message : error);
     }
   }
 
@@ -412,6 +390,7 @@ async function startServer() {
     testsSourcePath,         // git sync scope (upstream path only)
     gitSync: gitSyncService,
     githubMetadata,
+    ownGithubMetadata,
     testVersions,
     buildService,
   });

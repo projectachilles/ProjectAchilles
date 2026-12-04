@@ -16,7 +16,7 @@ import { embeddedFilesLeftOut } from './embeddedFiles.js';
 import type { PrivateTempFile } from './privateTempFile.js';
 import { isUsableSourceRoot } from '../browser/repositoryRoot.js';
 import { hashFiles, isBuildInput } from '../browser/versionIdentity.js';
-import { sanitizeGitError } from '../browser/gitSyncService.js';
+import { sanitizeLibraryGitError } from '../browser/librarySources.js';
 import { AppError } from '../../middleware/error.middleware.js';
 import type { BuildVersionStamp, TestVersionIdentity } from '../../types/testVersion.js';
 
@@ -1136,7 +1136,7 @@ const ARTIFACT_DIR = \`${artifactDir}\`
       } catch (err) {
         versionBefore = null;
         console.warn('Build of %s will not record its version: %s', uuid,
-          sanitizeGitError(err instanceof Error ? err.message : String(err), process.env.GITHUB_TOKEN));
+          sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
       }
     }
 
