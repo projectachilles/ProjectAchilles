@@ -61,7 +61,7 @@ export function validateLibrary(input: string): ValidationReport {
   let kitVersion: number | null = null;
   let kitOutdated = false;
 
-  if (UUID_PATTERN.test(base)) {
+  if (UUID_PATTERN.test(base) && isDir(root)) {
     const parent = path.basename(path.dirname(root));
     const category = (KNOWN_CATEGORIES as readonly string[]).includes(parent) ? parent : null;
     tests = [{ uuid: base, category, path: '.', warnings: checkTestFolder(root, base) }];
@@ -82,6 +82,6 @@ export function validateLibrary(input: string): ValidationReport {
     }));
   }
 
-  const ok = layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
+  const ok = tests.length > 0 && layout.length === 0 && !kitOutdated && tests.every(t => t.warnings.length === 0);
   return { root, kitVersion, minKitVersion, kitOutdated, layout, tests, ok };
 }

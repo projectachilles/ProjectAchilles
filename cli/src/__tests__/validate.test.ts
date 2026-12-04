@@ -112,6 +112,25 @@ describe('validateLibrary', () => {
   });
 });
 
+describe('validateLibrary: wrong targets', () => {
+  it('a FILE named like a test UUID is not a test folder', () => {
+    const f = path.join(tmp, UUID);
+    fs.writeFileSync(f, 'x');
+    const r = validateLibrary(f);
+    expect(r.layout).toEqual([{ code: 'source_root_refused', path: '' }]);
+    expect(r.tests).toEqual([]);
+    expect(r.ok).toBe(false);
+  });
+
+  it('a folder with no tests is not ok', () => {
+    const empty = path.join(tmp, 'empty');
+    fs.mkdirSync(empty);
+    const r = validateLibrary(empty);
+    expect(r.tests).toEqual([]);
+    expect(r.ok).toBe(false);
+  });
+});
+
 describe('problemUrl', () => {
   it('uses the problem code as the anchor', () => {
     expect(problemUrl('no_score')).toBe(`${URL_BASE}no_score`);
@@ -137,6 +156,16 @@ describe('achilles tests validate', () => {
     expect(r.out).toContain(`no_score  tests_source/intel-driven/${UUID}`);
     expect(r.out).toContain(`${URL_BASE}no_overview`);
     expect(r.err).toContain('3 findings');
+  });
+
+  it('0 tests found: exit 1 with a hint naming what was looked for', async () => {
+    const empty = path.join(tmp, 'empty');
+    fs.mkdirSync(empty);
+    const r = await run(['tests', 'validate', empty]);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain('0 tests');
+    expect(r.out + r.err).toMatch(/tests_source/);
+    expect(r.out + r.err).toMatch(/UUID/);
   });
 
   it('--json prints the report', async () => {

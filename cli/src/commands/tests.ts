@@ -1,7 +1,9 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import { registerCommand } from './registry.js';
 import { colors } from '../output/colors.js';
 import { validateLibrary, problemUrl } from '../tests/validate.js';
+import { newTest, NewTestError } from '../tests/newTest.js';
 
 // Works offline: the handler reads the folder only, and never builds the API
 // client or loads config or credentials.
@@ -36,9 +38,47 @@ registerCommand({
         for (const t of report.tests) for (const w of t.warnings) line(w, t.path);
         const findings = report.layout.length + report.tests.reduce((n, t) => n + t.warnings.length, 0)
           + (report.kitOutdated ? 1 : 0);
+        if (report.tests.length === 0) {
+          ctx.output.raw(`  No tests found. Looked for a repository with tests_source/, a tests_source folder, or a folder named by a test UUID under ${report.root}`);
+        }
         const summary = `${report.tests.length} test${report.tests.length === 1 ? '' : 's'} checked, ${findings} finding${findings === 1 ? '' : 's'}`;
         if (report.ok) ctx.output.success(summary);
         else ctx.output.error(summary);
+      },
+    },
+    new: {
+      description: 'Create a test by copying an existing one under a new UUID (offline). Rules mirror the template\'s scripts/new-test.sh',
+      args: [{ name: 'category', required: true, description: 'cyber-hygiene, intel-driven, mitre-top10 or phase-aligned' }],
+      flags: {
+        from: { type: 'string', description: 'UUID of the test to copy' },
+        name: { type: 'string', description: 'Name for the new test (metadata header NAME: and README heading)' },
+        root: { type: 'string', description: 'Repository root holding tests_source/ (default: .)' },
+      },
+      handler: async (ctx) => {
+        const fail = (msg: string) => {
+          if (ctx.output.isJson) console.error(JSON.stringify({ error: msg }));
+          else ctx.output.error(msg);
+          process.exitCode = 2;
+        };
+        const from = ctx.flags.from as string | undefined;
+        if (!ctx.args.category) return fail('Missing <category>');
+        if (!from) return fail('Missing --from <uuid> (the test to copy)');
+        try {
+          const root = (ctx.flags.root as string | undefined) ?? '.';
+          const res = newTest({ category: ctx.args.category, from, name: ctx.flags.name as string | undefined, root });
+          const shown = path.relative(path.resolve(root), res.dir).split(path.sep).join('/');
+          if (ctx.output.isJson) {
+            ctx.output.raw(JSON.stringify({ uuid: res.uuid, path: shown, skipped: res.skipped, notes: res.notes, warnings: res.warnings }, null, 2));
+            return;
+          }
+          ctx.output.success(`Created ${shown}`);
+          for (const s of res.skipped) ctx.output.raw(`  skipped ${s} (build output or binary file)`);
+          for (const n of res.notes) ctx.output.raw(`  ${n}`);
+          for (const w of res.warnings) ctx.output.raw(`  ${colors.yellow('⚠')} ${colors.bold(w)}\n      ${colors.dim(problemUrl(w))}`);
+        } catch (err) {
+          if (err instanceof NewTestError) return fail(err.message);
+          throw err;
+        }
       },
     },
   },
