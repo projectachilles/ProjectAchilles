@@ -14,6 +14,8 @@ description: "GitHub Actions CI/CD pipeline for ProjectAchilles: testing, securi
 |-----|--------------|
 | `Test backend`, `Test frontend`, `Test backend-serverless` | One matrix job per project: `npm ci`, `npm run build` (type check), `npm test` |
 | `Test installer` | `go vet` and `go test` in `installer/` (also with the `appliancetest` build tag), then ShellCheck on the deploy and appliance scripts |
+| `Test cli` | In `cli/` with Bun: `bun install --frozen-lockfile`, type check, `bun run test`, then compiles the linux-x64 binary and starts it (`tests validate --help`) |
+| `Start cli on macos-latest`, `Start cli on windows-latest` | Compiles the CLI for macOS arm64 and Windows x64 on those systems and starts each binary (`tests validate --help`) |
 
 ```yaml
 # .github/workflows/ci.yml (shortened)
@@ -48,7 +50,7 @@ Third-party actions are pinned to a commit SHA. The Go agent's tests (`cd agent 
 | `wiki.yml`, `blog-ci.yml` | Changes under `wiki/` or `blog/` | Build the documentation site and the blog |
 | `windows-installer.yml` | Changes to the Windows installer scripts | Runs `scripts/Install-ProjectAchilles.ps1` and the appliance import script under Windows PowerShell 5.1 and PowerShell 7, with external commands stubbed |
 | `appliance.yml` | PRs touching the appliance, `v*.*.*` tags, manual | Builds the Hyper-V appliance image and boot-tests it; on a release tag it publishes the image |
-| `release.yml` | `v*.*.*` tags | Platform release: tests, installer binaries, GitHub Release |
+| `release.yml` | `v*.*.*` tags | Platform release: tests, installer binaries, `achilles` CLI binaries, GitHub Release |
 | `release-agent.yml` | `agent-v*.*.*` tags | Agent release: tests, cross-compiled binaries, signing, GitHub Release |
 | `deploy-render.yml`, `deploy-flyio.yml` | After CI passes on `main` (Render, opt-in through repository secrets); push to `main` (Fly.io) | Deployments |
 | `dependabot-auto-merge.yml` | Dependabot PRs | Queues auto-merge for minor and patch dependency updates |
@@ -84,7 +86,7 @@ Two jobs use Claude: the code review (`claude-code-review.yml`) and the security
 
 Releases are cut by pushing a tag that points at a commit on `main` (both workflows verify this first):
 
-- **Platform** (`v<version>`): `release.yml` runs the tests, builds the `achilles-installer` binaries and creates the GitHub Release. The same tag triggers `appliance.yml`, which builds and publishes the appliance image.
+- **Platform** (`v<version>`): `release.yml` runs the tests, builds the `achilles-installer` binaries, compiles the `achilles` CLI binaries (`achilles-cli-*`: linux x64/arm64, macOS x64/arm64, Windows x64) and creates the GitHub Release, with one `SHA256SUMS` for all of them. The same tag triggers `appliance.yml`, which builds and publishes the appliance image.
 - **Agent** (`agent-v<version>`): `release-agent.yml` runs the Go tests, builds all four binaries, signs the Windows binary with `osslsigncode` when the `WINDOWS_CERT_PFX` / `WINDOWS_CERT_PASSWORD` secrets are set, signs the macOS binaries ad-hoc with `codesign` on a macOS runner, regenerates `SHA256SUMS` and creates the GitHub Release. Set the repository variable `REQUIRE_SIGNED_AGENT_RELEASE` to `true` to fail the release when the Windows binary is unsigned.
 
 ## Commit Convention

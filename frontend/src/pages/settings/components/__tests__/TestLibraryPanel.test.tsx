@@ -49,6 +49,43 @@ describe('TestLibraryPanel', () => {
     expect(sources[1]).toHaveTextContent('f0_library');
   });
 
+  it('names the own repository after its label', async () => {
+    report.mockResolvedValue(base({ sources: [src({ url: 'https://git.example.com/example-org/achilles-tests.git' })] }));
+    renderPanel();
+    const sources = within((await screen.findByRole('heading', { name: 'Sources' })).closest('section')!).getAllByRole('listitem');
+    expect(sources[0]).toHaveTextContent('Your library');
+    expect(within(sources[0]).getByText('achilles-tests')).toBeInTheDocument();
+  });
+
+  describe('the local folder', () => {
+    const folder = (over: Partial<LibraryReport['sources'][number]>) =>
+      src({ kind: 'folder', provenance: 'custom', url: null, branch: null, commitHash: null, testCount: 0, ...over });
+    const listed = async () =>
+      within((await screen.findByRole('heading', { name: 'Sources' })).closest('section')!).getAllByRole('listitem')
+        .map((li) => li.textContent ?? '');
+
+    it('is left out when it is empty and has no finding', async () => {
+      report.mockResolvedValue(base({ sources: [folder({}), src({})] }));
+      renderPanel();
+      const items = await listed();
+      expect(items).toHaveLength(1);
+      expect(items[0]).toContain('Your library');
+      expect(screen.queryByText('Local folder')).toBeNull();
+    });
+
+    it('is listed when it holds tests', async () => {
+      report.mockResolvedValue(base({ sources: [folder({ testCount: 1 }), src({})] }));
+      renderPanel();
+      expect((await listed())[0]).toContain('Local folder');
+    });
+
+    it('is listed when it has a layout finding, even with no tests', async () => {
+      report.mockResolvedValue(base({ sources: [folder({ layout: [{ code: 'near_category_name', path: 'Intel_Driven' }] }), src({})] }));
+      renderPanel();
+      expect((await listed())[0]).toContain('Local folder');
+    });
+  });
+
   it('shows the kit warning', async () => {
     report.mockResolvedValue(base({ sources: [src({ kitVersion: 1, kitOutdated: true })] }));
     renderPanel();

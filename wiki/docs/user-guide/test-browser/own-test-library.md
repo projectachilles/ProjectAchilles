@@ -13,6 +13,10 @@ An organization can keep its security tests in its own Git repository. There are
 
 ## Repository layout
 
+:::tip[Start from the template]
+The quickest start is a copy of the test library template, `projectachilles/test-library-template` on GitHub (it will be published there): the layout below, the shared test kit, two sample tests, a script that starts a new test, and a CI workflow that checks every push with the console's own rules. [Writing Tests for Achilles](./writing-tests.md) explains what a test must contain, and [Test Commands](../cli/test-commands.md) the offline check (`achilles tests validate`) and `achilles tests new`.
+:::
+
 Both setups use f0_library's layout. The tests live under a **top-level `tests_source/` folder**: category folders (`cyber-hygiene`, `intel-driven`, `mitre-top10`, `phase-aligned`) inside it, and one folder per test in a category, named with its UUID:
 
 ```
@@ -26,7 +30,7 @@ security-tests/                  # your repository
 └── utils/                       # optional: shared build helpers
 ```
 
-The console checks out only `tests_source/`, `preludeorg-libraries/` and `utils/`. Anything else in the repository is not read. See [Custom Tests](./custom-tests#creating-a-custom-test) for what goes in a test folder and the metadata the indexer reads (a local folder has the categories at its top; a repository has them inside `tests_source/`).
+The console checks out only `tests_source/`, `preludeorg-libraries/` and `utils/`. Anything else in the repository is not read. See [Writing Tests for Achilles](./writing-tests.md) for what goes in a test folder and the metadata the console reads (a local folder has the categories at its top; a repository has them inside `tests_source/`).
 
 :::warning[Tests outside tests_source/]
 A repository with its category folders at the top, and no `tests_source/` folder, still syncs, but it lists **0 tests**. Settings, then Tests, then **Test library** shows `source_root_refused` on that source: the console found no usable `tests_source/` folder (missing, or a link). Move the category folders into `tests_source/`, push, and click **Sync**.
@@ -74,7 +78,12 @@ You can also combine the two settings: a private main library (`TESTS_REPO_URL` 
 
 ## Tokens
 
-Public repositories need no token. For a private one, create a read-only access token on your Git host and set it in `*_REPO_TOKEN`. The backend sends it to Git as HTTP Basic credentials, `<username>:<token>`. It tries the repository **without** the token first and uses the token only when anonymous access fails, so an expired token never breaks a public repository.
+Public repositories need no token. For a private one, create a read-only access token on your Git host and set it in `*_REPO_TOKEN`:
+
+- **GitHub**: a fine-grained personal access token limited to the repository, with the repository permission **Contents: read**, or a classic token authorised for your organization's SSO.
+- **GitLab**: a token with the `read_repository` scope whose user is a member of the project (a project access token is).
+
+The backend sends it to Git as HTTP Basic credentials, `<username>:<token>`. It tries the repository **without** the token first and uses the token only when anonymous access fails, so an expired token never breaks a public repository.
 
 Hosts want different user names. Set `*_REPO_USERNAME` when the default does not fit:
 
@@ -90,6 +99,10 @@ Tokens are sent only over `https://`:
 
 - A token on an `http://` own repository: the own repository is **not synced**, and the backend logs a warning.
 - A token on an `http://` main repository: the token is not used. Git stays on and syncs anonymously, with a warning.
+
+:::note[A valid token can still read as "not found"]
+GitHub and GitLab answer "repository not found" to a token that is valid but cannot read the repository, so the console shows **The test repository or branch was not found** for a token without access. Check the token's repository access. On GitHub: the repository list of a fine-grained token and its **Contents: read** permission, or the SSO authorisation of a classic token. On GitLab: the `read_repository` scope, and that the token's user is a member of the project.
+:::
 
 ### `GITHUB_TOKEN`
 
@@ -115,7 +128,7 @@ If `CUSTOM_TESTS_REPO_URL` and `TESTS_REPO_URL` name the same repository and bra
 
 **Sync** on the Tests page (`POST /api/browser/tests/sync`) pulls the main library, then your own repository, and re-reads every source. One repository failing does not stop the other: the answer says "Sync completed with errors", the failed repository keeps the tests it had, and the sync chip on the Tests page shows that source in error (hover it for every source). Sync fails as a whole only when every repository fails. Sync status (`GET /api/browser/tests/sync/status`) lists each source in `sources`: its repository (without credentials), branch, commit, last sync time, status and test count.
 
-A failed source carries one fixed reason, never Git's own message: **The test repository rejected the credentials**, **Could not reach the test repository**, **The test repository or branch was not found** or **The sync failed**. A repository whose sync failed keeps its last published-version check: it never reads as freshly checked.
+A failed source carries one fixed reason, never Git's own message: **The test repository rejected the credentials**, **Could not reach the test repository**, **The test repository or branch was not found** or **The sync failed**. A token that is valid but cannot read a private repository shows as not found (see Tokens). A repository whose sync failed keeps its last published-version check: it never reads as freshly checked.
 
 Git error messages are cleaned of tokens before they are logged or shown.
 
@@ -129,7 +142,7 @@ When you move an install to another library (for example from f0_library to your
 2. Run the deploy script again, or restart the backend.
 3. Click **Sync** on the Tests page.
 4. Schedules and campaigns that use a test no source has any more now show **Not in the library**: see Tasks, then Schedules, and Tasks, then Campaigns. The backend also logs `[library] Not in the library: …` at start-up and after each sync.
-5. Open Settings, then Tests, then **Test library** to see the sources, the problems found in your tests and **Not in the library**. Each schedule and campaign there links to its page; build folders left from tests no source has are listed by UUID, without a link.
+5. Open Settings, then Tests, then **Test library** to see the sources, the problems found in your tests and **Not in the library**. Schedule and campaign entries there link to the **Schedules** and **Campaigns** lists, not to each item; build folders left from tests no source has are listed by UUID, without a link.
 6. Pause or remove those schedules and campaigns, or add the tests back to your repository and sync again.
 7. Rebuild the tests from the new library, because earlier builds came from the old one.
 

@@ -22,6 +22,8 @@ Custom tests live outside the Git clone, so a sync never touches them. In Docker
 
 ## Creating a Custom Test
 
+A custom test has the same files as a test in a repository. [Writing Tests for Achilles](./writing-tests.md) is the full guide: the metadata header, the README and score, exit codes, multi-stage tests, embedding, builds and signing. Check a folder offline with [`achilles tests validate`](../cli/test-commands.md) before you copy it in.
+
 ### Directory Structure
 
 A test is a folder **named with its UUID**, inside one of the category folders `cyber-hygiene`, `intel-driven`, `mitre-top10` or `phase-aligned`:

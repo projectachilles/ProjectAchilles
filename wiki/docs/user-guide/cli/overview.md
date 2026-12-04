@@ -44,6 +44,57 @@ curl -fsSL https://bun.sh/install | bash
 
 ## Installation
 
+### Release binaries
+
+Every ProjectAchilles release from v2.13.0 on (the `v*` tags; agent releases are separate and do not carry these) publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download the binary for your platform and `SHA256SUMS` from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
+
+| Platform | Asset |
+|----------|-------|
+| Linux x64 / arm64 | `achilles-cli-linux-x64`, `achilles-cli-linux-arm64` |
+| macOS Intel / Apple silicon | `achilles-cli-darwin-x64`, `achilles-cli-darwin-arm64` |
+| Windows x64 | `achilles-cli-windows-x64.exe` |
+
+#### Linux
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x achilles-cli-linux-x64
+sudo mv achilles-cli-linux-x64 /usr/local/bin/achilles
+achilles tests validate --help
+```
+
+#### macOS
+
+The binaries are unsigned, so Gatekeeper blocks a downloaded copy until you clear the quarantine flag.
+
+```bash
+grep achilles-cli-darwin-arm64 SHA256SUMS | shasum -a 256 -c
+chmod +x achilles-cli-darwin-arm64
+xattr -d com.apple.quarantine achilles-cli-darwin-arm64
+sudo mv achilles-cli-darwin-arm64 /usr/local/bin/achilles
+achilles tests validate --help
+```
+
+Use `achilles-cli-darwin-x64` on an Intel Mac, in every line. The `grep` keeps only the binary's own line, because older macOS versions of `shasum` have no `--ignore-missing`. When the file carries no quarantine flag (a copy made with `curl`, for example), `xattr -d` prints a `No such xattr` error: that is harmless, carry on.
+
+#### Windows (PowerShell)
+
+The binary is unsigned, so SmartScreen may warn: choose More info, then Run anyway, or run `Unblock-File` as below.
+
+```powershell
+# Compare the hash with the line for this file in SHA256SUMS
+(Get-FileHash .\achilles-cli-windows-x64.exe -Algorithm SHA256).Hash
+Select-String achilles-cli-windows-x64.exe SHA256SUMS
+Unblock-File .\achilles-cli-windows-x64.exe
+.\achilles-cli-windows-x64.exe tests validate --help
+```
+
+Put the folder holding the `.exe` on your `PATH` to call it as `achilles-cli-windows-x64` from anywhere (rename it to `achilles.exe` if you prefer).
+
+The `achilles tests` commands run offline and need no server URL or sign-in.
+
+### From source
+
 ```bash
 # Clone the repository (if you haven't already)
 git clone <repo-url> ProjectAchilles
@@ -99,6 +150,7 @@ bun dist/achilles.js --version
 | `risk` | | Risk acceptance workflow management |
 | `users` | | List team members and pending invitations (changes are made in the web console) |
 | `deploy` | | Unified deployment TUI — guided multi-target deploys (interactive or headless) |
+| `tests` | | Check your own test repository offline (`validate`) and start a new test from an existing one (`new`). See [Test Commands](./test-commands.md) |
 | `help` | `h` | Show help |
 | `chat` | | Launch AI conversational agent |
 
