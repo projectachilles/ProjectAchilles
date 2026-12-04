@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import crypto from 'crypto';
+import { execFileSync } from 'child_process';
 import { newTest, NewTestError } from '../tests/newTest.js';
 import { validateLibrary } from '../tests/validate.js';
 import { parseArgs, dispatch } from '../commands/registry.js';
@@ -88,6 +89,18 @@ describe('newTest', () => {
     fs.symlinkSync('/etc/hostname', path.join(target(r), OLD, 'link'));
     expect(() => newTest({ category: 'mitre-top10', from: OLD, root: r })).toThrow(/symlink/i);
     expect(fs.readdirSync(target(r))).toEqual([OLD]);
+  });
+
+  it.skipIf(process.platform === 'win32')('a special file anywhere, a skipped build/ folder included, is refused and nothing is written', () => {
+    for (const where of [[], ['build'], ['build', 'deep']]) {
+      fs.rmSync(path.join(tmp, 'repo'), { recursive: true, force: true });
+      const r = repo();
+      const dir = path.join(target(r), OLD, ...where);
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync('mkfifo', [path.join(dir, 'pipe')]);
+      expect(() => newTest({ category: 'mitre-top10', from: OLD, root: r })).toThrow(/neither a file nor a folder/);
+      expect(fs.readdirSync(target(r))).toEqual([OLD]);
+    }
   });
 
   it('skips and lists binaries, build/ and build outputs', () => {

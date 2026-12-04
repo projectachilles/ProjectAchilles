@@ -94,7 +94,7 @@ export function newTest(opts: NewTestOptions): NewTestResult {
       const st = fs.lstatSync(abs);
       if (st.isSymbolicLink()) throw new NewTestError(`The source has a symlink (${rel}); copy refused, nothing was written`);
       if (st.isDirectory()) {
-        if (name === 'build') { skipped.push(rel); markSymlinks(abs); continue; }
+        if (name === 'build') { skipped.push(rel); checkSkipped(abs); continue; }
         entries.push({ rel, abs, dir: true });
         walk(abs, rel);
       } else if (st.isFile()) {
@@ -106,13 +106,16 @@ export function newTest(opts: NewTestOptions): NewTestResult {
       }
     }
   };
-  // A skipped folder is still checked for symlinks: "anywhere in the source".
-  const markSymlinks = (dir: string): void => {
+  // A skipped folder is still checked, by the walk's own rule: a symlink or
+  // a special file anywhere in the source refuses the copy.
+  const checkSkipped = (dir: string): void => {
     for (const name of fs.readdirSync(dir)) {
       const abs = path.join(dir, name);
+      const rel = path.relative(found.dir, abs).split(path.sep).join('/');
       const st = fs.lstatSync(abs);
-      if (st.isSymbolicLink()) throw new NewTestError(`The source has a symlink (${path.relative(found.dir, abs).split(path.sep).join('/')}); copy refused, nothing was written`);
-      if (st.isDirectory()) markSymlinks(abs);
+      if (st.isSymbolicLink()) throw new NewTestError(`The source has a symlink (${rel}); copy refused, nothing was written`);
+      if (st.isDirectory()) checkSkipped(abs);
+      else if (!st.isFile()) throw new NewTestError(`The source has something that is neither a file nor a folder (${rel}); copy refused`);
     }
   };
   walk(found.dir, '');
