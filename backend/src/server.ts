@@ -21,9 +21,10 @@ import { describeRoleMap } from './services/auth/roleMapping.js';
 import type { AuthConfig, OidcConfig } from './services/auth/authConfig.js';
 import { findOrgKeyedData, oidcOrgVerdict } from './services/auth/orgKeyedData.js';
 import { getDatabase } from './services/agent/database.js';
+import { logMissingReferences } from './services/browser/missingTests.js';
 import { createAuthRouter, logSafeUrl } from './api/auth.routes.js';
 import { getSharedOidcClient } from './services/auth/oidcClient.js';
-import { createBrowserRouter } from './api/browser.routes.js';
+import { createBrowserRouter, getIndexedUuids } from './api/browser.routes.js';
 import analyticsRoutes from './api/analytics.routes.js';
 import { createTestsRouter } from './api/tests.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
@@ -423,6 +424,7 @@ async function startServer() {
     buildService,
   });
   app.use('/api/browser', browserRouter);
+  logMissingReferences(getDatabase, getIndexedUuids, () => buildService.listBuiltUuids());
 
   // Analytics module - Settings-based auth (Elasticsearch)
   app.use('/api/analytics', analyticsRoutes);

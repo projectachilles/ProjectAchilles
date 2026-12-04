@@ -33,6 +33,11 @@ const __dirname = path.dirname(__filename);
 
 // Module-level state (initialized by createBrowserRouter)
 let testIndexer: TestIndexer | null = null;
+
+/** Uuids of the tests some source lists now (empty before a router exists). */
+export function getIndexedUuids(): Set<string> {
+  return new Set((testIndexer?.getAllTests() ?? []).map(t => t.uuid));
+}
 let gitSyncService: GitSyncService | null = null;
 let ownSyncService: GitSyncService | null = null;
 let githubMetadataService: GitHubMetadataService | null = null;
@@ -91,9 +96,6 @@ export function createBrowserRouter(options: {
     run(ownGithubMetadataService, all.filter(t => t.source === 'own'));
   };
 
-  /** Uuids of the tests some source lists now. */
-  const indexedUuids = (): Set<string> => new Set((testIndexer?.getAllTests() ?? []).map(t => t.uuid));
-
   // Initial scan on startup (if tests directory exists)
   console.log(`Scanning tests from ${options.testSources.length} source(s)`);
   try {
@@ -106,7 +108,6 @@ export function createBrowserRouter(options: {
     console.warn('⚠ Tests directory not found - browser module will have no tests available');
     console.warn('  Tests will be available after sync completes');
   }
-  logMissingReferences(getDatabase, indexedUuids, () => options.buildService?.listBuiltUuids() ?? []);
 
   // ============ SYNC ENDPOINTS ============
 
@@ -212,7 +213,7 @@ export function createBrowserRouter(options: {
     const orgId = listOrgScope(req);
     const canBuilds = hasRequestPermission(req, 'tests:builds:read');
     const full = findMissingReferences(
-      getDatabase(), indexedUuids(), canBuilds ? options.buildService?.listBuiltUuids() ?? [] : [], orgId,
+      getDatabase(), getIndexedUuids(), canBuilds ? options.buildService?.listBuiltUuids() ?? [] : [], orgId,
     );
     const report: MissingReport = {
       schedules: hasRequestPermission(req, 'endpoints:schedules:read') ? full.schedules : [],
@@ -272,7 +273,7 @@ export function createBrowserRouter(options: {
         sanitizeLibraryGitError(err instanceof Error ? err.message : String(err)));
     }
 
-    logMissingReferences(getDatabase, indexedUuids, () => options.buildService?.listBuiltUuids() ?? []);
+    logMissingReferences(getDatabase, getIndexedUuids, () => options.buildService?.listBuiltUuids() ?? []);
 
     // Reload agent test catalog so new tests are available for enrichment
     initCatalog(options.testSources);

@@ -31,6 +31,7 @@ vi.mock('../../services/browser/testIndexer.js', () => ({
 }));
 
 const initCatalogSpy = vi.fn();
+vi.mock('../../services/browser/missingTests.js', () => ({ logMissingReferences: vi.fn() }));
 vi.mock('../../services/agent/test-catalog.service.js', () => ({ initCatalog: (...a: unknown[]) => initCatalogSpy(...a) }));
 
 const { createBrowserRouter } = await import('../browser.routes.js');
