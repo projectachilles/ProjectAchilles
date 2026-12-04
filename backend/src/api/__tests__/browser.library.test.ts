@@ -103,7 +103,7 @@ describe('GET /api/browser/library', () => {
     fs.writeFileSync(path.join(mainDir, 'KIT_VERSION'), '3\n');
     const res = await request(makeApp()).get('/api/browser/library');
     expect(res.status).toBe(200);
-    const r = res.body;
+    const r = res.body.data;
     expect(r.minKitVersion).toBe(1);
     expect(r.sources.map((s: any) => s.kind)).toEqual(['folder', 'own', 'main']);
     expect(r.sources[0]).toMatchObject({ kitVersion: null, kitOutdated: false, layout: [{ code: 'source_root_refused', path: '' }] });
@@ -122,38 +122,38 @@ describe('GET /api/browser/library', () => {
 
   it('failure message only with tests:builds:create', async () => {
     let res = await request(makeApp()).get('/api/browser/library');
-    const without = res.body.problems.find((p: any) => p.uuid === 'u-c').buildFailure;
+    const without = res.body.data.problems.find((p: any) => p.uuid === 'u-c').buildFailure;
     expect(without).toEqual({ failedAt: '2026-12-01T10:00:00.000Z' });
     expect('message' in without).toBe(false);
     canBuild = true;
     res = await request(makeApp()).get('/api/browser/library');
-    expect(res.body.problems.find((p: any) => p.uuid === 'u-c').buildFailure)
+    expect(res.body.data.problems.find((p: any) => p.uuid === 'u-c').buildFailure)
       .toEqual({ failedAt: '2026-12-01T10:00:00.000Z', message: 'go build: boom' });
   });
 
   it('no source url carries userinfo', async () => {
     const res = await request(makeApp()).get('/api/browser/library');
-    expect(JSON.stringify(res.body)).not.toContain('secret');
-    expect(res.body.sources[1].url).toBe('https://git.example.com/o/own.git');
+    expect(JSON.stringify(res.body.data)).not.toContain('secret');
+    expect(res.body.data.sources[1].url).toBe('https://git.example.com/o/own.git');
   });
 
   it('kitOutdated for an own repository without KIT_VERSION', async () => {
     const res = await request(makeApp()).get('/api/browser/library');
-    expect(res.body.sources[1]).toMatchObject({ kitVersion: null, kitOutdated: true });
-    expect(res.body.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: true });
+    expect(res.body.data.sources[1]).toMatchObject({ kitVersion: null, kitOutdated: true });
+    expect(res.body.data.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: true });
   });
 
   it('the default f0_library is not outdated while it carries no KIT_VERSION', async () => {
     const key = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
     const res = await request(makeApp({ mainRepoKey: key })).get('/api/browser/library');
-    expect(res.body.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: false });
-    expect(res.body.sources[1].kitOutdated).toBe(true);
+    expect(res.body.data.sources[2]).toMatchObject({ kitVersion: null, kitOutdated: false });
+    expect(res.body.data.sources[1].kitOutdated).toBe(true);
   });
 
   it('problems only lists tests with a warning or a failure', async () => {
     const res = await request(makeApp()).get('/api/browser/library');
-    const ids = res.body.problems.map((p: any) => p.uuid);
+    const ids = res.body.data.problems.map((p: any) => p.uuid);
     expect(ids).not.toContain('u-d');
-    expect(res.body.problems.find((p: any) => p.uuid === 'u-c')).toMatchObject({ warnings: [] });
+    expect(res.body.data.problems.find((p: any) => p.uuid === 'u-c')).toMatchObject({ warnings: [] });
   });
 });

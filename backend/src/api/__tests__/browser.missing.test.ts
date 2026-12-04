@@ -63,16 +63,16 @@ describe('GET /api/browser/library/missing', () => {
     perms = new Set(['endpoints:tasks:read', 'tests:builds:read']);
     const res = await request(makeApp()).get('/api/browser/library/missing');
     expect(res.status).toBe(200);
-    expect(res.body.schedules).toEqual([]);
-    expect(res.body.campaigns).toEqual([{ id: 'c1', name: 'C', missingTestUuids: ['gone'] }]);
-    expect(res.body.builds).toEqual(['orphan']);
+    expect(res.body.data.schedules).toEqual([]);
+    expect(res.body.data.campaigns).toEqual([{ id: 'c1', name: 'C', missingTestUuids: ['gone'] }]);
+    expect(res.body.data.builds).toEqual(['orphan']);
   });
 
   it('shows schedules with the permission, and hides campaigns and builds without theirs', async () => {
     perms = new Set(['endpoints:schedules:read']);
     const res = await request(makeApp()).get('/api/browser/library/missing');
-    expect(res.body.schedules).toHaveLength(1);
-    expect(res.body.campaigns).toEqual([]);
-    expect(res.body.builds).toEqual([]);
+    expect(res.body.data.schedules).toHaveLength(1);
+    expect(res.body.data.campaigns).toEqual([]);
+    expect(res.body.data.builds).toEqual([]);
   });
 });

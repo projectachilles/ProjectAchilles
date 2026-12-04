@@ -201,7 +201,7 @@ export function createBrowserRouter(options: {
     problems.sort(byNameThenUuid);
 
     const report: LibraryReport = { minKitVersion: MIN_KIT_VERSION, sources, overrides, problems };
-    res.json(report);
+    res.json({ success: true, data: report });
   }));
 
   /**
@@ -220,7 +220,7 @@ export function createBrowserRouter(options: {
       campaigns: hasRequestPermission(req, 'endpoints:tasks:read') ? full.campaigns : [],
       builds: canBuilds ? full.builds : [],
     };
-    res.json(report);
+    res.json({ success: true, data: report });
   }));
 
   /**

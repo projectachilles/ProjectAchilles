@@ -109,7 +109,7 @@ export const browserApi = {
   // Schedules, campaigns and builds that refer to tests no library source lists
   async getMissingReferences(): Promise<MissingReport> {
     const response = await apiClient.get('/browser/library/missing');
-    return response.data;
+    return response.data.data;
   },
 
   // Published / synced / built version of every test
