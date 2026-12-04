@@ -98,3 +98,10 @@ jobs:
 
       - name: Run tests
         run: bun run test
+
+      # The release compiles the CLI into binaries; prove the compile works and
+      # the binary starts (the backend files it imports must be bundled).
+      - name: Compile and smoke test
+        run: |
+          bun build bin/achilles.ts --compile --target=bun-linux-x64 --outfile achilles-cli-linux-x64
+          ./achilles-cli-linux-x64 tests validate --help

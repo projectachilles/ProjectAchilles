@@ -44,6 +44,35 @@ curl -fsSL https://bun.sh/install | bash
 
 ## Installation
 
+### Release binaries
+
+Each platform release publishes compiled `achilles` binaries that need no Bun and no clone of ProjectAchilles, for example to run `achilles tests validate` in an organization's CI. Download from the [releases page](https://github.com/projectachilles/ProjectAchilles/releases):
+
+| Platform | Asset |
+|----------|-------|
+| Linux x64 / arm64 | `achilles-cli-linux-x64`, `achilles-cli-linux-arm64` |
+| macOS Intel / Apple silicon | `achilles-cli-darwin-x64`, `achilles-cli-darwin-arm64` |
+| Windows x64 | `achilles-cli-windows-x64.exe` |
+
+Verify the download against `SHA256SUMS` from the same release, then put the binary on your `PATH`:
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS
+chmod +x achilles-cli-linux-x64
+sudo mv achilles-cli-linux-x64 /usr/local/bin/achilles
+achilles tests validate --help
+```
+
+On Windows, keep the `.exe` and add its folder to `PATH`. The macOS binaries are unsigned (ad-hoc at most), so Gatekeeper blocks a downloaded copy; clear the quarantine flag once:
+
+```bash
+xattr -d com.apple.quarantine achilles-cli-darwin-arm64
+```
+
+The `achilles tests` commands run offline and need no server URL or sign-in.
+
+### From source
+
 ```bash
 # Clone the repository (if you haven't already)
 git clone <repo-url> ProjectAchilles
