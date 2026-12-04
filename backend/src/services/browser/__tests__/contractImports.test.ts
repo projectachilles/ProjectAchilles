@@ -26,6 +26,11 @@ function importsOf(file: string): string[] {
   return out;
 }
 
+/** Code loaded at run time, which the static walk above cannot follow. */
+function dynamicLoads(src: string): string[] {
+  return src.match(/\bimport\s*\(|\brequire\s*\(|\bcreateRequire\b/g) ?? [];
+}
+
 describe('the library check imports a closed set of modules', () => {
   it('reaches only the allowlist', () => {
     const seen = new Set<string>();
@@ -44,5 +49,20 @@ describe('the library check imports a closed set of modules', () => {
       }
     }
     expect(seen.size).toBeGreaterThan(4);
+  });
+
+  it('no walked module loads code at run time (import() or require())', () => {
+    for (const file of ALLOWED) {
+      expect(dynamicLoads(fs.readFileSync(file, 'utf8')), `${file} loads code at run time`).toEqual([]);
+    }
+  });
+
+  it('the run-time load check sees every form', () => {
+    expect(dynamicLoads("const m = await import('./x.js');")).toHaveLength(1);
+    expect(dynamicLoads('const m = await import (name);')).toHaveLength(1);
+    expect(dynamicLoads("const fs = require('fs');")).toHaveLength(1);
+    expect(dynamicLoads('const r = createRequire(import.meta.url);')).toHaveLength(1);
+    expect(dynamicLoads("const y = require ('y');")).toHaveLength(1);
+    expect(dynamicLoads("import * as fs from 'fs';\nconst required = 1;")).toEqual([]);
   });
 });
