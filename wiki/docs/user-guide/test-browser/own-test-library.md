@@ -11,7 +11,26 @@ An organization can keep its security tests in its own Git repository. There are
 1. **Replace f0_library.** Point `TESTS_REPO_URL` at your repository. The console reads only your tests.
 2. **Add your repository beside f0_library.** Keep f0_library and set `CUSTOM_TESTS_REPO_URL` to your repository. The console reads both and merges them into one library.
 
-Both use the same repository layout as f0_library: category folders (`cyber-hygiene`, `intel-driven`, `mitre-top10`, `phase-aligned`) holding one folder per test, named with its UUID. See [Custom Tests](./custom-tests#creating-a-custom-test) for the layout and the metadata the indexer reads.
+## Repository layout
+
+Both setups use f0_library's layout. The tests live under a **top-level `tests_source/` folder**: category folders (`cyber-hygiene`, `intel-driven`, `mitre-top10`, `phase-aligned`) inside it, and one folder per test in a category, named with its UUID:
+
+```
+security-tests/                  # your repository
+├── tests_source/                # the console reads tests from here only
+│   └── intel-driven/
+│       └── 3f6c1a2e-8b4d-4c5e-9a7f-1d2e3f4a5b6c/
+│           ├── 3f6c1a2e-8b4d-4c5e-9a7f-1d2e3f4a5b6c.go
+│           └── README.md
+├── preludeorg-libraries/        # optional: shared Go code the tests import
+└── utils/                       # optional: shared build helpers
+```
+
+The console checks out only `tests_source/`, `preludeorg-libraries/` and `utils/`. Anything else in the repository is not read. See [Custom Tests](./custom-tests#creating-a-custom-test) for what goes in a test folder and the metadata the indexer reads (a local folder has the categories at its top; a repository has them inside `tests_source/`).
+
+:::warning[Tests outside tests_source/]
+A repository with its category folders at the top, and no `tests_source/` folder, still syncs, but it lists **0 tests**. Settings, then Tests, then **Test library** shows `source_root_refused` on that source: the console found no usable `tests_source/` folder (missing, or a link). Move the category folders into `tests_source/`, push, and click **Sync**.
+:::
 
 Settings are environment variables on the backend. Restart the backend after changing them.
 
@@ -94,7 +113,9 @@ If `CUSTOM_TESTS_REPO_URL` and `TESTS_REPO_URL` name the same repository and bra
 
 ## What Sync does
 
-**Sync** on the Tests page (`POST /api/browser/tests/sync`) pulls the main library, then your own repository, and re-reads every source. One repository failing does not stop the other: the answer says "Sync completed with errors", and the failed repository keeps the tests it had. Sync fails as a whole only when every repository fails. Sync status (`GET /api/browser/tests/sync/status`) lists each source in `sources`: its repository (without credentials), branch, commit, last sync time, status and test count.
+**Sync** on the Tests page (`POST /api/browser/tests/sync`) pulls the main library, then your own repository, and re-reads every source. One repository failing does not stop the other: the answer says "Sync completed with errors", the failed repository keeps the tests it had, and the sync chip on the Tests page shows that source in error (hover it for every source). Sync fails as a whole only when every repository fails. Sync status (`GET /api/browser/tests/sync/status`) lists each source in `sources`: its repository (without credentials), branch, commit, last sync time, status and test count.
+
+A failed source carries one fixed reason, never Git's own message: **The test repository rejected the credentials**, **Could not reach the test repository**, **The test repository or branch was not found** or **The sync failed**. A repository whose sync failed keeps its last published-version check: it never reads as freshly checked.
 
 Git error messages are cleaned of tokens before they are logged or shown.
 
@@ -108,7 +129,7 @@ When you move an install to another library (for example from f0_library to your
 2. Run the deploy script again, or restart the backend.
 3. Click **Sync** on the Tests page.
 4. Schedules and campaigns that use a test no source has any more now show **Not in the library**: see Tasks, then Schedules, and Tasks, then Campaigns. The backend also logs `[library] Not in the library: …` at start-up and after each sync.
-5. Open Settings, then Tests, then **Test library** to see the sources, the problems found in your tests and **Not in the library**, with a link to each schedule, campaign or test.
+5. Open Settings, then Tests, then **Test library** to see the sources, the problems found in your tests and **Not in the library**. Each schedule and campaign there links to its page; build folders left from tests no source has are listed by UUID, without a link.
 6. Pause or remove those schedules and campaigns, or add the tests back to your repository and sync again.
 7. Rebuild the tests from the new library, because earlier builds came from the old one.
 

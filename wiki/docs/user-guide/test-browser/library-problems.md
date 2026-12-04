@@ -10,6 +10,13 @@ When your organization uses [its own test library](./own-test-library.md), the c
 
 The report is available at `GET /api/browser/library` for anyone who can read the test library. The same report is shown in Settings, then Tests, in the **Test library** card: sources, overrides, problems (each code links to its entry below) and **Not in the library**.
 
+The card's status says how urgent the report is:
+
+- **Sync failed** (red): a source's last sync failed.
+- **Needs attention** (amber): a problem, a layout finding or an outdated kit in your own repository or the local folder.
+- **OK**: findings about the main library (f0_library) only. They are still listed, but you do not author that library.
+- **No problems**: nothing to report.
+
 ## Where the report comes from
 
 - **Sources.** One entry per source (folder, own repository, main library), with its sync state, commit, test count, kit version and layout findings.
@@ -23,7 +30,7 @@ The report is available at `GET /api/browser/library` for anyone who can read th
 | <a id="uuid_outside_category"></a>`uuid_outside_category` | A test folder (named by UUID) sits at the top of the repository while other folders are categories. The console reads tests inside category folders only. | Move the folder into a category folder such as `intel-driven/`. |
 | <a id="near_category_name"></a>`near_category_name` | A folder looks like a category but is spelled differently (for example `Intel_Driven`). | Rename it to the exact category name, lowercase with hyphens. |
 | <a id="near_uuid_name"></a>`near_uuid_name` | A folder name is 32 to 40 hex digits and hyphens but is not a valid UUID (wrong length or hyphen placement), so it is not read as a test. | Rename it to the test's exact UUID. |
-| <a id="source_root_refused"></a>`source_root_refused` | The source's root folder does not exist, is unreadable, or is not accepted as a test source: for a Git source, a root that is a symbolic link or lies outside the clone. | Check that the repository synced and that its root is a real folder inside the repository, not a link. |
+| <a id="source_root_refused"></a>`source_root_refused` | The source's root folder does not exist, is unreadable, or is not accepted as a test source: for a Git source, a repository with no top-level `tests_source/` folder, or one where it is a symbolic link or lies outside the clone. The source lists no tests. | Check that the repository synced, and that its tests are under a top-level `tests_source/` folder that is a real folder, not a link. See [Your Own Test Library](./own-test-library#repository-layout). |
 
 ## Test warnings
 
