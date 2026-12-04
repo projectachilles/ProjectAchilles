@@ -416,6 +416,7 @@ async function startServer() {
     testsSourcePath,         // git sync scope (upstream path only)
     gitSync: gitSyncService,
     ownSync: library.ownSync,
+    mainRepoKey: libraryConfig.main?.key,
     githubMetadata,
     ownGithubMetadata,
     testVersions,

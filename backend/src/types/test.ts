@@ -119,3 +119,23 @@ export interface LibrarySourceStatus {
   error: string | null;
   testCount: number;
 }
+
+export type LayoutFindingCode = 'uuid_outside_category' | 'near_category_name' | 'near_uuid_name' | 'source_root_refused';
+export type TestWarningCode =
+  | 'no_main_go' | 'no_metadata_header' | 'id_mismatch' | 'no_overview' | 'no_score'
+  | 'kit_marker_below_min' | 'embeds_left_out';
+
+/** `GET /api/browser/library` */
+export interface LibraryReport {
+  minKitVersion: number;
+  sources: Array<LibrarySourceStatus & {
+    kitVersion: number | null;
+    kitOutdated: boolean;
+    layout: Array<{ code: LayoutFindingCode; path: string }>;
+  }>;
+  overrides: Array<{ uuid: string; name: string; winner: TestSourceProvenance; hidden: TestSourceProvenance }>;
+  problems: Array<{
+    uuid: string; name: string; source: TestSourceProvenance; warnings: TestWarningCode[];
+    buildFailure: { failedAt: string; message?: string } | null;
+  }>;
+}

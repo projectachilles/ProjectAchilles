@@ -3,7 +3,7 @@
 import { Router, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
+import { requireClerkAuth, requirePermission, hasRequestPermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
 import { CheckBusyError, checkErrorCategory, getTestVersionsService } from '../services/browser/testVersions.service.js';
@@ -15,12 +15,14 @@ import type {
 } from '../types/testVersion.js';
 import { FileService } from '../services/browser/fileService.js';
 import { GitSyncService, SyncStatus } from '../services/browser/gitSyncService.js';
-import { sanitizeLibraryGitError } from '../services/browser/librarySources.js';
-import { redactRepoUrl } from '../services/browser/repoCredentials.js';
+import { sanitizeLibraryGitError, DEFAULT_TESTS_REPO_URL } from '../services/browser/librarySources.js';
+import { MIN_KIT_VERSION, readKitVersion } from '../services/browser/kitVersion.js';
+import { readBuildFailure } from '../services/tests/lastBuildFailure.js';
+import { redactRepoUrl, normalizeRepo } from '../services/browser/repoCredentials.js';
 import { GitHubMetadataService, parseGitHubRepo } from '../services/browser/githubMetadataService.js';
 import { initCatalog } from '../services/agent/test-catalog.service.js';
 import { extractOverview } from '../services/browser/overviewExtractor.js';
-import type { TestSource, TestOverview, TestMetadata, TestSourceProvenance, LibrarySourceStatus } from '../types/test.js';
+import type { TestSource, TestOverview, TestMetadata, TestSourceProvenance, LibrarySourceStatus, LibraryReport } from '../types/test.js';
 
 // Get __dirname equivalent in ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -44,6 +46,8 @@ export function createBrowserRouter(options: {
   gitSync?: GitSyncService;
   /** The organization's own repository (synced beside the main library). */
   ownSync?: GitSyncService;
+  /** `normalizeRepo(url, branch)` of the main repository (for the f0_library kit exception). */
+  mainRepoKey?: string;
   githubMetadata?: GitHubMetadataService;
   /** Modification dates for tests of the own repository (github.com only). */
   ownGithubMetadata?: GitHubMetadataService;
@@ -129,6 +133,68 @@ export function createBrowserRouter(options: {
     repo('main', 'upstream', gitSyncService);
     return sources;
   };
+
+  /**
+   * GET /api/browser/library
+   * What the console shows an author about their library: sources (with kit
+   * version and layout findings), tests that override others, per-test problems.
+   */
+  router.get('/library', asyncHandler(async (req: Request, res: Response) => {
+    const indexer = testIndexer;
+    const findings = indexer?.getFindings() ?? { layout: [], tests: new Map() };
+    const listed = indexer?.getAllTests() ?? [];
+    const byUuid = new Map(listed.map(t => [t.uuid, t]));
+    const canSeeMessage = hasRequestPermission(req, 'tests:builds:create');
+    const byNameThenUuid = (a: { name: string; uuid: string }, b: { name: string; uuid: string }): number =>
+      a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid);
+
+    // Until f0_library carries KIT_VERSION it is not called outdated (Plan 2 removes this).
+    const defaultMainKey = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
+    const repoRoot = (kind: string): string | null =>
+      kind === 'own' ? ownSyncService?.getRepoPath() ?? null
+        : kind === 'main' ? gitSyncService?.getRepoPath() ?? null : null;
+
+    const sources: LibraryReport['sources'] = describeSources().map(s => {
+      const root = repoRoot(s.kind);
+      const kitVersion = root ? readKitVersion(root) : null;
+      const exempt = s.kind === 'folder' || (s.kind === 'main' && options.mainRepoKey === defaultMainKey);
+      return {
+        ...s,
+        kitVersion,
+        kitOutdated: exempt ? false : kitVersion === null || kitVersion < MIN_KIT_VERSION,
+        layout: findings.layout
+          .filter(f => f.provenance === s.provenance)
+          .map(({ code, path: p }) => ({ code, path: p })),
+      };
+    });
+
+    const overrides: LibraryReport['overrides'] = indexer
+      ? indexer.getOverrides().flatMap(o => {
+          const t = byUuid.get(o.uuid);
+          return t ? [{ uuid: o.uuid, name: t.name, winner: o.winner, hidden: o.hidden }] : [];
+        }).sort(byNameThenUuid)
+      : [];
+
+    const problems: LibraryReport['problems'] = [];
+    for (const t of listed) {
+      const warnings = findings.tests.get(t.uuid) ?? [];
+      const failure = readBuildFailure(t.uuid);
+      if (warnings.length === 0 && !failure) continue;
+      problems.push({
+        uuid: t.uuid,
+        name: t.name,
+        source: t.source ?? 'upstream',
+        warnings: [...warnings],
+        buildFailure: failure
+          ? (canSeeMessage ? { failedAt: failure.failedAt, message: failure.message } : { failedAt: failure.failedAt })
+          : null,
+      });
+    }
+    problems.sort(byNameThenUuid);
+
+    const report: LibraryReport = { minKitVersion: MIN_KIT_VERSION, sources, overrides, problems };
+    res.json(report);
+  }));
 
   /**
    * POST /api/browser/tests/sync
