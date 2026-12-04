@@ -44,6 +44,8 @@ export interface SyncStatus {
   status: 'synced' | 'syncing' | 'error' | 'never_synced';
   error?: string;
   testCount?: number;
+  /** Every test source, in precedence order (folder, own, main); absent on an older backend. */
+  sources?: LibrarySourceStatus[];
 }
 
 export interface ScoreBreakdown {

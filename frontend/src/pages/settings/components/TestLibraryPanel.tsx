@@ -4,17 +4,11 @@ import { Library } from 'lucide-react';
 import { browserApi } from '@/services/api/browser';
 import type { LibraryReport, MissingReport, LibrarySourceStatus } from '@/types/test';
 import { IntegrationCard, type IntegrationStatus } from './IntegrationCard';
+import { sourceLabel } from '@/lib/librarySource';
 import { timeAgo } from './timeAgo';
 import { codeUrl, LAYOUT_CODE_TEXT, WARNING_CODE_TEXT } from './libraryCodes';
 
 type Source = LibraryReport['sources'][number];
-
-function sourceLabel(s: Source): string {
-  if (s.kind === 'folder') return 'Local folder';
-  if (s.kind === 'own') return 'Your library';
-  const last = (s.url ?? '').split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
-  return last.replace(/\.git$/, '') || 'Main library';
-}
 
 const STATUS_TEXT: Record<LibrarySourceStatus['status'], string> = {
   synced: 'Synced', syncing: 'Syncing', error: 'Error', never_synced: 'Never synced',

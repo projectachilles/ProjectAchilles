@@ -9,6 +9,8 @@ interface FacetRailProps {
   showNotRunYet: boolean;
   showHasBinary: boolean;
   onChange: (patch: Partial<TestFilters>) => void;
+  /** Facet labels by provenance key; the key itself is shown without one. */
+  sourceLabels?: Record<string, string>;
 }
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -52,7 +54,7 @@ const VIEWS: Array<{ value: ViewFilter; label: string }> = [
   { value: 'recent', label: 'Recently viewed' },
 ];
 
-export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onChange }: FacetRailProps) {
+export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onChange, sourceLabels }: FacetRailProps) {
   return (
     <div className="flex flex-col gap-5">
       <div>
@@ -113,6 +115,21 @@ export function FacetRail({ counts, filters, showNotRunYet, showHasBinary, onCha
               onClick={() =>
                 onChange({ threatActor: filters.threatActor === a.value ? null : a.value })
               }
+            />
+          ))}
+        </div>
+      )}
+
+      {counts.sources && counts.sources.length > 1 && (
+        <div>
+          <SectionLabel>Source</SectionLabel>
+          {counts.sources.map((src) => (
+            <FacetRow
+              key={src.value}
+              label={sourceLabels?.[src.value] ?? src.value}
+              count={src.count}
+              active={filters.source === src.value}
+              onClick={() => onChange({ source: filters.source === src.value ? null : src.value })}
             />
           ))}
         </div>
