@@ -107,7 +107,18 @@ describe('TestLibraryPanel', () => {
     renderPanel();
     expect(await screen.findByRole('link', { name: /Schedule Nightly/ })).toHaveAttribute('href', '/tasks/schedules');
     expect(screen.getByRole('link', { name: /Campaign Q4/ })).toHaveAttribute('href', '/tasks/campaigns');
-    expect(screen.getByRole('link', { name: /b-uuid/ })).toHaveAttribute('href', '/tests/b-uuid');
+    expect(screen.getByText('b-uuid')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /b-uuid/ })).toBeNull();
+    expect(screen.getByText('Build folders left from tests no source has.')).toBeInTheDocument();
+  });
+
+  it('holds the report in a keyboard-scrollable region', async () => {
+    report.mockResolvedValue(base());
+    renderPanel();
+    const region = await screen.findByRole('region', { name: 'Test library report' });
+    expect(region).toHaveAttribute('tabindex', '0');
+    expect(region).toHaveClass('overflow-y-auto');
+    expect(within(region).getByRole('heading', { name: 'Sources' })).toBeInTheDocument();
   });
 
   it('says so when nothing is missing', async () => {

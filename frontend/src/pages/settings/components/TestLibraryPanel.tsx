@@ -88,11 +88,11 @@ function MissingSection({ missing }: { missing: MissingReport }) {
               {' '}uses {c.missingTestUuids.length} {c.missingTestUuids.length === 1 ? 'test' : 'tests'} the library does not have
             </li>
           ))}
+          {missing.builds.length > 0 && (
+            <li className="text-muted-foreground">Build folders left from tests no source has.</li>
+          )}
           {missing.builds.map((uuid) => (
-            <li key={`b-${uuid}`}>
-              <Link to={`/tests/${uuid}`} className="text-accent hover:underline">Build of {uuid}</Link>
-              {' '}is for a test the library does not have
-            </li>
+            <li key={`b-${uuid}`}><span className="font-mono text-xs">{uuid}</span></li>
           ))}
         </ul>
       )}
@@ -137,6 +137,7 @@ export function TestLibraryPanel() {
       defaultExpanded
       statusMessage={failed ? 'Unavailable' : hasProblem ? 'Needs attention' : report ? 'No problems' : 'Loading'}
     >
+      <div role="region" aria-label="Test library report" tabIndex={0} className="max-h-[70vh] overflow-y-auto">
       {failed && <p className="text-sm text-danger">Could not load the library report.</p>}
       {report && (
         <div className="space-y-5">
@@ -188,6 +189,7 @@ export function TestLibraryPanel() {
         </div>
       )}
       {missing && <div className="mt-5"><MissingSection missing={missing} /></div>}
+      </div>
     </IntegrationCard>
   );
 }
