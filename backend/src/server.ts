@@ -244,7 +244,7 @@ async function startServer() {
       repoUrl,
       branch: process.env.TESTS_REPO_BRANCH || 'main',
       localPath: process.env.TESTS_LOCAL_PATH || path.resolve(__dirname, '../../data/f0_library'),
-      githubToken: process.env.GITHUB_TOKEN,
+      credential: process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN, username: 'x-access-token' } : undefined,
     });
     // `<clone>/tests_source` is repository content, not an operator path: it
     // must stay a real folder inside the clone (checked on every use).
@@ -316,7 +316,7 @@ async function startServer() {
       repoUrl: agentRepoUrl,
       branch: process.env.AGENT_REPO_BRANCH || 'main',
       localPath: process.env.AGENT_LOCAL_PATH || path.resolve(__dirname, '../../data/agent-source'),
-      githubToken: process.env.GITHUB_TOKEN,
+      credential: process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN, username: 'x-access-token' } : undefined,
       sparseCheckoutPaths: ['agent'],
       sourceSubdir: 'agent',
     });

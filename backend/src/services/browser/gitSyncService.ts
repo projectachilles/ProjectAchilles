@@ -6,6 +6,7 @@ import { simpleGit, CleanOptions } from 'simple-git';
 import type { SimpleGit } from 'simple-git';
 import { isUsableSourceRoot } from './repositoryRoot.js';
 import { TreeTooLargeError } from './versionIdentity.js';
+import type { RepoCredential } from './repoCredentials.js';
 
 /**
  * Non-`git*` variables simple-git v4 also guards (mirrors `GitEnvKeys` in
@@ -52,7 +53,7 @@ export const MAX_TREE_LISTING_BYTES = 64 * 1024 * 1024;
 /** Every simple-git instance this service uses goes through here. */
 export function createGit(
   baseDir?: string,
-  githubToken?: string,
+  credential?: RepoCredential,
   extraEnv: Record<string, string> = {},
   /** Aborting it kills the running git command (simple-git's abort plugin). */
   abort?: AbortSignal,
@@ -66,14 +67,14 @@ export function createGit(
     allowEnvironment.push(key);
   }
 
-  if (!githubToken) {
+  if (!credential) {
     return simpleGit({ baseDir, allowEnvironment, ...(abort ? { abort } : {}) }).env(env);
   }
 
   // Keep credentials out of command arguments, repository remotes, and
   // simple-git's diagnostic-bearing task metadata. Git reads this config
   // only from the environment of the command-scoped child process.
-  const basicCredential = Buffer.from(`x-access-token:${githubToken}`, 'utf8').toString('base64');
+  const basicCredential = Buffer.from(`${credential.username}:${credential.token}`, 'utf8').toString('base64');
   env.GIT_CONFIG_COUNT = '1';
   env.GIT_CONFIG_KEY_0 = 'http.extraHeader';
   env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${basicCredential}`;
@@ -95,24 +96,33 @@ export function createGit(
  * Redact the configured credential in every representation this service sends
  * to Git, plus URL userinfo from clones created by older versions.
  */
-export function sanitizeGitError(message: string, githubToken?: string): string {
+export function sanitizeGitError(
+  message: string,
+  ...credentials: Array<RepoCredential | string | undefined>
+): string {
   const marker = '\u0000GIT_CREDENTIAL\u0000';
   let sanitized = message;
+  const values = new Set<string>();
 
-  if (githubToken) {
+  for (const entry of credentials) {
+    // A plain string is a GitHub token (the username every existing caller uses).
+    const credential: RepoCredential | undefined =
+      typeof entry === 'string' ? (entry ? { token: entry, username: 'x-access-token' } : undefined) : entry;
+    if (!credential?.token) continue;
+    const { token, username } = credential;
+
     const url = new URL('https://credential.invalid');
-    url.username = githubToken;
+    url.username = token;
 
-    const basicCredential = Buffer.from(`x-access-token:${githubToken}`, 'utf8').toString('base64');
+    const pair = `${username}:${token}`;
     const representations = [
-      githubToken,
+      token,
       url.username,
-      Buffer.from(githubToken, 'utf8').toString('base64'),
-      Buffer.from(githubToken, 'utf8').toString('base64url'),
-      basicCredential,
-      Buffer.from(`x-access-token:${githubToken}`, 'utf8').toString('base64url'),
+      Buffer.from(token, 'utf8').toString('base64'),
+      Buffer.from(token, 'utf8').toString('base64url'),
+      Buffer.from(pair, 'utf8').toString('base64'),
+      Buffer.from(pair, 'utf8').toString('base64url'),
     ];
-    const values = new Set<string>();
 
     for (const representation of representations) {
       for (const value of [representation, encodeURIComponent(representation)]) {
@@ -120,10 +130,10 @@ export function sanitizeGitError(message: string, githubToken?: string): string 
         values.add(value.replace(/%[0-9A-F]{2}/g, match => match.toLowerCase()));
       }
     }
+  }
 
-    for (const value of [...values].filter(Boolean).sort((a, b) => b.length - a.length)) {
-      sanitized = sanitized.split(value).join(marker);
-    }
+  for (const value of [...values].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    sanitized = sanitized.split(value).join(marker);
   }
 
   // Protect credentials left in an existing remote by an older deployment,
@@ -152,7 +162,7 @@ export interface GitSyncConfig {
   repoUrl: string;
   branch: string;
   localPath: string;
-  githubToken?: string;
+  credential?: RepoCredential;
   sparseCheckoutPaths?: string[];
   sourceSubdir?: string;
 }
@@ -181,6 +191,11 @@ export class GitSyncService {
   public repoExists(): boolean {
     const gitDir = path.join(this.config.localPath, '.git');
     return fs.existsSync(gitDir);
+  }
+
+  /** Redact this service's credential (and URL userinfo) from a git error message. */
+  public sanitize(message: string): string {
+    return sanitizeGitError(message, this.config.credential);
   }
 
   /** The configured remote URL (may carry credentials: never send it to a client as is). */
@@ -216,15 +231,15 @@ export class GitSyncService {
    * 401 to a bad token even for a public repository. Sent first, an expired
    * or revoked token would break the sync of a repository that needs no token.
    */
-  private async withTokenFallback<T>(run: (token?: string) => Promise<T>): Promise<T> {
+  private async withTokenFallback<T>(run: (credential?: RepoCredential) => Promise<T>): Promise<T> {
     try {
       return await run(undefined);
     } catch (error) {
-      if (!this.config.githubToken) {
+      if (!this.config.credential) {
         throw error;
       }
       console.log('  Anonymous access failed, retrying with the configured token...');
-      return run(this.config.githubToken);
+      return run(this.config.credential);
     }
   }
 
@@ -259,8 +274,8 @@ export class GitSyncService {
       }
 
       // Clone with sparse checkout - only download what we need
-      await this.withTokenFallback(async (token) => {
-        const git = createGit(undefined, token);
+      await this.withTokenFallback(async (credential) => {
+        const git = createGit(undefined, credential);
         await git.clone(this.config.repoUrl, this.config.localPath, [
           '--branch', this.config.branch,
           '--single-branch',
@@ -271,7 +286,7 @@ export class GitSyncService {
 
         // Configure sparse checkout to include only the requested paths.
         // This downloads the files, so it needs the same access as the clone.
-        const repoGit = createGit(this.config.localPath, token);
+        const repoGit = createGit(this.config.localPath, credential);
         await repoGit.raw(['sparse-checkout', 'set', ...sparsePaths]);
       });
 
@@ -280,7 +295,7 @@ export class GitSyncService {
       console.log(`✓ Repository cloned successfully (sparse checkout: ${sparsePaths.join(', ')})`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error during clone';
-      const sanitizedError = sanitizeGitError(errorMessage, this.config.githubToken);
+      const sanitizedError = this.sanitize(errorMessage);
       this.syncStatus = {
         ...this.syncStatus,
         status: 'error',
@@ -310,8 +325,8 @@ export class GitSyncService {
 
       // Fetch and reset to handle force pushes. The reset downloads the
       // changed files (partial clone), so it needs the same access as the fetch.
-      await this.withTokenFallback(async (token) => {
-        const remoteGit = createGit(this.config.localPath, token);
+      await this.withTokenFallback(async (credential) => {
+        const remoteGit = createGit(this.config.localPath, credential);
         await remoteGit.fetch(['--depth', '1']);
         await remoteGit.reset(['--hard', this.publishedRef()]);
       });
@@ -324,7 +339,7 @@ export class GitSyncService {
       console.log(`✓ Repository synced successfully (${this.syncStatus.commitHash?.substring(0, 7)})`);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error during pull';
-      const sanitizedError = sanitizeGitError(errorMessage, this.config.githubToken);
+      const sanitizedError = this.sanitize(errorMessage);
       this.syncStatus = {
         ...this.syncStatus,
         status: 'error',
@@ -352,8 +367,8 @@ export class GitSyncService {
         const sourceDir = path.join(this.config.localPath, this.config.sourceSubdir || sparsePaths[0]);
         if (!fs.existsSync(sourceDir)) {
           console.log(`  Sparse checkout missing ${this.config.sourceSubdir || sparsePaths[0]}, re-applying...`);
-          await this.withTokenFallback(async (token) => {
-            const repoGit = createGit(this.config.localPath, token);
+          await this.withTokenFallback(async (credential) => {
+            const repoGit = createGit(this.config.localPath, credential);
             await repoGit.raw(['sparse-checkout', 'set', ...sparsePaths]);
             await repoGit.checkout(this.config.branch);
           });
@@ -504,8 +519,8 @@ export class GitSyncService {
   public async fetchPublished(): Promise<string> {
     const branch = this.config.branch;
     await this.pointOriginAtConfiguredRepo();
-    await this.withTokenFallback(async (token) => {
-      const git = createGit(this.config.localPath, token);
+    await this.withTokenFallback(async (credential) => {
+      const git = createGit(this.config.localPath, credential);
       await git.fetch(['--depth', '1', 'origin', branch]);
     });
     return this.publishedRef();

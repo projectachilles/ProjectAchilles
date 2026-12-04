@@ -51,7 +51,7 @@ function createService(token?: string) {
     repoUrl: REPO_URL,
     branch: BRANCH,
     localPath: LOCAL_PATH,
-    githubToken: token,
+    credential: token ? { token, username: 'x-access-token' } : undefined,
   });
 }
 
@@ -162,6 +162,44 @@ describe('GitSyncService', () => {
       expect(authorization).not.toContain(token);
       const encodedCredential = authorization?.replace('Authorization: Basic ', '') || '';
       expect(Buffer.from(encodedCredential, 'base64').toString('utf8')).toBe(`x-access-token:${token}`);
+    });
+
+    it('basic auth uses the configured username', async () => {
+      mockExistsSync.mockReturnValue(false);
+      mockGitInstance.clone
+        .mockRejectedValueOnce(new Error('could not read Username'))
+        .mockResolvedValueOnce(undefined);
+      const svc = new GitSyncService({
+        repoUrl: REPO_URL, branch: BRANCH, localPath: LOCAL_PATH,
+        credential: { token: 'tok', username: 'oauth2' },
+      });
+      await svc.clone();
+      const envCalls = mockGitInstance.env.mock.calls as unknown as Array<[Record<string, string>]>;
+      const authEnv = envCalls.map(([env]) => env).find(env => env.GIT_CONFIG_VALUE_0);
+      expect(authEnv?.GIT_CONFIG_VALUE_0).toBe(
+        `Authorization: Basic ${Buffer.from('oauth2:tok', 'utf8').toString('base64')}`,
+      );
+    });
+
+    it('sanitizes every representation of username:token', () => {
+      const svc = new GitSyncService({
+        repoUrl: REPO_URL, branch: BRANCH, localPath: LOCAL_PATH,
+        credential: { token: 'tok/+=', username: 'oauth2' },
+      });
+      const pair = 'oauth2:tok/+=';
+      const forms = [
+        'tok/+=',
+        encodeURIComponent('tok/+='),
+        encodeURIComponent('tok/+=').toLowerCase(),
+        Buffer.from(pair).toString('base64'),
+        Buffer.from(pair).toString('base64url'),
+        encodeURIComponent(Buffer.from(pair).toString('base64')),
+      ];
+      for (const form of forms) {
+        const out = svc.sanitize(`failed ${form} here`);
+        expect(out).toBe('failed [TOKEN] here');
+      }
+      expect(svc.sanitize('https://u:p@host/x')).toBe('https://[TOKEN]@host/x');
     });
 
     it('sets status to syncing during clone, then synced', async () => {
