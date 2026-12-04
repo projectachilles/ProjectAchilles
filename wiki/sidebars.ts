@@ -75,6 +75,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/test-browser/building-signing',
             'user-guide/test-browser/test-versions',
             'user-guide/test-browser/custom-tests',
+            'user-guide/test-browser/own-test-library',
           ],
         },
         {

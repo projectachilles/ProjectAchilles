@@ -28,6 +28,8 @@ ProjectAchilles now supports **multiple test sources** and **auto-bootstraps** t
 | `TESTS_REPO_URL` | Required for any tests | Optional. Defaults to f0_library. Set to empty string (`TESTS_REPO_URL=`) to disable auto-sync |
 | `GITHUB_TOKEN` | Required alongside `TESTS_REPO_URL` | Still required while f0_library is **private**. Becomes optional once public |
 | `CUSTOM_TESTS_PATH` | N/A | Optional. Overrides the default `~/.projectachilles/custom-tests/` location |
+| `TESTS_REPO_TOKEN`, `TESTS_REPO_USERNAME` | N/A | Optional. Credential for a private main library. `GITHUB_TOKEN` is used instead only when `TESTS_REPO_TOKEN` is unset and the URL is https on github.com |
+| `CUSTOM_TESTS_REPO_URL`, `_BRANCH`, `_TOKEN`, `_USERNAME`, `_LOCAL_PATH` | N/A | Optional. An own Git repository read beside the main library (precedence: custom folder, own repository, main library). See `wiki/docs/user-guide/test-browser/own-test-library.md` |
 
 ### Working with custom tests
 
