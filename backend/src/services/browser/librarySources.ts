@@ -39,9 +39,8 @@ function protocolOf(url: string): string | null {
   }
 }
 
-function defaultUsername(url: string): string {
-  return repoHost(url) === 'github.com' ? 'x-access-token' : 'oauth2';
-}
+/** Operators set `*_USERNAME` for hosts that want another name (GitLab `oauth2`, Bitbucket `x-token-auth`). */
+const DEFAULT_USERNAME = 'x-access-token';
 
 export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDefaults): LibraryConfig {
   const warnings: string[] = [];
@@ -55,7 +54,7 @@ export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDe
     const explicit = env.TESTS_REPO_TOKEN;
     const label = redactRepoUrl(mainUrl);
     if (explicit) {
-      credential = { token: explicit, username: env.TESTS_REPO_USERNAME || defaultUsername(mainUrl) };
+      credential = { token: explicit, username: env.TESTS_REPO_USERNAME || DEFAULT_USERNAME };
     } else if (env.GITHUB_TOKEN) {
       if (protocolOf(mainUrl) === 'https:' && repoHost(mainUrl) === 'github.com') {
         credential = { token: env.GITHUB_TOKEN, username: 'x-access-token' };
@@ -102,7 +101,7 @@ export function resolveLibraryConfig(env: NodeJS.ProcessEnv, defaults: LibraryDe
         branch,
         localPath: env.CUSTOM_TESTS_REPO_LOCAL_PATH || defaults.ownClonePath,
         ...(token
-          ? { credential: { token, username: env.CUSTOM_TESTS_REPO_USERNAME || defaultUsername(ownUrl) } }
+          ? { credential: { token, username: env.CUSTOM_TESTS_REPO_USERNAME || DEFAULT_USERNAME } }
           : {}),
         key,
       };

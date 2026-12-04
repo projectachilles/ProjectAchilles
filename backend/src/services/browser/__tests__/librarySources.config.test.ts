@@ -45,6 +45,17 @@ describe('resolveLibraryConfig', () => {
     expect(http.main?.credential).toBeUndefined();
   });
 
+  it('username defaults to x-access-token on any host', () => {
+    const c = run({
+      TESTS_REPO_URL: 'https://gitlab.example.com/rt/lib.git',
+      TESTS_REPO_TOKEN: 'tok_SECRET_main',
+      CUSTOM_TESTS_REPO_URL: 'https://gitlab.example.com/rt/own.git',
+      CUSTOM_TESTS_REPO_TOKEN: 'tok_SECRET_own',
+    });
+    expect(c.main?.credential?.username).toBe('x-access-token');
+    expect(c.own?.credential?.username).toBe('x-access-token');
+  });
+
   it('TESTS_REPO_TOKEN wins over GITHUB_TOKEN', () => {
     const c = run({ TESTS_REPO_TOKEN: 'tok_SECRET_main', GITHUB_TOKEN: 'ghp_SECRET' });
     expect(c.main?.credential?.token).toBe('tok_SECRET_main');
@@ -89,7 +100,10 @@ describe('resolveLibraryConfig', () => {
     const c = run({ TESTS_REPO_URL: 'http://git.lan/lib', TESTS_REPO_TOKEN: 'tok_SECRET_main' });
     expect(c.main).not.toBeNull();
     expect(c.main?.credential).toBeUndefined();
-    expect(c.warnings.join('\n')).not.toContain('tok_SECRET_main');
+    expect(c.warnings).toHaveLength(1);
+    expect(c.warnings[0]).toContain('TESTS_REPO_TOKEN');
+    expect(c.warnings[0]).toContain('not used');
+    expect(c.warnings[0]).not.toContain('tok_SECRET_main');
   });
 
   it('ignores an own repository equal to the main one', () => {
