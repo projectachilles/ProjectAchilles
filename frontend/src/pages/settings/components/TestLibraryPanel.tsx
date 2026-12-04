@@ -4,7 +4,7 @@ import { Library } from 'lucide-react';
 import { browserApi } from '@/services/api/browser';
 import type { LibraryReport, MissingReport, LibrarySourceStatus } from '@/types/test';
 import { IntegrationCard, type IntegrationStatus } from './IntegrationCard';
-import { sourceLabel } from '@/lib/librarySource';
+import { labelsByProvenance, sourceLabel } from '@/lib/librarySource';
 import { timeAgo } from './timeAgo';
 import { codeUrl, LAYOUT_CODE_TEXT, WARNING_CODE_TEXT } from './libraryCodes';
 
@@ -94,6 +94,26 @@ function MissingSection({ missing }: { missing: MissingReport }) {
   );
 }
 
+/**
+ * The card's tone. A source in error is an error. Findings about the
+ * organization's own tests (the own repository, the local folder) ask for
+ * attention. Findings about the main library alone (f0_library's own
+ * warnings) are listed but leave the card OK (`listed`): the reader does not
+ * author that library.
+ */
+function cardTone(report: LibraryReport | null): 'error' | 'attention' | 'listed' | 'clean' {
+  if (!report) return 'clean';
+  if (report.sources.some((s) => s.status === 'error')) return 'error';
+  const authored = (provenance: string): boolean => provenance !== 'upstream';
+  const sourceFindings = (s: Source): boolean => s.kitOutdated || s.layout.length > 0;
+  if (
+    report.problems.some((p) => authored(p.source))
+    || report.sources.some((s) => authored(s.provenance) && sourceFindings(s))
+  ) return 'attention';
+  if (report.problems.length > 0 || report.sources.some(sourceFindings)) return 'listed';
+  return 'clean';
+}
+
 export function TestLibraryPanel() {
   const [report, setReport] = useState<LibraryReport | null>(null);
   const [missing, setMissing] = useState<MissingReport | null>(null);
@@ -119,8 +139,14 @@ export function TestLibraryPanel() {
 
   if (absent) return null;
 
-  const hasProblem = !!report && (report.problems.length > 0 || report.sources.some((s) => s.status === 'error' || s.kitOutdated || s.layout.length > 0));
-  const status: IntegrationStatus = failed || hasProblem ? 'error' : 'connected';
+  const tone = cardTone(report);
+  const status: IntegrationStatus = failed ? 'error' : tone === 'error' ? 'error' : tone === 'attention' ? 'warning' : 'connected';
+  const statusMessage = failed ? 'Unavailable'
+    : !report ? 'Loading'
+    : tone === 'error' ? 'Sync failed'
+    : tone === 'attention' ? 'Needs attention'
+    : tone === 'listed' ? 'OK' : 'No problems';
+  const labels = report ? labelsByProvenance(report.sources) : {};
 
   return (
     <IntegrationCard
@@ -129,7 +155,7 @@ export function TestLibraryPanel() {
       description="Sources, overrides and problems of the library the console reads tests from"
       status={status}
       defaultExpanded
-      statusMessage={failed ? 'Unavailable' : hasProblem ? 'Needs attention' : report ? 'No problems' : 'Loading'}
+      statusMessage={statusMessage}
     >
       <div role="region" aria-label="Test library report" tabIndex={0} className="max-h-[70vh] overflow-y-auto">
       {failed && <p className="text-sm text-danger">Could not load the library report.</p>}
@@ -147,7 +173,9 @@ export function TestLibraryPanel() {
               <h3 id="lib-overrides" className="text-sm font-semibold mb-2">Overrides</h3>
               <ul className="text-sm space-y-1">
                 {report.overrides.map((o) => (
-                  <li key={o.uuid}>{o.name}: the {o.winner} version is used, the {o.hidden} one is hidden</li>
+                  <li key={o.uuid}>
+                    {o.name}: the {labels[o.winner] ?? o.winner} version is used, the {labels[o.hidden] ?? o.hidden} one is hidden
+                  </li>
                 ))}
               </ul>
             </section>

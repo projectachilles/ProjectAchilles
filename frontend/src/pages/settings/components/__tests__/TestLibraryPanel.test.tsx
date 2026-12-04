@@ -140,4 +140,77 @@ describe('TestLibraryPanel', () => {
     renderPanel();
     expect(await screen.findByText('Could not load the library report.')).toBeInTheDocument();
   });
+
+  describe('card tone', () => {
+    const own = src({ kind: 'own', provenance: 'own', url: 'https://git.example.com/org/mine.git' });
+    const folder = src({ kind: 'folder', provenance: 'custom', url: null, branch: null, commitHash: null });
+    const main = src({ kind: 'main', provenance: 'upstream', url: 'https://github.com/org/f0_library.git' });
+
+    it('warnings about the main library alone leave the card OK, and are still listed', async () => {
+      report.mockResolvedValue(base({
+        sources: [own, { ...main, kitOutdated: true, kitVersion: null, layout: [{ code: 'near_uuid_name', path: 'abc' }] }],
+        problems: [{ uuid: 'u1', name: 'Upstream test', source: 'upstream', warnings: ['no_overview'], buildFailure: null }],
+      }));
+      renderPanel();
+      const badge = await screen.findByText('OK');
+      expect(badge.className).toContain('text-accent');
+      expect(screen.queryByText('Needs attention')).toBeNull();
+      expect(screen.getByRole('link', { name: 'no_overview' })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'near_uuid_name' })).toBeInTheDocument();
+    });
+
+    it('a problem in the own repository asks for attention, not an error', async () => {
+      report.mockResolvedValue(base({
+        sources: [own, main],
+        problems: [{ uuid: 'u1', name: 'Own test', source: 'own', warnings: ['no_score'], buildFailure: null }],
+      }));
+      renderPanel();
+      const badge = await screen.findByText('Needs attention');
+      expect(badge.className).toContain('text-warning');
+      expect(badge.className).not.toContain('text-danger');
+    });
+
+    it('a layout finding in the local folder asks for attention', async () => {
+      report.mockResolvedValue(base({
+        sources: [{ ...folder, layout: [{ code: 'near_category_name', path: 'Intel_Driven' }] }, main],
+      }));
+      renderPanel();
+      expect((await screen.findByText('Needs attention')).className).toContain('text-warning');
+    });
+
+    it('an outdated kit in the own repository asks for attention', async () => {
+      report.mockResolvedValue(base({ sources: [{ ...own, kitOutdated: true }, main] }));
+      renderPanel();
+      expect((await screen.findByText('Needs attention')).className).toContain('text-warning');
+    });
+
+    it('a source in error turns the card red, whichever source it is', async () => {
+      report.mockResolvedValue(base({
+        sources: [own, { ...main, status: 'error', error: 'Could not reach the test repository' }],
+      }));
+      renderPanel();
+      expect((await screen.findByText('Sync failed')).className).toContain('text-danger');
+    });
+
+    it('no findings at all reads No problems', async () => {
+      report.mockResolvedValue(base({ sources: [own, main] }));
+      renderPanel();
+      expect((await screen.findAllByText('No problems'))[0].className).toContain('text-accent');
+    });
+  });
+
+  it('names overrides by source label, not by key', async () => {
+    report.mockResolvedValue(base({
+      sources: [
+        src({ kind: 'own', provenance: 'own', url: 'https://git.example.com/org/mine.git' }),
+        src({ kind: 'main', provenance: 'upstream', url: 'https://github.com/org/f0_library.git' }),
+      ],
+      overrides: [{ uuid: 'u1', name: 'Shared test', winner: 'own', hidden: 'upstream' }],
+    }));
+    renderPanel();
+    const section = (await screen.findByRole('heading', { name: 'Overrides' })).closest('section')!;
+    expect(within(section).getByRole('listitem')).toHaveTextContent(
+      'Shared test: the Your library version is used, the f0_library one is hidden',
+    );
+  });
 });

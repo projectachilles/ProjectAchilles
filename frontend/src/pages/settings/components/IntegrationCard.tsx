@@ -3,7 +3,8 @@ import type { LucideIcon } from 'lucide-react';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export type IntegrationStatus = 'connected' | 'not-configured' | 'error';
+/** `warning`: works, but something needs the reader's attention (amber). */
+export type IntegrationStatus = 'connected' | 'not-configured' | 'warning' | 'error';
 
 interface IntegrationCardProps {
   icon: LucideIcon;
@@ -26,6 +27,11 @@ function StatusBadge({ status, message }: { status: IntegrationStatus; message?:
       bg: 'bg-raised border border-border',
       text: 'text-muted',
       label: message || 'Not configured',
+    },
+    warning: {
+      bg: 'bg-warning-dim border border-warning/30',
+      text: 'text-warning',
+      label: message || 'Needs attention',
     },
     error: {
       bg: 'bg-danger-dim border border-danger/30',
@@ -73,6 +79,7 @@ export function IntegrationCard({
             'flex items-center justify-center w-10 h-10 rounded-lg shrink-0',
             status === 'connected' && 'bg-accent-dim',
             status === 'not-configured' && 'bg-raised',
+            status === 'warning' && 'bg-warning-dim',
             status === 'error' && 'bg-danger-dim'
           )}
         >
@@ -81,6 +88,7 @@ export function IntegrationCard({
               'w-5 h-5',
               status === 'connected' && 'text-accent',
               status === 'not-configured' && 'text-muted-foreground',
+              status === 'warning' && 'text-warning',
               status === 'error' && 'text-danger'
             )}
           />
