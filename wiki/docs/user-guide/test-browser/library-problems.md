@@ -8,7 +8,7 @@ description: "What the library report says about your own test library, and how 
 
 When your organization uses [its own test library](./own-test-library.md), the console checks the library and reports what it finds: the sources it reads, tests that override others, and problems in individual tests. A problem never removes a test from the library. It tells you what to fix so the test is read correctly.
 
-The report is available at `GET /api/browser/library` for anyone who can read the test library. A view of it in Settings is coming.
+The report is available at `GET /api/browser/library` for anyone who can read the test library. The same report is shown in Settings, then Tests, in the **Test library** card: sources, overrides, problems (each code links to its entry below) and **Not in the library**.
 
 ## Where the report comes from
 
@@ -20,22 +20,22 @@ The report is available at `GET /api/browser/library` for anyone who can read th
 
 | Code | What it means | How to fix |
 |------|---------------|------------|
-| `uuid_outside_category` | A test folder (named by UUID) sits at the top of the repository while other folders are categories. The console reads tests inside category folders only. | Move the folder into a category folder such as `intel-driven/`. |
-| `near_category_name` | A folder looks like a category but is spelled differently (for example `Intel_Driven`). | Rename it to the exact category name, lowercase with hyphens. |
-| `near_uuid_name` | A folder name is 32 to 40 hex digits and hyphens but is not a valid UUID (wrong length or hyphen placement), so it is not read as a test. | Rename it to the test's exact UUID. |
-| `source_root_refused` | The source's root folder does not exist, is unreadable, or is not accepted as a test source: for a Git source, a root that is a symbolic link or lies outside the clone. | Check that the repository synced and that its root is a real folder inside the repository, not a link. |
+| <a id="uuid_outside_category"></a>`uuid_outside_category` | A test folder (named by UUID) sits at the top of the repository while other folders are categories. The console reads tests inside category folders only. | Move the folder into a category folder such as `intel-driven/`. |
+| <a id="near_category_name"></a>`near_category_name` | A folder looks like a category but is spelled differently (for example `Intel_Driven`). | Rename it to the exact category name, lowercase with hyphens. |
+| <a id="near_uuid_name"></a>`near_uuid_name` | A folder name is 32 to 40 hex digits and hyphens but is not a valid UUID (wrong length or hyphen placement), so it is not read as a test. | Rename it to the test's exact UUID. |
+| <a id="source_root_refused"></a>`source_root_refused` | The source's root folder does not exist, is unreadable, or is not accepted as a test source: for a Git source, a root that is a symbolic link or lies outside the clone. | Check that the repository synced and that its root is a real folder inside the repository, not a link. |
 
 ## Test warnings
 
 | Code | What it means | How to fix |
 |------|---------------|------------|
-| `no_main_go` | `<uuid>.go` is missing from the test folder. | Add the test's main Go file, named by its UUID. |
-| `no_metadata_header` | The main Go file has no leading `/* ... */` comment with a `NAME:` line. | Add the metadata header comment with `NAME:` and the other fields. |
-| `id_mismatch` | The `ID:` in the header differs from the folder's UUID. | Make the header's `ID:` equal the folder name. |
-| `no_overview` | `README.md` has no `## Overview` section. | Add an `## Overview` section describing the test. |
-| `no_score` | No test score was found. | Add `**Test Score**: **n/10**` to `README.md`, or a `## Test Score: n/10` heading to the `<uuid>_info.md` card. |
-| `kit_marker_below_min` | A kit file in the test (`test_logger*.go` or `org_resolver.go`) carries a `// achilles-kit: <n>` marker below the minimum. | Update the kit files from the current shared test kit. |
-| `embeds_left_out` | The test embeds a file that the version fingerprint leaves out, so a change to it is not seen as a new version. | Stop embedding the file, or give it an extension the version fingerprint tracks (not `.md`, `.html`, `.kql`, `.yar`, `.yara`, `.ndjson`, and not a `<uuid>_sigma_rules.yml`, `<uuid>_dr_rules.yaml`, `<uuid>_hardening.ps1`, `<uuid>_hardening_<word>.ps1` or `<uuid>_hardening_<word>.sh` name). Otherwise the warning stays and the file's changes are not tracked as a new version. |
+| <a id="no_main_go"></a>`no_main_go` | `<uuid>.go` is missing from the test folder. | Add the test's main Go file, named by its UUID. |
+| <a id="no_metadata_header"></a>`no_metadata_header` | The main Go file has no leading `/* ... */` comment with a `NAME:` line. | Add the metadata header comment with `NAME:` and the other fields. |
+| <a id="id_mismatch"></a>`id_mismatch` | The `ID:` in the header differs from the folder's UUID. | Make the header's `ID:` equal the folder name. |
+| <a id="no_overview"></a>`no_overview` | `README.md` has no `## Overview` section. | Add an `## Overview` section describing the test. |
+| <a id="no_score"></a>`no_score` | No test score was found. | Add `**Test Score**: **n/10**` to `README.md`, or a `## Test Score: n/10` heading to the `<uuid>_info.md` card. |
+| <a id="kit_marker_below_min"></a>`kit_marker_below_min` | A kit file in the test (`test_logger*.go` or `org_resolver.go`) carries a `// achilles-kit: <n>` marker below the minimum. | Update the kit files from the current shared test kit. |
+| <a id="embeds_left_out"></a>`embeds_left_out` | The test embeds a file that the version fingerprint leaves out, so a change to it is not seen as a new version. | Stop embedding the file, or give it an extension the version fingerprint tracks (not `.md`, `.html`, `.kql`, `.yar`, `.yara`, `.ndjson`, and not a `<uuid>_sigma_rules.yml`, `<uuid>_dr_rules.yaml`, `<uuid>_hardening.ps1`, `<uuid>_hardening_<word>.ps1` or `<uuid>_hardening_<word>.sh` name). Otherwise the warning stays and the file's changes are not tracked as a new version. |
 
 ## The shared test kit and `KIT_VERSION`
 

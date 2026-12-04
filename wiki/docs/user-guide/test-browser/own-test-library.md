@@ -108,7 +108,8 @@ When you move an install to another library (for example from f0_library to your
 2. Run the deploy script again, or restart the backend.
 3. Click **Sync** on the Tests page.
 4. Schedules and campaigns that use a test no source has any more now show **Not in the library**: see Tasks, then Schedules, and Tasks, then Campaigns. The backend also logs `[library] Not in the library: …` at start-up and after each sync.
-5. Pause or remove those schedules and campaigns, or add the tests back to your repository and sync again.
-6. Rebuild the tests from the new library, because earlier builds came from the old one.
+5. Open Settings, then Tests, then **Test library** to see the sources, the problems found in your tests and **Not in the library**, with a link to each schedule, campaign or test.
+6. Pause or remove those schedules and campaigns, or add the tests back to your repository and sync again.
+7. Rebuild the tests from the new library, because earlier builds came from the old one.
 
 Nothing is paused or deleted automatically. A schedule marked **Not in the library** stays as it is until you act on it.
