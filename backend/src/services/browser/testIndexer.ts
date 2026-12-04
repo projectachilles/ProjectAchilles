@@ -6,6 +6,7 @@ import type { TestDetails, TestFile, TestSource, TestSourceProvenance } from '..
 import { MetadataExtractor } from './metadataExtractor.js';
 import { isUsableSourceRoot } from './repositoryRoot.js';
 import { KNOWN_CATEGORIES, UUID_PATTERN } from './categories.js';
+import { listTestFolders } from './testFolders.js';
 import { checkSourceLayout, checkTestFolder } from './testContract.js';
 import type { LayoutFinding, TestWarningCode } from './testContract.js';
 
@@ -72,16 +73,11 @@ export class TestIndexer {
     return this.isRealDirectory(dir) ? dir : null;
   }
 
-  /**
-   * Detect if a source directory uses categorical structure (new) or flat structure (legacy)
-   */
+  /** Used by listLocations(); scanSource() goes through listTestFolders(). */
   private detectStructure(basePath: string): 'categorical' | 'flat' {
-    // Check if any known category folders exist
     for (const category of KNOWN_CATEGORIES) {
       const categoryPath = path.join(basePath, category);
-      if (fs.existsSync(categoryPath) && this.isRealDirectory(categoryPath)) {
-        return 'categorical';
-      }
+      if (fs.existsSync(categoryPath) && this.isRealDirectory(categoryPath)) return 'categorical';
     }
     return 'flat';
   }
@@ -357,53 +353,19 @@ export class TestIndexer {
     // repository content pointing somewhere else: index nothing from it.
     if (!isUsableSourceRoot(source.path)) return;
 
-    const structure = this.detectStructure(source.path);
-
-    if (structure === 'categorical') {
-      for (const category of KNOWN_CATEGORIES) {
-        const categoryPath = path.join(source.path, category);
-        if (!this.isRealDirectory(categoryPath)) continue;
-
-        const entries = fs.readdirSync(categoryPath);
-        for (const entry of entries) {
-          const fullPath = path.join(categoryPath, entry);
-          // Skip if UUID already indexed (first source wins)
-          if (this.testCache.has(entry)) {
-            this.noteOverride(entry, fullPath, source);
-            continue;
-          }
-
-          if (this.isRealDirectory(fullPath) && this.isValidTestDirectory(entry)) {
-            this.uuidToCategory.set(entry, { category, sourcePath: source.path });
-
-            const testDetails = this.scanTestDirectory(entry, fullPath, category, source.provenance, source.path);
-            if (testDetails) {
-              tests.push(testDetails);
-              this.testCache.set(entry, testDetails);
-              this.noteWarnings(entry, fullPath);
-            }
-          }
-        }
+    for (const { uuid, dir, category } of listTestFolders(source.path)) {
+      // Skip if UUID already indexed (first source wins)
+      if (this.testCache.has(uuid)) {
+        this.noteOverride(uuid, dir, source);
+        continue;
       }
-    } else {
-      const entries = fs.readdirSync(source.path);
+      if (category) this.uuidToCategory.set(uuid, { category, sourcePath: source.path });
 
-      for (const entry of entries) {
-        const fullPath = path.join(source.path, entry);
-        // Skip if UUID already indexed (first source wins)
-        if (this.testCache.has(entry)) {
-          this.noteOverride(entry, fullPath, source);
-          continue;
-        }
-
-        if (this.isRealDirectory(fullPath) && this.isValidTestDirectory(entry)) {
-          const testDetails = this.scanTestDirectory(entry, fullPath, undefined, source.provenance, source.path);
-          if (testDetails) {
-            tests.push(testDetails);
-            this.testCache.set(entry, testDetails);
-            this.noteWarnings(entry, fullPath);
-          }
-        }
+      const testDetails = this.scanTestDirectory(uuid, dir, category ?? undefined, source.provenance, source.path);
+      if (testDetails) {
+        tests.push(testDetails);
+        this.testCache.set(uuid, testDetails);
+        this.noteWarnings(uuid, dir);
       }
     }
   }

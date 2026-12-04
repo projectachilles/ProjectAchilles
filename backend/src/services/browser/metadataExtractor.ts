@@ -26,12 +26,8 @@ export function parseLegacyScoreBreakdown(content: string): ScoreBreakdown {
   return breakdown;
 }
 
-/** README `**Test Score**: **n/10**` line. */
-export const README_SCORE = /\*\*Test Score\*\*:\s*\*\*(\d+(?:\.\d+)?)\/10\*\*/i;
-/** README `## Overview` section. */
-export const README_OVERVIEW = /##\s*Overview\s*\n([\s\S]*?)(?=\n##|$)/i;
-/** Info card `## Test Score: n/10` heading. */
-export const INFO_CARD_SCORE = /##\s*Test Score:\s*(\d+(?:\.\d+)?)\/10/i;
+import { README_SCORE, README_OVERVIEW, INFO_CARD_SCORE } from './readmeRules.js';
+export { README_SCORE, README_OVERVIEW, INFO_CARD_SCORE };
 
 const TECHNIQUE_ID = /\bT\d{4}(?:\.\d{3})?\b/g;
 

@@ -5,7 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { KNOWN_CATEGORIES, UUID_PATTERN } from './categories.js';
 import { MIN_KIT_VERSION, kitMarkers } from './kitVersion.js';
-import { README_OVERVIEW, README_SCORE, INFO_CARD_SCORE } from './metadataExtractor.js';
+import { README_OVERVIEW, README_SCORE, INFO_CARD_SCORE } from './readmeRules.js';
 import { embeddedFilesLeftOut } from '../tests/embeddedFiles.js';
 import { isUsableSourceRoot } from './repositoryRoot.js';
 
