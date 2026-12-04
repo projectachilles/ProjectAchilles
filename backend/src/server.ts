@@ -30,6 +30,7 @@ import { errorHandler, notFoundHandler } from './middleware/error.middleware.js'
 import { GitSyncService } from './services/browser/gitSyncService.js';
 import { TestIndexer } from './services/browser/testIndexer.js';
 import { TestVersionsService, setTestVersionsService, getTestVersionsService } from './services/browser/testVersions.service.js';
+import { LibraryVersions, winnerOf } from './services/browser/libraryVersions.js';
 import { BuildService } from './services/tests/buildService.js';
 import { TestsSettingsService } from './services/tests/settings.js';
 import { GitHubMetadataService } from './services/browser/githubMetadataService.js';
@@ -362,19 +363,41 @@ async function startServer() {
     });
   });
 
-  // Per-test version tracking: one versions service, shared with the build
-  // service (which stamps each build with the version it was built from).
+  // Per-test version tracking: one versions service per Git repository (the
+  // main library and the organization's own), behind one LibraryVersions that
+  // is shared with the build service (which stamps each build with the version
+  // it was built from). Each lists the tests the console takes from it.
   const versionIndexer = new TestIndexer(testSources);
-  const testVersions: TestVersionsService = new TestVersionsService({
-    gitSync: gitSyncService,
+  const listedUuids = (): string[] => versionIndexer.listLocations().map(t => t.uuid);
+  const versionCommon = {
     sourceSubdir: 'tests_source',
-    repoKey: libraryConfig.main?.key,
-    listTests: () => versionIndexer.listLocations(),
+    listedUuids,
     // A cluster worker spreads its first timed check over a minute.
     startJitterMs: cluster.isWorker ? 60_000 : undefined,
     // Every embed dependency is left out of a folder's content fingerprint:
     // build-made ones are output, uploaded ones are tracked by the deps hash.
-    embedDependencyFiles: (uuid) => buildService.embedDependencyNames(uuid),
+    embedDependencyFiles: (uuid: string) => buildService.embedDependencyNames(uuid),
+  };
+  const mainVersions = new TestVersionsService({
+    ...versionCommon,
+    gitSync: gitSyncService,
+    repoKey: libraryConfig.main?.key,
+    listTests: () => versionIndexer.listLocations().filter(t => t.provenance !== 'own'),
+  });
+  const ownVersions = library.ownSync && libraryConfig.own
+    ? new TestVersionsService({
+        ...versionCommon,
+        gitSync: library.ownSync,
+        gitProvenance: 'own',
+        repoKey: libraryConfig.own.key,
+        listTests: () => versionIndexer.listLocations().filter(t => t.provenance === 'own'),
+        stateFile: path.join(os.homedir(), '.projectachilles', 'test-versions-published-own.json'),
+      })
+    : undefined;
+  const testVersions = new LibraryVersions({
+    main: mainVersions,
+    own: ownVersions,
+    winner: winnerOf(() => versionIndexer.listLocations()),
   });
   const buildService: BuildService = new BuildService(
     new TestsSettingsService(),

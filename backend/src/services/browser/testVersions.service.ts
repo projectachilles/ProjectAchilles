@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { TestVersionIdentity } from '../../types/testVersion.js';
 import type { TestSourceProvenance } from '../../types/test.js';
-import type { BuildVersionSource } from '../tests/buildService.js';
+import type { VersionsService } from './libraryVersions.js';
 import { sanitizeLibraryGitError, DEFAULT_TESTS_REPO_URL } from './librarySources.js';
 import { normalizeRepo } from './repoCredentials.js';
 import type { GitSyncService } from './gitSyncService.js';
@@ -47,6 +47,12 @@ export interface TestVersionsOptions {
   gitProvenance?: TestSourceProvenance;
   /** Identity of the repository (`normalizeRepo(url, branch)`): a state file recorded for another one is ignored. */
   repoKey?: string;
+  /**
+   * Every test the console lists, from any source (default: the tests this
+   * service lists). A published test is new only when it is in none of them:
+   * with an own repository each service lists only its own tests.
+   */
+  listedUuids?: () => Iterable<string>;
 }
 
 export class CheckBusyError extends Error {
@@ -121,7 +127,7 @@ interface SyncedSnapshot {
   commit: { hash: string; date: string } | null;
 }
 
-export class TestVersionsService implements BuildVersionSource {
+export class TestVersionsService implements VersionsService {
   readonly gitEnabled: boolean;
   private readonly gitSync?: GitSyncService;
   private readonly sourceSubdir: string;
@@ -140,6 +146,7 @@ export class TestVersionsService implements BuildVersionSource {
   private readonly startJitterMs: number;
   private readonly gitProvenance: TestSourceProvenance;
   private readonly repoKey?: string;
+  private readonly listedUuids: () => Iterable<string>;
   private rerunWanted = false;
   /** recordPublishedFromLocal() ran during a check: read the local ref again once it ends. */
   private localRecordWanted = false;
@@ -157,6 +164,7 @@ export class TestVersionsService implements BuildVersionSource {
     this.startJitterMs = opts.startJitterMs ?? 0;
     this.gitProvenance = opts.gitProvenance ?? 'upstream';
     this.repoKey = opts.repoKey;
+    this.listedUuids = opts.listedUuids ?? (() => this.listTests().map(t => t.uuid));
     this.stateFile = opts.stateFile
       ?? path.join(os.homedir(), '.projectachilles', 'test-versions-published.json');
   }
@@ -324,6 +332,11 @@ export class TestVersionsService implements BuildVersionSource {
     return this.state;
   }
 
+  /** This service's one repository, as the main one. */
+  publishedBySource(): Array<{ kind: 'main' | 'own'; state: PublishedState }> {
+    return [{ kind: 'main', state: this.published() }];
+  }
+
   /**
    * A state recorded for another repository is no published result. Without a
    * key (no repoKey option) nothing is checked; a file with no key predates
@@ -403,7 +416,7 @@ export class TestVersionsService implements BuildVersionSource {
       gitSync.commitInfo(ref),
     ]);
     const byTest = identitiesFromTree(entries, this.publishedLocations(entries), commit);
-    const local = new Set(this.listTests().map(t => t.uuid));
+    const local = new Set(this.listedUuids());
     let newTests = 0;
     for (const uuid of byTest.keys()) if (!local.has(uuid)) newTests++;
     this.state = {
@@ -536,12 +549,12 @@ export class TestVersionsService implements BuildVersionSource {
   }
 }
 
-let instance: TestVersionsService | undefined;
+let instance: VersionsService | undefined;
 
-export function setTestVersionsService(s: TestVersionsService | undefined): void {
+export function setTestVersionsService(s: VersionsService | undefined): void {
   instance = s;
 }
 
-export function getTestVersionsService(): TestVersionsService | undefined {
+export function getTestVersionsService(): VersionsService | undefined {
   return instance;
 }

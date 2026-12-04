@@ -22,8 +22,9 @@ const U_UPDATE = '11111111-0000-0000-0000-000000000001';
 const U_REBUILD = '11111111-0000-0000-0000-000000000002';
 const U_NEWNOTE = '11111111-0000-0000-0000-000000000003';
 const U_CUSTOM = '11111111-0000-0000-0000-000000000004';
+const U_OWN = '11111111-0000-0000-0000-000000000005';
 
-const tests = [U_UPDATE, U_REBUILD, U_NEWNOTE, U_CUSTOM].map((uuid, i) => ({
+const tests: Array<Record<string, unknown>> = [U_UPDATE, U_REBUILD, U_NEWNOTE, U_CUSTOM].map((uuid, i) => ({
   uuid, name: `Test ${i}`, techniques: [], stages: [], files: [],
   source: uuid === U_CUSTOM ? 'custom' : 'upstream',
 }));
@@ -405,6 +406,65 @@ describe('GET /api/browser/tests/versions', () => {
     const res = await request(makeApp('none')).get('/api/browser/tests/versions');
     expect(res.status).toBe(503);
     expect(res.body).toEqual({ success: false, error: 'Test versions are not available' });
+  });
+});
+
+describe('GET /api/browser/tests/versions: a test from the own repository', () => {
+  beforeEach(() => {
+    allowCheck = true;
+    delete process.env.TESTS_UPDATE_CHECK;
+    tests.push({ uuid: U_OWN, name: 'Own test', techniques: [], stages: [], files: [], source: 'own' });
+  });
+  afterEach(() => { tests.pop(); });
+
+  async function ownApp(ownRemote: string) {
+    const { LibraryVersions } = await import('../../services/browser/libraryVersions.js');
+    // The main repository also publishes U_OWN (the f0_library test it overrides).
+    const main = makeService({
+      published: vi.fn(() => published({
+        byTest: new Map<string, TestVersionIdentity>([[U_UPDATE, ident('new')], [U_OWN, ident('upstream-version')]]),
+      })),
+    });
+    const own = makeService({
+      synced: vi.fn(async () => new Map([[U_OWN, ident('own-old', { provenance: 'own', commit: 'own-c1' })]])),
+      published: vi.fn(() => published({
+        newTests: 0,
+        byTest: new Map([[U_OWN, ident('own-new', { provenance: 'own', commit: 'own-c2' })]]),
+      })),
+    });
+    const versions = new LibraryVersions({
+      main: main as never,
+      own: own as never,
+      winner: (uuid) => (uuid === U_OWN ? 'own' : uuid === U_CUSTOM ? 'custom' : 'upstream'),
+    });
+    return makeApp({
+      testVersions: versions as never,
+      gitSync: { getRepoUrl: () => 'https://github.com/ubercylon8/f0_library.git' } as never,
+      ownSync: { getRepoUrl: () => ownRemote } as never,
+    });
+  }
+
+  it('is a git test compared with its own repository\'s published version, linked to that repository', async () => {
+    const res = await request(await ownApp('https://user:secret@github.com/acme/own-tests.git')).get('/api/browser/tests/versions');
+    expect(res.status).toBe(200);
+    const { library, tests: rows } = res.body.data;
+    expect(library.repoWebUrl).toBe('https://github.com/ubercylon8/f0_library');
+    expect(rows[U_OWN]).toMatchObject({
+      status: 'not_built',
+      updateNote: true,
+      custom: false,
+      published: { commit: 'own-c2', fingerprint: 'own-new' },
+      synced: { commit: 'own-c1', fingerprint: 'own-old' },
+      repoWebUrl: 'https://github.com/acme/own-tests',
+    });
+    // Rows of the main repository's tests keep the library's link.
+    expect(rows[U_UPDATE]).not.toHaveProperty('repoWebUrl');
+    expect(rows[U_CUSTOM]).not.toHaveProperty('repoWebUrl');
+  });
+
+  it('has no link when the own repository is not on github.com', async () => {
+    const res = await request(await ownApp('https://git.example.org/acme/own-tests.git')).get('/api/browser/tests/versions');
+    expect(res.body.data.tests[U_OWN].repoWebUrl).toBeNull();
   });
 });
 

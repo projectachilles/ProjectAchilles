@@ -7,7 +7,7 @@ import { requireClerkAuth, requirePermission } from '../middleware/clerk.middlew
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { TestIndexer } from '../services/browser/testIndexer.js';
 import { CheckBusyError, checkErrorCategory, getTestVersionsService } from '../services/browser/testVersions.service.js';
-import type { TestVersionsService } from '../services/browser/testVersions.service.js';
+import type { VersionsService } from '../services/browser/libraryVersions.js';
 import { deriveStatus, embedsLeftOutFiles } from '../services/browser/testVersionStatus.js';
 import type { BuildService } from '../services/tests/buildService.js';
 import type {
@@ -47,7 +47,7 @@ export function createBrowserRouter(options: {
   githubMetadata?: GitHubMetadataService;
   /** Modification dates for tests of the own repository (github.com only). */
   ownGithubMetadata?: GitHubMetadataService;
-  testVersions?: TestVersionsService;
+  testVersions?: VersionsService;
   buildService?: BuildService;
 }): Router {
   const router = Router();
@@ -58,7 +58,7 @@ export function createBrowserRouter(options: {
   const overviewMemo = new Map<string, TestOverview>();
 
   // The versions service of this router (tests pass one), else the process-wide one.
-  const versionsService = (): TestVersionsService | undefined => options.testVersions ?? getTestVersionsService();
+  const versionsService = (): VersionsService | undefined => options.testVersions ?? getTestVersionsService();
 
   // Protect all browser routes with Clerk authentication + library read permission
   router.use(requireClerkAuth());
@@ -227,15 +227,15 @@ export function createBrowserRouter(options: {
     id ? { commit: id.commit, commitDate: id.commit_date, fingerprint: id.fingerprint } : null;
 
   /** https://github.com/<owner>/<repo> for a github.com remote; never carries credentials. */
-  const repoWebUrl = (): string | null => {
-    const remote = options.gitSync?.getRepoUrl();
+  const repoWebUrl = (sync: GitSyncService | null | undefined): string | null => {
+    const remote = sync?.getRepoUrl();
     if (!remote || !/^(?:https?:\/\/[^/@]*@?|ssh:\/\/git@|git@)github\.com[/:]/i.test(remote)) return null;
     const parsed = parseGitHubRepo(remote);
     return parsed ? `https://github.com/${parsed.owner}/${parsed.repo}` : null;
   };
 
   async function buildVersionsResponse(
-    versions: TestVersionsService,
+    versions: VersionsService,
     builds: BuildService,
   ): Promise<TestVersionsResponse> {
     const published = versions.published();
@@ -252,13 +252,17 @@ export function createBrowserRouter(options: {
     }
     const commit = await versions.syncedCommit().catch(() => null);
     const publishedKnown = published.checkedAt !== null;
+    // An own repository's test links to its own repository, not the library's.
+    const ownWebUrl = options.ownSync ? repoWebUrl(options.ownSync) : null;
 
     const rows: Record<string, TestVersionRow> = {};
     let updatesAvailable = 0;
     let rebuildsNeeded = 0;
     for (const t of testIndexer?.getAllTests() ?? []) {
       const sync = synced.get(t.uuid);
-      const custom = (t.source ?? sync?.provenance) === 'custom';
+      const source = t.source ?? sync?.provenance;
+      const custom = source === 'custom';
+      const ownLink = source === 'own' ? { repoWebUrl: ownWebUrl } : {};
       let row: TestVersionRow;
       try {
         const hasGit = versions.gitEnabled && !custom && !!sync && sync.commit !== null;
@@ -297,11 +301,12 @@ export function createBrowserRouter(options: {
                 signed: info.signed === true,
               }
             : null,
+          ...ownLink,
         };
       } catch (err) {
         // One test that can't be read must not take down every other row.
         console.warn('Could not compute the version of test %s: %s', t.uuid, err instanceof Error ? err.message : String(err));
-        row = { status: 'unknown_build', custom, published: null, synced: null, built: null };
+        row = { status: 'unknown_build', custom, published: null, synced: null, built: null, ...ownLink };
       }
       rows[t.uuid] = row;
       if (row.status === 'update_available' || (row.status === 'not_built' && row.updateNote)) updatesAvailable++;
@@ -312,7 +317,7 @@ export function createBrowserRouter(options: {
       library: {
         gitEnabled: versions.gitEnabled,
         checkEnabled: versions.gitEnabled && process.env.TESTS_UPDATE_CHECK !== 'off',
-        repoWebUrl: repoWebUrl(),
+        repoWebUrl: repoWebUrl(options.gitSync),
         syncedCommit: commit?.hash ?? null,
         syncedCommitDate: commit?.date ?? null,
         publishedCommit: published.commit,
@@ -329,7 +334,7 @@ export function createBrowserRouter(options: {
     };
   }
 
-  const versionServices = (): { versions: TestVersionsService; builds: BuildService } => {
+  const versionServices = (): { versions: VersionsService; builds: BuildService } => {
     if (!options.testVersions || !options.buildService) {
       throw new AppError('Test versions are not available', 503);
     }

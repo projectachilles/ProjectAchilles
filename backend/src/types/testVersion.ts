@@ -95,6 +95,12 @@ export interface TestVersionRow {
   published: VersionRef | null;
   synced: VersionRef | null;
   built: (VersionRef & { builtAt: string; signed: boolean }) | null;
+  /**
+   * Only on a test of the own repository: that repository's
+   * https://github.com/<owner>/<repo>, null when it is not on github.com.
+   * Absent: the library's `repoWebUrl` applies.
+   */
+  repoWebUrl?: string | null;
 }
 
 export interface TestVersionsResponse {

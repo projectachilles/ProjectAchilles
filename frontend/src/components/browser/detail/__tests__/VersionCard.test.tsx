@@ -241,6 +241,18 @@ describe('VersionCard changes link', () => {
     renderCard();
     expect(screen.queryByRole('link', { name: 'View changes on GitHub' })).not.toBeInTheDocument();
   });
+
+  it('an own repository\'s test uses its own repository URL, and none when it has none', () => {
+    const OWN = 'https://github.com/acme/own-tests';
+    setHook(row({ status: 'update_available', repoWebUrl: OWN }));
+    const { unmount } = renderCard();
+    expect(screen.getByRole('link', { name: 'View changes on GitHub' })).toHaveAttribute('href', `${OWN}/compare/${SYN}...${PUB}`);
+    unmount();
+    // Not on github.com: no link, even though the library has one.
+    setHook(row({ status: 'update_available', repoWebUrl: null }));
+    renderCard();
+    expect(screen.queryByRole('link', { name: 'View changes on GitHub' })).not.toBeInTheDocument();
+  });
 });
 
 describe('VersionCard visibility', () => {
