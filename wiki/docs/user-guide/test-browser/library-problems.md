@@ -22,8 +22,8 @@ The report is available at `GET /api/browser/library` for anyone who can read th
 |------|---------------|------------|
 | `uuid_outside_category` | A test folder (named by UUID) sits at the top of the repository while other folders are categories. The console reads tests inside category folders only. | Move the folder into a category folder such as `intel-driven/`. |
 | `near_category_name` | A folder looks like a category but is spelled differently (for example `Intel_Driven`). | Rename it to the exact category name, lowercase with hyphens. |
-| `near_uuid_name` | A folder name is almost a UUID (wrong length or characters), so it is not read as a test. | Rename it to the test's exact UUID. |
-| `source_root_refused` | The source's root folder is missing, unreadable, or not accepted as a test source. | Check that the repository synced and that its root is a normal folder, not a link. |
+| `near_uuid_name` | A folder name is 32 to 40 hex digits and hyphens but is not a valid UUID (wrong length or hyphen placement), so it is not read as a test. | Rename it to the test's exact UUID. |
+| `source_root_refused` | The source's root folder does not exist, is unreadable, or is not accepted as a test source: for a Git source, a root that is a symbolic link or lies outside the clone. | Check that the repository synced and that its root is a real folder inside the repository, not a link. |
 
 ## Test warnings
 
@@ -35,7 +35,7 @@ The report is available at `GET /api/browser/library` for anyone who can read th
 | `no_overview` | `README.md` has no `## Overview` section. | Add an `## Overview` section describing the test. |
 | `no_score` | No test score was found. | Add `**Test Score**: **n/10**` to `README.md`, or a `## Test Score: n/10` heading to the `<uuid>_info.md` card. |
 | `kit_marker_below_min` | A kit file in the test (`test_logger*.go` or `org_resolver.go`) carries a `// achilles-kit: <n>` marker below the minimum. | Update the kit files from the current shared test kit. |
-| `embeds_left_out` | The test embeds a file that the version fingerprint leaves out, so a change to it is not seen as a new version. | Embed the file by an explicit path that is a build input, or accept that its changes are not tracked. |
+| `embeds_left_out` | The test embeds a file that the version fingerprint leaves out, so a change to it is not seen as a new version. | Stop embedding the file, or give it an extension the version fingerprint tracks (not `.md`, `.html`, `.kql`, `.yar`, `.yara`, `.ndjson`, and not a `<uuid>_sigma_rules.yml`, `<uuid>_dr_rules.yaml`, `<uuid>_hardening.ps1`, `<uuid>_hardening_<word>.ps1` or `<uuid>_hardening_<word>.sh` name). Otherwise the warning stays and the file's changes are not tracked as a new version. |
 
 ## The shared test kit and `KIT_VERSION`
 
