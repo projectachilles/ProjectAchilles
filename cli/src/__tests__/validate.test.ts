@@ -148,7 +148,7 @@ describe('validateLibrary: empty libraries', () => {
 describe('problemUrl', () => {
   it('uses the problem code as the anchor', () => {
     expect(problemUrl('no_score')).toBe(`${URL_BASE}no_score`);
-    expect(problemUrl('kit_outdated')).toBe(`${URL_BASE}the-shared-test-kit-and-kit_version`);
+    expect(problemUrl('kit_outdated')).toBe(`${URL_BASE}kit_outdated`);
   });
 });
 

@@ -68,14 +68,14 @@ achilles tests validate --help
 The binaries are unsigned, so Gatekeeper blocks a downloaded copy until you clear the quarantine flag.
 
 ```bash
-shasum -a 256 -c --ignore-missing SHA256SUMS
+grep achilles-cli-darwin-arm64 SHA256SUMS | shasum -a 256 -c
 chmod +x achilles-cli-darwin-arm64
 xattr -d com.apple.quarantine achilles-cli-darwin-arm64
 sudo mv achilles-cli-darwin-arm64 /usr/local/bin/achilles
 achilles tests validate --help
 ```
 
-Use `achilles-cli-darwin-x64` on an Intel Mac.
+Use `achilles-cli-darwin-x64` on an Intel Mac, in every line. The `grep` keeps only the binary's own line, because older macOS versions of `shasum` have no `--ignore-missing`. When the file carries no quarantine flag (a copy made with `curl`, for example), `xattr -d` prints a `No such xattr` error: that is harmless, carry on.
 
 #### Windows (PowerShell)
 
@@ -150,6 +150,7 @@ bun dist/achilles.js --version
 | `risk` | | Risk acceptance workflow management |
 | `users` | | List team members and pending invitations (changes are made in the web console) |
 | `deploy` | | Unified deployment TUI — guided multi-target deploys (interactive or headless) |
+| `tests` | | Check your own test repository offline (`validate`) and start a new test from an existing one (`new`). See [Test Commands](./test-commands.md) |
 | `help` | `h` | Show help |
 | `chat` | | Launch AI conversational agent |
 

@@ -33,11 +33,10 @@ export interface ValidationReport {
 }
 
 export const DOCS_URL = 'https://docs.projectachilles.io/docs/user-guide/test-browser/library-problems';
-/** The page has no anchor of its own for the kit warning; this is its section heading's. */
-export const KIT_OUTDATED_ANCHOR = 'the-shared-test-kit-and-kit_version';
 
+/** Every code, `kit_outdated` included, has an anchor of its own name on the page. */
 export function problemUrl(code: string): string {
-  return `${DOCS_URL}#${code === 'kit_outdated' ? KIT_OUTDATED_ANCHOR : code}`;
+  return `${DOCS_URL}#${code}`;
 }
 
 function isDir(p: string): boolean {
