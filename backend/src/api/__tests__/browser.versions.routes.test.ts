@@ -66,7 +66,7 @@ function published(over: Record<string, unknown> = {}) {
 }
 
 function makeService(over: Record<string, unknown> = {}) {
-  return {
+  const svc = {
     gitEnabled: true,
     synced: vi.fn(async () => new Map<string, TestVersionIdentity>([
       [U_UPDATE, ident('old')],
@@ -80,8 +80,12 @@ function makeService(over: Record<string, unknown> = {}) {
     check: vi.fn(async () => published()),
     recordPublishedFromLocal: vi.fn(async () => undefined),
     afterSync: vi.fn(),
+    // One repository: judged by its own (possibly overridden) published state.
+    publishedBySource: vi.fn(() => [{ kind: 'main' as const, state: (svc.published as () => ReturnType<typeof published>)() }]),
+    publishedSourceOf: vi.fn((): 'main' | 'own' => 'main'),
     ...over,
   };
+  return svc;
 }
 
 function stamp(fp: string, over: Record<string, unknown> = {}) {
@@ -417,7 +421,7 @@ describe('GET /api/browser/tests/versions: a test from the own repository', () =
   });
   afterEach(() => { tests.pop(); });
 
-  async function ownApp(ownRemote: string) {
+  async function ownApp(ownRemote: string, opts: { ownPublished?: ReturnType<typeof published>; buildService?: unknown } = {}) {
     const { LibraryVersions } = await import('../../services/browser/libraryVersions.js');
     // The main repository also publishes U_OWN (the f0_library test it overrides).
     const main = makeService({
@@ -427,7 +431,7 @@ describe('GET /api/browser/tests/versions: a test from the own repository', () =
     });
     const own = makeService({
       synced: vi.fn(async () => new Map([[U_OWN, ident('own-old', { provenance: 'own', commit: 'own-c1' })]])),
-      published: vi.fn(() => published({
+      published: vi.fn(() => opts.ownPublished ?? published({
         newTests: 0,
         byTest: new Map([[U_OWN, ident('own-new', { provenance: 'own', commit: 'own-c2' })]]),
       })),
@@ -441,8 +445,29 @@ describe('GET /api/browser/tests/versions: a test from the own repository', () =
       testVersions: versions as never,
       gitSync: { getRepoUrl: () => 'https://github.com/ubercylon8/f0_library.git' } as never,
       ownSync: { getRepoUrl: () => ownRemote } as never,
+      ...(opts.buildService ? { buildService: opts.buildService } : {}),
     });
   }
+
+  it('is not checked while its own repository has never been checked, though the main one has', async () => {
+    const builds = makeBuild();
+    const base = builds.getBuildInfo.getMockImplementation()!;
+    builds.getBuildInfo.mockImplementation(((uuid: string) => (uuid === U_OWN
+      ? { exists: true, source: 'built', builtAt: '2026-11-12T00:00:00Z', signed: true,
+          version: stamp('own-old', { provenance: 'own', commit: 'own-c1' }) }
+      : base(uuid))) as never);
+    const app = await ownApp('https://github.com/acme/own-tests.git', {
+      ownPublished: published({ checkedAt: null, commit: null, commitDate: null, newTests: 0, byTest: new Map() }),
+      buildService: builds,
+    });
+    const res = await request(app).get('/api/browser/tests/versions');
+    const { library, tests: rows } = res.body.data;
+    // The library's "checked" time is the main repository's.
+    expect(library.checkedAt).toBe('2026-11-23T10:00:00Z');
+    expect(rows[U_OWN]).toMatchObject({ status: 'not_checked', published: null });
+    // A test of the main repository is compared as before.
+    expect(rows[U_UPDATE].status).toBe('update_available');
+  });
 
   it('is a git test compared with its own repository\'s published version, linked to that repository', async () => {
     const res = await request(await ownApp('https://user:secret@github.com/acme/own-tests.git')).get('/api/browser/tests/versions');

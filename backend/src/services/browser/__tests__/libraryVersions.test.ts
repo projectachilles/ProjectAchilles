@@ -40,6 +40,7 @@ function fake(name: string, published: PublishedState, over: Partial<Record<keyo
     syncedError: vi.fn((): string | null => null),
     published: vi.fn(() => published),
     publishedBySource: vi.fn(() => [{ kind: 'main' as const, state: published }]),
+    publishedSourceOf: vi.fn((): 'main' | 'own' => 'main'),
     check: vi.fn(async () => published),
     recordPublishedFromLocal: vi.fn(async () => undefined),
     afterSync: vi.fn(),
@@ -115,6 +116,18 @@ describe('LibraryVersions', () => {
     const o = state({ checkedAt: '2026-11-20T00:00:00Z' });
     const lib = new LibraryVersions({ main: fake('main', m), own: fake('own', o), winner });
     expect(lib.publishedBySource()).toEqual([{ kind: 'main', state: m }, { kind: 'own', state: o }]);
+  });
+
+  it('publishedSourceOf names the repository the console lists the test from', () => {
+    const lib = new LibraryVersions({ main: fake('main', state()), own: fake('own', state()), winner });
+    expect(lib.publishedSourceOf(OWN_ONLY)).toBe('own');
+    expect(lib.publishedSourceOf(SHARED)).toBe('own');
+    expect(lib.publishedSourceOf(UP_ONLY)).toBe('main');
+    expect(lib.publishedSourceOf(NEW_UP)).toBe('main');
+    expect(new LibraryVersions({ main: fake('main', state()), own: fake('own', state()), winner: () => 'custom' })
+      .publishedSourceOf(SHARED)).toBe('main');
+    // Without an own repository everything is the main one's.
+    expect(new LibraryVersions({ main: fake('main', state()), winner }).publishedSourceOf(OWN_ONLY)).toBe('main');
   });
 
   it('current() asks the child that lists the test', async () => {

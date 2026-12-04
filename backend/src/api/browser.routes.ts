@@ -252,6 +252,11 @@ export function createBrowserRouter(options: {
     }
     const commit = await versions.syncedCommit().catch(() => null);
     const publishedKnown = published.checkedAt !== null;
+    // A test is judged by the check of the repository its published version
+    // comes from: an own test never reads as checked because the main one was.
+    const checkedBySource = new Map(
+      versions.publishedBySource().map(s => [s.kind, s.state.checkedAt !== null] as const),
+    );
     // An own repository's test links to its own repository, not the library's.
     const ownWebUrl = options.ownSync ? repoWebUrl(options.ownSync) : null;
 
@@ -266,13 +271,14 @@ export function createBrowserRouter(options: {
       let row: TestVersionRow;
       try {
         const hasGit = versions.gitEnabled && !custom && !!sync && sync.commit !== null;
-        const pub = hasGit && publishedKnown ? (published.byTest.get(t.uuid) ?? sync) : undefined;
+        const rowKnown = checkedBySource.get(versions.publishedSourceOf(t.uuid)) ?? publishedKnown;
+        const pub = hasGit && rowKnown ? (published.byTest.get(t.uuid) ?? sync) : undefined;
         const info = builds.getBuildInfo(t.uuid);
         const derived = deriveStatus({
           build: { exists: info.exists, source: info.source, version: info.version },
           synced: sync,
-          published: hasGit && publishedKnown ? published.byTest.get(t.uuid) : undefined,
-          publishedKnown,
+          published: hasGit && rowKnown ? published.byTest.get(t.uuid) : undefined,
+          publishedKnown: rowKnown,
           hasGit,
           currentDepsHash: info.exists ? builds.currentDepsHash(t.uuid) : null,
           // Embeds that build_all.sh makes are left out of a folder test's

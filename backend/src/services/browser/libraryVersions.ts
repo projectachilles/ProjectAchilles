@@ -18,6 +18,8 @@ export interface VersionsService extends BuildVersionSource {
   syncedError(): string | null;
   published(): PublishedState;
   publishedBySource(): Array<{ kind: 'main' | 'own'; state: PublishedState }>;
+  /** The repository whose published state a test is judged by: the one the console lists it from (custom: main). */
+  publishedSourceOf(uuid: string): 'main' | 'own';
   check(): Promise<PublishedState>;
   recordPublishedFromLocal(): Promise<void>;
   afterSync(): void;
@@ -132,6 +134,10 @@ export class LibraryVersions implements VersionsService {
     const out: Array<{ kind: 'main' | 'own'; state: PublishedState }> = [{ kind: 'main', state: this.main.published() }];
     if (this.own) out.push({ kind: 'own', state: this.own.published() });
     return out;
+  }
+
+  publishedSourceOf(uuid: string): 'main' | 'own' {
+    return this.own && this.winner(uuid) === 'own' ? 'own' : 'main';
   }
 
   /** The child that lists the test answers (they list disjoint tests): the own one, else the main one. */

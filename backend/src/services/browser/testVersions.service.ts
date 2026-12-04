@@ -337,6 +337,10 @@ export class TestVersionsService implements VersionsService {
     return [{ kind: 'main', state: this.published() }];
   }
 
+  publishedSourceOf(_uuid: string): 'main' | 'own' {
+    return 'main';
+  }
+
   /**
    * A state recorded for another repository is no published result. Without a
    * key (no repoKey option) nothing is checked; a file with no key predates
