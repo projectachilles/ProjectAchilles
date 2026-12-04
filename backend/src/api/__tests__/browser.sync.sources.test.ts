@@ -201,7 +201,7 @@ describe('browser sync: every source', () => {
 
   it('no URL in the answer carries userinfo', async () => {
     const app = makeApp({
-      gitSync: fakeSync('https://user:secret@github.com/o/main.git?token=zzz'),
+      gitSync: fakeSync('https://user:secret@main.example/o/main.git?token=zzz'),
       ownSync: fakeSync('https://oauth2:glpat-1@git.example.com/o/own.git'),
     });
     for (const res of [
@@ -250,7 +250,7 @@ describe('browser sync: every source', () => {
 
     it('both fail: 500 with sanitized text, no refresh and nothing recorded', async () => {
       const { app, mainV, ownV } = setup({
-        main: 'fatal: Authentication failed for https://x-access-token:SECRET1@github.com/o/main.git',
+        main: 'fatal: Authentication failed for https://x-access-token:SECRET1@main.example/o/main.git',
         own: 'fatal: Authentication failed for https://x-access-token:SECRET2@git.example.com/o/own.git',
       });
       const res = await request(app).post('/api/browser/tests/sync');

@@ -160,6 +160,8 @@ export type TestWarningCode =
 /** `GET /api/browser/library` */
 export interface LibraryReport {
   minKitVersion: number;
+  /** The main library is the organization's own repository (a `TESTS_REPO_URL` other than f0_library): its findings are theirs to fix. */
+  mainIsOwn: boolean;
   sources: Array<LibrarySourceStatus & {
     kitVersion: number | null;
     kitOutdated: boolean;

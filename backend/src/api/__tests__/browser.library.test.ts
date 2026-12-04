@@ -150,6 +150,15 @@ describe('GET /api/browser/library', () => {
     expect(res.body.data.sources[1].kitOutdated).toBe(true);
   });
 
+  it('mainIsOwn: true only for a main repository other than f0_library', async () => {
+    const defaultKey = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
+    const ownKey = normalizeRepo('https://git.example.com/example-org/achilles-tests.git', 'main');
+    expect((await request(makeApp({ mainRepoKey: ownKey })).get('/api/browser/library')).body.data.mainIsOwn).toBe(true);
+    expect((await request(makeApp({ mainRepoKey: defaultKey })).get('/api/browser/library')).body.data.mainIsOwn).toBe(false);
+    // Git off (no main repository): the local copy is not called the organization's.
+    expect((await request(makeApp()).get('/api/browser/library')).body.data.mainIsOwn).toBe(false);
+  });
+
   it('problems only lists tests with a warning or a failure', async () => {
     const res = await request(makeApp()).get('/api/browser/library');
     const ids = res.body.data.problems.map((p: any) => p.uuid);

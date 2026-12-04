@@ -175,6 +175,8 @@ export function createBrowserRouter(options: {
 
     // Until f0_library carries KIT_VERSION it is not called outdated (Plan 2 removes this).
     const defaultMainKey = normalizeRepo(DEFAULT_TESTS_REPO_URL, 'main');
+    // With Git off there is no main repository: the local copy is not called the organization's.
+    const mainIsOwn = options.mainRepoKey !== undefined && options.mainRepoKey !== defaultMainKey;
     const repoRoot = (kind: string): string | null =>
       kind === 'own' ? ownSyncService?.getRepoPath() ?? null
         : kind === 'main' ? gitSyncService?.getRepoPath() ?? null : null;
@@ -217,7 +219,7 @@ export function createBrowserRouter(options: {
     }
     problems.sort(byNameThenUuid);
 
-    const report: LibraryReport = { minKitVersion: MIN_KIT_VERSION, sources, overrides, problems };
+    const report: LibraryReport = { minKitVersion: MIN_KIT_VERSION, mainIsOwn, sources, overrides, problems };
     res.json({ success: true, data: report });
   }));
 

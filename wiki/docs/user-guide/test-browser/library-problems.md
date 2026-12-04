@@ -13,8 +13,8 @@ The report is available at `GET /api/browser/library` for anyone who can read th
 The card's status says how urgent the report is:
 
 - **Sync failed** (red): a source's last sync failed.
-- **Needs attention** (amber): a problem, a layout finding or an outdated kit in your own repository or the local folder.
-- **OK**: findings about the main library (f0_library) only. They are still listed, but you do not author that library.
+- **Needs attention** (amber): a problem, a layout finding or an outdated kit in a library you write: your own repository, the local folder, or the main library when `TESTS_REPO_URL` names your repository instead of f0_library.
+- **OK**: findings about f0_library only. They are still listed, but you do not author that library.
 - **No problems**: nothing to report.
 
 ## Where the report comes from

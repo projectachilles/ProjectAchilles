@@ -329,15 +329,15 @@ describe('GitSyncService', () => {
       mockExistsSync.mockImplementation((p: string) => p === `${LOCAL_PATH}/.git`);
       mockGitInstance.fetch
         .mockRejectedValueOnce(new Error('could not read Username'))
-        .mockRejectedValueOnce(new Error('fatal: Authentication failed for https://x-access-token:ghp_detailToken1@github.com/repo'));
-      const svc = createService('ghp_detailToken1');
+        .mockRejectedValueOnce(new Error('fatal: Authentication failed for https://x-access-token:tok-detail-1@git.example.com/repo'));
+      const svc = createService('tok-detail-1');
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
       const err = await svc.pull().catch((e: unknown) => e);
       expect(err).toBeInstanceOf(GitSyncError);
       expect((err as Error).message).toBe('Pull failed');
       expect((err as InstanceType<typeof GitSyncError>).detail).toContain('Authentication failed');
-      expect((err as InstanceType<typeof GitSyncError>).detail).not.toContain('ghp_detailToken1');
+      expect((err as InstanceType<typeof GitSyncError>).detail).not.toContain('tok-detail-1');
       expect(svc.getLastErrorDetail()).toBe((err as InstanceType<typeof GitSyncError>).detail);
       expect(JSON.stringify(svc.getStatus())).not.toContain('Authentication');
     });

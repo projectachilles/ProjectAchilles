@@ -104,7 +104,9 @@ function MissingSection({ missing }: { missing: MissingReport }) {
 function cardTone(report: LibraryReport | null): 'error' | 'attention' | 'listed' | 'clean' {
   if (!report) return 'clean';
   if (report.sources.some((s) => s.status === 'error')) return 'error';
-  const authored = (provenance: string): boolean => provenance !== 'upstream';
+  // The main library is f0_library unless the organization put its own repository there
+  // (TESTS_REPO_URL): then its findings are theirs to fix. An older backend sends no flag.
+  const authored = (provenance: string): boolean => provenance !== 'upstream' || report.mainIsOwn === true;
   const sourceFindings = (s: Source): boolean => s.kitOutdated || s.layout.length > 0;
   if (
     report.problems.some((p) => authored(p.source))

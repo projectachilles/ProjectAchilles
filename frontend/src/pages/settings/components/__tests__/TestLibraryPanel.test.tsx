@@ -22,7 +22,7 @@ const src = (over: Partial<LibraryReport['sources'][number]>): LibraryReport['so
 const base = (over: Partial<LibraryReport> = {}): LibraryReport => ({
   minKitVersion: 2,
   sources: [src({}), src({ kind: 'main', provenance: 'upstream', url: 'https://github.com/org/f0_library.git', commitHash: '1234567890' })],
-  overrides: [], problems: [], ...over,
+  overrides: [], problems: [], mainIsOwn: false, ...over,
 });
 
 const empty: MissingReport = { schedules: [], campaigns: [], builds: [] };
@@ -157,6 +157,23 @@ describe('TestLibraryPanel', () => {
       expect(screen.queryByText('Needs attention')).toBeNull();
       expect(screen.getByRole('link', { name: 'no_overview' })).toBeInTheDocument();
       expect(screen.getByRole('link', { name: 'near_uuid_name' })).toBeInTheDocument();
+    });
+
+    it('with the organization\'s repository as the main library, its problems ask for attention', async () => {
+      report.mockResolvedValue(base({
+        mainIsOwn: true,
+        sources: [{ ...main, url: 'https://git.example.com/example-org/achilles-tests.git' }],
+        problems: [{ uuid: 'u1', name: 'Our test', source: 'upstream', warnings: ['no_score'], buildFailure: null }],
+      }));
+      renderPanel();
+      expect((await screen.findByText('Needs attention')).className).toContain('text-warning');
+      expect(screen.queryByText('OK')).toBeNull();
+    });
+
+    it('with the organization\'s repository as the main library, an outdated kit asks for attention', async () => {
+      report.mockResolvedValue(base({ mainIsOwn: true, sources: [{ ...main, kitOutdated: true, kitVersion: null }] }));
+      renderPanel();
+      expect((await screen.findByText('Needs attention')).className).toContain('text-warning');
     });
 
     it('a problem in the own repository asks for attention, not an error', async () => {
