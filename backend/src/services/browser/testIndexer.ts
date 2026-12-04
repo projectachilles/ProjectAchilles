@@ -5,9 +5,8 @@ import * as path from 'path';
 import type { TestDetails, TestFile, TestSource, TestSourceProvenance } from '../../types/test.js';
 import { MetadataExtractor } from './metadataExtractor.js';
 import { isUsableSourceRoot } from './repositoryRoot.js';
+import { KNOWN_CATEGORIES, UUID_PATTERN } from './categories.js';
 
-// Known category folders in the new structure
-const KNOWN_CATEGORIES = ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned'];
 
 interface UuidCategoryEntry {
   category: string;
@@ -19,7 +18,6 @@ export class TestIndexer {
   private testCache: Map<string, TestDetails> = new Map();
   // Maps UUID -> { category, sourcePath } for efficient lookup on cache miss
   private uuidToCategory: Map<string, UuidCategoryEntry> = new Map();
-  private static readonly UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
   constructor(sources: TestSource[] | string) {
     if (typeof sources === 'string') {
@@ -207,7 +205,7 @@ export class TestIndexer {
    */
   private isValidTestDirectory(dirName: string): boolean {
     // UUID format: 8-4-4-4-12 characters
-    return TestIndexer.UUID_PATTERN.test(dirName);
+    return UUID_PATTERN.test(dirName);
   }
 
   /**

@@ -19,6 +19,7 @@ import { hashFiles, isBuildInput } from '../browser/versionIdentity.js';
 import { sanitizeLibraryGitError } from '../browser/librarySources.js';
 import { AppError } from '../../middleware/error.middleware.js';
 import type { BuildVersionStamp, TestVersionIdentity } from '../../types/testVersion.js';
+import { KNOWN_CATEGORIES } from '../browser/categories.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -113,7 +114,6 @@ class BuildSlot {
 const SETTINGS_DIR = path.join(os.homedir(), '.projectachilles');
 const BUILDS_DIR = path.join(SETTINGS_DIR, 'builds');
 
-const KNOWN_CATEGORIES = ['cyber-hygiene', 'intel-driven', 'mitre-top10', 'phase-aligned'];
 
 /**
  * Determine whether an embedded binary is compiled from Go source by build_all.sh.
