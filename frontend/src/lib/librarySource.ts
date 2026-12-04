@@ -1,11 +1,16 @@
 import type { LibrarySourceStatus } from '@/types/test';
 
+/** A repository's name from its URL: the last path segment without `.git` (empty when there is none). */
+export function repoName(url: string | null | undefined): string {
+  const last = (url ?? '').split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
+  return last.replace(/\.git$/, '');
+}
+
 /** Name of a test library source: "Local folder", "Your library", or the main library's repository name. */
 export function sourceLabel(s: Pick<LibrarySourceStatus, 'kind' | 'url'>): string {
   if (s.kind === 'folder') return 'Local folder';
   if (s.kind === 'own') return 'Your library';
-  const last = (s.url ?? '').split(/[?#]/)[0].split('/').filter(Boolean).pop() ?? '';
-  return last.replace(/\.git$/, '') || 'Main library';
+  return repoName(s.url) || 'Main library';
 }
 
 /** Labels by provenance key (`custom`, `own`, `upstream`), as the Source facet shows them. */

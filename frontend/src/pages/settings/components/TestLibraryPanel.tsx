@@ -4,7 +4,7 @@ import { Library } from 'lucide-react';
 import { browserApi } from '@/services/api/browser';
 import type { LibraryReport, MissingReport, LibrarySourceStatus } from '@/types/test';
 import { IntegrationCard, type IntegrationStatus } from './IntegrationCard';
-import { labelsByProvenance, sourceLabel } from '@/lib/librarySource';
+import { labelsByProvenance, repoName, sourceLabel } from '@/lib/librarySource';
 import { timeAgo } from './timeAgo';
 import { codeUrl, LAYOUT_CODE_TEXT, WARNING_CODE_TEXT } from './libraryCodes';
 
@@ -28,12 +28,22 @@ function syncedAgo(iso: string | null): string | null {
   return Number.isNaN(t) ? null : timeAgo(t);
 }
 
+/**
+ * The local folder source exists on every install (an empty folder is created
+ * on first start), so it is listed only when it holds tests or has something
+ * to say: an empty, clean folder is noise above the libraries that matter.
+ */
+function shownSource(s: Source): boolean {
+  return s.kind !== 'folder' || s.testCount > 0 || s.layout.length > 0 || s.error !== null || s.status === 'error';
+}
+
 function SourceItem({ source, minKit }: { source: Source; minKit: number }) {
   const ago = syncedAgo(source.lastSyncTime);
   return (
     <li className="rounded-md border border-border p-3 space-y-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-medium">{sourceLabel(source)}</span>
+        {source.kind === 'own' && repoName(source.url) && <span className="text-sm">{repoName(source.url)}</span>}
         {source.branch && <span className="text-xs text-muted-foreground">{source.branch}</span>}
         {source.commitHash && <span className="font-mono text-xs text-muted-foreground">{source.commitHash.slice(0, 7)}</span>}
         <span className="text-xs">{STATUS_TEXT[source.status]}</span>
@@ -166,7 +176,7 @@ export function TestLibraryPanel() {
           <section aria-labelledby="lib-sources">
             <h3 id="lib-sources" className="text-sm font-semibold mb-2">Sources</h3>
             <ol className="space-y-2">
-              {report.sources.map((s, i) => <SourceItem key={`${s.kind}-${i}`} source={s} minKit={report.minKitVersion} />)}
+              {report.sources.filter(shownSource).map((s, i) => <SourceItem key={`${s.kind}-${i}`} source={s} minKit={report.minKitVersion} />)}
             </ol>
           </section>
 

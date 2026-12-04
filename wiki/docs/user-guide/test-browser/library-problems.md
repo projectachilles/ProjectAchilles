@@ -21,7 +21,7 @@ The card's status says how urgent the report is:
 
 ## Where the report comes from
 
-- **Sources.** One entry per source (folder, own repository, main library), with its sync state, commit, test count, kit version and layout findings.
+- **Sources.** One entry per source (folder, own repository, main library), with its sync state, commit, test count, kit version and layout findings. Your own repository is shown as **Your library** followed by the repository's name. The local folder exists on every install, so the card lists it only when it holds tests or has a finding.
 - **Overrides.** Tests of your library that have the same UUID as a test in a source with lower precedence. Yours is the one listed.
 - **Problems.** Every listed test with at least one warning, or whose last build failed.
 
