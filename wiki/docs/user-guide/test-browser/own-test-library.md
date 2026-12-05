@@ -11,10 +11,38 @@ An organization can keep its security tests in its own Git repository. There are
 1. **Replace f0_library.** Point `TESTS_REPO_URL` at your repository. The console reads only your tests.
 2. **Add your repository beside f0_library.** Keep f0_library and set `CUSTOM_TESTS_REPO_URL` to your repository. The console reads both and merges them into one library.
 
+## Getting started
+
+From nothing to a built test of your own, beside f0_library:
+
+1. **Create your repository from the template.** On GitHub, open [`projectachilles/test-library-template`](https://github.com/projectachilles/test-library-template), click **Use this template**, then **Create a new repository**. Make it private: it will hold your organization's tests. On another Git host, clone the template and push it to a new, empty repository.
+2. **Create a read-only token** for the new repository (see [Tokens](#tokens)). A public repository needs none.
+3. **Point the console at it:**
+
+   ```bash
+   CUSTOM_TESTS_REPO_URL=https://github.com/example-org/achilles-tests.git
+   CUSTOM_TESTS_REPO_TOKEN=<token>
+   ```
+
+   On a server install, put these lines in `deploy.config.env` and run `achilles-installer upgrade` (or `./scripts/deploy-server.sh`) again: a key set only in `backend/.env` is lost on the script's next run. On other installs, set them in the backend's environment and restart the backend.
+4. **Sync.** On the Tests page, click **Sync**. The test count now includes the template's two sample tests, and the **Source** filter lists **Your library** beside f0_library:
+
+   ![Tests page filtered to Your library: the two sample tests from the template, one built and Up to date, with the Source filter listing f0_library and Your library](/img/screenshots/tests-source-filter.png)
+
+5. **Read the report.** Open Settings, then Tests, then **Test library**. It lists every source with its commit and test count, the tests of yours that override another, and the problems found in each test, each linked to its fix in [Library Problems](./library-problems.md):
+
+   ![Test library card: the local folder with a misspelled category folder, Your library and f0_library with their commits and test counts, an override, problems per test, and Not in the library](/img/screenshots/test-library-card.png)
+
+6. **Build a sample.** Open a sample test and click **Build & Sign**. Its **Version** card compares the build with your repository: the commit published, the commit synced, and the commit the binary was built from (signed only when the console has a signing certificate):
+
+   ![A sample test from your library after a build: the Version card reads Up to date, with the same commit published, synced and built](/img/screenshots/test-detail-version-own.png)
+
+7. **Write your own test.** In your repository, `achilles tests new intel-driven` starts a test folder with a fresh UUID, and `achilles tests validate` checks the library with the console's own rules before you push (the template's CI runs the same check on every push). See [Writing Tests for Achilles](./writing-tests.md) and [Test Commands](../cli/test-commands.md). Push, then **Sync**.
+
 ## Repository layout
 
 :::tip[Start from the template]
-The quickest start is a copy of the test library template, `projectachilles/test-library-template` on GitHub (it will be published there): the layout below, the shared test kit, two sample tests, a script that starts a new test, and a CI workflow that checks every push with the console's own rules. [Writing Tests for Achilles](./writing-tests.md) explains what a test must contain, and [Test Commands](../cli/test-commands.md) the offline check (`achilles tests validate`) and `achilles tests new`.
+The quickest start is a copy of the test library template, [`projectachilles/test-library-template`](https://github.com/projectachilles/test-library-template) on GitHub: the layout below, the shared test kit, two sample tests, a script that starts a new test, and a CI workflow that checks every push with the console's own rules. [Writing Tests for Achilles](./writing-tests.md) explains what a test must contain, and [Test Commands](../cli/test-commands.md) the offline check (`achilles tests validate`) and `achilles tests new`.
 :::
 
 Both setups use f0_library's layout. The tests live under a **top-level `tests_source/` folder**: category folders (`cyber-hygiene`, `intel-driven`, `mitre-top10`, `phase-aligned`) inside it, and one folder per test in a category, named with its UUID:
@@ -36,7 +64,7 @@ The console checks out only `tests_source/`, `preludeorg-libraries/` and `utils/
 A repository with its category folders at the top, and no `tests_source/` folder, still syncs, but it lists **0 tests**. Settings, then Tests, then **Test library** shows `source_root_refused` on that source: the console found no usable `tests_source/` folder (missing, or a link). Move the category folders into `tests_source/`, push, and click **Sync**.
 :::
 
-Settings are environment variables on the backend. Restart the backend after changing them.
+Settings are environment variables on the backend. On a server install they live in `deploy.config.env` (run `achilles-installer upgrade` or the deploy script after changing them); elsewhere, restart the backend after changing them.
 
 ## Setup 1: your repository replaces f0_library
 
@@ -74,7 +102,7 @@ You can also combine the two settings: a private main library (`TESTS_REPO_URL` 
 | `CUSTOM_TESTS_REPO_BRANCH` | Branch of your repository (default `main`) |
 | `CUSTOM_TESTS_REPO_TOKEN` | Access token for your repository |
 | `CUSTOM_TESTS_REPO_USERNAME` | User name sent with the token (default `x-access-token`) |
-| `CUSTOM_TESTS_REPO_LOCAL_PATH` | Folder your repository is cloned into (default: `data/custom-library` under the backend; in Docker, the `/app/data` volume) |
+| `CUSTOM_TESTS_REPO_LOCAL_PATH` | Folder your repository is cloned into (default: `data/custom-library`, beside the main library's clone) |
 
 ## Tokens
 
