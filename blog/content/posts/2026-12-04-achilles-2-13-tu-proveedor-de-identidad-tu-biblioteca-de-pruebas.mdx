@@ -1,0 +1,144 @@
+---
+title: "Achilles 2.13: tu proveedor de identidad, tu biblioteca de pruebas"
+description: "Una instalación en servidor ya puede iniciar sesión a través del proveedor de identidad de la propia organización (OpenID Connect), y una organización puede guardar sus propias pruebas de seguridad en su propio repositorio Git, en lugar de f0_library o junto a ella. Además: un repositorio plantilla para empezar, una verificación sin conexión para bibliotecas de pruebas y el agente 0.7.7."
+date: "2026-12-04"
+tags:
+  - release
+  - identity
+  - test-library
+  - security
+  - agents
+author: james
+lang: es
+translationKey: release-2-13-identity-provider-test-library
+image: "/release-2-13/test-library-card.png"
+---
+
+## TL;DR
+
+- **Inicia sesión con tu propio proveedor de identidad.** Una instalación en servidor puede usar OpenID Connect (Microsoft Entra ID, Keycloak, o Active Directory a través de Keycloak) en lugar de Clerk. Se aplican tu MFA y tus políticas, los roles vienen de un claim del token, y una persona deshabilitada en el proveedor pierde la consola en menos de una hora.
+- **Guarda tus propias pruebas en tu propio repositorio Git**, en lugar de f0_library o junto a ella. La consola las sincroniza, sigue sus versiones y las compila igual que las de f0_library.
+- **Una tarjeta Test library en Settings** dice qué encontró la consola en tus bibliotecas y enlaza cada problema con su solución.
+- **Un repositorio plantilla y una verificación sin conexión.** Empieza desde `projectachilles/test-library-template` y ejecuta `achilles tests validate` antes de hacer push. Aplica las mismas reglas que la consola.
+- **El agente 0.7.7** corrige un agente que no arrancaba después de un corte de energía.
+
+---
+
+## Dos peticiones desde el principio
+
+Dos cosas que las organizaciones piden desde la primera instalación.
+
+La primera es sobre quién entra. La consola puede ejecutar un comando como root o SYSTEM en cada equipo inscrito. Muchos equipos de seguridad no quieren que ese acceso lo decida un servicio de inicio de sesión ajeno a su propio directorio, a sus revisiones de acceso y a sus reglas de MFA. Hasta ahora ProjectAchilles iniciaba sesión a través de Clerk, y solo de Clerk.
+
+La segunda es sobre qué se prueba. f0_library es nuestra biblioteca de pruebas, y es pública. Un red team escribe pruebas propias: para las herramientas que vio en sus propios incidentes, para sus propias aplicaciones, para un ataque que no puede publicar. Esas pruebas no tenían dónde vivir, salvo en una carpeta del servidor.
+
+2.13 responde a las dos.
+
+## Inicia sesión con tu propio proveedor de identidad
+
+Una instalación en servidor ya puede iniciar sesión a través de un proveedor OpenID Connect en lugar de Clerk. Documentamos Microsoft Entra ID y Keycloak, y Active Directory a través de la federación LDAP de Keycloak. La configuración con Active Directory está documentada pero aún no se ha probado contra AD, y AD FS no está soportado por ahora.
+
+ProjectAchilles sigue sin ver nunca una contraseña. El MFA, el acceso condicional y la recuperación de cuentas se quedan en tu proveedor y se aplican al iniciar sesión, sin nada que configurar de nuestro lado.
+
+Los roles también vienen del proveedor. El rol de cada persona es un valor del ID token (por defecto, el claim `roles`), asignado a los cuatro roles de la consola:
+
+```bash
+AUTH_MODE=oidc
+OIDC_ROLE_MAP='admin=Achilles.Admin,operator=Achilles.Operator,analyst=Achilles.Analyst,explorer=Achilles.Explorer'
+```
+
+Una persona sin un valor asignado no tiene acceso. En Entra ID eso son app roles en el registro de la aplicación, asignados a usuarios o grupos:
+
+![App roles en un registro de aplicación de Entra ID: Explorer, Analyst, Operator y Admin](/release-2-13/entra-app-roles.png)
+
+Lo que más nos importaba es el día en que alguien se va. Quitar a una persona en el proveedor tiene que quitarla de la consola, y no "en su próximo inicio de sesión", que puede tardar semanas. La consola guarda cada sesión en el servidor, detrás de una sola cookie HttpOnly, y vuelve a comprobar con el proveedor a cada persona con sesión iniciada cada hora (`OIDC_REVALIDATE_MINUTES`, 60 por defecto). Una persona deshabilitada en el proveedor pierde la consola y la CLI dentro de ese intervalo. Un administrador también puede cerrar de una vez todas las sesiones de una persona, con **Sign out everywhere** en **Settings → Users**.
+
+Dos fallos necesitaban un plan propio:
+
+- **El proveedor no responde.** Una comprobación fallida no es un rechazo. Las personas mantienen el acceso durante un intervalo más. Después, la consola dice que no pudo comprobar su sesión, en lugar de mandar a todos a una página de inicio de sesión que también fallaría.
+- **Nadie puede entrar.** El proveedor cae por más tiempo, o todos los administradores perdieron su rol. En el servidor, `achilles-installer break-glass` imprime un enlace de un solo uso a una sesión de administrador de 60 minutos. Esa sesión no puede gestionar usuarios, API keys ni inicios de sesión de la CLI. Cada enlace y cada sesión quedan registrados en el log del backend, y `break-glass --end` los cierra desde el servidor.
+
+El asistente del instalador pregunta cómo se inicia sesión en una instalación nueva. En una instalación existente, `achilles-installer auth set --mode oidc` hace el cambio, después de un informe de qué organizaciones tienen datos en ella. Clerk sigue siendo el modo por defecto, y una instalación que no configura nada nuevo funciona como antes.
+
+**Dónde funciona:** el modo OIDC necesita la consola y su API en una sola dirección, que es lo que monta el [Server Installer](https://docs.projectachilles.io/docs/deployment/server-installer). Vercel sigue con Clerk. La [guía de OIDC Sign-in](https://docs.projectachilles.io/docs/deployment/oidc-sign-in) tiene cada ajuste, con una página por proveedor.
+
+## Tu propia biblioteca de pruebas
+
+Una organización ya puede guardar sus pruebas de seguridad en su propio repositorio Git. Hay dos configuraciones:
+
+1. **Junto a f0_library.** Pon tu repositorio en `CUSTOM_TESTS_REPO_URL`. La consola lee los dos y los une en una sola biblioteca.
+2. **En lugar de f0_library.** Pon tu repositorio en `TESTS_REPO_URL`. La consola lee solo tus pruebas.
+
+Tu repositorio usa la estructura de f0_library: las pruebas bajo una carpeta `tests_source/` en la raíz, una carpeta por categoría y una carpeta por prueba con su UUID como nombre. Cuando un UUID está en los dos, gana el tuyo, así que una prueba tuya reemplaza a la prueba de f0_library que tiene su mismo UUID.
+
+Un repositorio privado se lee con un token de solo lectura. El token se envía solo por `https://`, y solo después de que el repositorio rechazó una petición anónima.
+
+**Sync** ahora actualiza cada repositorio, y uno que falla no detiene a los demás. El indicador de sincronización de la página Tests muestra cada fuente y dice cuál falló y por qué: credenciales, no encontrado o red. Un filtro **Source** nuevo muestra de dónde viene cada prueba:
+
+![La página Tests filtrada por Your library: las dos pruebas de ejemplo de la plantilla, una compilada y Up to date, con el filtro Source que lista f0_library y Your library](/release-2-13/tests-source-filter.png)
+
+Tus pruebas reciben todo lo que reciben las de f0_library. Cada una sigue sus versiones contra tu repositorio: **Update available** cuando hiciste push de algo más nuevo, **Rebuild needed** cuando el binario es más viejo que el código, y el commit de la biblioteca en cada build y en cada resultado. Se compilan, se firman, se ejecutan, se programan y entran en campañas como cualquier otra prueba.
+
+## Qué encontró la consola
+
+Cuando las pruebas son tuyas, necesitas saber qué entendió la consola de ellas. Una carpeta llamada `Intel_Driven` en lugar de `intel-driven` deja de ser una categoría sin avisar. Un README sin sección Overview, o una prueba sin puntuación, se pasan por alto fácilmente. Un repositorio con las pruebas en la raíz en lugar de bajo `tests_source/` se sincronizaba con 0 pruebas, sin ninguna pista del porqué.
+
+La nueva tarjeta **Test library**, en **Settings → Tests**, dice qué encontró la consola:
+
+![La tarjeta Test library marcada Needs attention: tres fuentes con sus commits y número de pruebas, una carpeta de categoría mal escrita, una prueba que reemplaza a otra, problemas por prueba y Not in the library](/release-2-13/test-library-card.png)
+
+- **Sources:** cada biblioteca, con su estado de sincronización, su commit, su número de pruebas y sus problemas de estructura, como esa carpeta de categoría mal escrita.
+- **Overrides:** tus pruebas que reemplazan a una prueba de otra fuente.
+- **Problems:** cada prueba con una advertencia (falta el archivo principal o la cabecera de metadatos, un ID que no coincide con su carpeta, sin Overview, sin puntuación) o con su último build fallido. Cada código enlaza con su solución en la [guía Library Problems](https://docs.projectachilles.io/docs/user-guide/test-browser/library-problems).
+- **Not in the library:** programaciones, campañas y carpetas de build que todavía usan una prueba que ya no está en ninguna fuente, por ejemplo después de cambiar de biblioteca. La consola las marca y nunca las pausa ni las borra: esa decisión es tuya.
+
+La tarjeta se pone ámbar solo por problemas en una biblioteca que escribe tu organización. Los problemas de f0_library aparecen en la lista, pero la dejan en **OK**: tú no escribes esa biblioteca y no puedes corregirla.
+
+## Empieza desde una plantilla, verifica antes de hacer push
+
+Un red team no debería tener que adivinar qué necesita una prueba. [`projectachilles/test-library-template`](https://github.com/projectachilles/test-library-template) es un repositorio plantilla de GitHub con:
+
+- la estructura y el kit de pruebas compartido (el logger y el resolvedor de organización);
+- dos pruebas de ejemplo: una de una sola etapa y una de varias etapas que firma sus etapas;
+- un script que empieza una prueba nueva;
+- un `AGENTS.md` que le dice a un agente de código qué debe contener una prueba;
+- un flujo de CI que verifica cada push y compila cada prueba.
+
+La verificación es `achilles tests validate`. Ejecuta el mismo código que la consola, así que encuentra lo que encontraría la tarjeta (todo salvo los builds fallidos, que solo un build puede mostrar), antes de que nada llegue a la consola. Termina con `0` si todo está bien y con `1` si hay hallazgos, y `--json` le da un informe al CI. `achilles tests new intel-driven --from <uuid>` empieza una prueba nueva copiando una existente, por ejemplo una de las de la plantilla, con un UUID nuevo y lista para editar. La CLI ahora se publica como binarios independientes para Linux, macOS y Windows, verificables con el `SHA256SUMS` de la versión.
+
+Este es el primer ejemplo de la plantilla en una consola, compilado desde el mismo commit que está publicado y sincronizado:
+
+![Una prueba de ejemplo de tu propia biblioteca después de un build: la tarjeta Version dice Up to date, con el mismo commit publicado, sincronizado y compilado](/release-2-13/test-detail-version-own.png)
+
+De cero a esa página hay más o menos una hora: crea el repositorio desde la plantilla, dale a la consola un token de solo lectura, pulsa **Sync** y luego **Build & Sign**. Los [pasos para empezar](https://docs.projectachilles.io/docs/user-guide/test-browser/own-test-library) lo recorren, y [Writing Tests for Achilles](https://docs.projectachilles.io/docs/user-guide/test-browser/writing-tests) explica el contrato de una prueba: carpeta, cabecera, códigos de salida, resultados de varias etapas, archivos embebidos, firma y archivos de detección.
+
+## También en 2.13
+
+- **El rechazo de un servicio conectado ya no parece un fallo de tu sesión.** Cuando Elasticsearch, una integración EDR o el servicio de identidad rechazan las credenciales de la consola, la API ahora responde `502` con el mensaje del servicio, en lugar de `401` o `403`. Una clave de Elasticsearch rechazada hacía que cada ruta de Analytics respondiera `401`, y la CLI lo leía como un fallo de su propia sesión.
+- **Los agentes se pueden inscribir, actualizar y desinstalar cuando tus usuarios pertenecen a una organización de Clerk.** La consola pedía la organización "default" en lugar de la del usuario. Ahora deja la organización al servidor.
+- **Un inicio de sesión de la CLI dura los 7 días que indica la página de aprobación**, no unas dos horas. `achilles logout` ahora también cierra la sesión en el servidor.
+- **Los límites de peticiones en instalaciones de servidor vuelven a contarse por cliente.** El backend contaba a todos los clientes como el proxy inverso.
+- **Agente 0.7.7:** un equipo Windows que perdía la energía mientras el agente guardaba su estado podía dejar un archivo de estado lleno de bytes NUL, y el agente fallaba entonces en cada arranque con el error 1053. Lo vimos en una flota de portátiles cuyos agentes llevaban semanas sin conexión. El agente ahora guarda ese archivo de forma atómica y, al arrancar, aparta uno ilegible.
+
+## Seguridad
+
+Las correcciones de seguridad de esta versión son actualizaciones de dependencias, sin cambios en el código: `ws` en el backend, `cross-spawn` en las herramientas de build, DOMPurify en la consola y en la wiki, y `websocket-driver` en el servidor de desarrollo de la wiki. Las [notas de la versión](https://github.com/projectachilles/ProjectAchilles/releases/tag/v2.13.0) listan los avisos.
+
+## Actualizar a 2.13
+
+- **Registra el agente 0.7.7 en cada instalación**, con **Build from source** (después de `git pull`) o con el binario de la versión. Los agentes lo instalan solos en menos de una hora.
+- **Instalaciones en servidor: ejecuta `achilles-installer upgrade` después de `git pull`.** Los nuevos ajustes de inicio de sesión y de biblioteca de pruebas van en `deploy.config.env`. Una clave puesta solo en `backend/.env` se pierde en la siguiente ejecución.
+- **`GITHUB_TOKEN` ahora solo se usa para una biblioteca principal en github.com.** Si tu biblioteca principal está en otro servidor y dependía de él, configura `TESTS_REPO_TOKEN`. El backend avisa al arrancar hasta que lo hagas.
+- **f0_library aparece con un kit desactualizado hasta su próximo Sync**, porque ahora lleva una versión de kit que la consola comprueba. Pulsa **Sync** en la página Tests.
+- **Los scripts que leen `401` o `403` de la API** pueden recibir ahora `502` por el rechazo de un servicio conectado (ver arriba).
+- **Instala la nueva CLI** para tener el inicio de sesión de 7 días, los comandos `tests` y el modo OIDC.
+
+---
+
+## Lo que aprendimos
+
+**El rechazo de otro no es un fallo de tu sesión.** Antes de OIDC, un `401` equivocado costaba un mensaje de error confuso. Con OIDC, un `401` manda la consola al proveedor para iniciar sesión otra vez. Así, una clave de Elasticsearch rechazada en el servidor habría metido a cada usuario en un bucle de inicio de sesión que ningún inicio de sesión podía resolver. Por eso, antes de que OIDC pudiera salir, cada rechazo tenía que decir de quién es.
+
+**Un solo juego de reglas, en dos lugares.** La tarjeta de la consola y `achilles tests validate` en un portátil podían haber terminado con dos opiniones distintas sobre la misma prueba. No pueden: la CLI importa el mismo código de verificación que la consola, y una prueba fija exactamente qué módulos puede alcanzar, para que ese código no empiece a depender del servidor sin que nadie lo note.
+
+**Prueba lo que la gente descarga, no lo que tú compilaste.** La CLI pasaba todas las pruebas en nuestras máquinas, y la primera ejecución del binario de Windows respondió `Unknown command`. La ruta del binario en sus propios argumentos se ve distinta en Windows, y nuestra forma de saltarla adivinaba a partir del texto. La solución fue dejar de adivinar: el programa ahora descarta sus dos primeros argumentos, digan lo que digan. Lo encontramos porque un job de CI arranca el binario compilado en macOS y Windows, no solo el código en Linux, y ese job se queda.
