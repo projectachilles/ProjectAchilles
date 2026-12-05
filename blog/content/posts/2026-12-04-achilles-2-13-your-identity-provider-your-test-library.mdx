@@ -1,0 +1,144 @@
+---
+title: "Achilles 2.13: Your Identity Provider, Your Test Library"
+description: "A server install can now sign people in through the organization's own identity provider (OpenID Connect), and an organization can keep its own security tests in its own Git repository, in place of f0_library or beside it. Plus a template repository to start from, an offline check for test libraries, and agent 0.7.7."
+date: "2026-12-04"
+tags:
+  - release
+  - identity
+  - test-library
+  - security
+  - agents
+author: james
+lang: en
+translationKey: release-2-13-identity-provider-test-library
+image: "/release-2-13/test-library-card.png"
+---
+
+## TL;DR
+
+- **Sign in through your own identity provider.** A server install can use OpenID Connect (Microsoft Entra ID, Keycloak, or Active Directory through Keycloak) instead of Clerk. Your MFA and policies apply, roles come from a claim in the token, and a person disabled at the provider loses the console within the hour.
+- **Keep your own tests in your own Git repository**, in place of f0_library or beside it. The console syncs, version-tracks and builds them like f0_library's.
+- **A Test library card in Settings** says what the console found in your libraries, and links each problem to its fix.
+- **A template repository and an offline check.** Start from `projectachilles/test-library-template`, and run `achilles tests validate` before you push. It applies the console's own rules.
+- **Agent 0.7.7** fixes an agent that could not start after a power loss.
+
+---
+
+## Two requests from the start
+
+Two things organizations have asked for since the first install.
+
+The first is about who gets in. The console can run a command as root or SYSTEM on every enrolled endpoint. Many security teams don't want that access decided by a sign-in service outside their own directory, its access reviews and its MFA rules. Until now ProjectAchilles signed people in through Clerk, and only Clerk.
+
+The second is about what gets tested. f0_library is our library of tests, and it is public. A red team writes tests of its own: for the tools it saw in its own incidents, for its own applications, for an attack it can't publish. Those tests had nowhere to live except a folder on the server.
+
+2.13 answers both.
+
+## Sign in through your own identity provider
+
+A server install can now sign people in through an OpenID Connect provider instead of Clerk. We documented Microsoft Entra ID and Keycloak, and Active Directory through Keycloak's LDAP federation. The Active Directory setup is documented but not yet tested against AD, and AD FS is not supported today.
+
+ProjectAchilles still never sees a password. MFA, Conditional Access and account recovery stay with your provider, and apply at sign-in with nothing to set up on our side.
+
+Roles come from the provider too. Each person's role is a value in the ID token (the `roles` claim by default), mapped to the console's four roles:
+
+```bash
+AUTH_MODE=oidc
+OIDC_ROLE_MAP='admin=Achilles.Admin,operator=Achilles.Operator,analyst=Achilles.Analyst,explorer=Achilles.Explorer'
+```
+
+A person with no mapped value gets no access. In Entra ID, that means app roles on the registration, assigned to users or groups:
+
+![App roles on an Entra ID app registration: Explorer, Analyst, Operator and Admin](/release-2-13/entra-app-roles.png)
+
+What we cared about most is the day someone leaves. Removing a person at the provider has to remove them from the console, and not "at the next sign-in", which can be weeks away. The console keeps each session on the server, behind one HttpOnly cookie, and checks every signed-in person with the provider again every hour (`OIDC_REVALIDATE_MINUTES`, default 60). A person disabled at the provider loses the console and the CLI within that interval. An administrator can also end every session of a person at once, with **Sign out everywhere** in **Settings → Users**.
+
+Two failures needed a plan of their own:
+
+- **The provider is down.** A failed check is not a refusal. People keep access for one more interval. After that, the console says it could not check their sign-in, instead of sending everyone to a sign-in page that would fail too.
+- **Nobody can sign in.** The provider is down for longer, or every administrator lost their role. On the server, `achilles-installer break-glass` prints a one-time link to a 60-minute administrator session. That session can't manage users, API keys or CLI sign-ins. Every link and session is recorded in the backend log, and `break-glass --end` ends them from the server.
+
+The installer's wizard asks how people sign in on a new install. On an existing install, `achilles-installer auth set --mode oidc` switches it, after a report of which organizations hold its data. Clerk stays the default, and an install that sets nothing new works as before.
+
+**Where it works:** OIDC mode needs the console and its API on one address, which the [Server Installer](https://docs.projectachilles.io/docs/deployment/server-installer) sets up. Vercel stays on Clerk. The [OIDC Sign-in guide](https://docs.projectachilles.io/docs/deployment/oidc-sign-in) has every setting, with a page per provider.
+
+## Your own test library
+
+An organization can now keep its security tests in its own Git repository. There are two setups:
+
+1. **Beside f0_library.** Set `CUSTOM_TESTS_REPO_URL` to your repository. The console reads both and merges them into one library.
+2. **In place of f0_library.** Set `TESTS_REPO_URL` to your repository. The console reads only your tests.
+
+Your repository uses f0_library's layout: tests under a top-level `tests_source/` folder, one folder per category, one folder per test named by its UUID. When a test UUID is in both, yours wins, so a test of yours replaces the f0_library test it overrides.
+
+A private repository is read with a read-only token. The token is sent only over `https://`, and only after the repository refused an anonymous request.
+
+**Sync** now pulls every repository, and one that fails doesn't stop the others. The Tests page's sync chip shows each source and says which one failed and why: credentials, not found, or network. A new **Source** filter shows where each test comes from:
+
+![The Tests page filtered to Your library: the template's two sample tests, one built and Up to date, with the Source filter listing f0_library and Your library](/release-2-13/tests-source-filter.png)
+
+Your tests get everything f0_library's tests get. Each is version-tracked against your repository: **Update available** when you pushed something newer, **Rebuild needed** when the binary is older than the source, and the library commit on every build and every result. They build, sign, run, schedule and join campaigns like any other test.
+
+## What the console found
+
+When the tests are yours, you need to know what the console made of them. A folder named `Intel_Driven` instead of `intel-driven` is silently not a category. A README with no Overview section, or a test with no score, is easy to miss. A repository with its tests at the top instead of under `tests_source/` used to sync to 0 tests, with no hint as to why.
+
+The new **Test library** card, in **Settings → Tests**, says what the console found:
+
+![The Test library card marked Needs attention: three sources with their commits and test counts, a misspelled category folder, a test that overrides another, problems per test, and Not in the library](/release-2-13/test-library-card.png)
+
+- **Sources:** each library, with its sync state, commit, test count and layout problems, such as that misspelled category folder.
+- **Overrides:** your tests that replace a test from another source.
+- **Problems:** every test with a warning (a missing main file or metadata header, an ID that doesn't match its folder, no Overview, no score) or a failed last build. Each code links to its fix in the [Library Problems guide](https://docs.projectachilles.io/docs/user-guide/test-browser/library-problems).
+- **Not in the library:** schedules, campaigns and build folders that still use a test no source has any more, for example after you switch libraries. The console marks them and never pauses or deletes them: that decision stays yours.
+
+The card turns amber only for problems in a library your organization writes. Problems in f0_library are listed, but leave it at **OK**: you don't author that library, and you can't fix it.
+
+## Start from a template, check before you push
+
+A red team shouldn't have to reverse-engineer what a test needs. [`projectachilles/test-library-template`](https://github.com/projectachilles/test-library-template) is a GitHub template repository with:
+
+- the layout and the shared test kit (the logger and the organization resolver);
+- two sample tests: a single-stage one, and a multi-stage one that signs its stages;
+- a script that starts a new test;
+- an `AGENTS.md` that tells a coding agent what a test must contain;
+- a CI workflow that checks every push and compiles every test.
+
+The check is `achilles tests validate`. It runs the console's own code, so it finds what the card would find (all but build failures, which only a build can show), before anything reaches the console. It exits `0` when clean and `1` with findings, and `--json` gives CI a report. `achilles tests new intel-driven` starts a test folder with a fresh UUID, the metadata header, and a README with an Overview and a score to fill in. The CLI now ships as standalone binaries for Linux, macOS and Windows, checked by the release's `SHA256SUMS`.
+
+Here is the template's first sample in a console, built from the same commit that is published and synced:
+
+![A sample test from your own library after a build: the Version card reads Up to date, with the same commit published, synced and built](/release-2-13/test-detail-version-own.png)
+
+From nothing to that page takes about an hour: create the repository from the template, give the console a read-only token, click **Sync**, then **Build & Sign**. The [getting started steps](https://docs.projectachilles.io/docs/user-guide/test-browser/own-test-library) walk through it, and [Writing Tests for Achilles](https://docs.projectachilles.io/docs/user-guide/test-browser/writing-tests) explains the test contract: folder, header, exit codes, multi-stage results, embedded files, signing and detection files.
+
+## Also in 2.13
+
+- **A connected service's refusal no longer looks like your sign-in failing.** When Elasticsearch, an EDR integration or the identity service refuses the console's credentials, the API now answers `502` with the service's message, instead of `401` or `403`. A rejected Elasticsearch key used to make every Analytics route answer `401`, which the CLI read as its own sign-in failing.
+- **Agents can be enrolled, updated and uninstalled when your users belong to a Clerk organization.** The console asked for the organization "default" instead of the user's own. It now leaves the organization to the server.
+- **A CLI sign-in lasts the 7 days the approval page states**, not about two hours. `achilles logout` now also ends the sign-in on the server.
+- **Rate limits on server installs are counted per client again.** The backend counted every client as the reverse proxy.
+- **Agent 0.7.7:** a Windows endpoint that lost power while the agent was saving its state could leave a state file full of NUL bytes, and the agent then failed at every start with error 1053. We saw it on a fleet of laptops whose agents had been offline for weeks. The agent now saves that file atomically, and moves an unreadable one aside at start-up.
+
+## Security
+
+The security fixes in this release are dependency updates, with no source change: `ws` in the backend, `cross-spawn` in the build tooling, DOMPurify in the console and the wiki, and `websocket-driver` in the wiki's development server. The [release notes](https://github.com/projectachilles/ProjectAchilles/releases/tag/v2.13.0) list the advisories.
+
+## Upgrading to 2.13
+
+- **Register agent 0.7.7 on each install**, with **Build from source** (after `git pull`) or the release binary. Agents pick it up on their own within the hour.
+- **Server installs: run `achilles-installer upgrade` after `git pull`.** The new sign-in and test library settings live in `deploy.config.env`. A key set only in `backend/.env` is lost on the next run.
+- **`GITHUB_TOKEN` now authenticates only to a github.com main library.** If your main library is on another host and relied on it, set `TESTS_REPO_TOKEN`. The backend warns at start until you do.
+- **f0_library reads as an outdated kit until its next Sync**, because it now carries a kit version the console checks. Click **Sync** on the Tests page.
+- **Scripts that read `401` or `403` from the API** may now get `502` for a connected service's refusal (above).
+- **Install the new CLI** to get the 7-day sign-in, the `tests` commands and OIDC mode.
+
+---
+
+## What we learned
+
+**A refusal from someone else is not your sign-in failing.** Before OIDC, a wrong `401` cost a confusing error message. With OIDC, a `401` sends the console to the provider to sign in again. So an Elasticsearch key refused on the server would have sent every user into a sign-in loop that no sign-in could fix. So before OIDC could ship, every refusal had to say whose it is.
+
+**One set of rules, in two places.** The card in the console and `achilles tests validate` on a laptop could easily have drifted into two opinions about the same test. They can't: the CLI imports the console's own checking code, and a test pins exactly which modules it may reach, so the code can't quietly start depending on the server.
+
+**Test what people download, not what you built.** The CLI passed every test on our machines, then the first run of the Windows binary answered `Unknown command`. The binary's path in its own arguments looks different on Windows, and our way of skipping it guessed from the text. The fix was to stop guessing: the program now drops its first two arguments, whatever they say. We found it because a CI job starts the compiled binary on macOS and Windows, not only the source on Linux, and that job stays.
