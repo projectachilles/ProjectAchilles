@@ -1,4 +1,4 @@
-VERSION := 0.7.6
+VERSION := 0.7.7
 LDFLAGS := -s -w -X main.version=$(VERSION)
 DIST := dist
 
