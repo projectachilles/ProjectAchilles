@@ -10,6 +10,8 @@ When your organization uses [its own test library](./own-test-library.md), the c
 
 The report is available at `GET /api/browser/library` for anyone who can read the test library. The same report is shown in Settings, then Tests, in the **Test library** card: sources, overrides, problems (each code links to its entry below) and **Not in the library**.
 
+![Test library card marked Needs attention: a near_category_name finding on the local folder, an override, no_overview problems per test, and Not in the library](/img/screenshots/test-library-card.png)
+
 The same checks run offline, before you push: [`achilles tests validate`](../cli/test-commands.md) uses the console's own code, so it finds every problem below that the console finds, except build failures (only a build on the server can fail). Each code links to its entry here from the console and from the command's output.
 
 The card's status says how urgent the report is:
