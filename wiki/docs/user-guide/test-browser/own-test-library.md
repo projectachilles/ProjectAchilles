@@ -37,7 +37,7 @@ From nothing to a built test of your own, beside f0_library:
 
    ![A sample test from your library after a build: the Version card reads Up to date, with the same commit published, synced and built](/img/screenshots/test-detail-version-own.png)
 
-7. **Write your own test.** In your repository, `achilles tests new intel-driven` starts a test folder with a fresh UUID, and `achilles tests validate` checks the library with the console's own rules before you push (the template's CI runs the same check on every push). See [Writing Tests for Achilles](./writing-tests.md) and [Test Commands](../cli/test-commands.md). Push, then **Sync**.
+7. **Write your own test.** In your repository, `achilles tests new intel-driven --from 3b741daf-7a43-453e-b436-2639877f26fa --name "My attack chain"` starts a test by copying one of the template's samples under a fresh UUID, and `achilles tests validate` checks the library with the console's own rules before you push (the template's CI runs the same check on every push). See [Writing Tests for Achilles](./writing-tests.md) and [Test Commands](../cli/test-commands.md). Push, then **Sync**.
 
 ## Repository layout
 
