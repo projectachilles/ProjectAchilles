@@ -104,7 +104,7 @@ Un red team no debería tener que adivinar qué necesita una prueba. [`projectac
 - un `AGENTS.md` que le dice a un agente de código qué debe contener una prueba;
 - un flujo de CI que verifica cada push y compila cada prueba.
 
-La verificación es `achilles tests validate`. Ejecuta el mismo código que la consola, así que encuentra lo que encontraría la tarjeta (todo salvo los builds fallidos, que solo un build puede mostrar), antes de que nada llegue a la consola. Termina con `0` si todo está bien y con `1` si hay hallazgos, y `--json` le da un informe al CI. `achilles tests new intel-driven` empieza una carpeta de prueba con un UUID nuevo, la cabecera de metadatos y un README con un Overview y una puntuación por completar. La CLI ahora se publica como binarios independientes para Linux, macOS y Windows, verificables con el `SHA256SUMS` de la versión.
+La verificación es `achilles tests validate`. Ejecuta el mismo código que la consola, así que encuentra lo que encontraría la tarjeta (todo salvo los builds fallidos, que solo un build puede mostrar), antes de que nada llegue a la consola. Termina con `0` si todo está bien y con `1` si hay hallazgos, y `--json` le da un informe al CI. `achilles tests new intel-driven --from <uuid>` empieza una prueba nueva copiando una existente, por ejemplo una de las de la plantilla, con un UUID nuevo y lista para editar. La CLI ahora se publica como binarios independientes para Linux, macOS y Windows, verificables con el `SHA256SUMS` de la versión.
 
 Este es el primer ejemplo de la plantilla en una consola, compilado desde el mismo commit que está publicado y sincronizado:
 

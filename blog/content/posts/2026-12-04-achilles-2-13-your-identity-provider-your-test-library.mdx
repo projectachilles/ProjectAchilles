@@ -104,7 +104,7 @@ A red team shouldn't have to reverse-engineer what a test needs. [`projectachill
 - an `AGENTS.md` that tells a coding agent what a test must contain;
 - a CI workflow that checks every push and compiles every test.
 
-The check is `achilles tests validate`. It runs the console's own code, so it finds what the card would find (all but build failures, which only a build can show), before anything reaches the console. It exits `0` when clean and `1` with findings, and `--json` gives CI a report. `achilles tests new intel-driven` starts a test folder with a fresh UUID, the metadata header, and a README with an Overview and a score to fill in. The CLI now ships as standalone binaries for Linux, macOS and Windows, checked by the release's `SHA256SUMS`.
+The check is `achilles tests validate`. It runs the console's own code, so it finds what the card would find (all but build failures, which only a build can show), before anything reaches the console. It exits `0` when clean and `1` with findings, and `--json` gives CI a report. `achilles tests new intel-driven --from <uuid>` starts a new test by copying an existing one, a template sample say, under a fresh UUID, ready to edit. The CLI now ships as standalone binaries for Linux, macOS and Windows, checked by the release's `SHA256SUMS`.
 
 Here is the template's first sample in a console, built from the same commit that is published and synced:
 
