@@ -75,6 +75,7 @@ import consoleIdentityRoutes from './api/consoleIdentity.routes.js';
 import aboutRoutes from './api/about.routes.js';
 import { acceptApiKey } from './middleware/apiKeyAuth.middleware.js';
 import { uiLimiterKey, uiLimiterSkip } from './middleware/rateLimitKeys.js';
+import { BACKEND_DATA_DIR } from './lib/dataDir.js';
 
 // Get __dirname equivalent in ES modules
 const __filename = fileURLToPath(import.meta.url);
@@ -232,8 +233,8 @@ async function startServer() {
 
   // ============ TEST LIBRARY (main + own repository + custom folder) ============
   const libraryConfig = resolveLibraryConfig(process.env, {
-    mainClonePath: path.resolve(__dirname, '../../data/f0_library'),
-    ownClonePath: path.resolve(__dirname, '../../data/custom-library'),
+    mainClonePath: path.join(BACKEND_DATA_DIR, 'f0_library'),
+    ownClonePath: path.join(BACKEND_DATA_DIR, 'custom-library'),
     testsSourcePath: path.resolve(__dirname, '../../tests_source'),
     customFolderPath: path.join(os.homedir(), '.projectachilles', 'custom-tests'),
   });
@@ -297,7 +298,7 @@ async function startServer() {
     const agentGitSync = new GitSyncService({
       repoUrl: agentRepoUrl,
       branch: process.env.AGENT_REPO_BRANCH || 'main',
-      localPath: process.env.AGENT_LOCAL_PATH || path.resolve(__dirname, '../../data/agent-source'),
+      localPath: process.env.AGENT_LOCAL_PATH || path.join(BACKEND_DATA_DIR, 'agent-source'),
       credential: process.env.GITHUB_TOKEN ? { token: process.env.GITHUB_TOKEN, username: 'x-access-token' } : undefined,
       sparseCheckoutPaths: ['agent'],
       sourceSubdir: 'agent',
