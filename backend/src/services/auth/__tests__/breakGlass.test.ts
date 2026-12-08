@@ -16,10 +16,11 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 
 const {
   createBreakGlassToken, redeemBreakGlassToken, deleteExpiredBreakGlassTokens, endBreakGlassSessions,
-  BreakGlassNotReadyError, BREAK_GLASS_USER_ID, BREAK_GLASS_LABEL,
+  inBreakGlassWriteLock, BreakGlassNotReadyError, BREAK_GLASS_USER_ID, BREAK_GLASS_LABEL,
   BREAK_GLASS_TOKEN_MINUTES, BREAK_GLASS_SESSION_MINUTES,
 } = await import('../breakGlass.js');
 const { ADMIN_API_KEY_PERMISSIONS } = await import('../../../middleware/apiKeyAuth.middleware.js');
+const { createSession } = await import('../sessions.js');
 
 const t0 = new Date('2026-12-02T10:00:00.000Z');
 const at = (sec: number) => new Date(t0.getTime() + sec * 1000);
@@ -162,6 +163,46 @@ describe('ending every break-glass session from the server', () => {
     expect(redeemBreakGlassToken(before.token, at(61))).toEqual({ ok: false, reason: 'used' });
     // Run again: nothing left to end.
     expect(endBreakGlassSessions(testDb, at(120))).toEqual({ ended: 0, linksCancelled: 0 });
+  });
+
+  // The route spends the link and makes its session inside inBreakGlassWriteLock.
+  // --end runs from its own connection; it must wait for both writes, never
+  // run between them (it would find nothing to end, and the session would open after it).
+  it('--end cannot run between spending a link and making its session', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-end-'));
+    const file = path.join(dir, 'a.db');
+    const console_ = new Database(file);
+    const script = new Database(file, { timeout: 0 });
+    try {
+      console_.pragma('journal_mode = WAL');
+      initializeTables(console_);
+      const { token } = createBreakGlassToken(console_, t0);
+      testDb = console_;
+      let endInBetween: unknown = 'not refused';
+      const opened = inBreakGlassWriteLock(() => {
+        const redeemed = redeemBreakGlassToken(token, at(5));
+        try { endBreakGlassSessions(script, at(5)); } catch (err) { endInBetween = err; }
+        createSession({ userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
+          { idleMinutes: 60, maxHours: 1 }, at(5));
+        return redeemed;
+      });
+      expect(opened.ok).toBe(true);
+      expect((endInBetween as { code?: string }).code).toBe('SQLITE_BUSY');
+      // Once both writes are in, --end finds the session and ends it.
+      expect(endBreakGlassSessions(script, at(6))).toEqual({ ended: 1, linksCancelled: 0 });
+    } finally {
+      console_.close(); script.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a session that could not be made leaves the link unspent', () => {
+    const { token } = createBreakGlassToken(testDb, t0);
+    expect(() => inBreakGlassWriteLock(() => {
+      expect(redeemBreakGlassToken(token, at(5)).ok).toBe(true);
+      throw new Error('disk full');
+    })).toThrow('disk full');
+    expect(redeemBreakGlassToken(token, at(6)).ok).toBe(true);
   });
 
   it('a database the console has not set up yet is not ready', () => {

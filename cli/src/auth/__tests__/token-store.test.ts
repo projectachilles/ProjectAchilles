@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync, statSync, writeFileSync, mkdirSync, readFileSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { spawnSync } from 'child_process';
 
 const { dir } = vi.hoisted(() => ({ dir: { path: '' } }));
 vi.mock('../../config/constants.js', async (importOriginal) => {
@@ -102,6 +103,27 @@ describe('saveTokens', () => {
 });
 
 describe('clearTokens', () => {
+  // The writer's pid is in the name: a fresh leftover of a process that has
+  // ended is a crashed save, holding a live token pair.
+  it('removes a fresh temporary file whose writer has ended', () => {
+    saveTokens(TOKENS);
+    const ended = spawnSync(process.execPath, ['-e', '0']).pid;
+    const crashed = join(dir.path, `.auth-${ended}-cccccccccccccccc.tmp`);
+    const running = join(dir.path, `.auth-${process.ppid}-dddddddddddddddd.tmp`);
+    writeFileSync(crashed, '{}');
+    writeFileSync(running, '{}');
+    clearTokens();
+    expect(readdirSync(dir.path)).toEqual([`.auth-${process.ppid}-dddddddddddddddd.tmp`]);
+  });
+
+  it('a save clears the leftover of a crashed save too', () => {
+    const ended = spawnSync(process.execPath, ['-e', '0']).pid;
+    const crashed = join(dir.path, `.auth-${ended}-eeeeeeeeeeeeeeee.tmp`);
+    writeFileSync(crashed, '{}');
+    saveTokens(TOKENS);
+    expect(readdirSync(dir.path)).toEqual(['auth.json']);
+  });
+
   it('removes the real file, and a leftover older than 60 seconds, but keeps a fresh temporary file', () => {
     saveTokens(TOKENS);
     const stale = join(dir.path, '.auth-1-aaaaaaaaaaaaaaaa.tmp');

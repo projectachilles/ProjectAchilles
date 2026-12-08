@@ -422,6 +422,11 @@ describe('POST /api/auth/break-glass: the button opens the session', () => {
     expect(findSession(carried.cookieValue, { idleMinutes: 120, maxHours: 8 })).not.toBeNull();
     expect(rows()).toHaveLength(0);
     expect(allLogs()).not.toContain(t);
+    // Spending the link and making the session are one transaction: the
+    // failed session leaves the link unspent.
+    expect(unspent()).toBe(1);
+    createFails.on = false;
+    expect((await open(t)).headers.location).toBe('/dashboard');
   });
 
   it('a database error is a 500, not a refused link, and sets no cookie', async () => {

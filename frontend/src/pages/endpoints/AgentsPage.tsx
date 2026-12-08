@@ -273,6 +273,8 @@ export default function AgentsPage() {
   }
 
   async function handleTriggerUpdate(agentIds: string[]): Promise<void> {
+    // A banner from an earlier refusal would contradict this attempt's outcome.
+    setTagError(null);
     try {
       const taskIds = await agentApi.triggerUpdate({
         agent_ids: agentIds,

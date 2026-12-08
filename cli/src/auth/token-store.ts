@@ -82,6 +82,9 @@ export function saveTokens(tokens: StoredTokens, authFile: string = getAuthFileP
   }
   try {
     renameWithRetry(tmp, authFile);
+    // Each save also clears what an earlier crashed save left, so a leftover
+    // never depends on a logout coming along.
+    removeLeftoverTmp(dirname(authFile));
     return;
   } catch {
     // Losing these tokens would lose the sign-in (the old refresh token is
@@ -96,10 +99,44 @@ export function saveTokens(tokens: StoredTokens, authFile: string = getAuthFileP
 }
 
 /**
- * A temporary file younger than this may be another terminal's save in
- * progress; a crash leftover is old by definition.
+ * A temporary file younger than this whose writer is still running may be
+ * another terminal's save in progress.
  */
 const STALE_TMP_MS = 60_000;
+
+/**
+ * Whether the process that named a temporary file (`.auth-<pid>-…`) is still
+ * running. A crash between a save's write and its rename leaves a fresh file
+ * whose writer is gone: that one holds a live token pair and must go at once,
+ * not after 60 seconds, since nothing may come back for it later.
+ */
+function writerRunning(name: string): boolean {
+  const m = /^\.auth-(\d+)-/.exec(name);
+  if (!m) return false;
+  const pid = Number(m[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to someone else.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Removes temporary token files left by a save that never finished. */
+function removeLeftoverTmp(folder: string): void {
+  let names: string[] = [];
+  try { names = readdirSync(folder); } catch { return; /* no folder, nothing left over */ }
+  for (const name of names) {
+    if (!/^\.auth-.*\.tmp$/.test(name)) continue;
+    const path = join(folder, name);
+    try {
+      if (writerRunning(name) && Date.now() - statSync(path).mtimeMs <= STALE_TMP_MS) continue;
+    } catch { continue; /* cannot be read: leave it alone */ }
+    try { unlinkSync(path); } catch { /* already gone */ }
+  }
+}
 
 export function clearTokens(): void {
   const authFile = getAuthFilePath();
@@ -108,17 +145,7 @@ export function clearTokens(): void {
   }
   // A crash between a save's write and its rename can leave a temporary file
   // holding a live token pair.
-  const folder = dirname(authFile);
-  let names: string[] = [];
-  try { names = readdirSync(folder); } catch { /* no folder, nothing left over */ }
-  for (const name of names) {
-    if (!/^\.auth-.*\.tmp$/.test(name)) continue;
-    const path = join(folder, name);
-    try {
-      if (Date.now() - statSync(path).mtimeMs <= STALE_TMP_MS) continue;
-    } catch { continue; /* cannot be read: leave it alone */ }
-    try { unlinkSync(path); } catch { /* already gone */ }
-  }
+  removeLeftoverTmp(dirname(authFile));
 }
 
 /** The last access token of the sign-in: it ends with the sign-in. */

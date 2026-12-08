@@ -9,6 +9,7 @@ const ENTRY = ['testContract', 'testFolders', 'kitVersion', 'categories'].map(n 
 const ALLOWED = [
   'browser/categories', 'browser/kitVersion', 'browser/readmeRules', 'browser/testContract',
   'browser/testFolders', 'browser/repositoryRoot', 'tests/embeddedFiles', 'browser/versionIdentity',
+  'browser/boundedRead',
 ].map(m => path.resolve(BROWSER, '..', `${m}.ts`));
 const BUILTINS = new Set(['fs', 'path', 'crypto']);
 

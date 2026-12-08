@@ -69,6 +69,20 @@ export function redeemBreakGlassToken(
   return { ok: false, reason: 'expired' };
 }
 
+/**
+ * Runs `fn` in one write transaction (BEGIN IMMEDIATE) on the console's
+ * database. The POST route redeems the token and creates the session inside
+ * it, so `--end` (endBreakGlassSessions, which takes the same write lock from
+ * its own connection) runs either before (the link is cancelled, nothing
+ * opens) or after (the session exists and is ended). As two separate writes,
+ * `--end` could run between them, find neither an open session nor an unused
+ * link, report success, and the session opened after it. A throw rolls both
+ * back, so a session that could not be made leaves the token unspent.
+ */
+export function inBreakGlassWriteLock<T>(fn: () => T): T {
+  return getDatabase().transaction(fn).immediate();
+}
+
 /** Deletes tokens that expired more than a day ago; returns how many. */
 export function deleteExpiredBreakGlassTokens(now: Date = new Date()): number {
   const cutoff = new Date(now.getTime() - KEEP_AFTER_EXPIRY_MS).toISOString();

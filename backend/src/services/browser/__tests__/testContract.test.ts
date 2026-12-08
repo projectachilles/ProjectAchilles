@@ -95,6 +95,17 @@ describe('checkTestFolder', () => {
     expect(checkTestFolder(dir, UUID)).toEqual([]);
   });
 
+  // Same rule as KIT_VERSION: a test file is read only as a plain file. A link
+  // (which could point at a device that never ends) counts as missing.
+  it('a symlinked <uuid>.go is not read: no_main_go', () => {
+    const root = tmp();
+    write(path.join(root, 'real.go'), GOOD_GO);
+    const dir = path.join(root, UUID);
+    write(path.join(dir, 'README.md'), GOOD_README);
+    fs.symlinkSync(path.join(root, 'real.go'), path.join(dir, `${UUID}.go`));
+    expect(checkTestFolder(dir, UUID)).toEqual(['no_main_go']);
+  });
+
   it('no_main_go skips header checks', () => {
     const dir = tmp();
     write(path.join(dir, 'README.md'), GOOD_README);
@@ -176,6 +187,29 @@ describe('kitVersion', () => {
     write(path.join(root, 'KIT_VERSION'), '1.2');
     expect(readKitVersion(root)).toBeNull();
     write(path.join(root, 'KIT_VERSION'), '0');
+    expect(readKitVersion(root)).toBeNull();
+  });
+
+  // A repository can carry a KIT_VERSION symlink to a device (/dev/zero) that
+  // never ends; the console reads it on a request. These tests use a link to a
+  // plain file and an oversized plain file only: a test that pointed at a
+  // device would hang or exhaust memory if the guard ever broke.
+  it('does not follow a KIT_VERSION symlink, even to a good file', () => {
+    const root = tmp();
+    write(path.join(root, 'elsewhere'), '3\n');
+    fs.symlinkSync(path.join(root, 'elsewhere'), path.join(root, 'KIT_VERSION'));
+    expect(readKitVersion(root)).toBeNull();
+  });
+
+  it('does not read a KIT_VERSION longer than one number needs', () => {
+    const root = tmp();
+    write(path.join(root, 'KIT_VERSION'), `3${' '.repeat(100)}\n`);
+    expect(readKitVersion(root)).toBeNull();
+  });
+
+  it('a folder named KIT_VERSION is no version', () => {
+    const root = tmp();
+    fs.mkdirSync(path.join(root, 'KIT_VERSION'));
     expect(readKitVersion(root)).toBeNull();
   });
 
