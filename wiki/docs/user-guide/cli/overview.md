@@ -57,37 +57,45 @@ Every ProjectAchilles release from v2.13.0 on (the `v*` tags; agent releases are
 #### Linux
 
 ```bash
-sha256sum -c --ignore-missing SHA256SUMS
-chmod +x achilles-cli-linux-x64
-sudo mv achilles-cli-linux-x64 /usr/local/bin/achilles
-achilles tests validate --help
+sha256sum -c --ignore-missing SHA256SUMS &&
+  chmod +x achilles-cli-linux-x64 &&
+  sudo mv achilles-cli-linux-x64 /usr/local/bin/achilles &&
+  achilles tests validate --help
 ```
+
+Each line runs only when the one before it worked, so a checksum that does not match installs nothing. Paste the block as one command; don't run its lines one by one past a failed check.
 
 #### macOS
 
 The binaries are unsigned, so Gatekeeper blocks a downloaded copy until you clear the quarantine flag.
 
 ```bash
-grep achilles-cli-darwin-arm64 SHA256SUMS | shasum -a 256 -c
-chmod +x achilles-cli-darwin-arm64
-xattr -d com.apple.quarantine achilles-cli-darwin-arm64
-sudo mv achilles-cli-darwin-arm64 /usr/local/bin/achilles
-achilles tests validate --help
+grep ' achilles-cli-darwin-arm64$' SHA256SUMS | shasum -a 256 -c &&
+  chmod +x achilles-cli-darwin-arm64 &&
+  xattr -c achilles-cli-darwin-arm64 &&
+  sudo mv achilles-cli-darwin-arm64 /usr/local/bin/achilles &&
+  achilles tests validate --help
 ```
 
-Use `achilles-cli-darwin-x64` on an Intel Mac, in every line. The `grep` keeps only the binary's own line, because older macOS versions of `shasum` have no `--ignore-missing`. When the file carries no quarantine flag (a copy made with `curl`, for example), `xattr -d` prints a `No such xattr` error: that is harmless, carry on.
+Use `achilles-cli-darwin-x64` on an Intel Mac, in every line. As on Linux, each line runs only when the one before it worked, so a checksum that does not match (or a `SHA256SUMS` without the binary's line) installs nothing. The `grep` keeps only the binary's own line, because older macOS versions of `shasum` have no `--ignore-missing`. `xattr -c` clears the quarantine flag, and succeeds when there is none (a copy made with `curl`, for example).
 
 #### Windows (PowerShell)
 
 The binary is unsigned, so SmartScreen may warn: choose More info, then Run anyway, or run `Unblock-File` as below.
 
 ```powershell
-# Compare the hash with the line for this file in SHA256SUMS
-(Get-FileHash .\achilles-cli-windows-x64.exe -Algorithm SHA256).Hash
-Select-String achilles-cli-windows-x64.exe SHA256SUMS
-Unblock-File .\achilles-cli-windows-x64.exe
-.\achilles-cli-windows-x64.exe tests validate --help
+# Runs the file only when it matches its line in SHA256SUMS
+$line = Select-String -SimpleMatch ' achilles-cli-windows-x64.exe' SHA256SUMS
+$expected = if ($line) { ($line.Line -split '\s+')[0] } else { '' }
+if ($expected -and (Get-FileHash .\achilles-cli-windows-x64.exe -Algorithm SHA256).Hash -eq $expected) {
+  Unblock-File .\achilles-cli-windows-x64.exe
+  .\achilles-cli-windows-x64.exe tests validate --help
+} else {
+  Write-Error 'Checksum does not match: do not run this file'
+}
 ```
+
+The file is unblocked and run only inside the `if`, so a hash that does not match, or a `SHA256SUMS` with no line for the file, runs nothing. (PowerShell's `-eq` ignores case, so the lowercase hash in `SHA256SUMS` matches.)
 
 Put the folder holding the `.exe` on your `PATH` to call it as `achilles-cli-windows-x64` from anywhere (rename it to `achilles.exe` if you prefer).
 

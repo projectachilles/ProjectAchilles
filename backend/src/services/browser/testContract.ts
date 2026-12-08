@@ -4,7 +4,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { KNOWN_CATEGORIES, UUID_PATTERN } from './categories.js';
-import { MIN_KIT_VERSION, kitMarkers } from './kitVersion.js';
+import { MIN_KIT_VERSION, TEST_FILE_MAX_BYTES, kitMarkers } from './kitVersion.js';
+import { readRegularFile } from './boundedRead.js';
 import { README_OVERVIEW, README_SCORE, INFO_CARD_SCORE } from './readmeRules.js';
 import { embeddedFilesLeftOut } from '../tests/embeddedFiles.js';
 import { isUsableSourceRoot } from './repositoryRoot.js';
@@ -66,12 +67,9 @@ export type TestWarningCode =
   | 'kit_marker_below_min'
   | 'embeds_left_out';
 
+// Repository content: a regular file only, never through a link, bounded.
 function readText(file: string): string | null {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch {
-    return null;
-  }
+  return readRegularFile(file, TEST_FILE_MAX_BYTES);
 }
 
 export function checkTestFolder(testDir: string, uuid: string): TestWarningCode[] {

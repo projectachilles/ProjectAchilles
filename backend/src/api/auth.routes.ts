@@ -16,7 +16,8 @@ import {
 } from '../services/auth/sessions.js';
 import { revokeCliSessions } from '../services/cliSessions.js';
 import {
-  BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, isBreakGlassTokenShape, redeemBreakGlassToken,
+  BREAK_GLASS_SESSION_MINUTES, BREAK_GLASS_USER_ID, inBreakGlassWriteLock, isBreakGlassTokenShape,
+  redeemBreakGlassToken,
 } from '../services/auth/breakGlass.js';
 import { getDatabase } from '../services/agent/database.js';
 import { cookieNamesWithPrefix, readCookie, sessionCookieName } from '../middleware/oidcSession.middleware.js';
@@ -440,19 +441,26 @@ export function createAuthRouter(config: AuthConfig, deps?: { client?: OidcClien
     const from = ipLimiterKey(req);
     const t = (req.body as Record<string, unknown> | undefined)?.t;
     const token = typeof t === 'string' ? t : '';
-    const result = redeemBreakGlassToken(token);
+    // Spending the token and making the session are one write transaction, so
+    // the server's `--end` can never fall between them (inBreakGlassWriteLock).
+    // maxHours is one: the row's own expiry (created + 60 minutes) is the cap.
+    // The new session is made first: if that fails, the browser keeps the one
+    // it carried, and the token stays unspent.
+    const result = inBreakGlassWriteLock(() => {
+      const redeemed = redeemBreakGlassToken(token);
+      if (!redeemed.ok) return redeemed;
+      const session = createSession(
+        { userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
+        { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
+      );
+      return { ...redeemed, session };
+    });
     if (!result.ok) {
       console.warn(`[auth] Break-glass link refused (${result.reason}) from ${from}`);
       res.redirect(303, '/signed-out?reason=break-glass');
       return;
     }
-    // maxHours is one: the row's own expiry (created + 60 minutes) is the cap.
-    // The new session is made first: if that fails, the browser keeps the one
-    // it carried.
-    const session = createSession(
-      { userId: BREAK_GLASS_USER_ID, role: 'admin', kind: 'break_glass' },
-      { idleMinutes: config.sessionIdleMinutes, maxHours: BREAK_GLASS_SESSION_MINUTES / 60 },
-    );
+    const { session } = result;
     // The link has worked: it ends the session the browser carried.
     const carried = readCookie(req.headers.cookie, sessionName);
     if (carried !== undefined) revokeSession(carried);
