@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildNoticeEmail } from '../render.js';
-import type { NoticeEmailData } from '../render.js';
+import { buildNoticeEmail, buildFinishedEmail } from '../render.js';
+import type { NoticeEmailData, FinishedEmailData } from '../render.js';
 
 const tests = [
   { name: 'Test <One>', uuid: '7659eeba-f315-440e-9882-4aa015d68b27', stages: '3', techniques: ['T1486', 'T1105'], tactics: ['impact'] },
@@ -38,5 +38,25 @@ describe('buildNoticeEmail snapshots', () => {
       edr: [],
     };
     expect(buildNoticeEmail(d)).toMatchSnapshot();
+  });
+});
+
+describe('buildFinishedEmail snapshots (today\'s output, pinned)', () => {
+  const finished: FinishedEmailData = {
+    runTag: 'PA-RUN-0001',
+    timezone: 'Europe/London',
+    startedAt: new Date('2026-10-29T09:00:00Z'),
+    finishedAt: new Date('2026-10-29T09:47:00Z'),
+    counts: { protected: 61, prevented: 9, detected: 4, unprotected: 7, error: 2, notRun: 1 },
+    uiUrl: 'https://example.test/app',
+  };
+  it('plain counts', () => {
+    expect(buildFinishedEmail(finished)).toMatchSnapshot();
+  });
+  it('edrUnavailable', () => {
+    expect(buildFinishedEmail({ ...finished, edrUnavailable: true })).toMatchSnapshot();
+  });
+  it('edrTerminated', () => {
+    expect(buildFinishedEmail({ ...finished, edrTerminated: { runs: 2, reason: 'Microsoft Defender ended the agent.' } })).toMatchSnapshot();
   });
 });

@@ -1,5 +1,75 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`buildFinishedEmail snapshots (today's output, pinned) > edrTerminated 1`] = `
+{
+  "html": "<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>[ProjectAchilles] Security testing finished — PA-RUN-0001</title></head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:24px 0;">
+<tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;">
+<tr><td style="background-color:#18181b;padding:20px 24px;color:#ffffff;font-size:18px;font-weight:600;">ProjectAchilles | f0_csv</td></tr>
+<tr><td style="padding:20px 24px 4px;font-size:16px;font-weight:600;color:#18181b;">Security testing has finished</td></tr>
+<tr><td style="padding:0 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Reference</td><td style="padding:4px 0;color:#18181b;font-size:13px;"><strong>PA-RUN-0001</strong></td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Started</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:00 GMT (09:00 UTC)</td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Finished</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:47 GMT (09:47 UTC)</td></tr></table></td></tr>
+<tr><td style="padding:12px 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">61</div><div style="font-size:12px;color:#71717a;">Protected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">9</div><div style="font-size:12px;color:#71717a;">Prevented</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">4</div><div style="font-size:12px;color:#71717a;">Detected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">7</div><div style="font-size:12px;color:#71717a;">Unprotected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">2</div><div style="font-size:12px;color:#71717a;">Error</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">1</div><div style="font-size:12px;color:#71717a;">Not run</div></td></tr></table></td></tr>
+<tr><td style="padding:0 24px;font-size:12px;color:#71717a;">Prevented and Detected come from your EDR alerts, as in Analytics.</td></tr>
+<tr><td style="padding:4px 24px 0;font-size:12px;color:#71717a;">Microsoft Defender ended the agent. 2 runs counted as Protected.</td></tr>
+<tr><td style="padding:12px 24px 20px;"><a href="https://example.test/app" style="color:#2563eb;font-size:13px;">Open ProjectAchilles</a></td></tr>
+<tr><td style="padding:16px 24px;background-color:#fafafa;color:#71717a;font-size:12px;">Automated message from ProjectAchilles continuous security validation.</td></tr>
+</table>
+</td></tr>
+</table>
+</body></html>",
+  "subject": "[ProjectAchilles] Security testing finished — PA-RUN-0001",
+}
+`;
+
+exports[`buildFinishedEmail snapshots (today's output, pinned) > edrUnavailable 1`] = `
+{
+  "html": "<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>[ProjectAchilles] Security testing finished — PA-RUN-0001</title></head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:24px 0;">
+<tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;">
+<tr><td style="background-color:#18181b;padding:20px 24px;color:#ffffff;font-size:18px;font-weight:600;">ProjectAchilles | f0_csv</td></tr>
+<tr><td style="padding:20px 24px 4px;font-size:16px;font-weight:600;color:#18181b;">Security testing has finished</td></tr>
+<tr><td style="padding:0 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Reference</td><td style="padding:4px 0;color:#18181b;font-size:13px;"><strong>PA-RUN-0001</strong></td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Started</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:00 GMT (09:00 UTC)</td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Finished</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:47 GMT (09:47 UTC)</td></tr></table></td></tr>
+<tr><td style="padding:12px 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">61</div><div style="font-size:12px;color:#71717a;">Protected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">9</div><div style="font-size:12px;color:#71717a;">Prevented</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">4</div><div style="font-size:12px;color:#71717a;">Detected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">7</div><div style="font-size:12px;color:#71717a;">Unprotected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">2</div><div style="font-size:12px;color:#71717a;">Error</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">1</div><div style="font-size:12px;color:#71717a;">Not run</div></td></tr></table></td></tr>
+<tr><td style="padding:0 24px;font-size:12px;color:#71717a;">EDR results were unavailable, so these counts use test exit codes only.</td></tr>
+<tr><td style="padding:12px 24px 20px;"><a href="https://example.test/app" style="color:#2563eb;font-size:13px;">Open ProjectAchilles</a></td></tr>
+<tr><td style="padding:16px 24px;background-color:#fafafa;color:#71717a;font-size:12px;">Automated message from ProjectAchilles continuous security validation.</td></tr>
+</table>
+</td></tr>
+</table>
+</body></html>",
+  "subject": "[ProjectAchilles] Security testing finished — PA-RUN-0001",
+}
+`;
+
+exports[`buildFinishedEmail snapshots (today's output, pinned) > plain counts 1`] = `
+{
+  "html": "<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>[ProjectAchilles] Security testing finished — PA-RUN-0001</title></head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;padding:24px 0;">
+<tr><td align="center">
+<table width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;">
+<tr><td style="background-color:#18181b;padding:20px 24px;color:#ffffff;font-size:18px;font-weight:600;">ProjectAchilles | f0_csv</td></tr>
+<tr><td style="padding:20px 24px 4px;font-size:16px;font-weight:600;color:#18181b;">Security testing has finished</td></tr>
+<tr><td style="padding:0 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Reference</td><td style="padding:4px 0;color:#18181b;font-size:13px;"><strong>PA-RUN-0001</strong></td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Started</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:00 GMT (09:00 UTC)</td></tr><tr><td style="padding:4px 0;color:#71717a;font-size:13px;width:150px;vertical-align:top;">Finished</td><td style="padding:4px 0;color:#18181b;font-size:13px;">2026-10-29 09:47 GMT (09:47 UTC)</td></tr></table></td></tr>
+<tr><td style="padding:12px 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">61</div><div style="font-size:12px;color:#71717a;">Protected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">9</div><div style="font-size:12px;color:#71717a;">Prevented</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">4</div><div style="font-size:12px;color:#71717a;">Detected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">7</div><div style="font-size:12px;color:#71717a;">Unprotected</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">2</div><div style="font-size:12px;color:#71717a;">Error</div></td><td align="center" width="16%" style="padding:10px 4px;border:1px solid #e4e4e7;"><div style="font-size:22px;font-weight:600;color:#18181b;">1</div><div style="font-size:12px;color:#71717a;">Not run</div></td></tr></table></td></tr>
+<tr><td style="padding:0 24px;font-size:12px;color:#71717a;">Prevented and Detected come from your EDR alerts, as in Analytics.</td></tr>
+<tr><td style="padding:12px 24px 20px;"><a href="https://example.test/app" style="color:#2563eb;font-size:13px;">Open ProjectAchilles</a></td></tr>
+<tr><td style="padding:16px 24px;background-color:#fafafa;color:#71717a;font-size:12px;">Automated message from ProjectAchilles continuous security validation.</td></tr>
+</table>
+</td></tr>
+</table>
+</body></html>",
+  "subject": "[ProjectAchilles] Security testing finished — PA-RUN-0001",
+}
+`;
+
 exports[`buildNoticeEmail snapshots > day kind with more than 50 hosts 1`] = `
 {
   "html": "<!DOCTYPE html>
