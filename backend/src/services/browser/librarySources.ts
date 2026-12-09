@@ -177,6 +177,21 @@ export function librarySourceRoots(config: LibraryConfig): string[] {
   return roots;
 }
 
+/**
+ * Register each configured repository's `tests_source` as clone content, as
+ * `cloneLibrary` does, without cloning or touching the file system. For the
+ * cluster primary, which never runs `initLibrarySources` but reads the
+ * library folders by path: without it a `tests_source` that is a link out of
+ * the clone would count as an operator path.
+ */
+export function registerLibraryRepositoryRoots(config: LibraryConfig): void {
+  for (const repo of [config.own, config.main]) {
+    if (!repo) continue;
+    const sync = new GitSyncService({ repoUrl: repo.url, branch: repo.branch, localPath: repo.localPath });
+    registerRepositoryRoot(sync.getTestsSourcePath(), sync.getRepoPath());
+  }
+}
+
 /** Clone (or reuse) the configured repositories and list the folders tests are read from. */
 export async function initLibrarySources(config: LibraryConfig): Promise<LibrarySources> {
   libraryCredentials = [config.main?.credential, config.own?.credential].filter(

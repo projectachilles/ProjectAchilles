@@ -35,7 +35,7 @@ import { LibraryVersions, winnerOf } from './services/browser/libraryVersions.js
 import { BuildService } from './services/tests/buildService.js';
 import { TestsSettingsService } from './services/tests/settings.js';
 import { GitHubMetadataService } from './services/browser/githubMetadataService.js';
-import { resolveLibraryConfig, initLibrarySources, librarySourceRoots } from './services/browser/librarySources.js';
+import { resolveLibraryConfig, initLibrarySources, librarySourceRoots, registerLibraryRepositoryRoots } from './services/browser/librarySources.js';
 import { setGuidanceRoots } from './services/notices/guidanceLookup.js';
 import { repoHost } from './services/browser/repoCredentials.js';
 import { localTestsSourceWarning } from './services/browser/testsSource.js';
@@ -820,7 +820,9 @@ if (cluster.isPrimary && CLUSTER_WORKERS > 1) {
 
   // The primary has no test catalog; the Finished email finds guidance by path.
   // Nothing is cloned here, and the config warnings are printed by the workers.
-  setGuidanceRoots(librarySourceRoots(resolveServerLibraryConfig()));
+  const primaryLibraryConfig = resolveServerLibraryConfig();
+  registerLibraryRepositoryRoots(primaryLibraryConfig);
+  setGuidanceRoots(librarySourceRoots(primaryLibraryConfig));
 
   // Background jobs run in primary only — no HTTP server here
   startBackgroundJobs();
