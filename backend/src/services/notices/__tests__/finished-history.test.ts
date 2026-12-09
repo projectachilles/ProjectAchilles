@@ -9,7 +9,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
-const { listEarlierResults, getLinkedTaskOutcomes } = await import('../notices.repo.js');
+const { listEarlierResults, getLinkedTaskOutcomes, EARLIER_RESULTS_SQL } = await import('../notices.repo.js');
 
 const UUID = 'aaaaaaaa-0000-4000-8000-000000000001';
 const OTHER_UUID = 'aaaaaaaa-0000-4000-8000-000000000002';
@@ -152,6 +152,18 @@ describe('listEarlierResults', () => {
     for (let i = 1; i <= 5; i++) addTask({ id: `t${i}`, createdAt: `2026-12-0${i} 09:00:00` });
     expect(ids(listEarlierResults(pair, NOTICE, BEFORE, 2, 1))).toEqual(['t4', 't3']);
     expect(ids(listEarlierResults(pair, NOTICE, BEFORE, 2))).toEqual(['t5', 't4']);
+  });
+});
+
+describe('listEarlierResults query plan', () => {
+  it('reads deleted_tasks through an index, never by a full scan', () => {
+    archive({ id: 'd1', createdAt: '2026-12-01 09:00:00' });
+    const plan = (testDb
+      .prepare(`EXPLAIN QUERY PLAN ${EARLIER_RESULTS_SQL}`)
+      .all(UUID, AGENT, ORG, BEFORE, NOTICE, AGENT, ORG, UUID, BEFORE, NOTICE, 1, 0) as Array<{ detail: string }>)
+      .map((r) => r.detail);
+    expect(plan.some((d) => /deleted_tasks|\bd\b/.test(d))).toBe(true);
+    expect(plan.filter((d) => /^SCAN (d|deleted_tasks)\b/.test(d))).toEqual([]);
   });
 });
 

@@ -26,8 +26,8 @@ const PREVIOUS_LOOKBACK = 5;
 const SINCE_LOOKBACK = 30;
 /** Pairs per email whose streak is walked; the rest get no streak. */
 const SINCE_MAX_PAIRS = 200;
-/** Pairs handled between two yields to the event loop (and deadline checks). */
-const YIELD_EVERY = 200;
+/** Work done between two yields to the event loop (and deadline checks), in ms. */
+const YIELD_AFTER_MS = 50;
 
 const HYGIENE = 'cyber-hygiene';
 
@@ -102,13 +102,13 @@ function stopIfLate(deadline: number): void {
   if (Date.now() > deadline) throw new Error('the time budget ran out');
 }
 
-/** Counts handled pairs; every YIELD_EVERY of them yields to the event loop and checks the deadline. */
+/** Called after each handled pair; once YIELD_AFTER_MS of work have passed it yields to the event loop and checks the deadline. */
 function makeTicker(deadline: number): () => Promise<void> {
-  let n = 0;
+  let last = Date.now();
   return async () => {
-    n++;
-    if (n % YIELD_EVERY !== 0) return;
+    if (Date.now() - last < YIELD_AFTER_MS) return;
     await new Promise<void>((resolve) => setImmediate(resolve));
+    last = Date.now();
     stopIfLate(deadline);
   };
 }

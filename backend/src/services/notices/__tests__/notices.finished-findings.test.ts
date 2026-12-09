@@ -658,6 +658,32 @@ describe('Finished email with findings', () => {
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM run_notices WHERE finished_sent_at IS NULL').get()).toEqual({ n: 0 });
   });
 
+  it('gives the event loop a turn once about 50 ms of work have passed, also in a small run', async () => {
+    insertSentNotice('n1');
+    earlier({ id: 'e1', createdAt: '2026-12-07 09:00:00', exit: 126 });
+    earlier({ id: 'e2', agentId: 'agent-002', createdAt: '2026-12-07 09:00:00', exit: 126 });
+    run({ id: 'r1' });
+    run({ id: 'r2', agentId: 'agent-002' });
+    const real = listEarlierResults.getMockImplementation()!;
+    let turned = false;
+    let turnedBeforeSecond: boolean | null = null;
+    listEarlierResults
+      .mockImplementationOnce((...args) => {
+        setImmediate(() => { turned = true; });
+        const until = Date.now() + 60;
+        while (Date.now() < until) { /* a slow read */ }
+        return real(...args);
+      })
+      .mockImplementationOnce((...args) => {
+        turnedBeforeSecond = turned;
+        return real(...args);
+      });
+
+    await processNotices(NOW);
+    expect(turnedBeforeSecond).toBe(true);
+    expect(finishedMails()[0].html).toContain('Act first · newly unprotected (2)');
+  });
+
   it('scopes earlier results to the notice organization', async () => {
     insertSentNotice('n1');
     // The same test on the same agent, recorded under another organization.

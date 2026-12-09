@@ -535,6 +535,44 @@ export interface PairRef {
   orgId: string | null;
 }
 
+const archivedPayload = `json_extract(d.row, '$.payload')`;
+/**
+ * The statement listEarlierResults runs (exported for its query-plan test). The inner select
+ * orders and limits on the id and creation time alone, over both tables; the other fields, the
+ * narrow result among them, are read only for the rows it keeps.
+ */
+export const EARLIER_RESULTS_SQL = `
+      SELECT k.id AS id,
+             CASE WHEN k.archived = 0 THEN t.status ELSE d.status END AS status,
+             k.created_at AS created_at,
+             CASE WHEN k.archived = 0 THEN t.completed_at ELSE json_extract(d.row, '$.completed_at') END AS completed_at,
+             CASE WHEN k.archived = 0 THEN json_extract(t.payload, '$.metadata.category')
+                  ELSE json_extract(${archivedPayload}, '$.metadata.category') END AS category,
+             CASE WHEN k.archived = 0 THEN ${verdictResultSql('t.result')}
+                  ELSE ${verdictResultSql(`json_extract(d.row, '$.result')`)} END AS result
+      FROM (
+        SELECT * FROM (
+          SELECT t.id AS id, t.created_at AS created_at, 0 AS archived
+          FROM tasks t
+          WHERE t.type = 'execute_test' AND t.test_uuid = ? AND t.agent_id = ? AND t.org_id IS ?
+            AND t.status IN ('completed', 'failed') AND t.created_at < ? AND t.notice_id IS NOT ?
+          UNION ALL
+          SELECT d.id AS id, json_extract(d.row, '$.created_at') AS created_at, 1 AS archived
+          FROM deleted_tasks d
+          WHERE d.type = 'execute_test' AND d.agent_id = ? AND d.org_id IS ?
+            AND d.status IN ('completed', 'failed')
+            AND COALESCE(json_extract(d.row, '$.test_uuid'), json_extract(${archivedPayload}, '$.test_uuid')) = ?
+            AND json_extract(d.row, '$.created_at') < ?
+            AND json_extract(d.row, '$.notice_id') IS NOT ?
+        )
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?
+      ) k
+      LEFT JOIN tasks t ON k.archived = 0 AND t.id = k.id
+      LEFT JOIN deleted_tasks d ON k.archived = 1 AND d.id = k.id
+      ORDER BY k.created_at DESC, k.id DESC
+    `;
+
 /**
  * Finished execute_test tasks of a test on a host (a pair), newest first, from `tasks` and
  * `deleted_tasks`: completed or failed, created before `beforeCreatedAt` (SQLite `YYYY-MM-DD HH:MM:SS`),
@@ -542,31 +580,8 @@ export interface PairRef {
  * Ordered and compared on created_at only: completed_at has two stored forms.
  */
 export function listEarlierResults(pair: PairRef, noticeId: string, beforeCreatedAt: string, limit: number, offset = 0): EarlierResultRow[] {
-  const archivedPayload = `json_extract(d.row, '$.payload')`;
   return getDatabase()
-    .prepare(`
-      SELECT * FROM (
-        SELECT t.id AS id, t.status AS status, t.created_at AS created_at, t.completed_at AS completed_at,
-               json_extract(t.payload, '$.metadata.category') AS category,
-               ${verdictResultSql('t.result')} AS result
-        FROM tasks t
-        WHERE t.type = 'execute_test' AND t.test_uuid = ? AND t.agent_id = ? AND t.org_id IS ?
-          AND t.status IN ('completed', 'failed') AND t.created_at < ? AND t.notice_id IS NOT ?
-        UNION ALL
-        SELECT d.id AS id, d.status AS status, json_extract(d.row, '$.created_at') AS created_at,
-               json_extract(d.row, '$.completed_at') AS completed_at,
-               json_extract(${archivedPayload}, '$.metadata.category') AS category,
-               ${verdictResultSql(`json_extract(d.row, '$.result')`)} AS result
-        FROM deleted_tasks d
-        WHERE d.type = 'execute_test' AND d.agent_id = ? AND d.org_id IS ?
-          AND d.status IN ('completed', 'failed')
-          AND COALESCE(json_extract(d.row, '$.test_uuid'), json_extract(${archivedPayload}, '$.test_uuid')) = ?
-          AND json_extract(d.row, '$.created_at') < ?
-          AND json_extract(d.row, '$.notice_id') IS NOT ?
-      )
-      ORDER BY created_at DESC, id DESC
-      LIMIT ? OFFSET ?
-    `)
+    .prepare(EARLIER_RESULTS_SQL)
     .all(
       pair.testUuid, pair.agentId, pair.orgId, beforeCreatedAt, noticeId,
       pair.agentId, pair.orgId, pair.testUuid, beforeCreatedAt, noticeId,

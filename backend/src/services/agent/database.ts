@@ -566,6 +566,7 @@ export function initializeTables(database: Database.Database): void {
       deleted_by TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_deleted_tasks_deleted_at ON deleted_tasks(deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_deleted_tasks_agent ON deleted_tasks(agent_id);
   `);
 
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.
