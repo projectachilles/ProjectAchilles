@@ -77,6 +77,7 @@ const NOTICE_DEFAULTS: PreExecutionNoticeSettings = {
   max_wait_minutes: 60,
   pickup_window_minutes: 120,
   send_finished: true,
+  finished_include_findings: true,
   advance_digest_enabled: false,
   digest_timezone: 'UTC',
 };
@@ -95,6 +96,7 @@ export function clampNoticeSettings(s: Partial<PreExecutionNoticeSettings>): Pre
     max_wait_minutes: clampInt(s.max_wait_minutes, 15, 1440, NOTICE_DEFAULTS.max_wait_minutes),
     pickup_window_minutes: clampInt(s.pickup_window_minutes, 30, 1440, NOTICE_DEFAULTS.pickup_window_minutes),
     send_finished: s.send_finished ?? NOTICE_DEFAULTS.send_finished,
+    finished_include_findings: s.finished_include_findings ?? NOTICE_DEFAULTS.finished_include_findings,
     advance_digest_enabled: s.advance_digest_enabled ?? NOTICE_DEFAULTS.advance_digest_enabled,
     digest_timezone: safeTimezone(s.digest_timezone ?? NOTICE_DEFAULTS.digest_timezone),
   };

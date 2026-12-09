@@ -22,6 +22,7 @@ const base = {
   max_wait_minutes: 60,
   pickup_window_minutes: 120,
   send_finished: true,
+  finished_include_findings: true,
   advance_digest_enabled: false,
   digest_timezone: 'UTC',
   smtp_configured: true,
@@ -38,6 +39,37 @@ beforeEach(() => {
 });
 
 describe('PreExecutionNoticesConfig', () => {
+  describe('findings switch', () => {
+    const label = /include findings in the finished email/i;
+
+    it('is checked when the server sends true or omits the field', async () => {
+      vi.mocked(noticesApi.getSettings).mockResolvedValue(base);
+      const { unmount } = render(<PreExecutionNoticesConfig />);
+      expect(await screen.findByLabelText(label)).toBeChecked();
+      unmount();
+      const { finished_include_findings: _omit, ...legacy } = base;
+      vi.mocked(noticesApi.getSettings).mockResolvedValue(legacy);
+      render(<PreExecutionNoticesConfig />);
+      expect(await screen.findByLabelText(label)).toBeChecked();
+    });
+
+    it('is disabled while the finished email is off', async () => {
+      vi.mocked(noticesApi.getSettings).mockResolvedValue({ ...base, send_finished: false });
+      render(<PreExecutionNoticesConfig />);
+      expect(await screen.findByLabelText(label)).toBeDisabled();
+    });
+
+    it('is saved', async () => {
+      vi.mocked(noticesApi.getSettings).mockResolvedValue(base);
+      vi.mocked(noticesApi.saveSettings).mockResolvedValue(base);
+      render(<PreExecutionNoticesConfig />);
+      await userEvent.click(await screen.findByLabelText(label));
+      await userEvent.click(screen.getByRole('button', { name: /save/i }));
+      await waitFor(() => expect(noticesApi.saveSettings).toHaveBeenCalled());
+      expect(vi.mocked(noticesApi.saveSettings).mock.calls[0][0].finished_include_findings).toBe(false);
+    });
+  });
+
   it('disables the toggle with a hint when SMTP is not configured', async () => {
     vi.mocked(noticesApi.getSettings).mockResolvedValue({ ...base, smtp_configured: false });
     render(<PreExecutionNoticesConfig />);
