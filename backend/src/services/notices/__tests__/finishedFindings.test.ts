@@ -46,6 +46,9 @@ describe('judgeTask', () => {
     expect(judgeTask({ id: 'b', status: 'failed', category: null, result: result({ exit_code: 1 }) }, noEdr).state).toBe('notRun');
     expect(judgeTask({ id: 'c', status: 'completed', category: null, result: result({ exit_code: 999 }) }, noEdr).state).toBe('error');
   });
+  it('a completed task with no result is an error, with no verdict', () => {
+    expect(judgeTask({ id: 'd', status: 'completed', category: 'intel-driven', result: null }, noEdr)).toEqual({ state: 'error', verdict: null });
+  });
   it('isConclusive is true for the four conclusive states only', () => {
     const all: RunState[] = ['protected', 'prevented', 'detected', 'unprotected', 'error', 'notRun'];
     expect(all.filter(isConclusive)).toEqual(['protected', 'prevented', 'detected', 'unprotected']);
@@ -94,6 +97,26 @@ describe('buildFindings', () => {
     const u = pairs.filter((p) => p.state === 'unprotected').length;
     expect(u).toBeGreaterThan(0);
     expect(f.newlyUnprotected.pairs + f.stillUnprotected.pairs + f.firstResult.pairs + f.acceptedRisk + f.hygieneUnprotected).toBe(u);
+  });
+
+  it('counts an accepted cyber-hygiene pair as hygiene, never as accepted risk', () => {
+    const p = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'unprotected', accepted: true });
+    const f = run([p]);
+    expect(f.hygieneUnprotected).toBe(1);
+    expect(f.acceptedRisk).toBe(0);
+  });
+
+  it('orders a section by host count, most first, then by test name', () => {
+    const ps = [
+      pair({ testUuid: 'b', testName: 'Bravo', hostname: 'H1' }),
+      pair({ testUuid: 'c', testName: 'Charlie', hostname: 'H1' }),
+      pair({ testUuid: 'c', testName: 'Charlie', hostname: 'H2' }),
+      pair({ testUuid: 'a', testName: 'Alpha', hostname: 'H1' }),
+      pair({ testUuid: 'd', testName: 'Delta', hostname: 'H1' }),
+      pair({ testUuid: 'd', testName: 'Delta', hostname: 'H2' }),
+      pair({ testUuid: 'd', testName: 'Delta', hostname: 'H3' }),
+    ];
+    expect(run(ps).firstResult.items.map((i) => i.testName)).toEqual(['Delta', 'Charlie', 'Alpha', 'Bravo']);
   });
 
   it('counts both chains when the same test ran twice on one host in the run', () => {

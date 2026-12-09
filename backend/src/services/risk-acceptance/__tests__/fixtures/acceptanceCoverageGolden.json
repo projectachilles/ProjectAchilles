@@ -220,5 +220,55 @@
       ]
     },
     "covered": true
+  },
+  {
+    "name": "host-scoped control key, same host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "control_id": "CH-001",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "control_id": "CH-001",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "WS-014"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "host-scoped control key, other host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "control_id": "CH-001",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "control_id": "CH-001",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "SRV-03"
+        }
+      ]
+    },
+    "covered": false
   }
 ]

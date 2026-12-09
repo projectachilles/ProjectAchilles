@@ -682,6 +682,10 @@ describe('Finished email with findings', () => {
     const next = new Date(NOW.getTime() + MIN);
     expect((await processNotices(next)).finished).toBe(1);
     expect(testDb.prepare('SELECT COUNT(*) AS n FROM run_notices WHERE finished_sent_at IS NULL').get()).toEqual({ n: 0 });
+    // The sixth email, sent on the next pass, carries findings, not the comparison line.
+    const sixth = finishedMails().at(-1)!.html;
+    expect(sixth).toContain('First result (1)');
+    expect(sixth).not.toContain(COMPARISON_LINE);
   });
 
   it('gives the event loop a turn once about 50 ms of work have passed, also in a small run', async () => {
