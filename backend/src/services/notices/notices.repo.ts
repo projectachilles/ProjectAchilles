@@ -11,6 +11,7 @@
  */
 import { getDatabase } from '../agent/database.js';
 import { runTag } from './window.js';
+import { verdictResultSql } from '../outcomes/taskOutcome.js';
 import { AGENT_KILL_WATCHDOG_ERRORS, parseSqliteUtc } from '../edr/agent-kill-evidence.js';
 import type { NoticeKind, NoticeRecord, NoticeRow, NoticeScope, NoticeSourceType, NoticeState, NoticeSummary } from './types.js';
 
@@ -491,17 +492,86 @@ export interface TaskOutcomeRow {
   category: string | null;
   /** 1 once the result is in Elasticsearch (for a failed task: reconciled as EDR-killed). */
   es_ingested: number;
+  agent_id: string;
+  org_id: string | null;
+  test_uuid: string | null;
+  /** payload.test_name */
+  test_name: string | null;
+  /** payload.metadata.techniques as JSON text */
+  techniques: string | null;
+  /** agents.hostname; null when the agent row is gone */
+  agent_hostname: string | null;
 }
 
 export function getLinkedTaskOutcomes(noticeId: string): TaskOutcomeRow[] {
   return getDatabase()
     .prepare(`
-      SELECT id, status, result, assigned_at, completed_at, original_task_id, retry_count, created_at,
-             json_extract(payload, '$.metadata.category') AS category, es_ingested
-      FROM tasks WHERE notice_id = ?
-      ORDER BY created_at ASC, id ASC
+      SELECT t.id, t.status, t.result, t.assigned_at, t.completed_at, t.original_task_id, t.retry_count, t.created_at,
+             json_extract(t.payload, '$.metadata.category') AS category, t.es_ingested,
+             t.agent_id, t.org_id, t.test_uuid,
+             json_extract(t.payload, '$.test_name') AS test_name,
+             json_extract(t.payload, '$.metadata.techniques') AS techniques,
+             a.hostname AS agent_hostname
+      FROM tasks t LEFT JOIN agents a ON a.id = t.agent_id
+      WHERE t.notice_id = ?
+      ORDER BY t.created_at ASC, t.id ASC
     `)
     .all(noticeId) as TaskOutcomeRow[];
+}
+
+export interface EarlierResultRow {
+  id: string;
+  status: string;
+  created_at: string;
+  completed_at: string | null;
+  category: string | null;
+  /** from verdictResultSql */
+  result: string | null;
+}
+
+export interface PairRef {
+  testUuid: string;
+  agentId: string;
+  orgId: string | null;
+}
+
+/**
+ * Finished execute_test tasks of a test on a host (a pair), newest first, from `tasks` and
+ * `deleted_tasks`: completed or failed, created before `beforeCreatedAt` (SQLite `YYYY-MM-DD HH:MM:SS`),
+ * not linked to `noticeId`, in the same organization (NULL equals only NULL), skipping `offset`.
+ * Ordered and compared on created_at only: completed_at has two stored forms.
+ */
+export function listEarlierResults(pair: PairRef, noticeId: string, beforeCreatedAt: string, limit: number, offset = 0): EarlierResultRow[] {
+  const archivedPayload = `json_extract(d.row, '$.payload')`;
+  return getDatabase()
+    .prepare(`
+      SELECT * FROM (
+        SELECT t.id AS id, t.status AS status, t.created_at AS created_at, t.completed_at AS completed_at,
+               json_extract(t.payload, '$.metadata.category') AS category,
+               ${verdictResultSql('t.result')} AS result
+        FROM tasks t
+        WHERE t.type = 'execute_test' AND t.test_uuid = ? AND t.agent_id = ? AND t.org_id IS ?
+          AND t.status IN ('completed', 'failed') AND t.created_at < ? AND t.notice_id IS NOT ?
+        UNION ALL
+        SELECT d.id AS id, d.status AS status, json_extract(d.row, '$.created_at') AS created_at,
+               json_extract(d.row, '$.completed_at') AS completed_at,
+               json_extract(${archivedPayload}, '$.metadata.category') AS category,
+               ${verdictResultSql(`json_extract(d.row, '$.result')`)} AS result
+        FROM deleted_tasks d
+        WHERE d.type = 'execute_test' AND d.agent_id = ? AND d.org_id IS ?
+          AND d.status IN ('completed', 'failed')
+          AND COALESCE(json_extract(d.row, '$.test_uuid'), json_extract(${archivedPayload}, '$.test_uuid')) = ?
+          AND json_extract(d.row, '$.created_at') < ?
+          AND json_extract(d.row, '$.notice_id') IS NOT ?
+      )
+      ORDER BY created_at DESC, id DESC
+      LIMIT ? OFFSET ?
+    `)
+    .all(
+      pair.testUuid, pair.agentId, pair.orgId, beforeCreatedAt, noticeId,
+      pair.agentId, pair.orgId, pair.testUuid, beforeCreatedAt, noticeId,
+      limit, offset,
+    ) as EarlierResultRow[];
 }
 
 /** Latest attempt per target: a failed task and its automatic retries count once. */
@@ -545,6 +615,23 @@ export function finishedHoldActive(rows: TaskOutcomeRow[], now: Date, edrConfigu
     if (typeof error !== 'string' || !WATCHDOG_ERRORS.has(error)) return false;
     // NaN (unparseable completed_at) fails the comparison: no hold.
     return now.getTime() - parseSqliteUtc(r.completed_at) < FINISHED_HOLD_MS;
+  });
+}
+
+/** How long the Finished email waits after a run for the EDR's alerts to land. */
+export const FINISHED_SETTLE_MS = 10 * 60_000;
+
+/**
+ * Should the Finished email wait for alerts to settle? True while an EDR is connected and a
+ * non-cyber-hygiene latest attempt completed less than 10 minutes ago. Unlike the cut-off hold,
+ * it judges the completed time only (an unparseable one does not hold).
+ */
+export function finishedSettleHoldActive(rows: TaskOutcomeRow[], now: Date, edrConfigured: boolean): boolean {
+  if (!edrConfigured) return false;
+  return latestAttempts(rows).some((r) => {
+    if (r.status !== 'completed' || !r.completed_at || r.category === 'cyber-hygiene') return false;
+    // NaN (unparseable completed_at) fails the comparison: no hold.
+    return now.getTime() - parseSqliteUtc(r.completed_at) < FINISHED_SETTLE_MS;
   });
 }
 
