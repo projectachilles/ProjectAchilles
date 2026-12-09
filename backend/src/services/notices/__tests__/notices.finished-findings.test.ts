@@ -506,6 +506,31 @@ describe('Finished email with findings', () => {
     expect(html).toContain('Fixed since the previous run (1)');
   });
 
+  it('falls back when the run has no documents of its own and a later lookup is unavailable, never saying Fixed', async () => {
+    // As the real lookup: no ids, no call, "ok"; Elasticsearch is down for the rest.
+    mockFetchEdrDocs.mockImplementation(async (ids: string[]) => ({ status: ids.length === 0 ? 'ok' : 'unavailable', docs: new Map() }));
+    insertSentNotice('n1');
+    earlier({ id: 'e5', createdAt: '2026-12-05 09:00:00', exit: 101 });
+    // Defender prevented this one, but only its Elasticsearch document says so.
+    earlier({ id: 'e6', createdAt: '2026-12-06 09:00:00', exit: 999 });
+    earlier({ id: 'e7', createdAt: '2026-12-07 09:00:00', status: 'failed', result: { error: 'Agent went offline during execution', exit_code: -1 } });
+    run({
+      id: 'r1', status: 'failed',
+      result: {
+        error: 'Agent went offline during execution', exit_code: -1, hostname: 'WS-014',
+        edr_terminated: { vendors: ['sentinelone'], alert_ids: ['s1-1'], killed_at: '2026-12-08T09:20:00.000Z', reconciled_at: '2026-12-08T09:25:00.000Z' },
+      },
+    });
+
+    expect((await processNotices(NOW)).finished).toBe(1);
+    const html = finishedMails()[0].html;
+    expect(mockFetchEdrDocs.mock.calls.map((c) => c[0])).toEqual([[], ['e6']]);
+    expect(html).toContain(COMPARISON_LINE);
+    expect(html).not.toContain('Fixed since the previous run');
+    expect(cell(html, 'Protected')).toBe(1);
+    expect(notice('n1')).toEqual({ finished_attempts: 0, finished_sent_at: NOW.toISOString() });
+  });
+
   it('falls back the same way when drawing the findings throws', async () => {
     insertSentNotice('n1');
     // A stored time nothing can read: the drawing of "Was Protected on …" throws.

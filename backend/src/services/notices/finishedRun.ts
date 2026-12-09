@@ -238,11 +238,13 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
     if (ids.length === 0) return { status: 'ok', docs: new Map() };
     const answer = await fetchEdrDocs(ids);
     stopIfLate(deadline);
-    if (decided === null) {
+    // Only ok or not configured may decide: an unavailable answer would judge the earlier
+    // results on exit codes while the email says nothing of it.
+    if (decided === null && answer.status !== 'unavailable') {
       decided = answer.status;
       return answer;
     }
-    // Ok before and not now: the two sides would be judged on different answers.
+    // Ok before and not now, or unavailable: the two sides would be judged on different answers.
     if (answer.status !== 'ok') throw new Error(`the EDR lookup for earlier results answered ${answer.status}`);
     return answer;
   };
