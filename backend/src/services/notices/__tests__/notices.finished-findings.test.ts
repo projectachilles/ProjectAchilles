@@ -6,6 +6,7 @@ import type Database from 'better-sqlite3';
 import { createTestDatabase, insertTestAgent, insertTestTask } from '../../../__tests__/helpers/db.js';
 import type { Advice } from '../finishedFindings.js';
 import type { RiskAcceptance } from '../../risk-acceptance/risk-acceptance.service.js';
+import type { TaskResult } from '../../../types/agent.js';
 
 let testDb: Database.Database;
 
@@ -74,6 +75,7 @@ vi.mock('../notices.repo.js', async (importOriginal) => {
 
 const repo = await import('../notices.repo.js');
 const { processNotices, tasksUiUrl } = await import('../notices.service.js');
+const { reasonOf } = await import('../finishedRun.js');
 const { buildFinishedEmail } = await import('../render.js');
 const { runTag } = await import('../window.js');
 const { consoleUrl } = await import('../../shared/consoleUrl.js');
@@ -732,6 +734,24 @@ describe('Finished email with findings', () => {
     const card = (name: string) => html.split('border-left:4px solid #b91c1c;').find((c) => c.includes(`>${name} <span`))!;
     expect(card('Ransomware chain')).toContain('All 3 stages ran, none was stopped.');
     expect(card('Credential dump')).not.toContain('stages ran');
+  });
+
+  it('draws a not-run reason without repeating "Not run" under the Not run label', async () => {
+    insertSentNotice('n1');
+    run({ id: 'r1', status: 'expired', result: { error: 'Not run: host offline during notice window', exit_code: -1, stdout: '', stderr: '', execution_duration_ms: 0 } });
+    run({ id: 'r2', uuid: CRED, status: 'expired', result: { error: 'Not run: notice not delivered', exit_code: -1, stdout: '', stderr: '', execution_duration_ms: 0 } });
+
+    await processNotices(NOW);
+    const html = finishedMails()[0].html;
+    expect(html).toContain('Ransomware chain on 1 host: WS-014: Host offline during notice window.');
+    expect(html).toContain('Credential dump on 1 host: WS-014: Notice not delivered.');
+    expect(html).not.toMatch(/: Not run:/i);
+  });
+
+  it('strips a leading "Not run:" from a reason only when the pair did not run', () => {
+    expect(reasonOf('notRun', null, { error: 'Not run: host offline during notice window' } as TaskResult)).toBe('Host offline during notice window');
+    expect(reasonOf('notRun', null, { error: 'not run:   notice not delivered' } as TaskResult)).toBe('Notice not delivered');
+    expect(reasonOf('error', null, { error: 'Not run: host offline during notice window' } as TaskResult)).toBe('Not run: host offline during notice window');
   });
 
   it('collapses the whitespace of a failed task reason and caps it at 160 characters', async () => {

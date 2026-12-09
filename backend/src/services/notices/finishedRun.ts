@@ -185,9 +185,18 @@ function shortReason(text: string): string {
   return chars.length <= REASON_MAX ? chars.join('') : `${chars.slice(0, REASON_MAX - 1).join('').trimEnd()}…`;
 }
 
-function reasonOf(state: RunState, verdict: Verdict | null, result: TaskResult | null): string {
+/**
+ * A pair's reason for the No result section. A not-run pair is drawn under "Not run.", so the
+ * stored reasons' own leading "Not run:" is dropped there. Exported for its test.
+ */
+export function reasonOf(state: RunState, verdict: Verdict | null, result: TaskResult | null): string {
   if (verdict) return shortReason(verdict.reason);
-  if (typeof result?.error === 'string' && result.error.trim()) return shortReason(result.error);
+  if (typeof result?.error === 'string' && result.error.trim()) {
+    const reason = shortReason(result.error);
+    if (state !== 'notRun') return reason;
+    const rest = reason.replace(/^not run:\s*/i, '');
+    return rest ? `${rest[0].toUpperCase()}${rest.slice(1)}` : 'Did not run';
+  }
   return state === 'error' ? 'No result.' : 'Did not run';
 }
 
