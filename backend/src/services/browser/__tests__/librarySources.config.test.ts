@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { resolveLibraryConfig, DEFAULT_TESTS_REPO_URL, type LibraryDefaults } from '../librarySources.js';
+import path from 'path';
+import { resolveLibraryConfig, librarySourceRoots, DEFAULT_TESTS_REPO_URL, type LibraryDefaults } from '../librarySources.js';
+import { GitSyncService } from '../gitSyncService.js';
 
 const defaults: LibraryDefaults = {
   mainClonePath: '/d/f0_library',
@@ -126,5 +128,31 @@ describe('resolveLibraryConfig', () => {
       const text = run(env).warnings.join('\n');
       expect(text).not.toMatch(/tok_SECRET|ghp_SECRET/);
     }
+  });
+});
+
+describe('librarySourceRoots', () => {
+  it('lists custom, own and main in that order, and the local folder when git is off', () => {
+    const own = run({ CUSTOM_TESTS_REPO_URL: 'https://example.com/own/lib.git' });
+    expect(librarySourceRoots(own)).toEqual([
+      defaults.customFolderPath,
+      path.join(defaults.ownClonePath, 'tests_source'),
+      path.join(defaults.mainClonePath, 'tests_source'),
+    ]);
+    expect(librarySourceRoots(run({ TESTS_REPO_URL: '' }))).toEqual([
+      defaults.customFolderPath,
+      defaults.testsSourcePath,
+    ]);
+  });
+
+  it('agrees with the paths GitSyncService.getTestsSourcePath gives for the same config', () => {
+    const c = run({ CUSTOM_TESTS_REPO_URL: 'https://example.com/own/lib.git' });
+    const sync = (r: NonNullable<typeof c.main>) =>
+      new GitSyncService({ repoUrl: r.url, branch: r.branch, localPath: r.localPath, credential: r.credential });
+    expect(librarySourceRoots(c)).toEqual([
+      c.customFolderPath,
+      sync(c.own!).getTestsSourcePath(),
+      sync(c.main!).getTestsSourcePath(),
+    ]);
   });
 });

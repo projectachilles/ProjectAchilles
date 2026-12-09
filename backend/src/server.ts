@@ -35,7 +35,8 @@ import { LibraryVersions, winnerOf } from './services/browser/libraryVersions.js
 import { BuildService } from './services/tests/buildService.js';
 import { TestsSettingsService } from './services/tests/settings.js';
 import { GitHubMetadataService } from './services/browser/githubMetadataService.js';
-import { resolveLibraryConfig, initLibrarySources } from './services/browser/librarySources.js';
+import { resolveLibraryConfig, initLibrarySources, librarySourceRoots } from './services/browser/librarySources.js';
+import { setGuidanceRoots } from './services/notices/guidanceLookup.js';
 import { repoHost } from './services/browser/repoCredentials.js';
 import { localTestsSourceWarning } from './services/browser/testsSource.js';
 import { createAgentRouter } from './api/agent/index.js';
@@ -228,19 +229,25 @@ const apiLimiter = rateLimit({
 app.use('/api', apiLimiter);
 
 // ============ ASYNC STARTUP ============
-async function startServer() {
-  if (authConfig.mode === 'oidc') checkOidcOrganizations(authConfig);
-
-  // ============ TEST LIBRARY (main + own repository + custom folder) ============
-  const libraryConfig = resolveLibraryConfig(process.env, {
+function resolveServerLibraryConfig() {
+  return resolveLibraryConfig(process.env, {
     mainClonePath: path.join(BACKEND_DATA_DIR, 'f0_library'),
     ownClonePath: path.join(BACKEND_DATA_DIR, 'custom-library'),
     testsSourcePath: path.resolve(__dirname, '../../tests_source'),
     customFolderPath: path.join(os.homedir(), '.projectachilles', 'custom-tests'),
   });
+}
+
+async function startServer() {
+  if (authConfig.mode === 'oidc') checkOidcOrganizations(authConfig);
+
+  // ============ TEST LIBRARY (main + own repository + custom folder) ============
+  const libraryConfig = resolveServerLibraryConfig();
   for (const warning of libraryConfig.warnings) console.warn(`⚠ ${warning}`);
 
   const library = await initLibrarySources(libraryConfig);
+  // The Finished email reads remediation advice from these folders, by path.
+  setGuidanceRoots(librarySourceRoots(libraryConfig));
   const gitSyncService = library.mainSync;
   const { testSources, testsSourcePath } = library;
   if (!libraryConfig.main && libraryConfig.localSourcePath) {
@@ -810,6 +817,10 @@ if (cluster.isPrimary && CLUSTER_WORKERS > 1) {
       cluster.fork();
     }
   });
+
+  // The primary has no test catalog; the Finished email finds guidance by path.
+  // Nothing is cloned here, and the config warnings are printed by the workers.
+  setGuidanceRoots(librarySourceRoots(resolveServerLibraryConfig()));
 
   // Background jobs run in primary only — no HTTP server here
   startBackgroundJobs();
