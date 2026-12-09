@@ -103,14 +103,14 @@ The email opens with one line that sums up the run, for example "2 results got w
 
 | Section | What it lists |
 |---------|---------------|
-| **Act first · newly unprotected** | Pairs that were defended before (Protected, Prevented or Detected) and are Unprotected now. Each test has a card with its hosts, what the result was before and when, its ATT&CK techniques and a link to its guidance. The cards of up to 5 tests also hold a short piece of advice taken from the test's defense guidance. When no advice can be read, the card says so and points to the guidance. |
+| **Act first · newly unprotected** | Pairs that were defended before (Protected, Prevented or Detected) and are Unprotected now. Each test has a card with its hosts, what the result was before and when, its ATT&CK techniques and a link to its guidance. This section shows up to 5 tests, and each card carries a short piece of advice taken from the test's defense guidance. When the guidance is found but holds nothing for the technique, the card says so and points to the guidance. When the test's files are not in any library folder of the console, the card has no advice box, only the guidance link. |
 | **Still unprotected** | Pairs that were Unprotected last time and are Unprotected again, with the date the streak began and how many days it has lasted. "Since at least" means the streak may be older than the email could look back (30 earlier tasks, for up to 200 pairs). |
 | **First result** | Unprotected pairs with no previous result. |
 | **Fixed since the previous run** | Pairs that were Unprotected and are now Protected, Prevented or Detected, with the EDR that acted when there is one. |
 | **Cyber hygiene** | Hygiene bundles that are Unprotected, or that have newly failed controls, with the number of compliant controls now and before. Up to 5 newly failed controls are named. |
 | **No result** | Pairs that ended in an error or did not run, with the reason. They are not judged. |
 
-A section shows up to 10 rows. A row names up to 4 hosts, then "+N", and up to 3 techniques, then "+N". When there are more rows, the email says how many and links to the run. A test is one row per section, with its hosts together.
+Act first shows up to 5 tests. The other sections show up to 10 rows. A row names up to 4 hosts, then "+N", and up to 3 techniques, then "+N". When there are more rows, the email says how many and links to the run. In every section except Cyber hygiene, a test is one row with its hosts together. In Cyber hygiene, each row is one test on one host.
 
 A closing note says how many unprotected results are covered by a **risk acceptance**; these are counted but not listed as findings. It also says how many runs were Detected only: an alert was raised, but the activity was not stopped.
 
