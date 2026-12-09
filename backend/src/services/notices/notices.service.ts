@@ -30,7 +30,7 @@ import { fetchEdrDocs } from '../outcomes/edr.js';
 import { controlsOf, edrTerminatedReason, resultDocIds } from '../outcomes/verdict.js';
 import { judgeTask } from './finishedFindings.js';
 import { buildRunFindings } from './finishedRun.js';
-import type { LatestAttempt, RunFindings, RunFindingsProgress } from './finishedRun.js';
+import type { FindingsBudget, LatestAttempt, RunFindings, RunFindingsProgress } from './finishedRun.js';
 import { isAnyEdrConfigured } from '../edr/edr-configured.js';
 import type { NoticeRow, NoticeScope, NoticeSourceType, NoticeState } from './types.js';
 import type { TaskPayload, TaskResult } from '../../types/agent.js';
@@ -807,14 +807,21 @@ function parseResult(s: string | null): TaskResult | null {
   }
 }
 
-/** Rejects when `work` has not settled within `ms`; `work` gets the deadline to stop at its next check. */
-async function withinBudget<T>(ms: number, work: (deadline: number) => Promise<T>): Promise<T> {
+/**
+ * Rejects when `work` has not settled within `ms`. `work` gets the budget, whose `expired` the
+ * timer sets, so abandoned work stops at its next check even when its own clock says it is not late.
+ */
+async function withinBudget<T>(ms: number, work: (budget: FindingsBudget) => Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget: FindingsBudget = { deadline: Date.now() + ms, expired: false };
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000} s`)), ms);
+    timer = setTimeout(() => {
+      budget.expired = true;
+      reject(new Error(`no answer within ${ms / 1000} s`));
+    }, ms);
   });
   try {
-    return await Promise.race([work(Date.now() + ms), timeout]);
+    return await Promise.race([work(budget), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -838,8 +845,8 @@ async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date
   const progress: RunFindingsProgress = { edr: null };
   if (includeFindings) {
     try {
-      gathered = await withinBudget(FINDINGS_BUDGET_MS, (deadline) =>
-        buildRunFindings({ notice: n, rows, latest, currentIds, deadline, progress }));
+      gathered = await withinBudget(FINDINGS_BUDGET_MS, (budget) =>
+        buildRunFindings({ notice: n, rows, latest, currentIds, budget, progress }));
     } catch (err) {
       console.warn(`[Notices] Findings for ${tag} could not be built: ${errorMessage(err)}`);
     }

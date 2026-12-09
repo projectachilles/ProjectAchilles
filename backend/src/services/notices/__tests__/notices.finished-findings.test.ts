@@ -563,6 +563,30 @@ describe('Finished email with findings', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^\\[Notices\\] Findings for ${runTag('n1')} could not be built: `)));
   });
 
+  it('stops the abandoned work at its next check once the budget has fired', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: NOW });
+    insertSentNotice('n1');
+    earlier({ id: 'e6', createdAt: '2026-12-06 09:00:00', exit: 126 });
+    // Not conclusive: without the stop the work would read one further back and ask Elasticsearch again.
+    earlier({ id: 'e7', createdAt: '2026-12-07 09:00:00', exit: 999 });
+    run({ id: 'r1' });
+    let answer!: (a: EdrAnswer) => void;
+    mockFetchEdrDocs.mockImplementationOnce(() => new Promise<EdrAnswer>((resolve) => { answer = resolve; }));
+
+    const pass = processNotices(NOW);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await pass).finished).toBe(1);
+    expect(finishedMails()[0].html).toBe(countsOnlyEmail({ comparisonUnavailable: true }).html);
+    expect(listEarlierResults).toHaveBeenCalledTimes(1);
+    expect(mockFetchEdrDocs).toHaveBeenCalledTimes(2);
+
+    // The first lookup answers after the email went: the work must not go on.
+    answer({ status: 'ok', docs: new Map() });
+    for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(listEarlierResults).toHaveBeenCalledTimes(1);
+    expect(mockFetchEdrDocs).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the six counts identical to the switch-off email for the same run', async () => {
     insertSentNotice('n1');
     const killed = {

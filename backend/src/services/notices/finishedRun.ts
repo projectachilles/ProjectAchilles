@@ -1,7 +1,7 @@
 // Gathers what a Finished email's findings need: the run's pairs judged, each pair's previous
 // result and unprotected streak read from SQLite and judged by the same rule, risk acceptances
-// and advice. All of it runs inside sendFinished's time budget: it checks `deadline` whenever it
-// yields, and any throw sends the counts-only email instead. SQL stays in notices.repo.ts.
+// and advice. All of it runs inside sendFinished's time budget: it checks `budget` whenever it
+// yields or an Elasticsearch answer arrives, and any throw sends the counts-only email instead. SQL stays in notices.repo.ts.
 
 import * as repo from './notices.repo.js';
 import { buildFindings, isConclusive, judgeTask, pairKey } from './finishedFindings.js';
@@ -41,14 +41,20 @@ export interface RunFindingsProgress {
   edr: EdrDocs | null;
 }
 
+/** sendFinished's time budget: `expired` is set by its timer, `deadline` is epoch ms. */
+export interface FindingsBudget {
+  deadline: number;
+  expired: boolean;
+}
+
 export interface RunFindingsInput {
   notice: NoticeRow;
   rows: repo.TaskOutcomeRow[];
   latest: LatestAttempt[];
   /** The run's own document ids (completed latest attempts). */
   currentIds: string[];
-  /** Epoch ms after which the work stops at its next check. */
-  deadline: number;
+  /** The work stops at its next check once the budget has fired or its deadline has passed. */
+  budget: FindingsBudget;
   progress: RunFindingsProgress;
 }
 
@@ -98,18 +104,18 @@ function resultTime(row: repo.EarlierResultRow): string {
   return isoOf(row.completed_at) ?? isoOf(row.created_at) ?? row.created_at;
 }
 
-function stopIfLate(deadline: number): void {
-  if (Date.now() > deadline) throw new Error('the time budget ran out');
+function stopIfLate(budget: FindingsBudget): void {
+  if (budget.expired || Date.now() > budget.deadline) throw new Error('the time budget ran out');
 }
 
 /** Called after each handled pair; once YIELD_AFTER_MS of work have passed it yields to the event loop and checks the deadline. */
-function makeTicker(deadline: number): () => Promise<void> {
+function makeTicker(budget: FindingsBudget): () => Promise<void> {
   let last = Date.now();
   return async () => {
     if (Date.now() - last < YIELD_AFTER_MS) return;
     await new Promise<void>((resolve) => setImmediate(resolve));
     last = Date.now();
-    stopIfLate(deadline);
+    stopIfLate(budget);
   };
 }
 
@@ -193,8 +199,8 @@ async function acceptanceLookup(names: string[], orgId: string | null): Promise<
 }
 
 export async function buildRunFindings(input: RunFindingsInput): Promise<RunFindings> {
-  const { notice, rows, latest, currentIds, deadline, progress } = input;
-  const tick = makeTicker(deadline);
+  const { notice, rows, latest, currentIds, budget, progress } = input;
+  const tick = makeTicker(budget);
   // "Before this run": the earliest creation among the notice's tasks (created_at has one form).
   const before = rows.reduce((min, r) => (r.created_at < min ? r.created_at : min), rows[0].created_at);
 
@@ -228,7 +234,7 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
   const firstIds = [...currentIds, ...round1Ids];
   const first = await fetchEdrDocs(firstIds);
   progress.edr = first;
-  stopIfLate(deadline);
+  stopIfLate(budget);
   // The status every judgment of this email uses. A lookup with no ids asks Elasticsearch
   // nothing (it answers ok), so then the first lookup that does ask decides.
   let decided: EdrStatus | null = firstIds.length > 0 ? first.status : null;
@@ -237,7 +243,7 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
     if (decided !== null && decided !== 'ok') return { status: decided, docs: new Map() };
     if (ids.length === 0) return { status: 'ok', docs: new Map() };
     const answer = await fetchEdrDocs(ids);
-    stopIfLate(deadline);
+    stopIfLate(budget);
     // Only ok or not configured may decide: an unavailable answer would judge the earlier
     // results on exit codes while the email says nothing of it.
     if (decided === null && answer.status !== 'unavailable') {
@@ -330,7 +336,7 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
       for (const s of stages ?? []) if (s.outcome === 'unprotected' && s.name) names.add(s.name);
     }
     const lookup = await acceptanceLookup([...names], notice.org_id);
-    stopIfLate(deadline);
+    stopIfLate(budget);
     for (const { pair, stages, testName } of open) {
       const hostname = pair.hostname;
       if (stages) {
