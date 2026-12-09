@@ -36,6 +36,7 @@ The settings apply to your organization. Each organization has its own recipient
 | **Max wait** | 60 minutes | 15 to 1440 | How long a run may wait for the notice to be accepted. After that the run is marked **Not run**. |
 | **Pickup window** | 120 minutes | 30 to 1440 | How long, after the tests are released, hosts may still pick them up. |
 | **Send finished email** | On | on/off | Sends a second email when the run is over. |
+| **Include findings in the finished email** | On | on/off | Adds the comparison with each test's previous result to the finished email, and names the tests and hosts that were not protected. Off gives the short email with the six counts only. |
 
 ## What triggers a notice
 
@@ -89,6 +90,37 @@ The body has:
 A calendar file (`.ics`) is attached so the window shows up in the engineers' calendars.
 
 The **finished email** is sent once the window is over and every task has ended. It repeats the run tag, shows the actual start and finish, and counts outcomes with the same labels as Analytics → All Executions and the campaign evidence page: **Protected**, **Prevented**, **Detected**, **Unprotected**, **Error** and **Not run**. Prevented and Detected come from the alerts of your connected EDR (Microsoft Defender, CrowdStrike Falcon, SentinelOne or Sophos) that match the test. The email goes out after the pickup window closes, by which time the EDR sync has caught up. If Elasticsearch can't be reached, the email says the counts use test exit codes only. It also updates the calendar entry to end at the real finish time. If it cannot be sent, nothing is held back by that.
+
+### Findings in the finished email
+
+With **Include findings in the finished email** on (the default), the email is a short briefing of what changed, not only six counts. It compares each result with the **previous result** of the same test on the same host.
+
+- A **pair** is one test on one host.
+- The **previous result** of a pair is its latest conclusive result (Protected, Prevented, Detected or Unprotected) before this run. It can come from any earlier run, not only the last notice, and it still counts if that task was later deleted from the Tasks list. Results that ended in an error or never ran are skipped; the email looks back at most 5 earlier tasks for it.
+- Hosts are matched by agent. A host that was enrolled again is a new agent, so it has no previous result and its pairs show as a first result.
+
+The email opens with one line that sums up the run, for example "2 results got worse since the previous run. 5 known gaps remain and 3 were fixed." The sections follow. A section is left out when it is empty.
+
+| Section | What it lists |
+|---------|---------------|
+| **Act first · newly unprotected** | Pairs that were defended before (Protected, Prevented or Detected) and are Unprotected now. Each test has a card with its hosts, what the result was before and when, its ATT&CK techniques and a link to its guidance. The cards of up to 5 tests also hold a short piece of advice taken from the test's defense guidance. When no advice can be read, the card says so and points to the guidance. |
+| **Still unprotected** | Pairs that were Unprotected last time and are Unprotected again, with the date the streak began and how many days it has lasted. "Since at least" means the streak may be older than the email could look back (30 earlier tasks, for up to 200 pairs). |
+| **First result** | Unprotected pairs with no previous result. |
+| **Fixed since the previous run** | Pairs that were Unprotected and are now Protected, Prevented or Detected, with the EDR that acted when there is one. |
+| **Cyber hygiene** | Hygiene bundles that are Unprotected, or that have newly failed controls, with the number of compliant controls now and before. Up to 5 newly failed controls are named. |
+| **No result** | Pairs that ended in an error or did not run, with the reason. They are not judged. |
+
+A section shows up to 10 rows. A row names up to 4 hosts, then "+N", and up to 3 techniques, then "+N". When there are more rows, the email says how many and links to the run. A test is one row per section, with its hosts together.
+
+A closing note says how many unprotected results are covered by a **risk acceptance**; these are counted but not listed as findings. It also says how many runs were Detected only: an alert was raised, but the activity was not stopped.
+
+:::note[Findings name tests and hosts]
+With findings on, the email names the tests and hosts that were not protected, and everyone on the recipient list sees them. To send the counts only, untick **Include findings in the finished email**.
+:::
+
+**When the comparison cannot be made.** If the comparison fails, takes longer than 20 seconds, or Elasticsearch does not answer for part of it, the email is the short one with the six counts plus one line: "The comparison with earlier results could not be made." The email is still sent. A failed comparison never fails a send.
+
+**The wait for the EDR.** With findings on and an EDR connected, the email waits until 10 minutes after the run's last test completed, so late alerts are in before the comparison is made. Cyber-hygiene tasks do not add to this wait. It comes beside the 15-minute hold for a cut-off run, described next. At most 5 emails with findings are built in one pass of the notice loop (it runs every minute); the rest go out on the next pass.
 
 When an EDR is connected and a test was cut off by the watchdog (the agent went offline or timed out), the finished email waits up to 15 minutes for the EDR sync to confirm whether the EDR killed the agent. A confirmed kill is reported as **Protected** (the email names the EDR vendor). Without confirmation the run counts as **Not run** in the email, because every task that did not complete does. The latest attempt decides: if a retry exists, its outcome is the one reported.
 
