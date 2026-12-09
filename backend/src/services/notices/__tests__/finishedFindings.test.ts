@@ -16,7 +16,7 @@ function pair(o: Partial<RunPair> = {}): RunPair {
   const hostname = o.hostname ?? `WS-${String(seq).padStart(3, '0')}`;
   return {
     chainId: `c${seq}`, pairKey: pairKey(testUuid, hostname), testUuid, testName: 'Ransomware chain', hostname,
-    category: 'intel-driven', state: 'unprotected', reason: '', edr: null, techniques: [], stagesRan: null,
+    category: 'intel-driven', state: 'unprotected', reason: '', edr: null, techniques: [], unstoppedStages: null,
     hygiene: null, accepted: false, ...o,
   };
 }
@@ -54,7 +54,7 @@ describe('judgeTask', () => {
 
 describe('buildFindings', () => {
   it('sorts one pair into each row of the table', () => {
-    const hyg = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'unprotected', hygiene: { compliant: 1, evaluated: 2, failed: [{ id: 'c1', name: 'Firewall' }] } });
+    const hyg = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'unprotected', hygiene: { compliant: 1, evaluated: 2, failed: [{ id: 'c1', name: 'Firewall' }], compliantIds: ['c2'] } });
     const acc = pair({ testUuid: 'acc', accepted: true });
     const newly = pair({ testUuid: 'new' });
     const still = pair({ testUuid: 'still' });
@@ -178,11 +178,13 @@ describe('buildFindings', () => {
     expect(g.stillUnprotected.items[0]).toMatchObject({ since: '2026-11-25T00:00:00Z', sinceBounded: true });
   });
 
+  const failed = (ids: string[]) => ids.map((id) => ({ id, name: `Control ${id}` }));
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `c${from + i}`);
+
   it('lists a compliant hygiene host only when a control newly failed, with 5 names and the rest counted', () => {
-    const failed = (ids: string[]) => ids.map((id) => ({ id, name: `Control ${id}` }));
-    const quiet = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hostname: 'SRV-03', hygiene: { compliant: 8, evaluated: 10, failed: failed(['c1', 'c2']) } });
-    const worse = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hostname: 'WS-014', hygiene: { compliant: 2, evaluated: 10, failed: failed(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']) } });
-    const prevView = { compliant: 8, evaluated: 10, failed: failed(['c1', 'c2']) };
+    const quiet = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hostname: 'SRV-03', hygiene: { compliant: 8, evaluated: 10, failed: failed(['c1', 'c2']), compliantIds: ids(3, 10) } });
+    const worse = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hostname: 'WS-014', hygiene: { compliant: 2, evaluated: 10, failed: failed(['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8']), compliantIds: ids(9, 10) } });
+    const prevView = { compliant: 8, evaluated: 10, failed: failed(['c1', 'c2']), compliantIds: ids(3, 10) };
     const f = run([quiet, worse], [[quiet, { ...prev('protected'), hygiene: prevView }], [worse, { ...prev('protected'), hygiene: prevView }]]);
     expect(f.hygiene.items).toHaveLength(1);
     expect(f.hygiene.items[0]).toMatchObject({
@@ -192,6 +194,61 @@ describe('buildFindings', () => {
     expect(f.hygieneUnprotected).toBe(0);
     // Without a previous result nothing counts as newly failed.
     expect(run([worse]).hygiene.pairs).toBe(0);
+  });
+
+  it('counts a control as newly failed only when it was compliant in the previous result', () => {
+    // c3 was compliant, c4 was not evaluated, c5 did not exist: only c3 newly failed.
+    const now = pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hostname: 'WS-014', hygiene: { compliant: 1, evaluated: 4, failed: failed(['c1', 'c3', 'c4', 'c5']), compliantIds: ['c2'] } });
+    const before = { compliant: 2, evaluated: 3, failed: failed(['c1']), compliantIds: ['c2', 'c3'] };
+    const f = run([now], [[now, { ...prev('protected'), hygiene: before }]]);
+    expect(f.hygiene.items[0].newlyFailed).toEqual(['Control c3']);
+  });
+
+  it('counts the hygiene results that got worse: a newly failed control, or unprotected after a result that was not', () => {
+    const view = (compliantIds: string[], failedIds: string[]) => ({ compliant: compliantIds.length, evaluated: compliantIds.length + failedIds.length, failed: failed(failedIds), compliantIds });
+    const hyg = (o: Partial<RunPair>) => pair({ testUuid: 'h', category: 'cyber-hygiene', ...o });
+    const newlyFailed = hyg({ state: 'protected', hygiene: view(['c1'], ['c2']) });
+    const turned = hyg({ state: 'unprotected', hygiene: view(['c1'], ['c2']) });
+    const stayed = hyg({ state: 'unprotected', hygiene: view(['c1'], ['c2']) });
+    const first = hyg({ state: 'unprotected', hygiene: view(['c1'], ['c2']) });
+    const steady = hyg({ state: 'protected', hygiene: view(['c1'], ['c2']) });
+    const f = run([newlyFailed, turned, stayed, first, steady], [
+      [newlyFailed, { ...prev('protected'), hygiene: view(['c1', 'c2'], []) }],
+      [turned, { ...prev('protected'), hygiene: view(['c1'], ['c2']) }],
+      [stayed, { ...prev('unprotected'), hygiene: view(['c1'], ['c2']) }],
+      [steady, { ...prev('protected'), hygiene: view(['c1'], ['c2']) }],
+    ]);
+    expect(f.hygieneWorse).toBe(2);
+    expect(f.pairs).toBe(5);
+  });
+
+  it('says how many stages ran only when every host ran the same number of stages and none was stopped', () => {
+    const item = (counts: Array<number | null>) => {
+      const ps = counts.map((n, i) => pair({ testUuid: 'm', hostname: `H${i}`, unstoppedStages: n }));
+      return run(ps, ps.map((p) => [p, prev('protected')])).newlyUnprotected.items[0];
+    };
+    expect(item([3, 3]).stagesRan).toBe(3);
+    expect(item([6, 2]).stagesRan).toBeNull();
+    expect(item([3, null]).stagesRan).toBeNull();
+    expect(item([null]).stagesRan).toBeNull();
+  });
+
+  it('lists No result by test and state, each with its most common reason', () => {
+    const p = (hostname: string, state: RunState, reason: string) => pair({ testUuid: 'r', hostname, state, reason });
+    const f = run([
+      p('LAP-07', 'notRun', 'Did not run'),
+      p('WS-009', 'error', 'Exit 999: test error, prerequisites not met.'),
+      p('WS-011', 'error', 'No result.'),
+      p('WS-012', 'error', 'No result.'),
+    ]);
+    expect(f.noResult.pairs).toBe(4);
+    expect(f.noResult.items.map((i) => [i.state, i.hosts, i.reason])).toEqual([
+      ['error', ['WS-009', 'WS-011', 'WS-012'], 'No result.'],
+      ['notRun', ['LAP-07'], 'Did not run'],
+    ]);
+    // A tie goes to the reason that came first.
+    const g = run([p('A', 'error', 'first reason'), p('B', 'error', 'second reason')]);
+    expect(g.noResult.items[0].reason).toBe('first reason');
   });
 
   it('counts detected-only runs', () => {
@@ -207,11 +264,11 @@ describe('buildFindings', () => {
 
 describe('summaryLine', () => {
   const sec = <T,>(pairs: number): { pairs: number; items: T[]; more: number } => ({ pairs, items: [], more: 0 });
-  const findings = (o: { newly?: number; still?: number; first?: number; fixed?: number; accepted?: number; hyg?: number } = {}): FinishedFindings => ({
-    tests: 1, hosts: 1,
+  const findings = (o: { newly?: number; still?: number; first?: number; fixed?: number; accepted?: number; hyg?: number; hygWorse?: number; none?: number; pairs?: number } = {}): FinishedFindings => ({
+    tests: 1, hosts: 1, pairs: o.pairs ?? 10,
     newlyUnprotected: sec(o.newly ?? 0), stillUnprotected: sec(o.still ?? 0), firstResult: sec(o.first ?? 0),
-    fixed: sec(o.fixed ?? 0), noResult: sec(0), hygiene: sec(0),
-    acceptedRisk: o.accepted ?? 0, hygieneUnprotected: o.hyg ?? 0, detectedOnly: 0,
+    fixed: sec(o.fixed ?? 0), noResult: sec(o.none ?? 0), hygiene: sec(0),
+    acceptedRisk: o.accepted ?? 0, hygieneUnprotected: o.hyg ?? 0, hygieneWorse: o.hygWorse ?? 0, detectedOnly: 0,
   });
   it('matches the pinned example', () => expect(summaryLine(findings({ newly: 2, still: 5, fixed: 3 }))).toBe('2 results got worse since the previous run. 5 known gaps remain and 3 were fixed.'));
   it('uses the singular forms', () => {
@@ -221,8 +278,17 @@ describe('summaryLine', () => {
     expect(summaryLine(findings({ still: 3 }))).toBe('3 known gaps remain.');
   });
   it('says no test was left unprotected when none is', () => expect(summaryLine(findings())).toBe('No test was left unprotected in this run.'));
-  it('says nothing changed when only accepted or hygiene gaps exist', () => {
+  it('says nothing changed when only accepted or hygiene gaps exist and no hygiene result got worse', () => {
     expect(summaryLine(findings({ accepted: 2 }))).toBe('Nothing changed since the previous run.');
     expect(summaryLine(findings({ hyg: 1 }))).toBe('Nothing changed since the previous run.');
+  });
+  it('says how many hygiene results got worse, after the other clauses or alone', () => {
+    expect(summaryLine(findings({ hyg: 1, hygWorse: 1 }))).toBe('1 cyber hygiene result got worse.');
+    expect(summaryLine(findings({ hygWorse: 2 }))).toBe('2 cyber hygiene results got worse.');
+    expect(summaryLine(findings({ newly: 1, still: 2, hygWorse: 2 }))).toBe('1 result got worse since the previous run. 2 known gaps remain. 2 cyber hygiene results got worse.');
+  });
+  it('says no test produced a result when every pair is an error or did not run', () => {
+    expect(summaryLine(findings({ none: 3, pairs: 3 }))).toBe('No test produced a result in this run.');
+    expect(summaryLine(findings({ none: 2, pairs: 3 }))).toBe('No test was left unprotected in this run.');
   });
 });

@@ -249,8 +249,16 @@ function shortDate(iso: string, timezone: string): string {
   return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: timezone }).format(new Date(iso));
 }
 
-function daysBetween(since: string, to: Date): number {
-  return Math.max(0, Math.floor((to.getTime() - new Date(since).getTime()) / 86_400_000));
+/** Epoch ms of midnight UTC on the calendar date `d` has in `timezone`. */
+function calendarDay(d: Date, timezone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'numeric', day: 'numeric', timeZone: timezone }).formatToParts(d);
+  const part = (type: 'year' | 'month' | 'day') => Number(parts.find((p) => p.type === type)?.value);
+  return Date.UTC(part('year'), part('month') - 1, part('day'));
+}
+
+/** Calendar days from `since` to `to` in `timezone`, the zone shortDate draws in. */
+function daysBetween(since: string, to: Date, timezone: string): number {
+  return Math.max(0, Math.round((calendarDay(to, timezone) - calendarDay(new Date(since), timezone)) / 86_400_000));
 }
 
 function hostsLine(item: ItemBase): string {
@@ -329,7 +337,7 @@ function stillSection(sec: Section<StillItem>, d: FinishedEmailData, links: Link
   const rows = sec.items.map((it) => ({
     left: itemLeft(it, links),
     right: it.since
-      ? `${it.sinceBounded ? 'since at least ' : 'since '}${escapeHtml(shortDate(it.since, d.timezone))}<br><span style="color:#71717a;font-size:12px;">${plural(daysBetween(it.since, d.finishedAt), 'day', 'days')}</span>`
+      ? `${it.sinceBounded ? 'since at least ' : 'since '}${escapeHtml(shortDate(it.since, d.timezone))}<br><span style="color:#71717a;font-size:12px;">${plural(daysBetween(it.since, d.finishedAt, d.timezone), 'day', 'days')}</span>`
       : '',
   }));
   return [findingsHeading(`Still unprotected (${sec.pairs})`, '#b45309'), listRows(rows), moreLine(sec.more, links)].join('\n');
@@ -372,8 +380,9 @@ function hygieneSection(sec: Section<HygieneItem>, links: Links): string {
 
 function noResultSection(sec: Section<NoResultItem>, links: Links): string {
   if (sec.pairs === 0) return '';
+  // Each line ends with one period: none is added after a reason that ends with "." or "…".
   const lines = sec.items
-    .map((it) => `<strong style="color:#18181b;">${it.state === 'error' ? 'Error' : 'Not run'}.</strong> ${escapeHtml(it.testName)} on ${hostsLine(it)}${it.reason ? `: ${escapeHtml(it.reason)}` : ''}`)
+    .map((it) => `<strong style="color:#18181b;">${it.state === 'error' ? 'Error' : 'Not run'}.</strong> ${escapeHtml(it.testName)} on ${hostsLine(it)}${it.reason ? `: ${escapeHtml(it.reason)}` : ''}${/[.…]$/.test(it.reason) ? '' : '.'}`)
     .join('<br>');
   return [
     findingsHeading(`No result (${sec.pairs})`, '#52525b'),

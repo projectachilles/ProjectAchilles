@@ -708,6 +708,40 @@ describe('Finished email with findings', () => {
     expect(finishedMails()[0].html).toContain('Act first · newly unprotected (2)');
   });
 
+  it('says all N stages ran only for a multi-stage test whose every stage ran unprotected', async () => {
+    insertSentNotice('n1');
+    const stages = (exits: number[]) => ({
+      exit_code: 101, hostname: 'WS-014',
+      bundle_results: { bundle_id: 'b', controls: exits.map((exit_code, i) => ({ control_id: `S${i + 1}`, control_name: `Stage ${i + 1}`, exit_code, techniques: ['T1021'] })) },
+    });
+    earlier({ id: 'e1', createdAt: '2026-12-07 09:00:00', exit: 126 });
+    run({ id: 'r1', result: stages([101, 101, 101]) });
+    // A stage that ended in a test error: the run is unprotected, but not every stage ran unstopped.
+    earlier({ id: 'e2', uuid: CRED, createdAt: '2026-12-07 09:00:00', exit: 126 });
+    run({ id: 'r2', uuid: CRED, result: stages([101, 999, 101]) });
+
+    await processNotices(NOW);
+    const html = finishedMails()[0].html;
+    expect(html).toContain('Act first · newly unprotected (2)');
+    const card = (name: string) => html.split('border-left:4px solid #b91c1c;').find((c) => c.includes(`>${name} <span`))!;
+    expect(card('Ransomware chain')).toContain('All 3 stages ran, none was stopped.');
+    expect(card('Credential dump')).not.toContain('stages ran');
+  });
+
+  it('collapses the whitespace of a failed task reason and caps it at 160 characters', async () => {
+    insertSentNotice('n1');
+    const error = `Agent went offline\n\n   during   execution ${'x'.repeat(300)}`;
+    run({ id: 'r1', status: 'failed', result: { error, exit_code: -1, hostname: 'WS-014' } });
+
+    await processNotices(NOW);
+    const html = finishedMails()[0].html;
+    const reason = /Not run\.<\/strong> Ransomware chain on 1 host: WS-014: ([^<]*)<\/td>/.exec(html)?.[1];
+    expect(reason).toBeDefined();
+    expect(reason!.startsWith('Agent went offline during execution xxx')).toBe(true);
+    expect(reason!.endsWith('…')).toBe(true);
+    expect([...reason!]).toHaveLength(160);
+  });
+
   it('scopes earlier results to the notice organization', async () => {
     insertSentNotice('n1');
     // The same test on the same agent, recorded under another organization.

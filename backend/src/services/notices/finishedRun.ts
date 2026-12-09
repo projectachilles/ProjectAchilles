@@ -176,10 +176,26 @@ function hostnameOf(attempt: LatestAttempt): string {
   return attempt.row.agent_hostname || attempt.row.agent_id;
 }
 
+/** Longest reason drawn, in characters; a longer one is cut and ends with "…". */
+const REASON_MAX = 160;
+
+/** Whitespace collapsed to single spaces, at most REASON_MAX characters. */
+function shortReason(text: string): string {
+  const chars = [...text.replace(/\s+/g, ' ').trim()];
+  return chars.length <= REASON_MAX ? chars.join('') : `${chars.slice(0, REASON_MAX - 1).join('').trimEnd()}…`;
+}
+
 function reasonOf(state: RunState, verdict: Verdict | null, result: TaskResult | null): string {
-  if (verdict) return verdict.reason;
-  if (typeof result?.error === 'string' && result.error) return result.error;
+  if (verdict) return shortReason(verdict.reason);
+  if (typeof result?.error === 'string' && result.error.trim()) return shortReason(result.error);
   return state === 'error' ? 'No result.' : 'Did not run';
+}
+
+/** How many stages ran, when every stage that ran was unprotected; null otherwise or for a single-binary result. */
+function unstoppedStages(stages: Stage[] | null): number | null {
+  if (!stages) return null;
+  const ran = stages.filter((s) => s.outcome !== 'skipped');
+  return ran.length > 0 && ran.every((s) => s.outcome === 'unprotected') ? ran.length : null;
 }
 
 /**
@@ -318,7 +334,7 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
         techniques: stages
           ? [...new Set((state === 'unprotected' ? stages.filter((s) => s.outcome === 'unprotected') : stages).flatMap((s) => s.techniques))]
           : stringList(parseJson<unknown>(row.techniques)),
-        stagesRan: stages ? stages.filter((s) => s.outcome !== 'skipped').length : null,
+        unstoppedStages: unstoppedStages(stages),
         hygiene: row.category === HYGIENE ? hygieneView(result?.bundle_results?.controls) : null,
         accepted: false,
       };

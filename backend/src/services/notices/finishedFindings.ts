@@ -56,7 +56,8 @@ export interface RunPair {
   reason: string;
   edr: string | null;
   techniques: string[];
-  stagesRan: number | null;
+  /** Multi-stage: how many stages ran when every one of them ran unprotected; null when one was stopped or errored, or for a single-binary test. */
+  unstoppedStages: number | null;
   hygiene: HygieneView | null;
   accepted: boolean;
 }
@@ -66,7 +67,10 @@ export interface Advice { techniqueId: string | null; excerpt: string | null }
 
 export interface ItemBase { testUuid: string; testName: string; hosts: string[]; hostCount: number; techniques: string[] }
 export interface NewItem extends ItemBase {
-  previousState: DefendedState; previousAt: string; previousHostCount: number; stagesRan: number | null; advice: Advice | null;
+  previousState: DefendedState; previousAt: string; previousHostCount: number;
+  /** N when on every host the same N stages ran and none was stopped; else null. */
+  stagesRan: number | null;
+  advice: Advice | null;
 }
 export interface StillItem extends ItemBase { since: string | null; sinceBounded: boolean }
 export interface FixedItem extends ItemBase { state: DefendedState; edr: string | null }
@@ -80,10 +84,13 @@ export interface HygieneItem {
 /** pairs: how many pairs belong to the section; items: what is shown; more: items not shown. */
 export interface Section<T> { pairs: number; items: T[]; more: number }
 export interface FinishedFindings {
-  tests: number; hosts: number;
+  /** pairs: every pair of the run (a test ran twice on one host counts twice). */
+  tests: number; hosts: number; pairs: number;
   newlyUnprotected: Section<NewItem>; stillUnprotected: Section<StillItem>; firstResult: Section<ItemBase>;
   fixed: Section<FixedItem>; noResult: Section<NoResultItem>; hygiene: Section<HygieneItem>;
   acceptedRisk: number; hygieneUnprotected: number; detectedOnly: number;
+  /** Cyber-hygiene results that got worse: a control newly failed, or unprotected after a result that was not. */
+  hygieneWorse: number;
 }
 
 export const LIMITS = { adviceItems: 5, rows: 10, hosts: 4, techniques: 3, controls: 5 } as const;
@@ -112,11 +119,12 @@ function mostCommon<T extends string>(values: T[], order: readonly T[]): T {
   return best;
 }
 
-function groupByTest(pairs: RunPair[]): RunPair[][] {
+function groupByTest(pairs: RunPair[], key: (p: RunPair) => string = (p) => p.testUuid): RunPair[][] {
   const groups = new Map<string, RunPair[]>();
   for (const p of pairs) {
-    const g = groups.get(p.testUuid);
-    if (g) g.push(p); else groups.set(p.testUuid, [p]);
+    const k = key(p);
+    const g = groups.get(k);
+    if (g) g.push(p); else groups.set(k, [p]);
   }
   return [...groups.values()];
 }
@@ -144,8 +152,9 @@ function section<T>(pairs: number, sorted: T[], limit: number): Section<T> {
 function hygieneItem(p: RunPair, prev: PreviousResult | undefined, unprotected: boolean): HygieneItem | null {
   const view = p.hygiene;
   const prevView = prev?.hygiene ?? null;
-  const before = new Set(prevView?.failed.map((f) => f.id) ?? []);
-  const newly = prevView && view ? view.failed.filter((f) => !before.has(f.id)).map((f) => f.name) : [];
+  // Newly failed: compliant in the previous result and failed now.
+  const before = new Set(prevView?.compliantIds ?? []);
+  const newly = prevView && view ? view.failed.filter((f) => before.has(f.id)).map((f) => f.name) : [];
   if (!unprotected && newly.length === 0) return null;
   return {
     testName: p.testName,
@@ -174,7 +183,14 @@ export function buildFindings(input: {
   const hygiene: HygieneItem[] = [];
   let acceptedRisk = 0;
   let hygieneUnprotected = 0;
+  let hygieneWorse = 0;
   let detectedOnly = 0;
+  const addHygiene = (h: HygieneItem | null, prev: PreviousResult | undefined) => {
+    if (!h) return;
+    hygiene.push(h);
+    const newlyFailed = h.newlyFailed.length + h.newlyFailedMore > 0;
+    if (newlyFailed || (h.unprotected && prev !== undefined && prev.state !== 'unprotected')) hygieneWorse++;
+  };
 
   for (const p of pairs) {
     const prev = previous.get(p.pairKey);
@@ -182,18 +198,15 @@ export function buildFindings(input: {
     if (p.state === 'unprotected') {
       if (isHygiene) {
         hygieneUnprotected++;
-        const h = hygieneItem(p, prev, true);
-        if (h) hygiene.push(h);
+        addHygiene(hygieneItem(p, prev, true), prev);
       } else if (p.accepted) acceptedRisk++;
       else if (!prev) first.push(p);
       else if (prev.state === 'unprotected') still.push(p);
       else newly.push(p);
     } else if (isDefended(p.state)) {
       if (p.state === 'detected') detectedOnly++;
-      if (isHygiene) {
-        const h = hygieneItem(p, prev, false);
-        if (h) hygiene.push(h);
-      } else if (prev?.state === 'unprotected') fixed.push(p);
+      if (isHygiene) addHygiene(hygieneItem(p, prev, false), prev);
+      else if (prev?.state === 'unprotected') fixed.push(p);
     } else {
       none.push(p);
     }
@@ -209,10 +222,11 @@ export function buildFindings(input: {
     const previousState = mostCommon([...hostPrev.values()].map((r) => r.state as DefendedState), DEFENDED_ORDER);
     const matching = [...hostPrev.values()].filter((r) => r.state === previousState);
     const previousAt = matching.reduce((latest, r) => (time(r.at) > time(latest) ? r.at : latest), matching[0].at);
-    const ran = g.map((p) => p.stagesRan).filter((n): n is number => n !== null);
+    // Only when it holds on every host: the same number of stages ran, and none was stopped.
+    const n = g[0].unstoppedStages;
     return {
       ...base(g), previousState, previousAt, previousHostCount: matching.length,
-      stagesRan: ran.length > 0 ? Math.max(...ran) : null, advice: null,
+      stagesRan: n !== null && g.every((p) => p.unstoppedStages === n) ? n : null, advice: null,
     };
   }).sort(byBreadth);
   const newSection = section(newly.length, newItems, LIMITS.adviceItems);
@@ -240,11 +254,11 @@ export function buildFindings(input: {
     edr: g.find((p) => p.edr)?.edr ?? null,
   })).sort(byBreadth);
 
-  const noneItems: NoResultItem[] = groupByTest(none).map((g) => ({
-    ...base(g),
-    state: mostCommon(g.map((p) => p.state as 'error' | 'notRun'), ['error', 'notRun'] as const),
-    reason: g[0].reason,
-  })).sort(byBreadth);
+  // One line per test and state; its reason is the most common one (ties: the first).
+  const noneItems: NoResultItem[] = groupByTest(none, (p) => `${p.state}:${p.testUuid}`).map((g) => {
+    const reasons = g.map((p) => p.reason);
+    return { ...base(g), state: g[0].state as 'error' | 'notRun', reason: mostCommon(reasons, [...new Set(reasons)]) };
+  }).sort(byBreadth);
 
   hygiene.sort((a, b) =>
     Number(b.unprotected) - Number(a.unprotected)
@@ -254,13 +268,14 @@ export function buildFindings(input: {
   return {
     tests: new Set(pairs.map((p) => p.testUuid)).size,
     hosts: new Set(pairs.map((p) => p.hostname)).size,
+    pairs: pairs.length,
     newlyUnprotected: newSection,
     stillUnprotected: section(still.length, stillItems, LIMITS.rows),
     firstResult: section(first.length, firstItems, LIMITS.rows),
     fixed: section(fixed.length, fixedItems, LIMITS.rows),
     noResult: section(none.length, noneItems, LIMITS.rows),
     hygiene: section(hygiene.length, hygiene, LIMITS.rows),
-    acceptedRisk, hygieneUnprotected, detectedOnly,
+    acceptedRisk, hygieneUnprotected, detectedOnly, hygieneWorse,
   };
 }
 
@@ -279,10 +294,12 @@ export function summaryLine(f: FinishedFindings): string {
     out.push(`${s[0].toUpperCase()}${s.slice(1)}.`);
   }
   if (firsts > 0) out.push(`${firsts} ${firsts === 1 ? 'first result was' : 'first results were'} unprotected.`);
+  const hygieneWorse = f.hygieneWorse;
+  if (hygieneWorse > 0) out.push(`${hygieneWorse} cyber hygiene ${hygieneWorse === 1 ? 'result got' : 'results got'} worse.`);
   if (out.length === 0) {
-    out.push(f.acceptedRisk + f.hygieneUnprotected > 0
-      ? 'Nothing changed since the previous run.'
-      : 'No test was left unprotected in this run.');
+    if (f.noResult.pairs > 0 && f.noResult.pairs === f.pairs) out.push('No test produced a result in this run.');
+    else if (f.acceptedRisk + f.hygieneUnprotected > 0) out.push('Nothing changed since the previous run.');
+    else out.push('No test was left unprotected in this run.');
   }
   return out.join(' ');
 }

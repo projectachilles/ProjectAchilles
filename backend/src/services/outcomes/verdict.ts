@@ -75,6 +75,8 @@ export interface HygieneView {
   compliant: number;
   evaluated: number;
   failed: Array<{ id: string; name: string }>;
+  /** Ids of the evaluated controls that are compliant. */
+  compliantIds: string[];
 }
 
 const NOT_EVALUATED = new Set(['NOT_APPLICABLE', 'UNKNOWN', 'ERROR', 'SKIPPED', 'NOT_EVALUATED']);
@@ -82,7 +84,8 @@ const NOT_EVALUATED = new Set(['NOT_APPLICABLE', 'UNKNOWN', 'ERROR', 'SKIPPED', 
 /**
  * Counts a cyber-hygiene result's controls by the one rule cellVerdict uses: a control is evaluated
  * unless skipped or in a not-evaluated status, and compliant by its flag, else by a protected exit
- * code. A failed control is named by `control_name`, else its id. Null when none was evaluated.
+ * code. A failed control is named by `control_name`, else its id; a compliant one is listed by id.
+ * Null when none was evaluated.
  * Takes the raw `bundle_results.controls` value.
  */
 export function hygieneView(rawControls: unknown): HygieneView | null {
@@ -100,6 +103,7 @@ export function hygieneView(rawControls: unknown): HygieneView | null {
     compliant: evaluated.filter(isOk).length,
     evaluated: evaluated.length,
     failed: evaluated.filter((c) => !isOk(c)).map((c) => ({ id: c.control_id, name: names.get(c.control_id) ?? c.control_id })),
+    compliantIds: evaluated.filter(isOk).map((c) => c.control_id),
   };
 }
 

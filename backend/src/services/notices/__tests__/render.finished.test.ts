@@ -9,7 +9,7 @@ const item = (testName: string, hosts: string[], techniques: string[] = [], host
 
 function fixture(): FinishedFindings {
   return {
-    tests: 6, hosts: 14,
+    tests: 6, hosts: 14, pairs: 31,
     newlyUnprotected: {
       pairs: 2, more: 0,
       items: [
@@ -51,7 +51,7 @@ function fixture(): FinishedFindings {
         { testName: 'Baseline hygiene', hostname: 'WS-099', unprotected: true, compliant: 0, evaluated: 0, previous: null, newlyFailed: [], newlyFailedMore: 0 },
       ],
     },
-    acceptedRisk: 2, hygieneUnprotected: 2, detectedOnly: 4,
+    acceptedRisk: 2, hygieneUnprotected: 2, hygieneWorse: 1, detectedOnly: 4,
   };
 }
 
@@ -131,6 +131,25 @@ describe('buildFinishedEmail with findings', () => {
     const out = buildFinishedEmail(data({ findings: f })).html;
     expect(out).not.toContain('Fixed since the previous run');
     expect(out).not.toContain('First result');
+  });
+
+  it('counts calendar days in the notice timezone', () => {
+    const f = fixture();
+    // Nov 12 16:00 to Dec 8 09:47 in Santo Domingo: 26 calendar days, though under 26 x 24 hours.
+    f.stillUnprotected.items[0].since = '2026-11-12T20:00:00Z';
+    const { html } = buildFinishedEmail(data({ findings: f }));
+    expect(html).toContain('since Nov 12<br>');
+    expect(html).toContain('26 days');
+    expect(html).not.toContain('25 days');
+  });
+
+  it('ends each No result line with one period', () => {
+    const f = fixture();
+    f.noResult.items[1].reason = 'Did not run.';
+    const { html } = buildFinishedEmail(data({ findings: f }));
+    expect(html).toContain('2 hosts: WS-009, WS-011: ended with an error.<br>');
+    expect(html).toContain('1 host: LAP-07: Did not run.</td>');
+    expect(html).not.toContain('..');
   });
 
   it('never draws "0 of 0" for a hygiene item with no control data', () => {
