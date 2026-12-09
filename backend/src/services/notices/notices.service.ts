@@ -18,7 +18,7 @@ import { AppError } from '../../middleware/error.middleware.js';
 import { isFullyAccepted } from './acceptance.js';
 import { isSlackUsable, isSmtpUsable } from './channels.js';
 import { buildIcs } from './ics.js';
-import { MAX_INLINE_HOSTS, buildFinishedEmail, buildHostsCsv, buildNoticeEmail, classifyOutcome } from './render.js';
+import { MAX_INLINE_HOSTS, buildFinishedEmail, buildHostsCsv, buildNoticeEmail } from './render.js';
 import type { FinishedEmailData, NoticeEmailData } from './render.js';
 import { computeDayRelease, computeRunRelease, runTag } from './window.js';
 import * as repo from './notices.repo.js';
@@ -27,10 +27,13 @@ import type { DigestState } from './digest.repo.js';
 import { resolveUserLabel } from './userLabel.js';
 import { getTestMetadata } from '../agent/test-catalog.service.js';
 import { fetchEdrDocs } from '../outcomes/edr.js';
-import { cellVerdict, controlsOf, edrTerminatedReason, edrTerminatedVerdict, resultDocIds } from '../outcomes/verdict.js';
+import { controlsOf, edrTerminatedReason, resultDocIds } from '../outcomes/verdict.js';
+import { judgeTask } from './finishedFindings.js';
+import { buildRunFindings } from './finishedRun.js';
+import type { FindingsBudget, LatestAttempt, RunFindings, RunFindingsProgress } from './finishedRun.js';
 import { isAnyEdrConfigured } from '../edr/edr-configured.js';
 import type { NoticeRow, NoticeScope, NoticeSourceType, NoticeState } from './types.js';
-import type { TaskPayload, TaskResult, TaskStatus } from '../../types/agent.js';
+import type { TaskPayload, TaskResult } from '../../types/agent.js';
 import type { EdrVendorKey } from '../edr/agent-kill-evidence.js';
 import type { PreExecutionNoticeSettings } from '../../types/integrations.js';
 import { noticeEdrContext } from './edrContext.js';
@@ -677,6 +680,20 @@ const PENDING_OVERDUE_MS = 5 * MIN;
 const NOT_DELIVERED_LOOKBACK_MS = 7 * DAY;
 const SMTP_CHECK_INTERVAL_MS = DAY;
 
+/** Time for gathering one Finished email's findings; past it the email goes without them. */
+const FINDINGS_BUDGET_MS = 20_000;
+/** Finished emails with findings built per pass; the rest wait for the next tick. */
+const FINDINGS_PER_PASS = 5;
+
+/** Links of a Finished email with findings. */
+function finishedLinks(): NonNullable<FinishedEmailData['links']> {
+  return {
+    run: tasksUiUrl(),
+    report: consoleUrl('/analytics/report?date=30d'),
+    test: (uuid: string) => consoleUrl(`/tests/${encodeURIComponent(uuid)}`),
+  };
+}
+
 const REASON_NOT_DELIVERED = 'Not run: notice not delivered';
 const REASON_HOST_OFFLINE = 'Not run: host offline during notice window';
 
@@ -790,38 +807,62 @@ function parseResult(s: string | null): TaskResult | null {
   }
 }
 
-async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date): Promise<boolean> {
+/**
+ * Rejects when `work` has not settled within `ms`. `work` gets the budget, whose `expired` the
+ * timer sets, so abandoned work stops at its next check even when its own clock says it is not late.
+ */
+async function withinBudget<T>(ms: number, work: (budget: FindingsBudget) => Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const budget: FindingsBudget = { deadline: Date.now() + ms, expired: false };
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      budget.expired = true;
+      reject(new Error(`no answer within ${ms / 1000} s`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(budget), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date, includeFindings: boolean): Promise<boolean> {
   if (rows.length === 0) return false;
+  const tag = runTag(n.id);
 
   // Same verdict as Analytics and the campaign evidence page: completed
   // results get EDR prevention/detection from their ES docs. By now the
   // pickup window has closed, so the EDR sync has had time to tag them.
-  const latest = repo.latestAttempts(rows).map((r) => ({ row: r, result: parseResult(r.result) }));
-  const completed = latest.filter((x) => x.row.status === 'completed' && x.result);
-  const edr = await fetchEdrDocs(completed.flatMap((x) =>
-    resultDocIds(x.row.id, x.row.category, controlsOf(x.result!.bundle_results?.controls))));
+  const latest: LatestAttempt[] = repo.latestAttempts(rows).map((r) => ({ row: r, result: parseResult(r.result) }));
+  const currentIds = latest
+    .filter((x) => x.row.status === 'completed' && x.result)
+    .flatMap((x) => resultDocIds(x.row.id, x.row.category, controlsOf(x.result!.bundle_results?.controls)));
+
+  // Findings: inside one time budget. Any throw or the budget running out sends the
+  // counts-only email with one line saying so; it is never a failed send.
+  let gathered: RunFindings | null = null;
+  const progress: RunFindingsProgress = { edr: null };
+  if (includeFindings) {
+    try {
+      gathered = await withinBudget(FINDINGS_BUDGET_MS, (budget) =>
+        buildRunFindings({ notice: n, rows, latest, currentIds, budget, progress }));
+    } catch (err) {
+      console.warn(`[Notices] Findings for ${tag} could not be built: ${errorMessage(err)}`);
+    }
+  }
+  // The run's EDR answer: the one the findings were judged on, else a lookup of its own.
+  const edr = gathered?.edr ?? progress.edr ?? await fetchEdrDocs(currentIds);
+
   const counts: FinishedEmailData['counts'] = { protected: 0, prevented: 0, detected: 0, unprotected: 0, error: 0, notRun: 0 };
   // Vendors that killed the agent mid-run (reconciled from their alerts), earliest first.
   const killedBy: EdrVendorKey[] = [];
   let killedRuns = 0;
   for (const { row, result } of latest) {
+    counts[judgeTask({ id: row.id, status: row.status, category: row.category, result }, edr).state]++;
     if (row.status === 'failed' && result?.edr_terminated?.vendors?.length) {
-      counts[edrTerminatedVerdict(result.edr_terminated).state]++;
       killedRuns++;
       for (const v of result.edr_terminated.vendors) if (!killedBy.includes(v)) killedBy.push(v);
-    } else if (row.status === 'completed' && result) {
-      const v = cellVerdict({
-        taskId: row.id,
-        exitCode: typeof result.exit_code === 'number' ? result.exit_code : null,
-        error: null,
-        stderrTail: null,
-        category: row.category,
-        controls: controlsOf(result.bundle_results?.controls),
-        edr,
-      });
-      counts[v.state]++;
-    } else {
-      counts[classifyOutcome({ status: row.status as TaskStatus, result })]++;
     }
   }
 
@@ -838,9 +879,8 @@ async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date
   const startedAt = new Date(firstPickupMs ?? releaseMs);
   const finishedAt = new Date(finishMs ?? now.getTime());
 
-  const tag = runTag(n.id);
   const timezone = safeTimezone(n.timezone);
-  const { subject, html } = buildFinishedEmail({
+  const plain: FinishedEmailData = {
     runTag: tag,
     timezone,
     startedAt,
@@ -851,7 +891,17 @@ async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date
       ? { runs: killedRuns, reason: edrTerminatedReason(killedBy) }
       : undefined,
     uiUrl: tasksUiUrl(),
-  });
+  };
+  let drawn: { subject: string; html: string } | null = null;
+  if (gathered) {
+    // Drawing the findings can throw too (a stored date nothing can read): same fallback.
+    try {
+      drawn = buildFinishedEmail({ ...plain, findings: gathered.findings, links: finishedLinks() });
+    } catch (err) {
+      console.warn(`[Notices] Findings for ${tag} could not be built: ${errorMessage(err)}`);
+    }
+  }
+  const { subject, html } = drawn ?? buildFinishedEmail(includeFindings ? { ...plain, comparisonUnavailable: true } : plain);
   // Updated event: same UID, next SEQUENCE, ending at the actual finish.
   const icsStart = new Date(releaseMs);
   const ics = buildIcs({
@@ -885,18 +935,27 @@ async function sendFinished(n: NoticeRow, rows: repo.TaskOutcomeRow[], now: Date
 
 async function finishedPass(now: Date): Promise<number> {
   let finished = 0;
+  let withFindings = 0;
   const since = new Date(now.getTime() - FINISHED_LOOKBACK_MS).toISOString();
   const candidates = repo.listFinishedCandidates(now.toISOString(), since, MAX_FINISHED_ATTEMPTS);
   // EDR integrations are deployment-wide; read their settings once per pass.
   const edrConfigured = candidates.length > 0 && isAnyEdrConfigured();
   for (const n of candidates) {
-    // send_finished is the owning org's setting.
-    if (!noticeSettings(n).getPreExecutionNoticeSettings().send_finished) continue;
+    // send_finished and finished_include_findings are the owning org's settings.
+    const settings = noticeSettings(n).getPreExecutionNoticeSettings();
+    if (!settings.send_finished) continue;
+    const includeFindings = settings.finished_include_findings;
+    // The pass shares its loop with the test gate: emails with findings beyond the cap wait
+    // for the next tick. Not an attempt.
+    if (includeFindings && withFindings >= FINDINGS_PER_PASS) continue;
     const rows = repo.getLinkedTaskOutcomes(n.id);
     // A run cut off by a watchdog may yet be proved EDR-killed (Protected):
     // wait for reconciliation, up to 15 minutes. Not an attempt.
     if (repo.finishedHoldActive(rows, now, edrConfigured)) continue;
-    if (await sendFinished(n, rows, now)) finished++;
+    // Findings compare results, so they wait 10 minutes for the EDR's alerts to land. Not an attempt.
+    if (includeFindings && repo.finishedSettleHoldActive(rows, now, edrConfigured)) continue;
+    if (includeFindings) withFindings++;
+    if (await sendFinished(n, rows, now, includeFindings)) finished++;
   }
   return finished;
 }

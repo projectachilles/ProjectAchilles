@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+import { UpdateNoticeSettingsSchema } from '../../../schemas/notices.schemas.js';
 import { initializeTables } from '../../agent/database.js';
 
 function insertNotice(db: ReturnType<typeof createTestDatabase>, id: string, kind: string, scheduleId: string | null, windowDate: string | null) {
@@ -78,5 +79,12 @@ describe('run_notices schema', () => {
     const db = createTestDatabase();
     expect(() => initializeTables(db)).not.toThrow();
     expect(() => initializeTables(db)).not.toThrow();
+  });
+});
+
+describe('UpdateNoticeSettingsSchema', () => {
+  it('accepts the findings switch and refuses a non-boolean', () => {
+    expect(UpdateNoticeSettingsSchema.safeParse({ finished_include_findings: false }).success).toBe(true);
+    expect(UpdateNoticeSettingsSchema.safeParse({ finished_include_findings: 'no' }).success).toBe(false);
   });
 });

@@ -68,6 +68,7 @@ export function PreExecutionNoticesConfig({ onStatusChange }: PreExecutionNotice
   const [maxWait, setMaxWait] = useState('60');
   const [pickupWindow, setPickupWindow] = useState('120');
   const [sendFinished, setSendFinished] = useState(true);
+  const [includeFindings, setIncludeFindings] = useState(true);
   const [digestEnabled, setDigestEnabled] = useState(false);
   const [digestTimezone, setDigestTimezone] = useState('UTC');
   const [digestNeverSaved, setDigestNeverSaved] = useState(false);
@@ -92,6 +93,7 @@ export function PreExecutionNoticesConfig({ onStatusChange }: PreExecutionNotice
         setMaxWait(String(s.max_wait_minutes));
         setPickupWindow(String(s.pickup_window_minutes));
         setSendFinished(s.send_finished);
+        setIncludeFindings(s.finished_include_findings ?? true);
         setDigestEnabled(s.advance_digest_enabled ?? false);
         setDigestTimezone(s.digest_timezone ?? 'UTC');
         setDigestNeverSaved(!s.advance_digest_enabled && (s.digest_timezone ?? 'UTC') === 'UTC');
@@ -122,6 +124,7 @@ export function PreExecutionNoticesConfig({ onStatusChange }: PreExecutionNotice
         ...numberField('max_wait_minutes', maxWait),
         ...numberField('pickup_window_minutes', pickupWindow),
         send_finished: sendFinished,
+        finished_include_findings: includeFindings,
         advance_digest_enabled: digestEnabled,
         digest_timezone: digestTimezone,
       });
@@ -262,6 +265,22 @@ export function PreExecutionNoticesConfig({ onStatusChange }: PreExecutionNotice
           />
           Send a finished email when the run completes
         </label>
+
+        <div>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={includeFindings}
+              disabled={!sendFinished}
+              onChange={(e) => setIncludeFindings(e.target.checked)}
+              className="rounded border-border"
+            />
+            Include findings in the finished email
+          </label>
+          <p className="mt-1 text-xs text-muted-foreground">
+            The email then names the tests and hosts that were not protected, with remediation advice for new failures.
+          </p>
+        </div>
 
         <div>
           <label className="flex items-center gap-2 text-sm">

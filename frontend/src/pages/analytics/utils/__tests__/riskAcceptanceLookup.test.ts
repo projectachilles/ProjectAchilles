@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 import { effectiveScope, lookupKey, findAcceptanceForExec } from '../riskAcceptanceLookup';
 import type { RiskAcceptance } from '@/services/api/analytics';
 
@@ -132,5 +135,27 @@ describe('findAcceptanceForExec', () => {
       { test_name: 'Standalone Test', hostname: 'LT-ACME-L123' },
       map,
     )).toBe(acc);
+  });
+});
+
+// The backend decides the same question for the Finished email (acceptanceCoverage.ts). Both read one table.
+describe('findAcceptanceForExec: backend parity', () => {
+  interface Row {
+    name: string;
+    target: { test_name: string; control_id?: string; hostname: string };
+    acceptances: Record<string, RiskAcceptance[]>;
+    covered: boolean;
+  }
+  const here = dirname(fileURLToPath(import.meta.url));
+  const GOLDEN: Row[] = JSON.parse(
+    readFileSync(
+      resolve(here, '../../../../../../backend/src/services/risk-acceptance/__tests__/fixtures/acceptanceCoverageGolden.json'),
+      'utf8',
+    ),
+  );
+
+  it.each(GOLDEN.map((r) => [r.name, r] as const))('%s', (_n, row) => {
+    const map = new Map(Object.entries(row.acceptances));
+    expect(findAcceptanceForExec(row.target, map) !== undefined).toBe(row.covered);
   });
 });

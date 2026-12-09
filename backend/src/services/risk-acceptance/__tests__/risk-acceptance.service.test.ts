@@ -557,6 +557,43 @@ describe('RiskAcceptanceService', () => {
     });
   });
 
+  describe('getAcceptancesForControls() with createIndex: false', () => {
+    it('still creates the index by default', async () => {
+      const { ensureRiskAcceptanceIndex } = await import('../index-management.js');
+      mockSearch.mockResolvedValue(makeSearchResponse([]));
+
+      await service.getAcceptancesForControls(['test-a']);
+
+      expect(ensureRiskAcceptanceIndex).toHaveBeenCalledTimes(1);
+    });
+
+    it('reads without creating the index', async () => {
+      const { ensureRiskAcceptanceIndex } = await import('../index-management.js');
+      mockSearch.mockResolvedValue(makeSearchResponse([makeAcceptance({ test_name: 'test-a' })]));
+
+      const result = await service.getAcceptancesForControls(['test-a'], 'org-1', { createIndex: false });
+
+      expect(ensureRiskAcceptanceIndex).not.toHaveBeenCalled();
+      expect(result['test-a']).toHaveLength(1);
+    });
+
+    it('answers no acceptances when the index does not exist', async () => {
+      const missing = Object.assign(new Error('index_not_found_exception'), {
+        meta: { statusCode: 404, body: { error: { type: 'index_not_found_exception' } } },
+      });
+      mockSearch.mockRejectedValue(missing);
+
+      await expect(service.getAcceptancesForControls(['test-a'], undefined, { createIndex: false })).resolves.toEqual({});
+    });
+
+    it('passes any other failure on', async () => {
+      const down = Object.assign(new Error('connect ECONNREFUSED'), { meta: { statusCode: 503 } });
+      mockSearch.mockRejectedValue(down);
+
+      await expect(service.getAcceptancesForControls(['test-a'], undefined, { createIndex: false })).rejects.toThrow('ECONNREFUSED');
+    });
+  });
+
   // ── buildExclusionFilter ────────────────────────────────────────
 
   describe('buildExclusionFilter()', () => {

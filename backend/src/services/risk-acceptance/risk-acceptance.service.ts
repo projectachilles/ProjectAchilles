@@ -6,6 +6,12 @@ import { randomUUID } from 'node:crypto';
 import { Client } from '@elastic/elasticsearch';
 import { RISK_ACCEPTANCE_INDEX, ensureRiskAcceptanceIndex } from './index-management.js';
 
+/** Elasticsearch's answer for a search of an index that does not exist. */
+function isMissingIndex(err: unknown): boolean {
+  const meta = (err as { meta?: { statusCode?: number; body?: { error?: { type?: string } } } } | null)?.meta;
+  return meta?.body?.error?.type === 'index_not_found_exception' || meta?.statusCode === 404;
+}
+
 // ── Types ──────────────────────────────────────────────────────────
 
 export type RiskScope = 'host' | 'global';
@@ -283,11 +289,19 @@ export class RiskAcceptanceService {
    * documents belonging to the caller's org (or legacy docs with no org_id)
    * are returned. Without this filter, any authenticated user could exfiltrate
    * other tenants' risk acceptances via the lookup endpoint (IDOR).
+   *
+   * `createIndex: false` reads without creating the index (the Finished email must not create
+   * it on an install that never used risk acceptance); a missing index then reads as none.
    */
-  async getAcceptancesForControls(testNames: string[], orgId?: string): Promise<Record<string, RiskAcceptance[]>> {
+  async getAcceptancesForControls(
+    testNames: string[],
+    orgId?: string,
+    options: { createIndex?: boolean } = {},
+  ): Promise<Record<string, RiskAcceptance[]>> {
     if (testNames.length === 0) return {};
 
-    await this.ensureIndex();
+    const createIndex = options.createIndex ?? true;
+    if (createIndex) await this.ensureIndex();
 
     const filter: any[] = [
       { term: { status: 'active' } },
@@ -305,11 +319,17 @@ export class RiskAcceptanceService {
       });
     }
 
-    const response = await this.client.search<RiskAcceptance>({
-      index: RISK_ACCEPTANCE_INDEX,
-      size: 1000,
-      query: { bool: { filter } },
-    });
+    let response;
+    try {
+      response = await this.client.search<RiskAcceptance>({
+        index: RISK_ACCEPTANCE_INDEX,
+        size: 1000,
+        query: { bool: { filter } },
+      });
+    } catch (err) {
+      if (!createIndex && isMissingIndex(err)) return {};
+      throw err;
+    }
 
     const result: Record<string, RiskAcceptance[]> = {};
     for (const hit of response.hits.hits) {

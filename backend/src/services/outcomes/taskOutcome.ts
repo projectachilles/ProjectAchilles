@@ -109,6 +109,37 @@ export function bucketResultSql(alias?: string): string {
   ) END`;
 }
 
+/**
+ * SQL for a JSON text holding only what a verdict needs from a stored result: error, exit_code,
+ * edr_terminated, hostname, and per control control_id, control_name, exit_code, skipped, compliant,
+ * status (never stdout, stderr or a control's details). NULL for invalid JSON. `resultExpr` is any SQL
+ * expression that yields the result JSON text; it is repeated, so pass a column or a bound value.
+ */
+export function verdictResultSql(resultExpr: string): string {
+  const r = `(${resultExpr})`;
+  // json_extract turns true/false into 1/0; a verdict reads real booleans.
+  const bool = (path: string) =>
+    `json(CASE json_type(c.value, '${path}') WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' END)`;
+  const controls = `json((SELECT json_group_array(json_object(
+      'control_id', json_extract(c.value, '$.control_id'),
+      'control_name', json_extract(c.value, '$.control_name'),
+      'exit_code', json_extract(c.value, '$.exit_code'),
+      'skipped', ${bool('$.skipped')},
+      'compliant', ${bool('$.compliant')},
+      'status', json_extract(c.value, '$.status')))
+    FROM json_each(${r}, '$.bundle_results.controls') c))`;
+  return `CASE WHEN json_valid(${r}) THEN json_object(
+    'error', json_extract(${r}, '$.error'),
+    'exit_code', json_extract(${r}, '$.exit_code'),
+    'edr_terminated', CASE WHEN json_type(${r}, '$.edr_terminated') IN ('object', 'array')
+      THEN json(json_extract(${r}, '$.edr_terminated')) ELSE json_extract(${r}, '$.edr_terminated') END,
+    'hostname', json_extract(${r}, '$.hostname'),
+    'bundle_results', CASE WHEN json_type(${r}, '$.bundle_results') = 'object' THEN json_object(
+      'controls', ${controls}
+    ) END
+  ) END`;
+}
+
 /** A row's result column (from `outcomeResultSql`) as a TaskResult; null when absent or unparseable. */
 export function parseOutcomeResult(raw: string | null): TaskResult | null {
   if (!raw) return null;

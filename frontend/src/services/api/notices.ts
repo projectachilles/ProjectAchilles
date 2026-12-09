@@ -10,6 +10,8 @@ export interface NoticeSettings {
   max_wait_minutes: number;
   pickup_window_minutes: number;
   send_finished: boolean;
+  /** Absent on a server older than the setting: read as true. */
+  finished_include_findings?: boolean;
   advance_digest_enabled: boolean;
   digest_timezone: string;
   last_smtp_check_at?: string;

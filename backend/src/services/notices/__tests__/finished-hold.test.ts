@@ -37,7 +37,7 @@ vi.mock('../../alerts/slack.service.js', async (importOriginal) => ({
   sendSlackText: vi.fn(async () => true),
 }));
 
-const { finishedHoldActive } = await import('../notices.repo.js');
+const { finishedHoldActive, finishedSettleHoldActive } = await import('../notices.repo.js');
 const { processNotices } = await import('../notices.service.js');
 
 const NOW = new Date('2026-10-26T16:30:00.000Z');
@@ -71,6 +71,12 @@ function outcome(o: Partial<TaskOutcomeRow> & { error?: string } = {}): TaskOutc
     created_at: ago(25 * MIN),
     category: 'intel-driven',
     es_ingested: 0,
+    agent_id: 'agent-001',
+    org_id: 'org-001',
+    test_uuid: 'aaaaaaaa-0000-4000-8000-000000000001',
+    test_name: 'Ransomware chain',
+    techniques: null,
+    agent_hostname: 'WS-014',
     ...rest,
   };
 }
@@ -109,6 +115,32 @@ describe('finishedHoldActive', () => {
   it('does not hold for tasks the reconciler never picks up (cyber-hygiene, never assigned)', () => {
     expect(finishedHoldActive([outcome({ category: 'cyber-hygiene' })], NOW, true)).toBe(false);
     expect(finishedHoldActive([outcome({ assigned_at: null })], NOW, true)).toBe(false);
+  });
+});
+
+describe('finishedSettleHoldActive', () => {
+  const done = (o: Partial<TaskOutcomeRow> = {}) =>
+    outcome({ status: 'completed', result: JSON.stringify({ exit_code: 101 }), completed_at: ago(5 * MIN), es_ingested: 1, ...o });
+
+  it('holds while a completed attempt is younger than 10 minutes and an EDR is connected', () => {
+    expect(finishedSettleHoldActive([done()], NOW, true)).toBe(true);
+    expect(finishedSettleHoldActive([done({ completed_at: ago(10 * MIN - 1000) })], NOW, true)).toBe(true);
+  });
+
+  it('does not hold without an EDR, after 10 minutes, for cyber-hygiene only, or for an unparseable completed_at', () => {
+    expect(finishedSettleHoldActive([done()], NOW, false)).toBe(false);
+    expect(finishedSettleHoldActive([done({ completed_at: ago(10 * MIN) })], NOW, true)).toBe(false);
+    expect(finishedSettleHoldActive([done({ category: 'cyber-hygiene' })], NOW, true)).toBe(false);
+    expect(finishedSettleHoldActive([done({ completed_at: 'garbage' })], NOW, true)).toBe(false);
+    expect(finishedSettleHoldActive([done({ completed_at: null })], NOW, true)).toBe(false);
+    expect(finishedSettleHoldActive([done({ status: 'failed' })], NOW, true)).toBe(false);
+  });
+
+  it('looks at the latest attempt of a retry chain, not the first', () => {
+    const first = done({ id: 'k1', completed_at: ago(5 * MIN) });
+    const retry = done({ id: 'k2', original_task_id: 'k1', retry_count: 1, completed_at: ago(30 * MIN) });
+    expect(finishedSettleHoldActive([first, retry], NOW, true)).toBe(false);
+    expect(finishedSettleHoldActive([first], NOW, true)).toBe(true);
   });
 });
 

@@ -3,6 +3,7 @@
 // `initLibrarySources` clones. Must not import testVersions.service.ts.
 
 import * as fs from 'fs';
+import * as path from 'path';
 import { GitSyncService, sanitizeGitError } from './gitSyncService.js';
 import { registerRepositoryRoot } from './repositoryRoot.js';
 import type { TestSource } from '../../types/test.js';
@@ -160,6 +161,35 @@ async function cloneLibrary(repo: GitRepoConfig, label: string): Promise<GitSync
     console.warn('  Its tests will be missing until a sync succeeds.');
   }
   return sync;
+}
+
+/**
+ * The folders tests are read from, in precedence order (custom, own, main or
+ * local). Pure: clones nothing. Same paths `initLibrarySources` puts in
+ * `testSources` (`GitSyncService.getTestsSourcePath`: the resolved clone
+ * folder plus `tests_source`).
+ */
+export function librarySourceRoots(config: LibraryConfig): string[] {
+  const clonedRoot = (repo: GitRepoConfig) => path.join(path.resolve(repo.localPath), 'tests_source');
+  const roots = [config.customFolderPath];
+  if (config.own) roots.push(clonedRoot(config.own));
+  roots.push(config.main ? clonedRoot(config.main) : (config.localSourcePath as string));
+  return roots;
+}
+
+/**
+ * Register each configured repository's `tests_source` as clone content, as
+ * `cloneLibrary` does, without cloning or touching the file system. For the
+ * cluster primary, which never runs `initLibrarySources` but reads the
+ * library folders by path: without it a `tests_source` that is a link out of
+ * the clone would count as an operator path.
+ */
+export function registerLibraryRepositoryRoots(config: LibraryConfig): void {
+  for (const repo of [config.own, config.main]) {
+    if (!repo) continue;
+    const sync = new GitSyncService({ repoUrl: repo.url, branch: repo.branch, localPath: repo.localPath });
+    registerRepositoryRoot(sync.getTestsSourcePath(), sync.getRepoPath());
+  }
 }
 
 /** Clone (or reuse) the configured repositories and list the folders tests are read from. */

@@ -52,6 +52,7 @@ describe('pre-execution notice settings', () => {
       max_wait_minutes: 60,
       pickup_window_minutes: 120,
       send_finished: true,
+      finished_include_findings: true,
       advance_digest_enabled: false,
       digest_timezone: 'UTC',
     });
@@ -84,6 +85,12 @@ describe('pre-execution notice settings', () => {
 
   it('returns defaults when there is no file at all', () => {
     expect(new IntegrationsSettingsService().getPreExecutionNoticeSettings().lead_minutes).toBe(5);
+  });
+
+  it('findings are on by default, also for settings saved before the field existed', () => {
+    expect(clampNoticeSettings({}).finished_include_findings).toBe(true);
+    expect(clampNoticeSettings({ send_finished: true }).finished_include_findings).toBe(true);
+    expect(clampNoticeSettings({ finished_include_findings: false }).finished_include_findings).toBe(false);
   });
 
   it('clamps lead_minutes to an integer in 0..5', () => {

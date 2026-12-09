@@ -1,0 +1,274 @@
+[
+  {
+    "name": "no entries",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {},
+    "covered": false
+  },
+  {
+    "name": "global",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "global"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "host scope same host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "WS-014"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "host scope other host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "SRV-03"
+        }
+      ]
+    },
+    "covered": false
+  },
+  {
+    "name": "legacy entry with hostname is host, other host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "hostname": "SRV-03"
+        }
+      ]
+    },
+    "covered": false
+  },
+  {
+    "name": "legacy entry with hostname is host, same host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "hostname": "WS-014"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "legacy entry without hostname is global",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "control key matched by target with control_id",
+    "target": {
+      "test_name": "Ransomware chain",
+      "control_id": "CH-001",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "global",
+          "control_id": "CH-001"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "control key not matched without control_id",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "global",
+          "control_id": "CH-001"
+        }
+      ]
+    },
+    "covered": false
+  },
+  {
+    "name": "host and global both present",
+    "target": {
+      "test_name": "Ransomware chain",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "SRV-03"
+        },
+        {
+          "acceptance_id": "a2",
+          "test_name": "Ransomware chain",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "global"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "host-scoped control key, same host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "control_id": "CH-001",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "control_id": "CH-001",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "WS-014"
+        }
+      ]
+    },
+    "covered": true
+  },
+  {
+    "name": "host-scoped control key, other host",
+    "target": {
+      "test_name": "Ransomware chain",
+      "control_id": "CH-001",
+      "hostname": "WS-014"
+    },
+    "acceptances": {
+      "Ransomware chain::CH-001": [
+        {
+          "acceptance_id": "a1",
+          "test_name": "Ransomware chain",
+          "control_id": "CH-001",
+          "justification": "j",
+          "accepted_by": "u",
+          "accepted_by_name": "U",
+          "accepted_at": "2026-01-01T00:00:00Z",
+          "status": "active",
+          "scope": "host",
+          "hostname": "SRV-03"
+        }
+      ]
+    },
+    "covered": false
+  }
+]

@@ -71,6 +71,42 @@ export function controlsOf(value: unknown): StageInput[] | null {
   return out.length > 0 ? out : null;
 }
 
+export interface HygieneView {
+  compliant: number;
+  evaluated: number;
+  failed: Array<{ id: string; name: string }>;
+  /** Ids of the evaluated controls that are compliant. */
+  compliantIds: string[];
+}
+
+const NOT_EVALUATED = new Set(['NOT_APPLICABLE', 'UNKNOWN', 'ERROR', 'SKIPPED', 'NOT_EVALUATED']);
+
+/**
+ * Counts a cyber-hygiene result's controls by the one rule cellVerdict uses: a control is evaluated
+ * unless skipped or in a not-evaluated status, and compliant by its flag, else by a protected exit
+ * code. A failed control is named by `control_name`, else its id; a compliant one is listed by id.
+ * Null when none was evaluated.
+ * Takes the raw `bundle_results.controls` value.
+ */
+export function hygieneView(rawControls: unknown): HygieneView | null {
+  const all = controlsOf(rawControls) ?? [];
+  const names = new Map<string, string>();
+  if (Array.isArray(rawControls)) {
+    for (const c of rawControls) {
+      if (c && typeof c.control_id === 'string' && typeof c.control_name === 'string' && c.control_name) names.set(c.control_id, c.control_name);
+    }
+  }
+  const evaluated = all.filter((c) => !c.skipped && !NOT_EVALUATED.has(c.status ?? ''));
+  if (evaluated.length === 0) return null;
+  const isOk = (c: StageInput) => c.compliant ?? PROTECTED_CODES.includes(c.exit_code);
+  return {
+    compliant: evaluated.filter(isOk).length,
+    evaluated: evaluated.length,
+    failed: evaluated.filter((c) => !isOk(c)).map((c) => ({ id: c.control_id, name: names.get(c.control_id) ?? c.control_id })),
+    compliantIds: evaluated.filter(isOk).map((c) => c.control_id),
+  };
+}
+
 /**
  * Elasticsearch ids of a completed result: `<task_id>`, or `<task_id>::<control_id>`
  * per stage. Cyber-hygiene bundles keep their own verdict, so none are needed.
@@ -133,19 +169,19 @@ export function cellVerdict(input: VerdictInput): Verdict {
 
   if (input.category === 'cyber-hygiene') {
     const all = controls ?? [];
-    const notEvaluated = new Set(['NOT_APPLICABLE', 'UNKNOWN', 'ERROR', 'SKIPPED', 'NOT_EVALUATED']);
-    const evaluated = all.filter((c) => !c.skipped && !notEvaluated.has(c.status ?? ''));
-    const pending = all.filter((c) => c.skipped || notEvaluated.has(c.status ?? ''));
-    const ok = evaluated.filter((c) => c.compliant ?? PROTECTED_CODES.includes(c.exit_code)).length;
+    const view = hygieneView(all);
+    const ok = view?.compliant ?? 0;
+    const evaluatedCount = view?.evaluated ?? 0;
+    const pending = all.filter((c) => c.skipped || NOT_EVALUATED.has(c.status ?? ''));
     const o = classifyOutcome({ status: 'completed', result: exitCode === null ? null : ({ exit_code: exitCode } as TaskResult) });
     const state: VerdictState = o === 'protected' ? 'protected' : o === 'unprotected' ? 'unprotected' : 'error';
-    const counted = evaluated.length > 0;
+    const counted = view !== null;
     const incomplete = pending.length > 0 ? ` Assessment incomplete: ${pending.length} control(s) not evaluated.` : '';
     const reason = counted
-      ? `${ok} of ${evaluated.length} controls compliant${ok < evaluated.length ? `; ${evaluated.length - ok} not` : ''}.${incomplete}`
+      ? `${ok} of ${evaluatedCount} controls compliant${ok < evaluatedCount ? `; ${evaluatedCount - ok} not` : ''}.${incomplete}`
       : all.length > 0 ? `No controls evaluated.${incomplete}`
         : exitCode === null ? 'No result.' : `Exit ${exitCode}: ${exitMeaning(exitCode)}.`;
-    const summary = counted ? `${ok} of ${evaluated.length} controls compliant` : '';
+    const summary = counted ? `${ok} of ${evaluatedCount} controls compliant` : '';
     return { state, reason, edr: null, stages: [], stagesText: summary };
   }
 
