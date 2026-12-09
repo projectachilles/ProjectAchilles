@@ -32,7 +32,7 @@ const { mockSendMail, mockFetchEdrDocs, mockReadAdvice, mockCreateAdviceReader, 
     mockFetchEdrDocs: vi.fn(async (_ids: string[]): Promise<EdrAnswer> => ({ status: 'not_configured', docs: new Map() })),
     mockReadAdvice: readAdvice,
     mockCreateAdviceReader: vi.fn(() => readAdvice),
-    mockGetAcceptances: vi.fn(async (_names: string[], _org?: string): Promise<Record<string, RiskAcceptance[]>> => ({})),
+    mockGetAcceptances: vi.fn(async (_names: string[], _org?: string, _options?: { createIndex?: boolean }): Promise<Record<string, RiskAcceptance[]>> => ({})),
     esConfigured: { value: false },
     edrOn: { value: false },
   };
@@ -421,9 +421,11 @@ describe('Finished email with findings', () => {
     await processNotices(NOW);
     const html = finishedMails()[0].html;
     expect(mockGetAcceptances).toHaveBeenCalledTimes(1);
-    const [names, org] = mockGetAcceptances.mock.calls[0];
+    const [names, org, options] = mockGetAcceptances.mock.calls[0];
     expect([...names].sort()).toEqual(['Lateral chain', 'Ransomware chain', 'Stage one', 'Stage two']);
     expect(org).toBe(ORG);
+    // The email never creates the acceptances index.
+    expect(options).toEqual({ createIndex: false });
     expect(html).toContain('2 unprotected results are covered by a risk acceptance.');
     expect(html).toContain('Act first · newly unprotected (1)');
     expect(html).toContain('Lateral chain <span style="font-weight:400;color:#52525b;">on</span> 1 host: WS-022');

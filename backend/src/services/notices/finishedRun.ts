@@ -207,7 +207,9 @@ async function acceptanceLookup(names: string[], orgId: string | null): Promise<
   const svc = new SettingsService();
   if (!svc.isConfigured()) return {};
   try {
-    return await new RiskAcceptanceService(getSharedEsClient(svc.getSettings())).getAcceptancesForControls(names, orgId ?? undefined);
+    // Read only: the email never creates the acceptances index; a missing one reads as none.
+    return await new RiskAcceptanceService(getSharedEsClient(svc.getSettings()))
+      .getAcceptancesForControls(names, orgId ?? undefined, { createIndex: false });
   } catch (err) {
     console.warn('[Notices] Risk acceptance lookup failed; no result is treated as accepted:', err instanceof Error ? err.message : err);
     return {};
