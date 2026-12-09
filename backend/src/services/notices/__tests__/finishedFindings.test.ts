@@ -242,7 +242,15 @@ describe('buildFindings', () => {
       [steady, { ...prev('protected'), hygiene: view(['c1'], ['c2']) }],
     ]);
     expect(f.hygieneWorse).toBe(2);
+    // The one with no earlier result is counted on its own, never as worse.
+    expect(f.hygieneFirst).toBe(1);
     expect(f.pairs).toBe(5);
+  });
+
+  it('does not count a defended first hygiene result as a first unprotected one', () => {
+    const view = { compliant: 1, evaluated: 2, failed: failed(['c2']), compliantIds: ['c1'] };
+    const f = run([pair({ testUuid: 'h', category: 'cyber-hygiene', state: 'protected', hygiene: view })]);
+    expect(f.hygieneFirst).toBe(0);
   });
 
   it('says how many stages ran only when every host ran the same number of stages and none was stopped', () => {
@@ -287,11 +295,11 @@ describe('buildFindings', () => {
 
 describe('summaryLine', () => {
   const sec = <T,>(pairs: number): { pairs: number; items: T[]; more: number } => ({ pairs, items: [], more: 0 });
-  const findings = (o: { newly?: number; still?: number; first?: number; fixed?: number; accepted?: number; hyg?: number; hygWorse?: number; none?: number; pairs?: number } = {}): FinishedFindings => ({
+  const findings = (o: { newly?: number; still?: number; first?: number; fixed?: number; accepted?: number; hyg?: number; hygWorse?: number; hygFirst?: number; none?: number; pairs?: number } = {}): FinishedFindings => ({
     tests: 1, hosts: 1, pairs: o.pairs ?? 10,
     newlyUnprotected: sec(o.newly ?? 0), stillUnprotected: sec(o.still ?? 0), firstResult: sec(o.first ?? 0),
     fixed: sec(o.fixed ?? 0), noResult: sec(o.none ?? 0), hygiene: sec(0),
-    acceptedRisk: o.accepted ?? 0, hygieneUnprotected: o.hyg ?? 0, hygieneWorse: o.hygWorse ?? 0, detectedOnly: 0,
+    acceptedRisk: o.accepted ?? 0, hygieneUnprotected: o.hyg ?? 0, hygieneWorse: o.hygWorse ?? 0, hygieneFirst: o.hygFirst ?? 0, detectedOnly: 0,
   });
   it('matches the pinned example', () => expect(summaryLine(findings({ newly: 2, still: 5, fixed: 3 }))).toBe('2 results got worse since the previous run. 5 known gaps remain and 3 were fixed.'));
   it('uses the singular forms', () => {
@@ -301,9 +309,16 @@ describe('summaryLine', () => {
     expect(summaryLine(findings({ still: 3 }))).toBe('3 known gaps remain.');
   });
   it('says no test was left unprotected when none is', () => expect(summaryLine(findings())).toBe('No test was left unprotected in this run.'));
-  it('says nothing changed when only accepted or hygiene gaps exist and no hygiene result got worse', () => {
-    expect(summaryLine(findings({ accepted: 2 }))).toBe('Nothing changed since the previous run.');
-    expect(summaryLine(findings({ hyg: 1 }))).toBe('Nothing changed since the previous run.');
+  it('says there is nothing new to act on when only accepted risks or known hygiene gaps are left', () => {
+    expect(summaryLine(findings({ accepted: 2 }))).toBe('Nothing new to act on: every unprotected result is an accepted risk.');
+    expect(summaryLine(findings({ hyg: 1 }))).toBe('Nothing new to act on: every unprotected result is a known cyber hygiene gap.');
+    expect(summaryLine(findings({ accepted: 1, hyg: 3 }))).toBe('Nothing new to act on: every unprotected result is an accepted risk or a known cyber hygiene gap.');
+  });
+  it('says how many first cyber hygiene results were unprotected, never that nothing is new', () => {
+    expect(summaryLine(findings({ hyg: 1, hygFirst: 1 }))).toBe('1 first cyber hygiene result was unprotected.');
+    expect(summaryLine(findings({ hyg: 3, hygFirst: 2 }))).toBe('2 first cyber hygiene results were unprotected.');
+    expect(summaryLine(findings({ first: 1, hyg: 2, hygFirst: 1, hygWorse: 1 })))
+      .toBe('1 first result was unprotected. 1 first cyber hygiene result was unprotected. 1 cyber hygiene result got worse.');
   });
   it('says how many hygiene results got worse, after the other clauses or alone', () => {
     expect(summaryLine(findings({ hyg: 1, hygWorse: 1 }))).toBe('1 cyber hygiene result got worse.');
