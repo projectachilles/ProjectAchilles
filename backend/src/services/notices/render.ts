@@ -1,6 +1,12 @@
 import type { NoticeKind } from './types.js';
 import type { TaskResult, TaskStatus } from '../../types/agent.js';
 import { formatClock, formatDual } from './window.js';
+import { techniqueInfo } from '../../data/attackTechniques.js';
+// finishedFindings.ts imports classifyOutcome from this file: use these only inside function bodies.
+import { LIMITS, summaryLine } from './finishedFindings.js';
+import type {
+  FinishedFindings, FixedItem, HygieneItem, ItemBase, NewItem, NoResultItem, Section, StillItem,
+} from './finishedFindings.js';
 
 export const MAX_INLINE_HOSTS = 50;
 
@@ -41,6 +47,11 @@ export interface FinishedEmailData {
   /** Runs counted as Protected because the EDR killed the agent mid-run, and the verdict's reason naming the vendor(s). */
   edrTerminated?: { runs: number; reason: string };
   uiUrl: string;
+  findings?: FinishedFindings;
+  /** The comparison was tried and failed or timed out. */
+  comparisonUnavailable?: boolean;
+  /** Needed when `findings` is set. */
+  links?: { run: string; report: string; test: (uuid: string) => string };
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -227,8 +238,181 @@ export function buildDigestEmail(d: DigestEmailData): { subject: string; html: s
   return { subject, html: shell(subject, body) };
 }
 
+type Links = NonNullable<FinishedEmailData['links']>;
+
+const LINK = 'color:#2563eb;';
+const MONO = 'font-family:ui-monospace,Menlo,Consolas,monospace;background:#f4f4f5;padding:1px 5px;border-radius:3px;';
+const DEFENDED_COLOUR = { protected: '#15803d', prevented: '#15803d', detected: '#b45309' } as const;
+const STATE_LABEL = { protected: 'Protected', prevented: 'Prevented', detected: 'Detected' } as const;
+
+function shortDate(iso: string, timezone: string): string {
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: timezone }).format(new Date(iso));
+}
+
+function daysBetween(since: string, to: Date): number {
+  return Math.max(0, Math.floor((to.getTime() - new Date(since).getTime()) / 86_400_000));
+}
+
+function hostsLine(item: ItemBase): string {
+  const extra = item.hostCount - item.hosts.length;
+  return `${plural(item.hostCount, 'host', 'hosts')}: ${item.hosts.map(escapeHtml).join(', ')}${extra > 0 ? `, +${extra}` : ''}`;
+}
+
+/** Technique ids with their names (first three, then +N). Empty string when there are none. */
+function techniqueLabels(ids: string[]): string {
+  const shown = ids.slice(0, LIMITS.techniques).map((id) => {
+    const name = techniqueInfo(id)?.name;
+    return `<span style="${MONO}">${escapeHtml(id)}</span>${name ? ` ${escapeHtml(name)}` : ''}`;
+  });
+  const extra = ids.length - shown.length;
+  return shown.join(' &nbsp; ') + (extra > 0 ? ` +${extra}` : '');
+}
+
+function findingsHeading(text: string, colour: string): string {
+  return `<tr><td style="padding:22px 24px 6px;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:${colour};">${escapeHtml(text)}</td></tr>`;
+}
+
+function moreLine(more: number, links: Links): string {
+  return more > 0
+    ? `<tr><td style="padding:6px 24px 0;font-size:13px;"><a href="${escapeHtml(links.run)}" style="${LINK}">+${more} more</a></td></tr>`
+    : '';
+}
+
+/** Rows with a left cell and a right cell, divided by lines. */
+function listRows(rows: Array<{ left: string; right: string }>): string {
+  const cells = rows
+    .map((r, i) => {
+      const border = `border-top:1px solid #e4e4e7;${i === rows.length - 1 ? 'border-bottom:1px solid #e4e4e7;' : ''}`;
+      return `<tr><td style="padding:9px 0;${border}vertical-align:top;">${r.left}</td><td align="right" style="padding:9px 0;${border}vertical-align:top;white-space:nowrap;color:#52525b;">${r.right}</td></tr>`;
+    })
+    .join('');
+  return `<tr><td style="padding:0 24px;"><table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;">${cells}</table></td></tr>`;
+}
+
+function itemLeft(it: ItemBase, links?: Links): string {
+  const techniques = techniqueLabels(it.techniques);
+  const guidance = links ? `<a href="${escapeHtml(links.test(it.testUuid))}" style="${LINK}">Guidance</a>` : '';
+  const third = [techniques, guidance].filter(Boolean).join(' ');
+  return `<div style="font-weight:600;">${escapeHtml(it.testName)}</div><div style="color:#52525b;margin-top:2px;">${hostsLine(it)}</div>${third ? `<div style="margin-top:2px;">${third}</div>` : ''}`;
+}
+
+function newItemCard(it: NewItem, timezone: string, links: Links): string {
+  const fewer = it.previousHostCount < it.hostCount ? ` on ${it.previousHostCount} of ${it.hostCount} hosts` : '';
+  const was = `Was <strong style="color:${DEFENDED_COLOUR[it.previousState]};">${STATE_LABEL[it.previousState]}</strong> on ${escapeHtml(shortDate(it.previousAt, timezone))}${fewer}.`;
+  const stages = it.stagesRan !== null && it.stagesRan > 1 ? ` All ${it.stagesRan} stages ran, none was stopped.` : '';
+  const techniques = techniqueLabels(it.techniques);
+  let advice = '';
+  if (it.advice?.excerpt) {
+    advice = `<div style="font-size:13px;line-height:1.5;color:#3f3f46;background:#fafafa;border:1px solid #e4e4e7;padding:9px 11px;margin-top:9px;"><strong style="color:#18181b;">Advice.</strong> ${escapeHtml(it.advice.excerpt)}</div>`;
+  } else if (it.advice) {
+    advice = `<div style="font-size:13px;line-height:1.5;color:#71717a;background:#fafafa;border:1px dashed #d4d4d8;padding:9px 11px;margin-top:9px;">No advice could be read for this technique. See the test's defense guidance.</div>`;
+  }
+  return `<tr><td style="padding:0 24px 10px;"><table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e4e4e7;border-left:4px solid #b91c1c;"><tr><td style="padding:12px 14px;">
+<div style="font-size:14px;font-weight:600;">${escapeHtml(it.testName)} <span style="font-weight:400;color:#52525b;">on</span> ${hostsLine(it)}</div>
+<div style="font-size:13px;color:#52525b;margin-top:3px;">${was}${stages}</div>
+${techniques ? `<div style="font-size:13px;margin-top:6px;">${techniques}</div>` : ''}${advice}
+<div style="font-size:13px;margin-top:8px;"><a href="${escapeHtml(links.test(it.testUuid))}" style="${LINK}">Full guidance</a></div>
+</td></tr></table></td></tr>`;
+}
+
+function newlySection(sec: Section<NewItem>, timezone: string, links: Links): string {
+  if (sec.pairs === 0) return '';
+  return [
+    findingsHeading(`Act first · newly unprotected (${sec.pairs})`, '#b91c1c'),
+    ...sec.items.map((it) => newItemCard(it, timezone, links)),
+    moreLine(sec.more, links),
+  ].join('\n');
+}
+
+function stillSection(sec: Section<StillItem>, d: FinishedEmailData, links: Links): string {
+  if (sec.pairs === 0) return '';
+  const rows = sec.items.map((it) => ({
+    left: itemLeft(it, links),
+    right: it.since
+      ? `${it.sinceBounded ? 'since at least ' : 'since '}${escapeHtml(shortDate(it.since, d.timezone))}<br><span style="color:#71717a;font-size:12px;">${plural(daysBetween(it.since, d.finishedAt), 'day', 'days')}</span>`
+      : '',
+  }));
+  return [findingsHeading(`Still unprotected (${sec.pairs})`, '#b45309'), listRows(rows), moreLine(sec.more, links)].join('\n');
+}
+
+function firstSection(sec: Section<ItemBase>, links: Links): string {
+  if (sec.pairs === 0) return '';
+  const rows = sec.items.map((it) => ({ left: itemLeft(it, links), right: '<span style="color:#b91c1c;">Unprotected</span>' }));
+  return [findingsHeading(`First result (${sec.pairs})`, '#b45309'), listRows(rows), moreLine(sec.more, links)].join('\n');
+}
+
+function fixedSection(sec: Section<FixedItem>, links: Links): string {
+  if (sec.pairs === 0) return '';
+  const rows = sec.items.map((it) => ({
+    left: itemLeft(it),
+    right: `<span style="color:${DEFENDED_COLOUR[it.state]};">now ${STATE_LABEL[it.state]}</span>${it.edr ? `<br><span style="color:#71717a;font-size:12px;">${escapeHtml(it.edr)}</span>` : ''}`,
+  }));
+  return [findingsHeading(`Fixed since the previous run (${sec.pairs})`, '#15803d'), listRows(rows), moreLine(sec.more, links)].join('\n');
+}
+
+function hygieneRow(it: HygieneItem): { left: string; right: string } {
+  const failed = it.newlyFailed.length > 0
+    ? `<div style="color:#b91c1c;margin-top:2px;">Newly failed: ${it.newlyFailed.map(escapeHtml).join(', ')}${it.newlyFailedMore > 0 ? `, +${it.newlyFailedMore}` : ''}</div>`
+    : '';
+  // No control data (evaluated 0): no ratio, only the verdict.
+  const ratio = it.evaluated > 0
+    ? `${it.compliant} of ${it.evaluated} controls compliant${it.previous && it.previous.evaluated > 0 ? ` (was ${it.previous.compliant} of ${it.previous.evaluated})` : ''}`
+    : '';
+  const notCompliant = it.unprotected && it.evaluated === 0 ? '<span style="color:#b91c1c;">Not compliant</span>' : '';
+  return {
+    left: `<div style="font-weight:600;">${escapeHtml(it.testName)} <span style="font-weight:400;color:#52525b;">on</span> ${escapeHtml(it.hostname)}</div>${failed}`,
+    right: [ratio, notCompliant].filter(Boolean).join('<br>'),
+  };
+}
+
+function hygieneSection(sec: Section<HygieneItem>, links: Links): string {
+  if (sec.pairs === 0) return '';
+  return [findingsHeading(`Cyber hygiene (${sec.pairs})`, '#52525b'), listRows(sec.items.map(hygieneRow)), moreLine(sec.more, links)].join('\n');
+}
+
+function noResultSection(sec: Section<NoResultItem>, links: Links): string {
+  if (sec.pairs === 0) return '';
+  const lines = sec.items
+    .map((it) => `<strong style="color:#18181b;">${it.state === 'error' ? 'Error' : 'Not run'}.</strong> ${escapeHtml(it.testName)} on ${hostsLine(it)}${it.reason ? `: ${escapeHtml(it.reason)}` : ''}`)
+    .join('<br>');
+  return [
+    findingsHeading(`No result (${sec.pairs})`, '#52525b'),
+    `<tr><td style="padding:0 24px;font-size:13px;line-height:1.6;color:#3f3f46;">${lines}</td></tr>`,
+    moreLine(sec.more, links),
+  ].join('\n');
+}
+
+function remarks(f: FinishedFindings): string {
+  const parts = [
+    "Compared with each test's previous result on the same host.",
+    f.acceptedRisk > 0 ? `${f.acceptedRisk} unprotected ${f.acceptedRisk === 1 ? 'result is' : 'results are'} covered by a risk acceptance.` : '',
+    f.detectedOnly > 0 ? `${f.detectedOnly} ${f.detectedOnly === 1 ? 'run was' : 'runs were'} Detected only: an alert was raised but the activity was not stopped.` : '',
+  ].filter(Boolean);
+  return `<tr><td style="padding:14px 24px 0;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="border-top:1px solid #e4e4e7;padding-top:12px;font-size:12px;line-height:1.6;color:#71717a;">${parts.map(escapeHtml).join(' ')}</td></tr></table></td></tr>`;
+}
+
+function banner(f: FinishedFindings): string {
+  const tone = f.newlyUnprotected.pairs > 0 ? 'background:#fef2f2;border-left:4px solid #b91c1c;' : 'background:#fafafa;border-left:4px solid #d4d4d8;';
+  return `<tr><td style="padding:14px 24px 0;"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="${tone}padding:10px 12px;font-size:14px;line-height:1.5;color:#18181b;">${escapeHtml(summaryLine(f))}</td></tr></table></td></tr>
+<tr><td style="padding:6px 24px 0;font-size:13px;color:#52525b;">${escapeHtml(`${plural(f.tests, 'test', 'tests')} on ${plural(f.hosts, 'host', 'hosts')}`)}</td></tr>`;
+}
+
+function findingsBlocks(d: FinishedEmailData, f: FinishedFindings, links: Links): string[] {
+  return [
+    newlySection(f.newlyUnprotected, d.timezone, links),
+    stillSection(f.stillUnprotected, d, links),
+    firstSection(f.firstResult, links),
+    fixedSection(f.fixed, links),
+    hygieneSection(f.hygiene, links),
+    noResultSection(f.noResult, links),
+    remarks(f),
+    `<tr><td style="padding:14px 24px 20px;font-size:13px;"><a href="${escapeHtml(links.run)}" style="${LINK}">Open this run in ProjectAchilles</a> &nbsp;·&nbsp; <a href="${escapeHtml(links.report)}" style="${LINK}">Full report, last 30 days</a></td></tr>`,
+  ].filter((block) => block !== '');
+}
+
 export function buildFinishedEmail(d: FinishedEmailData): { subject: string; html: string } {
-  const subject = `[ProjectAchilles] Security testing finished — ${d.runTag}`;
+  const newly = d.findings?.newlyUnprotected.pairs ?? 0;
+  const subject = `[ProjectAchilles] Security testing finished — ${d.runTag}${newly > 0 ? ` — ${newly} newly unprotected` : ''}`;
   const c = d.counts;
   const cells = (
     [
@@ -248,6 +432,7 @@ export function buildFinishedEmail(d: FinishedEmailData): { subject: string; htm
   const body = [
     `<tr><td style="padding:20px 24px 4px;font-size:16px;font-weight:600;color:#18181b;">Security testing has finished</td></tr>`,
     `<tr><td style="padding:0 24px;"><table width="100%" cellpadding="0" cellspacing="0">${row('Reference', `<strong>${escapeHtml(d.runTag)}</strong>`)}${row('Started', escapeHtml(formatDual(d.startedAt, d.timezone)))}${row('Finished', escapeHtml(formatDual(d.finishedAt, d.timezone)))}</table></td></tr>`,
+    ...(d.findings ? [banner(d.findings)] : []),
     `<tr><td style="padding:12px 24px;"><table width="100%" cellpadding="0" cellspacing="0"><tr>${cells}</tr></table></td></tr>`,
     `<tr><td style="padding:0 24px;font-size:12px;color:#71717a;">${
       d.edrUnavailable
@@ -257,7 +442,12 @@ export function buildFinishedEmail(d: FinishedEmailData): { subject: string; htm
     ...(d.edrTerminated
       ? [`<tr><td style="padding:4px 24px 0;font-size:12px;color:#71717a;">${escapeHtml(`${d.edrTerminated.reason} ${plural(d.edrTerminated.runs, 'run', 'runs')} counted as Protected.`)}</td></tr>`]
       : []),
-    `<tr><td style="padding:12px 24px 20px;"><a href="${escapeHtml(d.uiUrl)}" style="color:#2563eb;font-size:13px;">Open ProjectAchilles</a></td></tr>`,
+    ...(d.comparisonUnavailable
+      ? ['<tr><td style="padding:4px 24px 0;font-size:12px;color:#71717a;">The comparison with earlier results could not be made.</td></tr>']
+      : []),
+    ...(d.findings && d.links
+      ? findingsBlocks(d, d.findings, d.links)
+      : [`<tr><td style="padding:12px 24px 20px;"><a href="${escapeHtml(d.uiUrl)}" style="color:#2563eb;font-size:13px;">Open ProjectAchilles</a></td></tr>`]),
   ].join('\n');
   return { subject, html: shell(subject, body) };
 }
