@@ -110,7 +110,7 @@ The email opens with one line that sums up the run, for example "2 results got w
 | **Cyber hygiene** | Hygiene bundles that are Unprotected, or that have newly failed controls, with the number of compliant controls now and before. A control is newly failed when it was compliant in the previous result and is not now. Up to 5 newly failed controls are named. |
 | **No result** | Pairs that ended in an error or did not run. A test has one line for its errors and one for its hosts that did not run, each with the most common reason (cut at 160 characters). They are not judged. |
 
-Act first shows up to 5 tests. The other sections show up to 10 rows. A row names up to 4 hosts, then "+N", and up to 3 techniques, then "+N". When there are more rows, the email says how many and links to the run. In every section except Cyber hygiene, a test is one row with its hosts together. In Cyber hygiene, each row is one test on one host.
+Act first shows up to 5 tests. The other sections show up to 10 rows. A row names up to 4 hosts, then "+N", and up to 3 techniques, then "+N". When there are more rows, the email says how many and links to the run. In every section except Cyber hygiene and No result, a test is one row with its hosts together. In No result, a test has up to two rows: one for its errors and one for its hosts that did not run. In Cyber hygiene, each row is one test on one host.
 
 A previous result whose Elasticsearch document no longer exists (archived, or removed by retention) is judged by its exit code alone, so an earlier Detected can read as Unprotected.
 
