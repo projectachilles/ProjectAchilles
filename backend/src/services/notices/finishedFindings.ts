@@ -91,6 +91,8 @@ export interface FinishedFindings {
   acceptedRisk: number; hygieneUnprotected: number; detectedOnly: number;
   /** Cyber-hygiene results that got worse: a control newly failed, or unprotected after a result that was not. */
   hygieneWorse: number;
+  /** Cyber-hygiene results that are unprotected with no earlier result to compare with. */
+  hygieneFirst: number;
 }
 
 export const LIMITS = { adviceItems: 5, rows: 10, hosts: 4, techniques: 3, controls: 5 } as const;
@@ -184,12 +186,14 @@ export function buildFindings(input: {
   let acceptedRisk = 0;
   let hygieneUnprotected = 0;
   let hygieneWorse = 0;
+  let hygieneFirst = 0;
   let detectedOnly = 0;
   const addHygiene = (h: HygieneItem | null, prev: PreviousResult | undefined) => {
     if (!h) return;
     hygiene.push(h);
     const newlyFailed = h.newlyFailed.length + h.newlyFailedMore > 0;
     if (newlyFailed || (h.unprotected && prev !== undefined && prev.state !== 'unprotected')) hygieneWorse++;
+    else if (h.unprotected && prev === undefined) hygieneFirst++;
   };
 
   for (const p of pairs) {
@@ -275,7 +279,7 @@ export function buildFindings(input: {
     fixed: section(fixed.length, fixedItems, LIMITS.rows),
     noResult: section(none.length, noneItems, LIMITS.rows),
     hygiene: section(hygiene.length, hygiene, LIMITS.rows),
-    acceptedRisk, hygieneUnprotected, detectedOnly, hygieneWorse,
+    acceptedRisk, hygieneUnprotected, detectedOnly, hygieneWorse, hygieneFirst,
   };
 }
 
@@ -294,12 +298,20 @@ export function summaryLine(f: FinishedFindings): string {
     out.push(`${s[0].toUpperCase()}${s.slice(1)}.`);
   }
   if (firsts > 0) out.push(`${firsts} ${firsts === 1 ? 'first result was' : 'first results were'} unprotected.`);
+  const hygieneFirst = f.hygieneFirst;
+  if (hygieneFirst > 0) out.push(`${hygieneFirst} first cyber hygiene ${hygieneFirst === 1 ? 'result was' : 'results were'} unprotected.`);
   const hygieneWorse = f.hygieneWorse;
   if (hygieneWorse > 0) out.push(`${hygieneWorse} cyber hygiene ${hygieneWorse === 1 ? 'result got' : 'results got'} worse.`);
   if (out.length === 0) {
     if (f.noResult.pairs > 0 && f.noResult.pairs === f.pairs) out.push('No test produced a result in this run.');
-    else if (f.acceptedRisk + f.hygieneUnprotected > 0) out.push('Nothing changed since the previous run.');
-    else out.push('No test was left unprotected in this run.');
+    else if (f.acceptedRisk + f.hygieneUnprotected > 0) {
+      // Every unprotected pair left here is one of these two: a new, a still, a first or a worse one
+      // would have written a sentence above.
+      const kinds: string[] = [];
+      if (f.acceptedRisk > 0) kinds.push('an accepted risk');
+      if (f.hygieneUnprotected > 0) kinds.push('a known cyber hygiene gap');
+      out.push(`Nothing new to act on: every unprotected result is ${kinds.join(' or ')}.`);
+    } else out.push('No test was left unprotected in this run.');
   }
   return out.join(' ');
 }

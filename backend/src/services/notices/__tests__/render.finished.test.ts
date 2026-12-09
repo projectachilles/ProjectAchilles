@@ -51,7 +51,7 @@ function fixture(): FinishedFindings {
         { testName: 'Baseline hygiene', hostname: 'WS-099', unprotected: true, compliant: 0, evaluated: 0, previous: null, newlyFailed: [], newlyFailedMore: 0 },
       ],
     },
-    acceptedRisk: 2, hygieneUnprotected: 2, hygieneWorse: 1, detectedOnly: 4,
+    acceptedRisk: 2, hygieneUnprotected: 2, hygieneWorse: 1, hygieneFirst: 0, detectedOnly: 4,
   };
 }
 
