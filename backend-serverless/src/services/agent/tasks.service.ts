@@ -637,6 +637,13 @@ export async function submitResult(
     throw new AppError('Agent does not own this task', 403);
   }
 
+  // A result for a task the offline watchdog already failed is a real result
+  // that arrived late. Keep it instead of discarding it — see backend/
+  // counterpart.
+  if (isLateResultAfterOfflineFailure(row)) {
+    return acceptLateResult(row, result);
+  }
+
   // Idempotent path for terminal source states — see backend/ counterpart.
   if (TERMINAL_STATUSES.has(row.status as TaskStatus)) {
     throw new TerminalStateRejection(parseTaskRow(row));
@@ -664,6 +671,69 @@ export async function submitResult(
 
   const updated = await db.get('SELECT * FROM tasks WHERE id = ?', [taskId]) as unknown as TaskRow;
   return parseTaskRow(updated);
+}
+
+/** Error the offline watchdog (expireStaleTasks) writes into `result`. */
+const OFFLINE_ERROR = 'Agent went offline during execution';
+
+/**
+ * True when `row` was failed by expireStaleTasks and nothing has recorded a
+ * final outcome for it since. Mirror of backend/ counterpart (which also
+ * skips EDR-reconciled tasks; the same check is kept here for parity).
+ */
+function isLateResultAfterOfflineFailure(row: TaskRow): boolean {
+  if (row.status !== 'failed' || !row.result) return false;
+  try {
+    const stored = JSON.parse(row.result) as { error?: unknown; edr_terminated?: unknown };
+    return stored.error === OFFLINE_ERROR && stored.edr_terminated == null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Store a late result for an offline-failed task as its real outcome, then
+ * expire any automatic retry that hasn't been picked up yet so the test
+ * doesn't run twice.
+ */
+async function acceptLateResult(row: TaskRow, result: TaskResult): Promise<Task> {
+  const db = await getDb();
+
+  // Guarded on the failed state we just read, so a writer that recorded
+  // another outcome in between wins and this falls back to the idempotent
+  // terminal path. The result and the retry expiry are one transaction.
+  const supersededRetries = await db.transaction(async (tx) => {
+    const updated = await tx.execute({
+      sql: `UPDATE tasks
+       SET result = ?, status = 'completed', completed_at = datetime('now'),
+           es_ingested = 0, ingest_attempts = 0
+       WHERE id = ? AND status = 'failed'
+         AND json_extract(result, '$.error') = ?
+         AND json_extract(result, '$.edr_terminated') IS NULL`,
+      args: [JSON.stringify(result), row.id, OFFLINE_ERROR],
+    });
+    if (updated.rowsAffected === 0) return null;
+    const superseded = await tx.execute({
+      sql: `UPDATE tasks
+       SET status = 'expired', completed_at = datetime('now')
+       WHERE original_task_id = ? AND status = 'pending'`,
+      args: [row.original_task_id || row.id],
+    });
+    return superseded.rowsAffected;
+  });
+  if (supersededRetries === null) {
+    const current = await db.get('SELECT * FROM tasks WHERE id = ?', [row.id]) as unknown as TaskRow;
+    throw new TerminalStateRejection(parseTaskRow(current));
+  }
+  console.log(`[tasks] Accepted late result for task ${row.id} after offline failure; ${supersededRetries} pending retry/retries expired`);
+
+  if (row.type === 'uninstall') {
+    await db.run(`UPDATE agents SET status = 'uninstalled', updated_at = datetime('now') WHERE id = ?`, [row.agent_id]);
+    console.log(`[tasks] Agent ${row.agent_id} marked as uninstalled (task ${row.id})`);
+  }
+
+  const after = await db.get('SELECT * FROM tasks WHERE id = ?', [row.id]) as unknown as TaskRow;
+  return parseTaskRow(after);
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -1043,8 +1113,12 @@ export async function expireStaleTasks(): Promise<number> {
          SELECT id FROM agents
          WHERE last_heartbeat IS NULL
             OR (julianday('now') - julianday(last_heartbeat)) * 86400.0 > ?
-       )`,
-    [STALE_TASK_THRESHOLD_SECONDS]
+       )
+       -- Picking up a task is contact too: a task assigned within the
+       -- threshold is never stale. Mirror of backend/ counterpart.
+       AND (assigned_at IS NULL
+            OR (julianday('now') - julianday(assigned_at)) * 86400.0 > ?)`,
+    [STALE_TASK_THRESHOLD_SECONDS, STALE_TASK_THRESHOLD_SECONDS]
   );
 
   return result.changes;

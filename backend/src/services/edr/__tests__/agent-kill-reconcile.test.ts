@@ -17,7 +17,9 @@ const mockMsearch = vi.fn();
 const mockBulk = vi.fn();
 const mockIndex = vi.fn();
 const mockPutMapping = vi.fn();
-const esClient = { msearch: mockMsearch, bulk: mockBulk, index: mockIndex, indices: { putMapping: mockPutMapping } };
+const mockGet = vi.fn();
+const mockDelete = vi.fn();
+const esClient = { msearch: mockMsearch, bulk: mockBulk, index: mockIndex, get: mockGet, delete: mockDelete, indices: { putMapping: mockPutMapping } };
 
 let esConfigured = true;
 let writeIndexRollover = 'none';
@@ -61,7 +63,7 @@ vi.mock('../../integrations/settings.js', () => ({
 
 const { EdrAgentKillReconciler, runAgentKillReconciliation, resetAgentKillLookback } = await import('../agent-kill-reconcile.service.js');
 const { resetClient } = await import('../../agent/results.service.js');
-const { deleteTask } = await import('../../agent/tasks.service.js');
+const { deleteTask, submitResult } = await import('../../agent/tasks.service.js');
 
 // ── Fixtures (a customer fleet, Oct 26 2026: LockBit 3.0 batch a75d8c3e) ──
 const OFFLINE = 'Agent went offline during execution';
@@ -150,6 +152,7 @@ beforeEach(() => {
   });
   mockBulk.mockResolvedValue({ errors: false, items: [] });
   mockIndex.mockResolvedValue({ result: 'created' });
+  mockDelete.mockResolvedValue({ result: 'deleted' });
   mockPutMapping.mockResolvedValue({ acknowledged: true });
   mockResolveTestNames.mockResolvedValue(new Map());
 });
@@ -231,6 +234,52 @@ describe('EdrAgentKillReconciler.runPass', () => {
 
     expect(result.reconciled).toBe(1);
     expect(taskRow('518ffeab').result.edr_terminated?.alert_ids).toEqual(['s1-threat-3938']);
+  });
+
+  describe('when the agent sends its own result during the pass', () => {
+    const lateResult = { task_id: '8089b475', exit_code: 101, stdout: 'ran', stderr: '' } as never;
+
+    beforeEach(() => {
+      addKilledTask('8089b475', 'agent-4862', '2026-10-26 16:06:05', '2026-10-26 16:12:59');
+      alertStore[S1] = [s1Threat('s1-threat-4862', 'LT4862', '2026-10-26T16:06:32.719Z')];
+      // The late result lands while the Protected document is being written.
+      mockIndex.mockImplementationOnce(async () => {
+        submitResult('8089b475', 'agent-4862', lateResult);
+        return { result: 'created' };
+      });
+    });
+
+    it('keeps the real result, withdraws the Protected document and requeues ingestion', async () => {
+      mockGet.mockResolvedValue({ _seq_no: 7, _primary_term: 1, _source: { f0rtika: { edr_terminated: true } } });
+
+      const result = await reconciler().runPass({ now: NOW });
+
+      expect(result).toMatchObject({ reconciled: 0, errors: [] });
+      const row = taskRow('8089b475');
+      expect(row.status).toBe('completed');
+      expect(row.es_ingested).toBe(0);
+      expect(row.result.edr_terminated).toBeUndefined();
+      expect(mockDelete).toHaveBeenCalledWith(expect.objectContaining({ id: '8089b475', if_seq_no: 7, if_primary_term: 1 }));
+    });
+
+    it('does not delete the document once the real result has been written over it', async () => {
+      mockGet.mockResolvedValue({ _seq_no: 8, _primary_term: 1, _source: { f0rtika: { test_uuid: LOCKBIT_UUID } } });
+
+      await reconciler().runPass({ now: NOW });
+
+      expect(mockDelete).not.toHaveBeenCalled();
+      expect(taskRow('8089b475').es_ingested).toBe(0);
+    });
+
+    it('treats a concurrent overwrite (409) as already withdrawn', async () => {
+      mockGet.mockResolvedValue({ _seq_no: 7, _primary_term: 1, _source: { f0rtika: { edr_terminated: true } } });
+      mockDelete.mockRejectedValue(Object.assign(new Error('conflict'), { meta: { statusCode: 409 } }));
+
+      const result = await reconciler().runPass({ now: NOW });
+
+      expect(result.errors).toEqual([]);
+      expect(taskRow('8089b475').status).toBe('completed');
+    });
   });
 
   it('leaves a plain offline task alone', async () => {

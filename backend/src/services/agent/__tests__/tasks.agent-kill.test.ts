@@ -9,7 +9,7 @@ vi.mock('../database.js', async (importOriginal) => {
   return { ...actual, getDatabase: () => testDb };
 });
 
-const { listAgentKillCandidates, recordEdrTermination, deleteTask } = await import('../tasks.service.js');
+const { listAgentKillCandidates, recordEdrTermination, deleteTask, submitResult } = await import('../tasks.service.js');
 const { RESULTS_INDEX_MAPPING } = await import('../../analytics/index-management.service.js');
 
 const OFFLINE = 'Agent went offline during execution';
@@ -122,6 +122,23 @@ describe('recordEdrTermination', () => {
     const result = JSON.parse(row.result);
     expect(result.edr_terminated.vendors).toEqual(term.vendors);
     expect(result.exit_code).toBe(-1);
+  });
+
+  it('returns stamped for a watchdog-failed task', () => {
+    addTask('k', { error: OFFLINE });
+    expect(recordEdrTermination('k', term)).toBe('stamped');
+  });
+
+  it('leaves a task alone once its own late result has been accepted', () => {
+    addTask('k', { error: OFFLINE });
+    submitResult('k', 'agent-001', { task_id: 'k', exit_code: 101, stdout: 'ran', stderr: '' } as never);
+
+    expect(recordEdrTermination('k', term)).toBe('superseded');
+    const row = testDb.prepare('SELECT status, es_ingested, result FROM tasks WHERE id = ?').get('k') as { status: string; es_ingested: number; result: string };
+    expect(row.status).toBe('completed');
+    expect(row.es_ingested).toBe(0);
+    expect(JSON.parse(row.result).edr_terminated).toBeUndefined();
+    expect(JSON.parse(row.result).exit_code).toBe(101);
   });
 });
 

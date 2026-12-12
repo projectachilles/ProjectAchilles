@@ -305,6 +305,97 @@ describe('tasks.service', () => {
       const after = testDb.prepare('SELECT * FROM tasks WHERE id = ?').get('t1');
       expect(after).toEqual(before);
     });
+
+    // ────────────────────────────────────────────────────────────────────
+    // Late results after an offline-watchdog failure. expireStaleTasks
+    // fails a task when the agent goes quiet; if the agent was in fact
+    // still running the test, its result must be kept, not discarded.
+    // ────────────────────────────────────────────────────────────────────
+    const OFFLINE_RESULT = JSON.stringify({
+      error: 'Agent went offline during execution', exit_code: -1, stdout: '',
+      stderr: 'Agent went offline during execution', execution_duration_ms: 0,
+    });
+    const lateResult = { task_id: 't1', exit_code: 126, stdout: 'blocked', stderr: '' } as any;
+
+    function insertOfflineFailedTask(id: string, extra: { result?: string; original_task_id?: string } = {}) {
+      insertTestTask(testDb, { id, agent_id: 'agent-001', status: 'failed' });
+      testDb.prepare(`UPDATE tasks SET result = ?, original_task_id = ?, completed_at = datetime('now', '-5 minutes') WHERE id = ?`)
+        .run(extra.result ?? OFFLINE_RESULT, extra.original_task_id ?? null, id);
+    }
+
+    it('accepts a late result for a task the offline watchdog failed', () => {
+      insertOfflineFailedTask('t1');
+
+      const task = submitResult('t1', 'agent-001', lateResult);
+
+      expect(task.status).toBe('completed');
+      expect(task.result!.exit_code).toBe(126);
+      const row = testDb.prepare('SELECT es_ingested, ingest_attempts FROM tasks WHERE id = ?').get('t1') as any;
+      expect(row.es_ingested).toBe(0);
+      expect(row.ingest_attempts).toBe(0);
+    });
+
+    it('records the late result in the task_completed event', () => {
+      insertOfflineFailedTask('t1');
+      submitResult('t1', 'agent-001', lateResult);
+
+      const ev = testDb.prepare(`SELECT details FROM agent_events WHERE event_type = 'task_completed'`).get() as any;
+      expect(JSON.parse(ev.details)).toMatchObject({ task_id: 't1', late_result: true, superseded_retries: 0 });
+    });
+
+    it('expires a pending automatic retry so the test does not run twice', () => {
+      insertOfflineFailedTask('t1');
+      insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'pending' });
+      testDb.prepare('UPDATE tasks SET original_task_id = ? WHERE id = ?').run('t1', 't1-retry');
+
+      submitResult('t1', 'agent-001', lateResult);
+
+      const retry = testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t1-retry') as any;
+      expect(retry.status).toBe('expired');
+    });
+
+    it('expires pending retries by the root task id when the late result is for a retry', () => {
+      insertTestTask(testDb, { id: 'root', agent_id: 'agent-001', status: 'failed' });
+      insertOfflineFailedTask('r1', { original_task_id: 'root' });
+      insertTestTask(testDb, { id: 'r2', agent_id: 'agent-001', status: 'pending' });
+      testDb.prepare('UPDATE tasks SET original_task_id = ? WHERE id = ?').run('root', 'r2');
+
+      submitResult('r1', 'agent-001', { ...lateResult, task_id: 'r1' });
+
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('r2') as any).status).toBe('expired');
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('root') as any).status).toBe('failed');
+    });
+
+    it('leaves a retry alone once the agent has picked it up', () => {
+      insertOfflineFailedTask('t1');
+      insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'executing' });
+      testDb.prepare('UPDATE tasks SET original_task_id = ? WHERE id = ?').run('t1', 't1-retry');
+
+      submitResult('t1', 'agent-001', lateResult);
+
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t1-retry') as any).status).toBe('executing');
+    });
+
+    it('still rejects a late result once the EDR reconciler has recorded the task', () => {
+      const stamped = JSON.stringify({ ...JSON.parse(OFFLINE_RESULT), edr_terminated: { vendor: 'x' } });
+      insertOfflineFailedTask('t1', { result: stamped });
+
+      expect(() => submitResult('t1', 'agent-001', lateResult)).toThrow(TerminalStateRejection);
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t1') as any).status).toBe('failed');
+    });
+
+    it('still rejects a late result for a task that failed on execution timeout', () => {
+      insertOfflineFailedTask('t1', { result: JSON.stringify({ error: 'Task exceeded execution timeout' }) });
+
+      expect(() => submitResult('t1', 'agent-001', lateResult)).toThrow(TerminalStateRejection);
+    });
+
+    it('still rejects a late result from a different agent', () => {
+      insertTestAgent(testDb, { id: 'agent-002' });
+      insertOfflineFailedTask('t1');
+
+      expect(() => submitResult('t1', 'agent-002', lateResult)).toThrow('Agent does not own this task');
+    });
   });
 
   describe('listTasks', () => {
@@ -485,6 +576,28 @@ describe('tasks.service', () => {
   });
 
   describe('expireStaleTasks', () => {
+    it('does not fail a task the agent picked up recently, even with a stale heartbeat', () => {
+      // Agent just reconnected: it polled and took a task before its next
+      // heartbeat updated last_heartbeat.
+      const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();
+      insertTestAgent(testDb, { id: 'reconnected-agent', last_heartbeat: staleHeartbeat });
+      insertTestTask(testDb, { id: 't-fresh', agent_id: 'reconnected-agent', status: 'executing' });
+      testDb.prepare(`UPDATE tasks SET assigned_at = datetime('now', '-30 seconds') WHERE id = ?`).run('t-fresh');
+
+      expect(expireStaleTasks()).toBe(0);
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t-fresh') as any).status).toBe('executing');
+    });
+
+    it('still fails a task picked up long ago when the heartbeat is stale', () => {
+      const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();
+      insertTestAgent(testDb, { id: 'offline-agent', last_heartbeat: staleHeartbeat });
+      insertTestTask(testDb, { id: 't-old', agent_id: 'offline-agent', status: 'executing' });
+      testDb.prepare(`UPDATE tasks SET assigned_at = datetime('now', '-10 minutes') WHERE id = ?`).run('t-old');
+
+      expect(expireStaleTasks()).toBe(1);
+      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t-old') as any).status).toBe('failed');
+    });
+
     it('fails executing tasks when agent is offline', () => {
       // Agent with last heartbeat 10 minutes ago (well past 360s threshold)
       const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();

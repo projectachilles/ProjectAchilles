@@ -233,6 +233,79 @@ describe('tasks.service', () => {
         expect((caught as InstanceType<typeof TerminalStateRejection>).task.status).toBe(status);
       },
     );
+
+    // Late results after an offline-watchdog failure. Mirror of backend/ tests.
+    const OFFLINE_RESULT = JSON.stringify({ error: 'Agent went offline during execution' });
+    const lateResult = { task_id: 't1', exit_code: 126, stdout: 'blocked', stderr: '' } as any;
+
+    async function insertOfflineFailedTask(id: string, extra: { result?: string; original_task_id?: string } = {}) {
+      await insertTestTask(testDb, { id, agent_id: 'agent-001', status: 'failed', original_task_id: extra.original_task_id ?? null });
+      await testDb.run('UPDATE tasks SET result = ? WHERE id = ?', [extra.result ?? OFFLINE_RESULT, id]);
+    }
+    const statusOf = async (id: string) =>
+      ((await testDb.get('SELECT status FROM tasks WHERE id = ?', [id])) as unknown as { status: string }).status;
+
+    it('accepts a late result for a task the offline watchdog failed', async () => {
+      await insertOfflineFailedTask('t1');
+
+      const task = await submitResult('t1', 'agent-001', lateResult);
+
+      expect(task.status).toBe('completed');
+      expect(task.result!.exit_code).toBe(126);
+      const row = await testDb.get('SELECT es_ingested FROM tasks WHERE id = ?', ['t1']) as unknown as any;
+      expect(row.es_ingested).toBe(0);
+    });
+
+    it('expires a pending automatic retry so the test does not run twice', async () => {
+      await insertOfflineFailedTask('t1');
+      await insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'pending', original_task_id: 't1' });
+
+      await submitResult('t1', 'agent-001', lateResult);
+
+      expect(await statusOf('t1-retry')).toBe('expired');
+    });
+
+    it('expires pending retries by the root task id when the late result is for a retry', async () => {
+      await insertTestTask(testDb, { id: 'root', agent_id: 'agent-001', status: 'failed' });
+      await insertOfflineFailedTask('r1', { original_task_id: 'root' });
+      await insertTestTask(testDb, { id: 'r2', agent_id: 'agent-001', status: 'pending', original_task_id: 'root' });
+
+      await submitResult('r1', 'agent-001', { ...lateResult, task_id: 'r1' });
+
+      expect(await statusOf('r2')).toBe('expired');
+      expect(await statusOf('root')).toBe('failed');
+    });
+
+    it('leaves a retry alone once the agent has picked it up', async () => {
+      await insertOfflineFailedTask('t1');
+      await insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'executing', original_task_id: 't1' });
+
+      await submitResult('t1', 'agent-001', lateResult);
+
+      expect(await statusOf('t1-retry')).toBe('executing');
+    });
+
+    it('still rejects a late result for a task stamped as EDR-terminated', async () => {
+      await insertOfflineFailedTask('t1', {
+        result: JSON.stringify({ error: 'Agent went offline during execution', edr_terminated: { vendor: 'x' } }),
+      });
+
+      await expect(submitResult('t1', 'agent-001', lateResult)).rejects.toBeInstanceOf(TerminalStateRejection);
+      expect(await statusOf('t1')).toBe('failed');
+    });
+
+    it('still rejects a late result for a task that failed on execution timeout', async () => {
+      await insertOfflineFailedTask('t1', { result: JSON.stringify({ error: 'Task exceeded execution timeout' }) });
+
+      await expect(submitResult('t1', 'agent-001', lateResult)).rejects.toBeInstanceOf(TerminalStateRejection);
+    });
+
+    it('still rejects a late result from a different agent', async () => {
+      await insertTestAgent(testDb, { id: 'agent-002' });
+      await insertOfflineFailedTask('t1');
+
+      await expect(submitResult('t1', 'agent-002', lateResult)).rejects.toThrow('Agent does not own this task');
+    });
   });
 
   describe('listTasks', () => {
@@ -414,6 +487,28 @@ describe('tasks.service', () => {
   });
 
   describe('expireStaleTasks', () => {
+    it('does not fail a task the agent picked up recently, even with a stale heartbeat', async () => {
+      const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();
+      await insertTestAgent(testDb, { id: 'reconnected-agent', last_heartbeat: staleHeartbeat });
+      await insertTestTask(testDb, { id: 't-fresh', agent_id: 'reconnected-agent', status: 'executing' });
+      await testDb.run(`UPDATE tasks SET assigned_at = datetime('now', '-30 seconds') WHERE id = ?`, ['t-fresh']);
+
+      expect(await expireStaleTasks()).toBe(0);
+      const row = await testDb.get('SELECT status FROM tasks WHERE id = ?', ['t-fresh']) as unknown as any;
+      expect(row.status).toBe('executing');
+    });
+
+    it('still fails a task picked up long ago when the heartbeat is stale', async () => {
+      const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();
+      await insertTestAgent(testDb, { id: 'offline-agent', last_heartbeat: staleHeartbeat });
+      await insertTestTask(testDb, { id: 't-old', agent_id: 'offline-agent', status: 'executing' });
+      await testDb.run(`UPDATE tasks SET assigned_at = datetime('now', '-10 minutes') WHERE id = ?`, ['t-old']);
+
+      expect(await expireStaleTasks()).toBe(1);
+      const row = await testDb.get('SELECT status FROM tasks WHERE id = ?', ['t-old']) as unknown as any;
+      expect(row.status).toBe('failed');
+    });
+
     it('fails executing tasks when agent is offline', async () => {
       const staleHeartbeat = new Date(Date.now() - 600_000).toISOString();
       await insertTestAgent(testDb, { id: 'offline-agent', last_heartbeat: staleHeartbeat });
