@@ -701,28 +701,31 @@ async function acceptLateResult(row: TaskRow, result: TaskResult): Promise<Task>
 
   // Guarded on the failed state we just read, so a writer that recorded
   // another outcome in between wins and this falls back to the idempotent
-  // terminal path.
-  const updated = await db.run(
-    `UPDATE tasks
-     SET result = ?, status = 'completed', completed_at = datetime('now'),
-         es_ingested = 0, ingest_attempts = 0
-     WHERE id = ? AND status = 'failed'
-       AND json_extract(result, '$.error') = ?
-       AND json_extract(result, '$.edr_terminated') IS NULL`,
-    [JSON.stringify(result), row.id, OFFLINE_ERROR]
-  );
-  if (updated.changes === 0) {
+  // terminal path. The result and the retry expiry are one transaction.
+  const supersededRetries = await db.transaction(async (tx) => {
+    const updated = await tx.execute({
+      sql: `UPDATE tasks
+       SET result = ?, status = 'completed', completed_at = datetime('now'),
+           es_ingested = 0, ingest_attempts = 0
+       WHERE id = ? AND status = 'failed'
+         AND json_extract(result, '$.error') = ?
+         AND json_extract(result, '$.edr_terminated') IS NULL`,
+      args: [JSON.stringify(result), row.id, OFFLINE_ERROR],
+    });
+    if (updated.rowsAffected === 0) return null;
+    const superseded = await tx.execute({
+      sql: `UPDATE tasks
+       SET status = 'expired', completed_at = datetime('now')
+       WHERE original_task_id = ? AND status = 'pending'`,
+      args: [row.original_task_id || row.id],
+    });
+    return superseded.rowsAffected;
+  });
+  if (supersededRetries === null) {
     const current = await db.get('SELECT * FROM tasks WHERE id = ?', [row.id]) as unknown as TaskRow;
     throw new TerminalStateRejection(parseTaskRow(current));
   }
-
-  const superseded = await db.run(
-    `UPDATE tasks
-     SET status = 'expired', completed_at = datetime('now')
-     WHERE original_task_id = ? AND status = 'pending'`,
-    [row.original_task_id || row.id]
-  );
-  console.log(`[tasks] Accepted late result for task ${row.id} after offline failure; ${superseded.changes} pending retry/retries expired`);
+  console.log(`[tasks] Accepted late result for task ${row.id} after offline failure; ${supersededRetries} pending retry/retries expired`);
 
   if (row.type === 'uninstall') {
     await db.run(`UPDATE agents SET status = 'uninstalled', updated_at = datetime('now') WHERE id = ?`, [row.agent_id]);

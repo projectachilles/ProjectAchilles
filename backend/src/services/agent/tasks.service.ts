@@ -727,12 +727,22 @@ export function submitResult(
 
   let supersededRetries = 0;
   db.transaction(() => {
-    db.prepare(`
+    // The late path is guarded on the state read above: another process (the
+    // EDR agent-kill pass runs in the cluster primary) may have recorded an
+    // outcome since, and then that outcome stands.
+    const written = db.prepare(`
       UPDATE tasks
       SET result = ?, status = 'completed', completed_at = datetime('now'),
           es_ingested = 0, ingest_attempts = 0
-      WHERE id = ?
-    `).run(JSON.stringify(result), taskId);
+      WHERE id = ?${lateAfterOffline ? `
+        AND status = 'failed'
+        AND json_extract(result, '$.error') = ?
+        AND json_extract(result, '$.edr_terminated') IS NULL` : ''}
+    `).run(JSON.stringify(result), taskId, ...(lateAfterOffline ? [OFFLINE_ERROR] : []));
+    if (written.changes === 0) {
+      const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow;
+      throw new TerminalStateRejection(parseTaskRow(current));
+    }
 
     if (lateAfterOffline) {
       // The watchdog may have queued an automatic retry. The test has now
@@ -890,16 +900,25 @@ export function listAgentKillCandidates(sinceIso: string): AgentKillCandidateRow
  * Stamp a watchdog-failed task as reconciled: adds `result.edr_terminated` and
  * sets es_ingested = 1. `status` and `exit_code` stay as the watchdog left them.
  * A deleted task is stamped in its `deleted_tasks` archive row.
+ *
+ * Only a task that is still failed by a watchdog is stamped. The agent's own
+ * result can arrive while the reconciler waits on Elasticsearch (submitResult
+ * accepts a late result after an offline failure); the task is then
+ * `completed` and this returns `'superseded'` without touching it, so the
+ * caller can withdraw the Protected document it wrote.
  */
-export function recordEdrTermination(taskId: string, t: EdrTermination): void {
+export function recordEdrTermination(taskId: string, t: EdrTermination): 'stamped' | 'superseded' {
   const db = getDatabase();
+  const marks = AGENT_KILL_WATCHDOG_ERRORS.map(() => '?').join(', ');
   const live = db.prepare(`
     UPDATE tasks
     SET result = json_set(COALESCE(result, '{}'), '$.edr_terminated', json(?)),
         es_ingested = 1
-    WHERE id = ?
-  `).run(JSON.stringify(t), taskId);
-  if (live.changes > 0) return;
+    WHERE id = ? AND status = 'failed'
+      AND json_extract(result, '$.error') IN (${marks})
+  `).run(JSON.stringify(t), taskId, ...AGENT_KILL_WATCHDOG_ERRORS);
+  if (live.changes > 0) return 'stamped';
+  if (db.prepare('SELECT 1 FROM tasks WHERE id = ?').get(taskId)) return 'superseded';
   db.prepare(`
     UPDATE deleted_tasks
     -- '' || drops the JSON subtype: result stays JSON *text* in the row, as in tasks.
@@ -908,6 +927,19 @@ export function recordEdrTermination(taskId: string, t: EdrTermination): void {
       '$.es_ingested', 1)
     WHERE id = ?
   `).run(JSON.stringify(t), taskId);
+  return 'stamped';
+}
+
+/**
+ * Queue a completed task's result for ingestion again. Used when the agent-kill
+ * reconciler wrote a Protected document for a task whose real (late) result
+ * then won: that document may have overwritten the result's.
+ */
+export function requeueResultIngestion(taskId: string): void {
+  getDatabase().prepare(`
+    UPDATE tasks SET es_ingested = 0, ingest_attempts = 0
+    WHERE id = ? AND status = 'completed'
+  `).run(taskId);
 }
 
 /**

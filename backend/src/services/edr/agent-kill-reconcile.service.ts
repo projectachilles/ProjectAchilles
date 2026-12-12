@@ -12,9 +12,9 @@
 import type { Client, estypes } from '@elastic/elasticsearch';
 import { SettingsService } from '../analytics/settings.js';
 import { createEsClient } from '../analytics/client.js';
-import { listAgentKillCandidates, recordEdrTermination } from '../agent/tasks.service.js';
+import { listAgentKillCandidates, recordEdrTermination, requeueResultIngestion } from '../agent/tasks.service.js';
 import type { AgentKillCandidateRow } from '../agent/tasks.service.js';
-import { ingestEdrTerminatedResult } from '../agent/results.service.js';
+import { ingestEdrTerminatedResult, withdrawEdrTerminatedResult } from '../agent/results.service.js';
 import { resolveBundleNames } from './bundle-identity.js';
 import { VENDOR_INDICES, configuredVendorIndices, isAnyEdrConfigured } from './edr-configured.js';
 import type { VendorIndex } from './edr-configured.js';
@@ -298,10 +298,24 @@ export class EdrAgentKillReconciler {
     }
     const markerError = await this.markAlerts(task.id, p.alerts, nowIso);
     if (markerError) errors.push(`alert markers ${task.id}: ${markerError}`);
+    let stamp: 'stamped' | 'superseded';
     try {
-      recordEdrTermination(task.id, p.termination);
+      stamp = recordEdrTermination(task.id, p.termination);
     } catch (err) {
       errors.push(`stamp ${task.id}: ${errMsg(err)}`);
+      return false;
+    }
+    if (stamp === 'superseded') {
+      // The agent's own result arrived while this pass waited on
+      // Elasticsearch, and it is the run's outcome: take the Protected
+      // document back and have the real result (re)ingested.
+      console.log(`[EDR-AgentKill] Task ${task.id} received its own result during the pass; Protected document withdrawn`);
+      try {
+        await withdrawEdrTerminatedResult(task, p.termination.killed_at);
+      } catch (err) {
+        errors.push(`withdraw ${task.id}: ${errMsg(err)}`);
+      }
+      requeueResultIngestion(task.id);
       return false;
     }
     return true;

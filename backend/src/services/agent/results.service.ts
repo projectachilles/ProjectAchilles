@@ -321,6 +321,35 @@ export async function ingestEdrTerminatedResult(
 }
 
 /**
+ * Take back the document `ingestEdrTerminatedResult` wrote, when the agent's
+ * own result arrived while the reconciler was writing it (the task is then
+ * completed, not failed). Deletes `_id = task.id` only while it is still the
+ * EDR-terminated document (a seq_no check), so a real result already written
+ * over it is kept. A bundle's per-control documents use other ids, which is
+ * why overwriting alone would not do.
+ */
+export async function withdrawEdrTerminatedResult(task: Task, killedAt: string): Promise<void> {
+  const { client } = await getClient();
+  const index = resolveWriteIndex(new SettingsService().getSettings(), { target_index: task.target_index ?? undefined }, killedAt);
+  const statusOf = (err: unknown) => (err as { meta?: { statusCode?: number } } | null)?.meta?.statusCode;
+  let current;
+  try {
+    current = await client.get<{ f0rtika?: { edr_terminated?: unknown } }>({ index, id: task.id });
+  } catch (err) {
+    if (statusOf(err) === 404) return;
+    throw err;
+  }
+  if (current._source?.f0rtika?.edr_terminated !== true) return;
+  try {
+    await client.delete({ index, id: task.id, if_seq_no: current._seq_no, if_primary_term: current._primary_term });
+  } catch (err) {
+    // 404: already gone. 409: written over since the read (the real result).
+    if (statusOf(err) === 404 || statusOf(err) === 409) return;
+    throw err;
+  }
+}
+
+/**
  * Fan out bundle controls into individual ES documents via the bulk API.
  * Each control becomes an independent document so existing dashboards and
  * Defense Score formulas count them as separate test results.
