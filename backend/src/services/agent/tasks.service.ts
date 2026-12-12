@@ -20,7 +20,7 @@ import { withCatalogMetadata } from './testMetadata.js';
 import { readBuildMeta, resolveTestArtifact, taskTestVersion } from './testArtifacts.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { recordEvent } from './events.service.js';
-import { taskBreakdown, outcomeWindowSql, outcomeResultSql, parseOutcomeResult } from '../outcomes/taskOutcome.js';
+import { taskBreakdown, outcomeWindowSql, outcomeResultSql, parseOutcomeResult, OFFLINE_ERROR } from '../outcomes/taskOutcome.js';
 import { getNoticeSummaries } from '../notices/notices.repo.js';
 import type { NoticeScope } from '../notices/types.js';
 import { AGENT_KILL_WATCHDOG_ERRORS, parseSqliteUtc } from '../edr/agent-kill-evidence.js';
@@ -705,28 +705,55 @@ export function submitResult(
     throw new AppError('Agent does not own this task', 403);
   }
 
+  // A result for a task the offline watchdog already failed is a real
+  // result that arrived late (the agent finished while the server thought
+  // it was gone). Keep it instead of discarding it.
+  const lateAfterOffline = isLateResultAfterOfflineFailure(row);
+
   // Idempotent path for terminal source states. The server already has a
-  // final outcome for this task (e.g. expireStaleTasks marked it failed
-  // while the agent's result POST was in flight). Don't overwrite — let
-  // the route signal success so the agent's queue.Drain deletes its copy.
-  if (TERMINAL_STATUSES.has(row.status as TaskStatus)) {
+  // final outcome for this task (e.g. expireOverdueTasks marked it failed,
+  // or the EDR reconciler already recorded it). Don't overwrite — let the
+  // route signal success so the agent's queue.Drain deletes its copy.
+  if (TERMINAL_STATUSES.has(row.status as TaskStatus) && !lateAfterOffline) {
     throw new TerminalStateRejection(parseTaskRow(row));
   }
 
-  if (row.status !== 'executing' && row.status !== 'downloading') {
+  if (!lateAfterOffline && row.status !== 'executing' && row.status !== 'downloading') {
     throw new AppError(
       `Cannot submit result for task in status: ${row.status}`,
       400
     );
   }
 
-  db.prepare(`
-    UPDATE tasks
-    SET result = ?, status = 'completed', completed_at = datetime('now')
-    WHERE id = ?
-  `).run(JSON.stringify(result), taskId);
+  let supersededRetries = 0;
+  db.transaction(() => {
+    db.prepare(`
+      UPDATE tasks
+      SET result = ?, status = 'completed', completed_at = datetime('now'),
+          es_ingested = 0, ingest_attempts = 0
+      WHERE id = ?
+    `).run(JSON.stringify(result), taskId);
 
-  recordEvent(agentId, 'task_completed', { task_id: taskId, task_type: row.type });
+    if (lateAfterOffline) {
+      // The watchdog may have queued an automatic retry. The test has now
+      // actually run, so a retry that hasn't been picked up yet would only
+      // run it a second time.
+      supersededRetries = db.prepare(`
+        UPDATE tasks
+        SET status = 'expired', completed_at = datetime('now')
+        WHERE original_task_id = ? AND status = 'pending'
+      `).run(row.original_task_id || row.id).changes;
+    }
+  })();
+
+  recordEvent(agentId, 'task_completed', {
+    task_id: taskId,
+    task_type: row.type,
+    ...(lateAfterOffline ? { late_result: true, superseded_retries: supersededRetries } : {}),
+  });
+  if (lateAfterOffline) {
+    console.log(`[tasks] Accepted late result for task ${taskId} after offline failure; ${supersededRetries} pending retry/retries expired`);
+  }
 
   // Post-completion hook: mark agent as uninstalled when an uninstall task completes
   if (row.type === 'uninstall') {
@@ -736,6 +763,25 @@ export function submitResult(
 
   const updated = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow;
   return parseTaskRow(updated);
+}
+
+/**
+ * True when `row` was failed by expireStaleTasks ("Agent went offline during
+ * execution") and nothing has recorded a final outcome for it since. Such a
+ * failure is a guess made while the agent was silent, so a result that later
+ * arrives from that agent is the real outcome.
+ *
+ * Tasks the EDR reconciler has already stamped (`result.edr_terminated`) are
+ * excluded: they already have a Protected document in Elasticsearch.
+ */
+function isLateResultAfterOfflineFailure(row: TaskRow): boolean {
+  if (row.status !== 'failed' || !row.result) return false;
+  try {
+    const stored = JSON.parse(row.result) as { error?: unknown; edr_terminated?: unknown };
+    return stored.error === OFFLINE_ERROR && stored.edr_terminated == null;
+  } catch {
+    return false;
+  }
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -1404,7 +1450,11 @@ const STALE_TASK_THRESHOLD_SECONDS = 360; // 2× heartbeat timeout (180s)
 export function expireStaleTasks(): number {
   const db = getDatabase();
 
-  // Select stale tasks (need individual rows for retry logic)
+  // Select stale tasks (need individual rows for retry logic).
+  // Picking up a task is contact from the agent too: a task assigned within
+  // the threshold is never treated as stale, even if the agent's last
+  // heartbeat is older (e.g. a host that has just reconnected and polled for
+  // work before its next heartbeat landed).
   const staleTasks = db.prepare(`
     SELECT * FROM tasks
     WHERE status IN ('executing', 'downloading')
@@ -1413,7 +1463,9 @@ export function expireStaleTasks(): number {
         WHERE last_heartbeat IS NULL
            OR (julianday('now') - julianday(last_heartbeat)) * 86400.0 > ?
       )
-  `).all(STALE_TASK_THRESHOLD_SECONDS) as TaskRow[];
+      AND (assigned_at IS NULL
+           OR (julianday('now') - julianday(assigned_at)) * 86400.0 > ?)
+  `).all(STALE_TASK_THRESHOLD_SECONDS, STALE_TASK_THRESHOLD_SECONDS) as TaskRow[];
 
   if (staleTasks.length === 0) return 0;
 

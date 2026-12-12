@@ -45,6 +45,8 @@ When a task fails because its agent went offline during execution, the system au
 
 Retry tasks appear in the task list with a **"Retry 1/2"** badge. The `original_task_id` field links back to the root task for audit tracing.
 
+If the original task's result arrives late (the agent was still running the test), that result becomes the task's outcome and a retry still waiting to be picked up is cancelled.
+
 :::info
 Retries are created automatically by the `expireStaleTasks` background job. No manual intervention is needed. If you need to stop retries for a specific task, cancel the pending retry task.
 :::

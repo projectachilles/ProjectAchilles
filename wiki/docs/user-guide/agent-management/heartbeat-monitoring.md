@@ -72,6 +72,10 @@ exit code, and retry chips:
 
 If an agent goes offline while executing a task, the task is automatically marked as **failed** with a stale detection message. This prevents tasks from hanging indefinitely.
 
+Picking up a task counts as contact from the agent: a task assigned in the last 6 minutes is never marked failed this way, even when the agent's last heartbeat is older (for example, a host that has just reconnected and polled for work before its next heartbeat).
+
+If the agent was in fact still running the test and later sends its result, the console keeps that result as the task's outcome instead of discarding it, and cancels any automatic retry that has not been picked up yet.
+
 ## Disconnect Reason Reporting
 
 When an agent reconnects after being offline, it reports **why** it was disconnected. The reason appears in the Event Log tab on the agent detail page, next to the "Came Online" event.
