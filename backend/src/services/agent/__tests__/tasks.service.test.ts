@@ -79,6 +79,7 @@ const {
   updateTaskNotes,
   sanitizeTaskForAdmin,
   TerminalStateRejection,
+  LATE_RESULT_WINDOW_DAYS,
 } = await import('../tasks.service.js');
 const { getAgentMetrics } = await import('../heartbeat.service.js');
 
@@ -343,27 +344,127 @@ describe('tasks.service', () => {
       expect(JSON.parse(ev.details)).toMatchObject({ task_id: 't1', late_result: true, superseded_retries: 0 });
     });
 
+    const statusOf = (id: string) => (testDb.prepare('SELECT status FROM tasks WHERE id = ?').get(id) as any).status;
+
+    /** A pending retry of `failedId` in chain `root`, shaped as expireStaleTasks makes it (same second, next retry_count). */
+    function insertWatchdogRetry(id: string, failedId: string, root: string) {
+      const failed = testDb.prepare('SELECT retry_count, completed_at FROM tasks WHERE id = ?').get(failedId) as any;
+      insertTestTask(testDb, { id, agent_id: 'agent-001', status: 'pending' });
+      testDb.prepare('UPDATE tasks SET original_task_id = ?, retry_count = ?, created_at = ? WHERE id = ?')
+        .run(root, (failed.retry_count ?? 0) + 1, failed.completed_at, id);
+    }
+
     it('expires a pending automatic retry so the test does not run twice', () => {
       insertOfflineFailedTask('t1');
-      insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'pending' });
-      testDb.prepare('UPDATE tasks SET original_task_id = ? WHERE id = ?').run('t1', 't1-retry');
+      insertWatchdogRetry('t1-retry', 't1', 't1');
 
       submitResult('t1', 'agent-001', lateResult);
 
-      const retry = testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('t1-retry') as any;
-      expect(retry.status).toBe('expired');
+      expect(statusOf('t1-retry')).toBe('expired');
     });
 
-    it('expires pending retries by the root task id when the late result is for a retry', () => {
+    it('expires the automatic retry by the root task id when the late result is for a retry', () => {
       insertTestTask(testDb, { id: 'root', agent_id: 'agent-001', status: 'failed' });
       insertOfflineFailedTask('r1', { original_task_id: 'root' });
-      insertTestTask(testDb, { id: 'r2', agent_id: 'agent-001', status: 'pending' });
-      testDb.prepare('UPDATE tasks SET original_task_id = ? WHERE id = ?').run('root', 'r2');
+      testDb.prepare('UPDATE tasks SET retry_count = 1 WHERE id = ?').run('r1');
+      insertWatchdogRetry('r2', 'r1', 'root');
 
       submitResult('r1', 'agent-001', { ...lateResult, task_id: 'r1' });
 
-      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('r2') as any).status).toBe('expired');
-      expect((testDb.prepare('SELECT status FROM tasks WHERE id = ?').get('root') as any).status).toBe('failed');
+      expect(statusOf('r2')).toBe('expired');
+      expect(statusOf('root')).toBe('failed');
+    });
+
+    it('keeps a retry an operator asked for after the failure', () => {
+      insertOfflineFailedTask('t1');
+      // retryTask: same chain and the same next retry_count, but created later.
+      insertTestTask(testDb, { id: 't1-manual', agent_id: 'agent-001', status: 'pending' });
+      testDb.prepare(`UPDATE tasks SET original_task_id = 't1', retry_count = 1, created_at = datetime('now', '-1 minute') WHERE id = 't1-manual'`).run();
+
+      const task = submitResult('t1', 'agent-001', lateResult);
+
+      expect(task.status).toBe('completed');
+      expect(statusOf('t1-manual')).toBe('pending');
+      const ev = testDb.prepare(`SELECT details FROM agent_events WHERE event_type = 'task_completed'`).get() as any;
+      expect(JSON.parse(ev.details)).toMatchObject({ late_result: true, superseded_retries: 0 });
+    });
+
+    it('keeps a pending retry of a later attempt in the same chain', () => {
+      // A failed offline -> B (its retry) completed -> C, a manual retry of B, waiting.
+      insertOfflineFailedTask('A');
+      insertTestTask(testDb, { id: 'B', agent_id: 'agent-001', status: 'completed' });
+      testDb.prepare(`UPDATE tasks SET original_task_id = 'A', retry_count = 1 WHERE id = 'B'`).run();
+      insertTestTask(testDb, { id: 'C', agent_id: 'agent-001', status: 'pending' });
+      testDb.prepare(`UPDATE tasks SET original_task_id = 'A', retry_count = 2 WHERE id = 'C'`).run();
+
+      submitResult('A', 'agent-001', { ...lateResult, task_id: 'A' });
+
+      expect(statusOf('A')).toBe('completed');
+      expect(statusOf('C')).toBe('pending');
+    });
+
+    it('expires the retry expireStaleTasks really made, and nothing queued by hand afterwards', () => {
+      // The agent's heartbeat lands between the watchdog's failure and its
+      // retry decision (in production: a worker writes it while the primary
+      // runs the watchdog). A trigger plays that worker.
+      insertTestAgent(testDb, { id: 'flaky', last_heartbeat: new Date(Date.now() - 600_000).toISOString() });
+      insertTestTask(testDb, { id: 'w1', agent_id: 'flaky', status: 'executing', type: 'execute_test' });
+      testDb.exec(`CREATE TEMP TRIGGER heartbeat_returns AFTER UPDATE OF status ON tasks
+        WHEN NEW.id = 'w1' AND NEW.status = 'failed'
+        BEGIN UPDATE agents SET last_heartbeat = datetime('now') WHERE id = 'flaky'; END`);
+      expect(expireStaleTasks()).toBe(1);
+      testDb.exec('DROP TRIGGER heartbeat_returns');
+      const auto = testDb.prepare(`SELECT id, created_at, retry_count FROM tasks WHERE original_task_id = 'w1'`).all() as any[];
+      expect(auto).toHaveLength(1);
+      const failed = testDb.prepare(`SELECT completed_at FROM tasks WHERE id = 'w1'`).get() as any;
+      expect(auto[0].created_at).toBe(failed.completed_at);
+      // Some minutes pass; the operator clicks Retry on the failed task.
+      testDb.prepare(`UPDATE tasks SET completed_at = datetime(completed_at, '-10 minutes') WHERE id = 'w1'`).run();
+      testDb.prepare(`UPDATE tasks SET created_at = datetime(created_at, '-10 minutes') WHERE id = ?`).run(auto[0].id);
+      const manual = retryTask('w1', 'user_operator');
+
+      submitResult('w1', 'flaky', { ...lateResult, task_id: 'w1' });
+
+      expect(statusOf(auto[0].id)).toBe('expired');
+      expect(statusOf(manual.id)).toBe('pending');
+    });
+
+    it(`accepts a late result up to ${LATE_RESULT_WINDOW_DAYS} days after the failure`, () => {
+      insertOfflineFailedTask('t1');
+      testDb.prepare(`UPDATE tasks SET completed_at = datetime('now', ?) WHERE id = 't1'`)
+        .run(`-${LATE_RESULT_WINDOW_DAYS * 24 - 1} hours`);
+
+      expect(submitResult('t1', 'agent-001', lateResult).status).toBe('completed');
+    });
+
+    it(`rejects a late result more than ${LATE_RESULT_WINDOW_DAYS} days after the failure, and changes nothing`, () => {
+      insertOfflineFailedTask('t1');
+      testDb.prepare(`UPDATE tasks SET completed_at = datetime('now', ?) WHERE id = 't1'`)
+        .run(`-${LATE_RESULT_WINDOW_DAYS * 24 + 1} hours`);
+      insertWatchdogRetry('t1-retry', 't1', 't1');
+      const before = testDb.prepare('SELECT * FROM tasks WHERE id = ?').get('t1');
+
+      expect(() => submitResult('t1', 'agent-001', lateResult)).toThrow(TerminalStateRejection);
+
+      expect(testDb.prepare('SELECT * FROM tasks WHERE id = ?').get('t1')).toEqual(before);
+      expect(statusOf('t1-retry')).toBe('pending');
+      expect(testDb.prepare(`SELECT COUNT(*) AS n FROM agent_events WHERE event_type = 'task_completed'`).get()).toEqual({ n: 0 });
+    });
+
+    it('rejects a late result for an offline failure with no failure time', () => {
+      insertOfflineFailedTask('t1');
+      testDb.prepare('UPDATE tasks SET completed_at = NULL WHERE id = ?').run('t1');
+
+      expect(() => submitResult('t1', 'agent-001', lateResult)).toThrow(TerminalStateRejection);
+    });
+
+    it('a late uninstall result still marks the agent uninstalled (only the agent reports its own uninstall)', () => {
+      insertOfflineFailedTask('t1');
+      testDb.prepare(`UPDATE tasks SET type = 'uninstall' WHERE id = 't1'`).run();
+
+      submitResult('t1', 'agent-001', { ...lateResult, exit_code: 0 });
+
+      expect((testDb.prepare(`SELECT status FROM agents WHERE id = 'agent-001'`).get() as any).status).toBe('uninstalled');
     });
 
     it('leaves a retry alone once the agent has picked it up', () => {

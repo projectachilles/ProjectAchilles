@@ -46,6 +46,7 @@ const {
   expireOverdueTasks,
   updateTaskNotes,
   TerminalStateRejection,
+  LATE_RESULT_WINDOW_DAYS,
 } = await import('../tasks.service.js');
 
 describe('tasks.service', () => {
@@ -240,10 +241,19 @@ describe('tasks.service', () => {
 
     async function insertOfflineFailedTask(id: string, extra: { result?: string; original_task_id?: string } = {}) {
       await insertTestTask(testDb, { id, agent_id: 'agent-001', status: 'failed', original_task_id: extra.original_task_id ?? null });
-      await testDb.run('UPDATE tasks SET result = ? WHERE id = ?', [extra.result ?? OFFLINE_RESULT, id]);
+      await testDb.run(`UPDATE tasks SET result = ?, completed_at = datetime('now', '-5 minutes') WHERE id = ?`, [extra.result ?? OFFLINE_RESULT, id]);
     }
     const statusOf = async (id: string) =>
       ((await testDb.get('SELECT status FROM tasks WHERE id = ?', [id])) as unknown as { status: string }).status;
+
+    /** A pending retry of `failedId` in chain `root`, shaped as backend/'s watchdog makes it (same second, next retry_count). */
+    async function insertWatchdogRetry(id: string, failedId: string, root: string) {
+      const failed = await testDb.get('SELECT retry_count, completed_at FROM tasks WHERE id = ?', [failedId]) as unknown as any;
+      await insertTestTask(testDb, {
+        id, agent_id: 'agent-001', status: 'pending', original_task_id: root,
+        retry_count: (failed.retry_count ?? 0) + 1, created_at: failed.completed_at,
+      });
+    }
 
     it('accepts a late result for a task the offline watchdog failed', async () => {
       await insertOfflineFailedTask('t1');
@@ -258,22 +268,78 @@ describe('tasks.service', () => {
 
     it('expires a pending automatic retry so the test does not run twice', async () => {
       await insertOfflineFailedTask('t1');
-      await insertTestTask(testDb, { id: 't1-retry', agent_id: 'agent-001', status: 'pending', original_task_id: 't1' });
+      await insertWatchdogRetry('t1-retry', 't1', 't1');
 
       await submitResult('t1', 'agent-001', lateResult);
 
       expect(await statusOf('t1-retry')).toBe('expired');
     });
 
-    it('expires pending retries by the root task id when the late result is for a retry', async () => {
+    it('expires the automatic retry by the root task id when the late result is for a retry', async () => {
       await insertTestTask(testDb, { id: 'root', agent_id: 'agent-001', status: 'failed' });
       await insertOfflineFailedTask('r1', { original_task_id: 'root' });
-      await insertTestTask(testDb, { id: 'r2', agent_id: 'agent-001', status: 'pending', original_task_id: 'root' });
+      await testDb.run('UPDATE tasks SET retry_count = 1 WHERE id = ?', ['r1']);
+      await insertWatchdogRetry('r2', 'r1', 'root');
 
       await submitResult('r1', 'agent-001', { ...lateResult, task_id: 'r1' });
 
       expect(await statusOf('r2')).toBe('expired');
       expect(await statusOf('root')).toBe('failed');
+    });
+
+    it('keeps a retry an operator asked for after the failure', async () => {
+      await insertOfflineFailedTask('t1');
+      await insertTestTask(testDb, { id: 't1-manual', agent_id: 'agent-001', status: 'pending', original_task_id: 't1', retry_count: 1 });
+      await testDb.run(`UPDATE tasks SET created_at = datetime('now', '-1 minute') WHERE id = 't1-manual'`);
+
+      expect((await submitResult('t1', 'agent-001', lateResult)).status).toBe('completed');
+      expect(await statusOf('t1-manual')).toBe('pending');
+    });
+
+    it('keeps a pending retry of a later attempt in the same chain', async () => {
+      await insertOfflineFailedTask('A');
+      await insertTestTask(testDb, { id: 'B', agent_id: 'agent-001', status: 'completed', original_task_id: 'A', retry_count: 1 });
+      await insertTestTask(testDb, { id: 'C', agent_id: 'agent-001', status: 'pending', original_task_id: 'A', retry_count: 2 });
+
+      await submitResult('A', 'agent-001', { ...lateResult, task_id: 'A' });
+
+      expect(await statusOf('A')).toBe('completed');
+      expect(await statusOf('C')).toBe('pending');
+    });
+
+    it(`accepts a late result up to ${LATE_RESULT_WINDOW_DAYS} days after the failure`, async () => {
+      await insertOfflineFailedTask('t1');
+      await testDb.run(`UPDATE tasks SET completed_at = datetime('now', ?) WHERE id = 't1'`, [`-${LATE_RESULT_WINDOW_DAYS * 24 - 1} hours`]);
+
+      expect((await submitResult('t1', 'agent-001', lateResult)).status).toBe('completed');
+    });
+
+    it(`rejects a late result more than ${LATE_RESULT_WINDOW_DAYS} days after the failure, and changes nothing`, async () => {
+      await insertOfflineFailedTask('t1');
+      await testDb.run(`UPDATE tasks SET completed_at = datetime('now', ?) WHERE id = 't1'`, [`-${LATE_RESULT_WINDOW_DAYS * 24 + 1} hours`]);
+      await insertWatchdogRetry('t1-retry', 't1', 't1');
+      const before = await testDb.get('SELECT * FROM tasks WHERE id = ?', ['t1']);
+
+      await expect(submitResult('t1', 'agent-001', lateResult)).rejects.toBeInstanceOf(TerminalStateRejection);
+
+      expect(await testDb.get('SELECT * FROM tasks WHERE id = ?', ['t1'])).toEqual(before);
+      expect(await statusOf('t1-retry')).toBe('pending');
+    });
+
+    it('rejects a late result for an offline failure with no failure time', async () => {
+      await insertOfflineFailedTask('t1');
+      await testDb.run('UPDATE tasks SET completed_at = NULL WHERE id = ?', ['t1']);
+
+      await expect(submitResult('t1', 'agent-001', lateResult)).rejects.toBeInstanceOf(TerminalStateRejection);
+    });
+
+    it('a late uninstall result still marks the agent uninstalled', async () => {
+      await insertOfflineFailedTask('t1');
+      await testDb.run(`UPDATE tasks SET type = 'uninstall' WHERE id = 't1'`);
+
+      await submitResult('t1', 'agent-001', { ...lateResult, exit_code: 0 });
+
+      expect(((await testDb.get(`SELECT status FROM agents WHERE id = 'agent-001'`)) as unknown as { status: string }).status).toBe('uninstalled');
     });
 
     it('leaves a retry alone once the agent has picked it up', async () => {

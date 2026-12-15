@@ -240,6 +240,10 @@ describe('EdrAgentKillReconciler.runPass', () => {
     const lateResult = { task_id: '8089b475', exit_code: 101, stdout: 'ran', stderr: '' } as never;
 
     beforeEach(() => {
+      // The result arrives at the scenario's own time: a late result is only
+      // accepted within LATE_RESULT_WINDOW_DAYS of the failure.
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(NOW);
       addKilledTask('8089b475', 'agent-4862', '2026-10-26 16:06:05', '2026-10-26 16:12:59');
       alertStore[S1] = [s1Threat('s1-threat-4862', 'LT4862', '2026-10-26T16:06:32.719Z')];
       // The late result lands while the Protected document is being written.

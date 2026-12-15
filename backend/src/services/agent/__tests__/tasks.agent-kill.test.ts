@@ -130,7 +130,8 @@ describe('recordEdrTermination', () => {
   });
 
   it('leaves a task alone once its own late result has been accepted', () => {
-    addTask('k', { error: OFFLINE });
+    // A failure a few minutes ago: late results are only accepted within LATE_RESULT_WINDOW_DAYS.
+    addTask('k', { error: OFFLINE, completed_at: new Date(Date.now() - 300_000).toISOString().slice(0, 19).replace('T', ' ') });
     submitResult('k', 'agent-001', { task_id: 'k', exit_code: 101, stdout: 'ran', stderr: '' } as never);
 
     expect(recordEdrTermination('k', term)).toBe('superseded');

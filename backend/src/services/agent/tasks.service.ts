@@ -707,8 +707,9 @@ export function submitResult(
 
   // A result for a task the offline watchdog already failed is a real
   // result that arrived late (the agent finished while the server thought
-  // it was gone). Keep it instead of discarding it.
-  const lateAfterOffline = isLateResultAfterOfflineFailure(row);
+  // it was gone). Keep it instead of discarding it, for LATE_RESULT_WINDOW_DAYS.
+  const lateCutoff = lateResultCutoff();
+  const lateAfterOffline = isLateResultAfterOfflineFailure(row, lateCutoff);
 
   // Idempotent path for terminal source states. The server already has a
   // final outcome for this task (e.g. expireOverdueTasks marked it failed,
@@ -736,9 +737,10 @@ export function submitResult(
           es_ingested = 0, ingest_attempts = 0
       WHERE id = ?${lateAfterOffline ? `
         AND status = 'failed'
+        AND completed_at >= ?
         AND json_extract(result, '$.error') = ?
         AND json_extract(result, '$.edr_terminated') IS NULL` : ''}
-    `).run(JSON.stringify(result), taskId, ...(lateAfterOffline ? [OFFLINE_ERROR] : []));
+    `).run(JSON.stringify(result), taskId, ...(lateAfterOffline ? [lateCutoff, OFFLINE_ERROR] : []));
     if (written.changes === 0) {
       const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow;
       throw new TerminalStateRejection(parseTaskRow(current));
@@ -746,13 +748,16 @@ export function submitResult(
 
     if (lateAfterOffline) {
       // The watchdog may have queued an automatic retry. The test has now
-      // actually run, so a retry that hasn't been picked up yet would only
-      // run it a second time.
+      // actually run, so that retry, if not picked up yet, would only run it
+      // a second time. Only that retry: expireStaleTasks creates it with the
+      // failure's own timestamp and the next retry_count. A retry an operator
+      // asked for later, or one of another attempt in the chain, stays.
       supersededRetries = db.prepare(`
         UPDATE tasks
         SET status = 'expired', completed_at = datetime('now')
         WHERE original_task_id = ? AND status = 'pending'
-      `).run(row.original_task_id || row.id).changes;
+          AND retry_count = ? AND created_at = ?
+      `).run(row.original_task_id || row.id, (row.retry_count ?? 0) + 1, row.completed_at).changes;
     }
   })();
 
@@ -776,16 +781,34 @@ export function submitResult(
 }
 
 /**
+ * How long after the offline watchdog failed a task its late result is still
+ * accepted. The agent keeps a result it could not send in its queue with no
+ * age limit; past this window the answer is the idempotent one (200, nothing
+ * stored), so a result that old is lost, but an old failed task can no longer
+ * be turned into a new outcome at any later date. Same look-back as the EDR
+ * agent-kill pass.
+ */
+export const LATE_RESULT_WINDOW_DAYS = 30;
+
+/** The oldest failure time (as `datetime('now')` writes it) still inside the window. */
+function lateResultCutoff(): string {
+  return sqliteSecond(new Date(Date.now() - LATE_RESULT_WINDOW_DAYS * 86_400_000).toISOString());
+}
+
+/**
  * True when `row` was failed by expireStaleTasks ("Agent went offline during
- * execution") and nothing has recorded a final outcome for it since. Such a
- * failure is a guess made while the agent was silent, so a result that later
- * arrives from that agent is the real outcome.
+ * execution") at or after `cutoff` and nothing has recorded a final outcome
+ * for it since. Such a failure is a guess made while the agent was silent, so
+ * a result that later arrives from that agent is the real outcome.
  *
  * Tasks the EDR reconciler has already stamped (`result.edr_terminated`) are
- * excluded: they already have a Protected document in Elasticsearch.
+ * excluded: they already have a Protected document in Elasticsearch. The
+ * guarded write in submitResult repeats every condition, with the same cutoff.
  */
-function isLateResultAfterOfflineFailure(row: TaskRow): boolean {
+function isLateResultAfterOfflineFailure(row: TaskRow, cutoff: string): boolean {
   if (row.status !== 'failed' || !row.result) return false;
+  // Both are written by datetime('now') (UTC, whole seconds), so they compare as text.
+  if (!row.completed_at || row.completed_at < cutoff) return false;
   try {
     const stored = JSON.parse(row.result) as { error?: unknown; edr_terminated?: unknown };
     return stored.error === OFFLINE_ERROR && stored.edr_terminated == null;
@@ -1501,10 +1524,14 @@ export function expireStaleTasks(): number {
 
   if (staleTasks.length === 0) return 0;
 
+  // The failure and its automatic retry carry one timestamp (completed_at of
+  // the one, created_at of the other): a late result finds the retry it
+  // supersedes by it (submitResult). datetime('now') in two statements can
+  // fall in two different seconds.
   const failStmt = db.prepare(`
     UPDATE tasks
     SET status = 'failed',
-        completed_at = datetime('now'),
+        completed_at = ?,
         result = json('{"error":"Agent went offline during execution","exit_code":-1,"stdout":"","stderr":"Agent went offline during execution","execution_duration_ms":0}')
     WHERE id = ?
   `);
@@ -1513,7 +1540,7 @@ export function expireStaleTasks(): number {
     INSERT INTO tasks (id, agent_id, org_id, type, priority, status, payload,
       created_at, ttl, created_by, target_index, batch_id,
       retry_count, max_retries, original_task_id, notes, notes_history, notice_id, campaign_run_id, schedule_run)
-    VALUES (?, ?, ?, ?, ?, 'pending', ?, datetime('now'), ?, ?, ?, ?,
+    VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?,
       ?, ?, ?, NULL, '[]', ?, ?, ?)
   `);
 
@@ -1533,8 +1560,9 @@ export function expireStaleTasks(): number {
   let skipped_offline_retries = 0;
 
   db.transaction(() => {
+    const failedAt = (db.prepare(`SELECT datetime('now') AS now`).get() as { now: string }).now;
     for (const task of staleTasks) {
-      failStmt.run(task.id);
+      failStmt.run(failedAt, task.id);
 
       const retryCount = task.retry_count ?? 0;
       const maxRetries = task.max_retries ?? 2;
@@ -1561,7 +1589,7 @@ export function expireStaleTasks(): number {
         const originalId = task.original_task_id || task.id;
         insertRetry.run(
           retryId, task.agent_id, task.org_id, task.type,
-          task.priority, task.payload, task.ttl, task.created_by,
+          task.priority, task.payload, failedAt, task.ttl, task.created_by,
           task.target_index, task.batch_id,
           retryCount + 1, maxRetries, originalId, task.notice_id ?? null, task.campaign_run_id ?? null,
           task.schedule_run ?? null,
