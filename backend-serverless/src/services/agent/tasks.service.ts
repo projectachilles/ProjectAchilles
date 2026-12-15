@@ -640,8 +640,9 @@ export async function submitResult(
   // A result for a task the offline watchdog already failed is a real result
   // that arrived late. Keep it instead of discarding it — see backend/
   // counterpart.
-  if (isLateResultAfterOfflineFailure(row)) {
-    return acceptLateResult(row, result);
+  const lateCutoff = lateResultCutoff();
+  if (isLateResultAfterOfflineFailure(row, lateCutoff)) {
+    return acceptLateResult(row, result, lateCutoff);
   }
 
   // Idempotent path for terminal source states — see backend/ counterpart.
@@ -677,12 +678,26 @@ export async function submitResult(
 const OFFLINE_ERROR = 'Agent went offline during execution';
 
 /**
- * True when `row` was failed by expireStaleTasks and nothing has recorded a
- * final outcome for it since. Mirror of backend/ counterpart (which also
- * skips EDR-reconciled tasks; the same check is kept here for parity).
+ * How long after the offline watchdog failed a task its late result is still
+ * accepted. Mirror of backend/ counterpart: past it the answer is the
+ * idempotent one (200, nothing stored).
  */
-function isLateResultAfterOfflineFailure(row: TaskRow): boolean {
+export const LATE_RESULT_WINDOW_DAYS = 30;
+
+/** The oldest failure time (as `datetime('now')` writes it: UTC, whole seconds) still inside the window. */
+function lateResultCutoff(): string {
+  return new Date(Date.now() - LATE_RESULT_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/**
+ * True when `row` was failed by expireStaleTasks at or after `cutoff` and
+ * nothing has recorded a final outcome for it since. Mirror of backend/
+ * counterpart (which also skips EDR-reconciled tasks; the same check is kept
+ * here for parity). acceptLateResult repeats every condition, same cutoff.
+ */
+function isLateResultAfterOfflineFailure(row: TaskRow, cutoff: string): boolean {
   if (row.status !== 'failed' || !row.result) return false;
+  if (!row.completed_at || row.completed_at < cutoff) return false;
   try {
     const stored = JSON.parse(row.result) as { error?: unknown; edr_terminated?: unknown };
     return stored.error === OFFLINE_ERROR && stored.edr_terminated == null;
@@ -693,10 +708,13 @@ function isLateResultAfterOfflineFailure(row: TaskRow): boolean {
 
 /**
  * Store a late result for an offline-failed task as its real outcome, then
- * expire any automatic retry that hasn't been picked up yet so the test
- * doesn't run twice.
+ * expire the watchdog's own retry if it hasn't been picked up yet, so the
+ * test doesn't run twice. Same rule as backend/: only a pending retry of this
+ * chain with the next retry_count created at the failure's timestamp. This
+ * fork's watchdog creates no retry, so here that is a guard for parity; a
+ * retry an operator asked for always stays.
  */
-async function acceptLateResult(row: TaskRow, result: TaskResult): Promise<Task> {
+async function acceptLateResult(row: TaskRow, result: TaskResult, cutoff: string): Promise<Task> {
   const db = await getDb();
 
   // Guarded on the failed state we just read, so a writer that recorded
@@ -708,16 +726,18 @@ async function acceptLateResult(row: TaskRow, result: TaskResult): Promise<Task>
        SET result = ?, status = 'completed', completed_at = datetime('now'),
            es_ingested = 0, ingest_attempts = 0
        WHERE id = ? AND status = 'failed'
+         AND completed_at >= ?
          AND json_extract(result, '$.error') = ?
          AND json_extract(result, '$.edr_terminated') IS NULL`,
-      args: [JSON.stringify(result), row.id, OFFLINE_ERROR],
+      args: [JSON.stringify(result), row.id, cutoff, OFFLINE_ERROR],
     });
     if (updated.rowsAffected === 0) return null;
     const superseded = await tx.execute({
       sql: `UPDATE tasks
        SET status = 'expired', completed_at = datetime('now')
-       WHERE original_task_id = ? AND status = 'pending'`,
-      args: [row.original_task_id || row.id],
+       WHERE original_task_id = ? AND status = 'pending'
+         AND retry_count = ? AND created_at = ?`,
+      args: [row.original_task_id || row.id, (row.retry_count ?? 0) + 1, row.completed_at],
     });
     return superseded.rowsAffected;
   });
