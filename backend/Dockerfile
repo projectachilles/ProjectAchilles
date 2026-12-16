@@ -4,7 +4,7 @@
 
 # ── Stage 1: Builder ──────────────────────────────────────────────────
 # Pin updated: 2026-03-26. Run 'docker pull node:22-slim' to get latest digest.
-FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS builder
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS builder
 
 # Build tools for native addon compilation (better-sqlite3)
 RUN apt-get update && \
@@ -19,7 +19,7 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────
-FROM node:22-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+FROM node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
 
 # Runtime-only system dependencies:
 #   git          - test repository sync (GitSyncService)
