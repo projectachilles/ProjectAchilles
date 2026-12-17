@@ -150,6 +150,9 @@ export default function ExecutionDrawer({ open, onClose, tests, onTasksCreated }
       const result = await dispatchRuns(built, config, orgId, { preExecutionNotices });
       setResult(dispatchMessage(result, targetAgentIds.length, built.length - result.sent.length));
       if (result.created > 0) onTasksCreated?.();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to create';
+      setResult(`Error: ${message}`);
     } finally {
       setCreating(false);
     }

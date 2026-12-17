@@ -52,6 +52,11 @@ describe('resolveRetest', () => {
     expect(r.leftOut).toEqual([{ testUuid: 't1', testName: 'Library Name', hostname: 'gone', reason: 'no_agent' }]);
   });
 
+  it('two case variants of a hostname with no agent are left out once', () => {
+    const r = resolveRetest(plan([{ testUuid: 't1', testName: 'T', hostnames: ['GONE', 'gone'] }]), [agent('a1', 'host-1', null)], LIB, new Set());
+    expect(r.leftOut).toEqual([{ testUuid: 't1', testName: 'Library Name', hostname: 'GONE', reason: 'no_agent' }]);
+  });
+
   it('an agent that is not active does not match', () => {
     const off = { ...agent('a1', 'host-1', null), status: 'disabled' } as AgentSummary;
     const r = resolveRetest(plan([{ testUuid: 't1', testName: 'T', hostnames: ['host-1'] }]), [off], LIB, new Set());

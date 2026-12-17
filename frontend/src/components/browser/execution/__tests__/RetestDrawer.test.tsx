@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import type { TestMetadata } from '@/types/test';
@@ -88,12 +88,18 @@ beforeEach(() => {
   api.getAzureSettings.mockResolvedValue({ configured: false });
 });
 
-function renderPane(plan: RetestPlan = PLAN) {
+function renderPane(plan: RetestPlan = PLAN, props: { onClose?: () => void; onTasksCreated?: () => void } = {}) {
   return render(
     <MemoryRouter>
-      <RetestDrawer open onClose={() => {}} title="Not re-tested" plan={plan} />
+      <RetestDrawer open onClose={props.onClose ?? (() => {})} title="Not re-tested" plan={plan} onTasksCreated={props.onTasksCreated} />
     </MemoryRouter>,
   );
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
 }
 
 async function enabledButton(name: string) {
@@ -114,7 +120,14 @@ describe('RetestDrawer', () => {
 
   it('sends each test only its own hosts', async () => {
     api.createTasksBatch.mockResolvedValue([['k1', 'k2'], ['k3']]);
-    renderPane();
+    // The plan's names differ from the library's: the library's name is sent.
+    renderPane({
+      tests: [
+        { testUuid: 't1', testName: 'Old Name One', hostnames: ['host-1', 'host-2'] },
+        { testUuid: 't2', testName: 'Old Name Two', hostnames: ['host-1'] },
+      ],
+      runs: 3,
+    });
 
     await userEvent.click(await enabledButton('Execute (3)'));
 
@@ -300,8 +313,11 @@ describe('RetestDrawer', () => {
     renderPane();
 
     const execute = await enabledButton('Execute (3)');
-    await userEvent.click(execute);
-    await userEvent.click(execute);
+    // Two clicks in one tick: the button is not disabled yet, so the guard is what stops the second.
+    act(() => {
+      fireEvent.click(execute);
+      fireEvent.click(execute);
+    });
 
     expect(api.createTasksBatch).toHaveBeenCalledTimes(1);
   });
@@ -309,6 +325,190 @@ describe('RetestDrawer', () => {
   it('says when the plan is truncated', async () => {
     renderPane({ ...PLAN, truncated: true, runs: 6200 });
 
-    expect(await screen.findByText('Showing the first 5,000 of 6,200 runs.')).toBeInTheDocument();
+    // The plan holds 3 runs (its hostnames), of 6,200 in the list.
+    expect(await screen.findByText('Showing the first 3 of 6,200 runs.')).toBeInTheDocument();
+  });
+  it('says how many runs a large truncated plan holds', async () => {
+    renderPane({
+      tests: [{ testUuid: 't1', testName: 'Test One', hostnames: Array.from({ length: 1200 }, (_, i) => `h-${i}`) }],
+      runs: 6200,
+      truncated: true,
+    });
+
+    expect(await screen.findByText('Showing the first 1,200 of 6,200 runs.')).toBeInTheDocument();
+  });
+
+  it('cannot be closed while it is sending, and shows the outcome when the sending ends', async () => {
+    const sending = deferred<string[][]>();
+    api.createTasksBatch.mockReturnValue(sending.promise);
+    const onClose = vi.fn();
+    renderPane(PLAN, { onClose });
+
+    await userEvent.click(await enabledButton('Execute (3)'));
+    await screen.findByRole('button', { name: 'Creating...' });
+
+    await userEvent.keyboard('{Escape}');
+    fireEvent.click(screen.getByTestId('retest-backdrop'));
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => { sending.resolve([['k1', 'k2'], ['k3']]); });
+    expect(await screen.findByText('Created 3 task(s) for 2 agent(s)')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps the build control when the last host of an unbuilt test is unticked', async () => {
+    api.getBuildInfo.mockImplementation(async (uuid: string) =>
+      uuid === 't2' ? { exists: false } : { exists: true, filename: `${uuid}.exe` },
+    );
+    renderPane();
+
+    expect(await screen.findByText('Build required')).toBeInTheDocument();
+    const testTwo = screen.getByRole('group', { name: 'Test Two' });
+    await userEvent.click(within(testTwo).getByRole('checkbox', { name: /host-1/ }));
+
+    await enabledButton('Execute (2)');
+    expect(within(testTwo).getByText('Build required')).toBeInTheDocument();
+  });
+
+  it('every host already queued: nothing is selected and Execute is disabled', async () => {
+    api.getTestRecency.mockResolvedValue({
+      testUuids: ['t1', 't2'],
+      runs: [
+        { agent_id: 'a1', test_uuid: 't1', last_run_at: null, queued: true },
+        { agent_id: 'a2', test_uuid: 't1', last_run_at: null, queued: true },
+        { agent_id: 'a1', test_uuid: 't2', last_run_at: null, queued: true },
+      ],
+      agents: [],
+    });
+    renderPane();
+
+    expect(await screen.findByText('Nothing is selected. Tick a host to re-test it.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText('Checking builds...')).not.toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Execute (0)' })).toBeDisabled();
+  });
+
+  it('a throwing onTasksCreated still shows the outcome and takes the sent tests out', async () => {
+    caps.preExecutionNotices = false;
+    api.createTasks.mockImplementation(async (req: { test_uuid: string }) => {
+      if (req.test_uuid === 't1') return ['k1', 'k2'];
+      throw new Error('No binary');
+    });
+    const onTasksCreated = vi.fn(() => { throw new Error('refresh failed'); });
+    renderPane(PLAN, { onTasksCreated });
+
+    await userEvent.click(await enabledButton('Execute (3)'));
+
+    expect(
+      await screen.findByText('Created 2 task(s) for 1 test(s). Then a request failed: No binary. 1 test(s) were not sent.'),
+    ).toBeInTheDocument();
+    expect(onTasksCreated).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Test One')).not.toBeInTheDocument();
+    expect(screen.getByText('Test Two')).toBeInTheDocument();
+  });
+
+  it('a throwing onTasksCreated after a full success still shows the success', async () => {
+    api.createTasksBatch.mockResolvedValue([['k1', 'k2'], ['k3']]);
+    renderPane(PLAN, { onTasksCreated: () => { throw new Error('refresh failed'); } });
+
+    await userEvent.click(await enabledButton('Execute (3)'));
+
+    expect(await screen.findByText('Created 3 task(s) for 2 agent(s)')).toBeInTheDocument();
+  });
+
+  it('hides the test and run count after a full success', async () => {
+    api.createTasksBatch.mockResolvedValue([['k1', 'k2'], ['k3']]);
+    renderPane();
+    await enabledButton('Execute (3)');
+    expect(screen.getByText('2 test(s) · 3 run(s)')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Execute (3)' }));
+
+    expect(await screen.findByText('Created 3 task(s) for 2 agent(s)')).toBeInTheDocument();
+    expect(screen.queryByText(/test\(s\) · .* run\(s\)/)).not.toBeInTheDocument();
+  });
+
+  it('moves focus into the pane, named by its title, and gives it back on close', async () => {
+    const opener = document.createElement('button');
+    document.body.appendChild(opener);
+    opener.focus();
+    const { rerender } = renderPane();
+
+    const dialog = screen.getByRole('dialog', { name: 'Re-test · Not re-tested' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    await enabledButton('Execute (3)');
+
+    rerender(
+      <MemoryRouter>
+        <RetestDrawer open={false} onClose={() => {}} title="Not re-tested" plan={PLAN} />
+      </MemoryRouter>,
+    );
+    expect(opener).toHaveFocus();
+    opener.remove();
+  });
+
+  it('an empty test library is a failed load', async () => {
+    api.getAllTests.mockResolvedValue([]);
+    renderPane();
+
+    expect(await screen.findByText("Couldn't load the agents and tests for this re-test, try again later")).toBeInTheDocument();
+    expect(screen.queryByText(/Left out/)).not.toBeInTheDocument();
+    expect(screen.queryByText('not in the test library')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Execute/ })).not.toBeInTheDocument();
+  });
+
+  it('asks for build info only for tests with a matched host', async () => {
+    renderPane({
+      tests: [
+        { testUuid: 't1', testName: 'Test One', hostnames: ['host-1'] },
+        { testUuid: 't2', testName: 'Test Two', hostnames: ['nowhere'] },
+      ],
+      runs: 2,
+    });
+
+    await enabledButton('Execute (1)');
+    expect(api.getBuildInfo.mock.calls.map((c) => c[0])).toEqual(['t1']);
+  });
+
+  it('starts collapsed when the plan has more than 200 hosts', async () => {
+    const agents = Array.from({ length: 201 }, (_, i) => agent(`a${i}`, `h-${i}`));
+    api.listAgents.mockResolvedValue({ agents, total: agents.length });
+    renderPane({
+      tests: [{ testUuid: 't1', testName: 'Test One', hostnames: agents.map((a) => a.hostname) }],
+      runs: 201,
+    });
+
+    await enabledButton('Execute (201)');
+    expect(screen.getByRole('button', { name: 'Test One', expanded: false })).toBeInTheDocument();
+    expect(screen.queryAllByRole('checkbox', { name: /h-/ })).toHaveLength(0);
+  });
+
+  it('says when it could not check for queued runs', async () => {
+    api.getTestRecency.mockRejectedValue(new Error('down'));
+    renderPane();
+
+    await enabledButton('Execute (3)');
+    expect(screen.getByText("Couldn't check for queued runs.")).toBeInTheDocument();
+  });
+
+  it('closed and opened again, it starts from the initial selection', async () => {
+    const { rerender } = renderPane();
+    await enabledButton('Execute (3)');
+    await userEvent.click(screen.getByRole('checkbox', { name: /host-2/ }));
+    await enabledButton('Execute (2)');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const pane = (open: boolean) => (
+      <MemoryRouter>
+        <RetestDrawer open={open} onClose={() => {}} title="Not re-tested" plan={PLAN} />
+      </MemoryRouter>
+    );
+    rerender(pane(false));
+    rerender(pane(true));
+
+    await enabledButton('Execute (3)');
+    expect(screen.getByRole('checkbox', { name: /host-2/ })).toBeChecked();
   });
 });

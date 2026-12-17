@@ -10,7 +10,7 @@ interface RetestGroupCardProps {
   ticked: RetestHost[];
   selection: ReadonlySet<string>;
   expanded: boolean;
-  /** Set when a ticked host waits for a build: shows the build control. */
+  /** Set while the test has no build: shows the build control, ticked host or not. */
   build?: { info: BuildInfo | null; onBuildComplete: (uuid: string, info: BuildInfo) => void };
   onToggleExpanded: () => void;
   onToggleHost: (key: string) => void;

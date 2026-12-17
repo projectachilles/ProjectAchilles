@@ -80,6 +80,13 @@ describe('dispatchRuns', () => {
     expect(r).toEqual({ kind: 'schedules', created: 2, sent: ['t1', 't2'] });
   });
 
+  it('a failed second schedule reports the first as sent and sends no third', async () => {
+    api.createSchedule.mockResolvedValueOnce({ id: 's1' }).mockRejectedValueOnce(new Error('Invalid schedule'));
+    const r = await dispatchRuns([run('t1', ['a1']), run('t2', ['a2']), run('t3', ['a3'])], { ...cfg, activeTab: 'schedule' }, 'default', { preExecutionNotices: true });
+    expect(api.createSchedule).toHaveBeenCalledTimes(2);
+    expect(r).toEqual({ kind: 'schedules', created: 1, sent: ['t1'], failure: { message: 'Invalid schedule' } });
+  });
+
   it('messages', () => {
     expect(dispatchMessage({ kind: 'tasks', created: 3, sent: ['t1'] }, 2, 0)).toBe('Created 3 task(s) for 2 agent(s)');
     expect(dispatchMessage({ kind: 'schedules', created: 2, sent: ['t1', 't2'] }, 3, 0)).toBe('Created 2 schedule(s) for 3 agent(s)');

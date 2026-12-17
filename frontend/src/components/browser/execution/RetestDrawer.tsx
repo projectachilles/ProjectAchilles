@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useId, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { X } from 'lucide-react';
 import { Button } from '@/components/shared/ui/Button';
@@ -9,7 +9,6 @@ import { integrationsApi } from '@/services/api/integrations';
 import type { AgentSummary } from '@/types/agent';
 import type { TestMetadata, BuildInfo } from '@/types/test';
 import { resolveRetest, initialSelection, runKey } from '@/lib/retestPlan';
-import { formatCount } from '@/pages/dashboard/scoreMovementView';
 import ExecutionConfig, { type ExecutionConfigState, getDefaultConfigState } from './ExecutionConfig';
 import RetestGroupCard, { LeftOutList } from './RetestGroupCard';
 import { loadActiveAgents, loadQueued, loadBuilds } from './retestLoad';
@@ -27,10 +26,20 @@ export interface RetestDrawerProps {
 
 const LOAD_ERROR = "Couldn't load the agents and tests for this re-test, try again later";
 
+/** More groups or hosts than this and the groups start collapsed. */
+const EXPAND_MAX_GROUPS = 3;
+const EXPAND_MAX_HOSTS = 200;
+
+function formatNumber(n: number): string {
+  return n.toLocaleString('en-US');
+}
+
 interface Loaded {
   agents: AgentSummary[];
   library: Map<string, TestMetadata>;
   queued: Set<string>;
+  /** The queued-runs request failed: no host is marked as queued. */
+  queuedUnknown: boolean;
 }
 
 /** The last dispatch's message; `done` when every request succeeded. */
@@ -59,10 +68,13 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
   const [creating, setCreating] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
-  // Bumped on every reset, so a dispatch that ends after the pane was closed
-  // or reopened writes nothing into it.
+  // Bumped on every reset, so a dispatch that ends after the pane was reset
+  // (it cannot be closed while sending, but a new plan reloads it) writes
+  // nothing into it.
   const sessionRef = useRef(0);
   const creatingRef = useRef(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
 
   const resetState = useCallback(() => {
     sessionRef.current++;
@@ -97,19 +109,27 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
     Promise.all([loadActiveAgents(), browserApi.getAllTests()])
       .then(async ([agents, tests]) => {
         if (cancelled) return;
+        // A library with no test at all is a failed read, not a list of left-out tests.
+        if (tests.length === 0) throw new Error('empty test library');
         const library = new Map(tests.map((t) => [t.uuid, t]));
         const uuids = [...new Set(plan.tests.map((t) => t.testUuid))].filter((u) => library.has(u));
-        void loadBuilds(uuids).then((map) => {
+        // Builds only for the tests that have a host to run on.
+        const grouped = resolveRetest(plan, agents, library, new Set()).groups.map((g) => g.test.uuid);
+        void loadBuilds(grouped).then((map) => {
           if (cancelled) return;
           setBuilds(map);
           setBuildsLoading(false);
         });
-        const queued = testRunRecency ? await loadQueued(uuids) : new Set<string>();
+        const { queued, failed } = testRunRecency
+          ? await loadQueued(uuids)
+          : { queued: new Set<string>(), failed: false };
         if (cancelled) return;
         const { groups } = resolveRetest(plan, agents, library, queued);
+        const hostCount = groups.reduce((n, g) => n + g.hosts.length, 0);
+        const collapse = groups.length > EXPAND_MAX_GROUPS || hostCount > EXPAND_MAX_HOSTS;
         setSelection(initialSelection(groups));
-        setExpanded(new Set(groups.length > 3 ? [] : groups.map((g) => g.test.uuid)));
-        setLoaded({ agents, library, queued });
+        setExpanded(new Set(collapse ? [] : groups.map((g) => g.test.uuid)));
+        setLoaded({ agents, library, queued, queuedUnknown: failed });
       })
       .catch(() => {
         if (cancelled) return;
@@ -120,10 +140,20 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
     return () => { cancelled = true; };
   }, [open, plan, testRunRecency, resetState]);
 
+  // The pane cannot be closed while a dispatch is in flight: its outcome must be shown.
   const handleClose = useCallback(() => {
+    if (creatingRef.current) return;
     resetState();
     onClose();
   }, [onClose, resetState]);
+
+  // Focus moves into the pane when it opens and goes back to what had it on close.
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    panelRef.current?.focus();
+    return () => opener?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -182,14 +212,22 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
       }));
       const orgId = sending[0]?.ticked[0]?.agent.org_id ?? 'default';
       const result = await dispatchRuns(runs, config, orgId, { preExecutionNotices });
-      if (result.created > 0) onTasksCreated?.();
-      if (session !== sessionRef.current) return;
-      const agentCount = new Set(runs.flatMap((r) => r.agentIds)).size;
-      setOutcome({
-        message: dispatchMessage(result, agentCount, runs.length - result.sent.length),
-        done: !result.failure,
-      });
-      setRemoved((prev) => new Set([...prev, ...result.sent]));
+      if (session === sessionRef.current) {
+        const agentCount = new Set(runs.flatMap((r) => r.agentIds)).size;
+        setOutcome({
+          message: dispatchMessage(result, agentCount, runs.length - result.sent.length),
+          done: !result.failure,
+        });
+        setRemoved((prev) => new Set([...prev, ...result.sent]));
+      }
+      if (result.created > 0) {
+        // Last, and on its own: a failing callback must not hide what was created.
+        try {
+          onTasksCreated?.();
+        } catch {
+          // The dispatch result above stands.
+        }
+      }
     } catch (err) {
       if (session === sessionRef.current) {
         setOutcome({ message: `Error: ${err instanceof Error ? err.message : 'Failed to create'}`, done: false });
@@ -203,26 +241,37 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
   if (!open) return null;
 
   const done = outcome?.done === true;
+  // Runs the plan holds (it can be cut at the server's limit).
+  const heldRuns = plan ? plan.tests.reduce((n, t) => n + t.hostnames.length, 0) : 0;
 
   return (
     <>
       {/* Backdrop */}
-      <div className="fixed inset-0 bg-black/30 z-40" onClick={handleClose} />
+      <div data-testid="retest-backdrop" className="fixed inset-0 bg-black/30 z-40" onClick={handleClose} />
 
       {/* Drawer panel */}
-      <div className="fixed inset-y-0 right-0 w-[420px] bg-card border-l border-border shadow-xl z-50 flex flex-col">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="fixed inset-y-0 right-0 w-[420px] bg-card border-l border-border shadow-xl z-50 flex flex-col outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-border shrink-0">
           <div className="min-w-0">
-            <h2 className="text-lg font-semibold truncate">{`Re-test · ${title}`}</h2>
-            {loaded && (
+            <h2 id={titleId} className="text-lg font-semibold truncate">{`Re-test · ${title}`}</h2>
+            {loaded && !done && (
               <p className="mt-1 text-xs text-muted-foreground">{`${sending.length} test(s) · ${tickedRuns} run(s)`}</p>
             )}
             {plan?.truncated && (
-              <p className="mt-1 text-xs text-warning">{`Showing the first 5,000 of ${formatCount(plan.runs)} runs.`}</p>
+              <p className="mt-1 text-xs text-warning">
+                {`Showing the first ${formatNumber(heldRuns)} of ${formatNumber(plan.runs)} runs.`}
+              </p>
             )}
           </div>
-          <Button variant="ghost" size="icon" onClick={handleClose} className="shrink-0" aria-label="Close">
+          <Button variant="ghost" size="icon" onClick={handleClose} disabled={creating} className="shrink-0" aria-label="Close">
             <X className="w-4 h-4" />
           </Button>
         </div>
@@ -274,6 +323,9 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
                     <p className="text-sm text-muted-foreground">Nothing is selected. Tick a host to re-test it.</p>
                   )}
                   {buildsLoading && <p className="text-xs text-muted-foreground">Checking builds...</p>}
+                  {loaded?.queuedUnknown && (
+                    <p className="text-xs text-muted-foreground">Couldn&apos;t check for queued runs.</p>
+                  )}
                   {groups.map((g) => (
                     <RetestGroupCard
                       key={g.test.uuid}
@@ -281,7 +333,7 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
                       ticked={g.ticked}
                       selection={selection}
                       expanded={expanded.has(g.test.uuid)}
-                      build={!buildsLoading && g.ticked.length > 0 && !builds.get(g.test.uuid)?.exists
+                      build={!buildsLoading && !builds.get(g.test.uuid)?.exists
                         ? { info: builds.get(g.test.uuid) ?? null, onBuildComplete: handleBuildComplete }
                         : undefined}
                       onToggleExpanded={() => toggleIn(setExpanded, g.test.uuid)}
@@ -308,7 +360,7 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
         {/* Footer */}
         {!done && (
           <div className="flex items-center justify-end gap-2 p-4 border-t border-border shrink-0">
-            <Button variant="outline" onClick={handleClose}>Cancel</Button>
+            <Button variant="outline" onClick={handleClose} disabled={creating}>Cancel</Button>
             {resolved && (
               <Button onClick={handleExecute} disabled={!canExecute}>
                 {creating
