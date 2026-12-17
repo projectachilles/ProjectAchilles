@@ -18,18 +18,27 @@ import type {
   MovementOrigin,
   MovementOutcome,
   MovementRow,
+  RetestListKey,
+  RetestPlan,
+  RetestPlanTest,
   ScoreMovementResponse,
 } from '../../types/analytics.js';
 
 /** Rows kept per list; each list's total stays the full count. */
 export const MOVEMENT_LIST_LIMIT = 200;
 
+/** Re-test plan runs kept per list (a run is one test on one host); the plan's `runs` stays the full count. */
+export const RETEST_RUN_LIMIT = 5000;
+
+/** A pair run as the fetch returns it: bundle results also carry their bundle's name. */
+export type MovementRun = PairRun & { bundleName?: string };
+
 export interface MovementInput {
   window: PostureWindow;
   /** Latest result per score pair in [from - 365d, from), exclusion applied. */
-  prior: PairRun[];
+  prior: MovementRun[];
   /** Results in [from, to], exclusion applied, any order. */
-  period: PairRun[];
+  period: MovementRun[];
   /** The same two without the risk-acceptance exclusion; null when nothing is excluded. */
   rawPrior: PairRun[] | null;
   rawPeriod: PairRun[] | null;
@@ -47,6 +56,8 @@ export interface MovementItem {
   hostname: string;
   /** From the item's latest result. */
   testName: string;
+  /** From its latest result that carries one (bundle results). */
+  bundleName?: string;
   /** Any of its results has category 'cyber-hygiene'. */
   cyberHygiene: boolean;
   hasPrior: boolean;
@@ -93,7 +104,7 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Every item with a result before or inside the period, ordered by key. */
 export function classifyItems(input: Pick<MovementInput, 'window' | 'prior' | 'period' | 'knownTests'>): MovementItem[] {
-  const groups = new Map<string, PairRun[]>();
+  const groups = new Map<string, MovementRun[]>();
   for (const run of [...input.prior, ...input.period]) {
     const key = itemKeyOf(run);
     let runs = groups.get(key);
@@ -108,11 +119,11 @@ export function classifyItems(input: Pick<MovementInput, 'window' | 'prior' | 'p
   return items.sort((a, b) => byText(a.key, b.key));
 }
 
-function classifyItem(key: string, runs: PairRun[], window: PostureWindow, knownTests: ReadonlySet<string>): MovementItem | null {
+function classifyItem(key: string, runs: MovementRun[], window: PostureWindow, knownTests: ReadonlySet<string>): MovementItem | null {
   // One result read twice (the first and the last of a day are one document)
   // counts once. Of two runs of one score pair at the same time, the last in
   // input order is kept, as latestPairsAsOf does for the score.
-  const byRun = new Map<string, PairRun>();
+  const byRun = new Map<string, MovementRun>();
   for (const r of runs) byRun.set(`${r.ts}|${r.pairKey}`, r);
   const unique = [...byRun.values()];
   unique.sort((a, b) => a.ts - b.ts || byText(a.pairKey, b.pairKey));
@@ -126,6 +137,7 @@ function classifyItem(key: string, runs: PairRun[], window: PostureWindow, known
 
   const testKey = testKeyOf(latest.pairKey);
   const controlId = pairControlId(latest.pairKey);
+  const bundleName = unique.filter((r) => r.bundleName).at(-1)?.bundleName;
   const cyberHygiene = unique.some((r) => r.category === 'cyber-hygiene');
 
   const latestPerPair = new Map<string, PairRun>();
@@ -144,6 +156,7 @@ function classifyItem(key: string, runs: PairRun[], window: PostureWindow, known
     ...(controlId !== undefined ? { controlId } : {}),
     hostname: latest.hostname,
     testName: latest.testName,
+    ...(bundleName ? { bundleName } : {}),
     cyberHygiene,
     hasPrior: prior !== undefined,
     ...(prior !== undefined ? { priorMs: prior.ts } : {}),
@@ -225,6 +238,34 @@ function listOf(items: MovementItem[], order: (a: MovementItem, b: MovementItem)
   return { total: items.length, rows };
 }
 
+/**
+ * The re-test plan of a work list: each test with the distinct hosts it failed
+ * on, from `items` in the order given (the list's order). A run is one test on
+ * one host; all are counted, the first `limit` are kept.
+ */
+export function retestPlanOf(items: MovementItem[], limit: number = RETEST_RUN_LIMIT): RetestPlan {
+  const seen = new Set<string>();
+  const kept = new Map<string, { hosts: Set<string>; bundleName?: string; plainName?: string }>();
+  for (const item of items) {
+    const runKey = `${item.testUuid}\u0000${item.hostname}`;
+    const isNew = !seen.has(runKey);
+    if (isNew) seen.add(runKey);
+    if (seen.size > limit) continue;
+    let entry = kept.get(item.testUuid);
+    if (!entry) kept.set(item.testUuid, (entry = { hosts: new Set() }));
+    entry.hosts.add(item.hostname);
+    if (entry.bundleName === undefined && item.bundleName) entry.bundleName = item.bundleName;
+    if (entry.plainName === undefined && item.controlId === undefined) entry.plainName = item.testName;
+  }
+  const tests: RetestPlanTest[] = [...kept].map(([testUuid, e]) => ({
+    testUuid,
+    testName: e.bundleName ?? e.plainName ?? testUuid,
+    hostnames: [...e.hosts].sort(byText),
+  }));
+  tests.sort((a, b) => byText(a.testName, b.testName) || byText(a.testUuid, b.testUuid));
+  return { tests, runs: seen.size, ...(seen.size > limit ? { truncated: true as const } : {}) };
+}
+
 /** Open failures that the risk-acceptance exclusion removes entirely; null when nothing is excluded. */
 function riskAcceptedCount(input: MovementInput): number | null {
   if (input.rawPrior === null && input.rawPeriod === null) return null;
@@ -274,6 +315,12 @@ export function buildScoreMovement(input: MovementInput): ScoreMovementResponse 
     newGotThrough: listOf(newGotThrough, byNewestFirstRun),
   };
 
+  const retest: Record<RetestListKey, RetestPlan> = {
+    stillFailing: retestPlanOf(stillFailing.slice().sort(byOldestFailure)),
+    notRetested: retestPlanOf(notRetested.slice().sort(byOldestFailure)),
+    leftUntested: retestPlanOf(leftUntested.slice().sort(byOldestFailure)),
+  };
+
   return {
     window: { from: iso(window.fromMs), to: iso(window.toMs), label: window.label },
     pairs: { start: start.pairCount, end: end.pairCount },
@@ -313,5 +360,6 @@ export function buildScoreMovement(input: MovementInput): ScoreMovementResponse 
     },
     riskAccepted: riskAcceptedCount(input),
     lists,
+    retest,
   };
 }

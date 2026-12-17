@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { buildScoreMovement, classifyItems, MOVEMENT_LIST_LIMIT } from '../scoreMovement.js';
+import { buildScoreMovement, classifyItems, retestPlanOf, MOVEMENT_LIST_LIMIT } from '../scoreMovement.js';
 import { latestPairsAsOf, summarizePairs } from '../posture.js';
 import type { PairRun, PostureWindow } from '../posture.js';
 
@@ -24,6 +24,11 @@ const chain = (day: number, ok: boolean, o: { test?: string; host?: string } = {
   mk(`org-a|bundle:${o.test ?? T1}|${o.host ?? 'h1'}`, o.host ?? 'h1', at(day), ok);
 const control = (day: number, ok: boolean) =>
   mk(`org-a|${CH}::CH-1|h1`, 'h1', at(day), ok, { category: 'cyber-hygiene' });
+const controlOf = (day: number, ok: boolean, id: string, host = 'h1', bundleName?: string) => ({
+  ...mk(`org-a|${CH}::${id}|${host}`, host, at(day), ok, { category: 'cyber-hygiene', testName: `Control ${id}` }),
+  ...(bundleName ? { bundleName } : {}),
+});
+const named = (run: PairRun, testName: string): PairRun => ({ ...run, testName });
 const split = (runs: PairRun[]) => ({ prior: runs.filter(r => r.ts < FROM), period: runs.filter(r => r.ts >= FROM) });
 const one = (runs: PairRun[], known: string[] = []) => {
   const items = classifyItems({ window, ...split(runs), knownTests: new Set(known) });
@@ -301,5 +306,49 @@ describe('buildScoreMovement', () => {
     expect(m.lists.newStopped.rows.map(r => r.hostname)).toEqual(['b', 'a']);
     expect(m.lists.newStopped.rows[0].origin).toBeUndefined();
     expect(m.lists.newGotThrough.rows.map(r => r.hostname)).toEqual(['c']);
+  });
+});
+
+describe('re-test plan', () => {
+  it('every failed control of one bundle on one host is one run, named by the bundle', () => {
+    const m = build([controlOf(3, false, 'CH-1', 'h1', 'CIS L1'), controlOf(3, false, 'CH-2', 'h1', 'CIS L1')]);
+    expect(m.lists.notRetested.total).toBe(2);
+    expect(m.retest.notRetested).toEqual({ tests: [{ testUuid: CH, testName: 'CIS L1', hostnames: ['h1'] }], runs: 1 });
+  });
+
+  it('a test appears in each list only with that list\'s hosts', () => {
+    const m = build([plain(-5, false), plain(10, false), plain(3, false, { host: 'h2' })], KNOWN);
+    expect(m.retest.stillFailing).toEqual({ tests: [{ testUuid: T1, testName: 'Test', hostnames: ['h1'] }], runs: 1 });
+    expect(m.retest.notRetested).toEqual({ tests: [{ testUuid: T1, testName: 'Test', hostnames: ['h2'] }], runs: 1 });
+    expect(m.retest.leftUntested).toEqual({ tests: [], runs: 0 });
+  });
+
+  it('covers every row of a list longer than the row limit', () => {
+    const runs = Array.from({ length: 250 }, (_, i) => plain(3, false, { host: `h${String(i).padStart(3, '0')}` }));
+    const m = build(runs, KNOWN);
+    expect(m.lists.notRetested.rows).toHaveLength(MOVEMENT_LIST_LIMIT);
+    expect(m.retest.notRetested.runs).toBe(250);
+    expect(m.retest.notRetested.tests[0].hostnames).toHaveLength(250);
+    expect(m.retest.notRetested.truncated).toBeUndefined();
+  });
+
+  it('past the limit keeps the first runs in list order and the full count', () => {
+    // h1 failed first (day 1), h5 last (day 5): list order is oldest failure first.
+    const items = classifyItems({ window, ...split([1, 2, 3, 4, 5].map((d) => plain(d, false, { host: `h${d}` }))), knownTests: new Set(KNOWN) });
+    const plan = retestPlanOf(items.slice().sort((a, b) => (a.failingSinceMs ?? 0) - (b.failingSinceMs ?? 0)), 3);
+    expect(plan).toEqual({ tests: [{ testUuid: T1, testName: 'Test', hostnames: ['h1', 'h2', 'h3'] }], runs: 5, truncated: true });
+  });
+
+  it('sorts tests by name and hostnames by text', () => {
+    const m = build([
+      named(plain(3, false, { test: T1, host: 'hb' }), 'Zeta'), named(plain(3, false, { test: T1, host: 'ha' }), 'Zeta'),
+      named(plain(3, false, { test: T2, host: 'h1' }), 'Alpha'),
+    ], [`org-a|${T1}`, `org-a|${T2}`]);
+    expect(m.retest.notRetested.tests.map((t) => [t.testName, t.hostnames])).toEqual([['Alpha', ['h1']], ['Zeta', ['ha', 'hb']]]);
+  });
+
+  it('a bundle whose results carry no bundle name is named by its id, never by a control', () => {
+    const m = build([controlOf(3, false, 'CH-1')]);
+    expect(m.retest.notRetested.tests[0].testName).toBe(CH);
   });
 });
