@@ -1,9 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/shared/ui';
+import { Button } from '@/components/shared/ui/Button';
+import { RetestDrawer } from '@/components/browser/execution';
+import { useHasPermission } from '@/hooks/useAppRole';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/shared/ui/Dialog';
 import { cn } from '@/lib/utils';
-import type { MovementListKey, MovementOrigin, MovementRow, ScoreMovementResponse } from '@/services/api/analytics';
+import type {
+  MovementListKey,
+  MovementOrigin,
+  MovementRow,
+  RetestListKey,
+  RetestPlan,
+  ScoreMovementResponse,
+} from '@/services/api/analytics';
 import { formatCount, formatMovementDay as formatDay } from '../scoreMovementView';
 import type { MovementPanel, MovementSegment, ScoreMovementView, SegmentTone } from '../scoreMovementView';
 
@@ -14,7 +24,11 @@ export interface ScoreMovementCardProps {
   error: boolean;
   /** Start of the period (ISO), for "before <date>" on failures that were open already. */
   periodStart?: string;
+  /** Re-test plans per work list; absent from an older server. */
+  retest?: ScoreMovementResponse['retest'] | null;
 }
+
+const RETEST_LISTS: readonly MovementListKey[] = ['stillFailing', 'notRetested', 'leftUntested'];
 
 const TONE_BG: Record<Exclude<SegmentTone, 'faint'>, string> = {
   accent: 'bg-accent',
@@ -124,11 +138,16 @@ function ListDialog({
   segment,
   list,
   periodStart,
+  retestRuns,
+  onRetest,
   onClose,
 }: {
   segment: MovementSegment;
   list: { total: number; rows: MovementRow[] } | undefined;
   periodStart?: string;
+  /** Runs a re-test would send; 0 hides the button. */
+  retestRuns: number;
+  onRetest: () => void;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -161,8 +180,15 @@ function ListDialog({
         className="outline-none"
       >
         <DialogHeader onClose={onClose}>
-          <div id="score-movement-list-title">
-            <DialogTitle>{segment.label}</DialogTitle>
+          <div className="flex flex-wrap items-center gap-3">
+            <div id="score-movement-list-title">
+              <DialogTitle>{segment.label}</DialogTitle>
+            </div>
+            {retestRuns > 0 && (
+              <Button size="sm" variant="outline" onClick={onRetest}>
+                {`Re-test · ${formatCount(retestRuns)} run(s)`}
+              </Button>
+            )}
           </div>
           {segment.hint && <p className="mt-1 text-xs text-muted">{segment.hint}</p>}
         </DialogHeader>
@@ -217,16 +243,34 @@ function ListDialog({
   );
 }
 
-export function ScoreMovementCard({ view, lists, loading, error, periodStart }: ScoreMovementCardProps) {
+export function ScoreMovementCard({ view, lists, loading, error, periodStart, retest }: ScoreMovementCardProps) {
   const [open, setOpen] = useState<MovementListKey | null>(null);
+  const canRetest = useHasPermission('endpoints:tasks:create');
+  // The plan as it was at the click: the pane reloads (and drops the operator's
+  // ticks) when its plan is a new object, so a later data change must not swap it.
+  const [retesting, setRetesting] = useState<{ title: string; plan: RetestPlan } | null>(null);
+
+  // The pane is rendered in every branch, always at the same place, so a range
+  // change while it is open neither closes it nor reloads it.
+  const withPane = (content: ReactNode) => (
+    <>
+      {content}
+      <RetestDrawer
+        open={retesting !== null}
+        title={retesting?.title ?? ''}
+        plan={retesting?.plan ?? null}
+        onClose={() => setRetesting(null)}
+      />
+    </>
+  );
 
   // While a new range loads the hook still holds the previous range's figures:
   // never show them under the new range's label.
   if (loading) {
-    return <div className="h-72 animate-pulse rounded-lg border border-border bg-raised" aria-hidden="true" />;
+    return withPane(<div className="h-72 animate-pulse rounded-lg border border-border bg-raised" aria-hidden="true" />);
   }
   if (error || !view) {
-    return (
+    return withPane(
       <Card>
         <CardHeader>
           <CardTitle>What moved the score</CardTitle>
@@ -234,14 +278,17 @@ export function ScoreMovementCard({ view, lists, loading, error, periodStart }: 
         <CardContent className="flex h-24 items-center justify-center text-sm text-faint">
           Couldn't load score movement, try again later
         </CardContent>
-      </Card>
+      </Card>,
     );
   }
 
   const openSegment =
     open === null ? undefined : [...view.failures.segments, ...view.newTests.segments].find((s) => s.list === open);
 
-  return (
+  const retestPlan =
+    canRetest && open !== null && RETEST_LISTS.includes(open) ? retest?.[open as RetestListKey] : undefined;
+
+  return withPane(
     <Card>
       <CardHeader className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
@@ -272,9 +319,15 @@ export function ScoreMovementCard({ view, lists, loading, error, periodStart }: 
           segment={openSegment}
           list={lists?.[openSegment.list]}
           periodStart={periodStart}
+          retestRuns={retestPlan?.runs ?? 0}
+          onRetest={() => {
+            if (!retestPlan) return;
+            setRetesting({ title: openSegment.label, plan: retestPlan });
+            setOpen(null);
+          }}
           onClose={() => setOpen(null)}
         />
       )}
-    </Card>
+    </Card>,
   );
 }

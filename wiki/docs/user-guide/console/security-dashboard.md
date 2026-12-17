@@ -93,8 +93,10 @@ change in the Defense Score is real. Every failure in the range is sorted into
 fixed, still failing, not re-tested and left the score untested, and the first
 run of every new attack test into stopped or got through. Each count that is
 not zero opens the list of tests and endpoints behind it. Not available on the
-serverless (Vercel) deployment. See
-[What moved the score](../analytics/defense-score#what-moved-the-score).
+serverless (Vercel) deployment. The lists of failures that are still open
+have a **Re-test** button that runs each test again on the hosts where it
+failed; see
+[Re-testing a list](../analytics/defense-score#re-testing-a-list).
 
 **Threat actor readiness** — follows the shared range. For each adversary it
 shows the share of protected test × endpoint pairs (latest result, any-stage,

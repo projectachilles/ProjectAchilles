@@ -460,6 +460,7 @@ A failure is in play when it was failing at the start of the range (and in the s
 | `firstOnEndpoint` | Items with no earlier result that are not new-test items: `pairs`, and how many were `stopped` on their first run. |
 | `riskAccepted` | Open failures that a risk acceptance removes entirely; `null` when no risk acceptance applies. |
 | `lists` | The items behind each figure: `fixed`, `stillFailing`, `notRetested`, `leftUntested`, and the first-run lists `newStopped` and `newGotThrough`. Each is `{ total, rows }` with at most 200 rows; `total` is the full count. |
+| `retest` | A plan to run again what failed, for the three work lists: `stillFailing`, `notRetested` and `leftUntested`. Each is `{ tests, runs, truncated? }`. `tests` is a list of `{ testUuid, testName, hostnames }`, one entry per failed test with the distinct hostnames it failed on. `runs` is the number of test and hostname pairs in the plan. It is counted over the whole list, before the 200-row cut of `lists`. A cyber-hygiene bundle whose controls failed on one host is one run, named by the bundle. A plan holds at most 5,000 runs; past that `truncated` is `true` and `runs` is the full count. A server that predates the field leaves it out. |
 
 The figures reconcile with the Defense Score: `failing.end` = `stillFailing` + `notRetested` + `scoreDifference.fixedButCounted` + `scoreDifference.countedTwice`.
 

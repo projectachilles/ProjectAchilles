@@ -8,6 +8,29 @@ import { buildScoreMovementView } from '../../scoreMovementView';
 import { FULL } from '../../__tests__/scoreMovementFixture';
 import { ScoreMovementCard } from '../ScoreMovementCard';
 
+const perm = vi.hoisted(() => ({ canCreate: true }));
+vi.mock('@/hooks/useAppRole', () => ({
+  useHasPermission: () => perm.canCreate,
+}));
+// The mocked pane records every plan it is given and how often it mounts.
+const drawer = vi.hoisted(() => ({ plans: [] as unknown[], mounts: 0 }));
+vi.mock('@/components/browser/execution', async () => {
+  const { useEffect } = await vi.importActual<typeof import('react')>('react');
+  function RetestDrawer({ open, title, plan, onClose }: {
+    open: boolean; title: string; plan: { runs: number } | null; onClose: () => void;
+  }) {
+    useEffect(() => { drawer.mounts++; }, []);
+    drawer.plans.push(plan);
+    return open ? (
+      <div data-testid="retest-drawer">
+        {title}:{plan?.runs}
+        <button type="button" onClick={onClose}>Close pane</button>
+      </div>
+    ) : null;
+  }
+  return { RetestDrawer };
+});
+
 const wrap = (ui: ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
 
 const VIEW = buildScoreMovementView(FULL, 'last 30d');
@@ -40,6 +63,11 @@ describe('ScoreMovementCard', () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+  beforeEach(() => {
+    perm.canCreate = true;
+    drawer.plans = [];
+    drawer.mounts = 0;
   });
 
   it('renders both panels, the pill and the footer', () => {
@@ -212,5 +240,92 @@ describe('ScoreMovementCard', () => {
     expect(container.querySelector('[aria-hidden="true"].animate-pulse')).not.toBeNull();
     expect(screen.queryByText('32 of 46 fixed')).toBeNull();
     expect(screen.queryByText('What moved the score · last 30d')).toBeNull();
+  });
+
+  describe('Re-test', () => {
+    const PLAN = { tests: [{ testUuid: ROW.testUuid, testName: ROW.testName, hostnames: ['ws-014'] }], runs: 9 };
+    const RETEST = { stillFailing: PLAN, notRetested: PLAN, leftUntested: PLAN };
+    const open = (name: string) => userEvent.click(screen.getByRole('button', { name }));
+
+    it('offers Re-test on a work list that has runs', async () => {
+      wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      expect(screen.getByRole('button', { name: 'Re-test · 9 run(s)' })).toBeInTheDocument();
+    });
+
+    it('opens the pane with that list\'s plan and closes the popup', async () => {
+      wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      await userEvent.click(screen.getByRole('button', { name: 'Re-test · 9 run(s)' }));
+      expect(screen.getByTestId('retest-drawer')).toHaveTextContent('Not re-tested:9');
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+
+    it('keeps the plan of the click while the pane is open, and closes it on onClose', async () => {
+      const { rerender } = wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      await userEvent.click(screen.getByRole('button', { name: 'Re-test · 9 run(s)' }));
+      expect(drawer.plans.at(-1)).toBe(PLAN);
+
+      const newer = { tests: PLAN.tests, runs: 12 };
+      rerender(
+        <MemoryRouter>
+          <ScoreMovementCard {...props({ retest: { stillFailing: newer, notRetested: newer, leftUntested: newer } })} />
+        </MemoryRouter>,
+      );
+      expect(drawer.plans.at(-1)).toBe(PLAN);
+      expect(screen.getByTestId('retest-drawer')).toHaveTextContent('Not re-tested:9');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Close pane' }));
+      expect(screen.queryByTestId('retest-drawer')).toBeNull();
+    });
+
+    it('a range change while the pane is open keeps the pane and its plan', async () => {
+      const { rerender } = wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      await userEvent.click(screen.getByRole('button', { name: 'Re-test · 9 run(s)' }));
+      const mounts = drawer.mounts;
+
+      const loadingCard = (overrides: Partial<Parameters<typeof ScoreMovementCard>[0]>) => (
+        <MemoryRouter>
+          <ScoreMovementCard {...props({ retest: null, ...overrides })} />
+        </MemoryRouter>
+      );
+      rerender(loadingCard({ loading: true }));
+      expect(screen.getByTestId('retest-drawer')).toHaveTextContent('Not re-tested:9');
+      expect(drawer.plans.at(-1)).toBe(PLAN);
+
+      rerender(loadingCard({ error: true }));
+      expect(screen.getByTestId('retest-drawer')).toHaveTextContent('Not re-tested:9');
+      expect(drawer.plans.at(-1)).toBe(PLAN);
+
+      rerender(loadingCard({}));
+      expect(screen.getByTestId('retest-drawer')).toHaveTextContent('Not re-tested:9');
+      expect(drawer.mounts).toBe(mounts);
+    });
+
+    it('no button without the permission', async () => {
+      perm.canCreate = false;
+      wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      expect(screen.queryByRole('button', { name: /^Re-test/ })).toBeNull();
+    });
+
+    it('no button on Fixed, on a list with no runs, or from a server without the field', async () => {
+      const { unmount } = wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Fixed (32)');
+      expect(screen.queryByRole('button', { name: /^Re-test/ })).toBeNull();
+      unmount();
+
+      const none = { ...RETEST, notRetested: { tests: [], runs: 0 } };
+      const second = wrap(<ScoreMovementCard {...props({ retest: none })} />);
+      await open('View Not re-tested (5)');
+      expect(screen.queryByRole('button', { name: /^Re-test/ })).toBeNull();
+      second.unmount();
+
+      wrap(<ScoreMovementCard {...props({ retest: undefined })} />);
+      await open('View Not re-tested (5)');
+      expect(screen.queryByRole('button', { name: /^Re-test/ })).toBeNull();
+    });
   });
 });

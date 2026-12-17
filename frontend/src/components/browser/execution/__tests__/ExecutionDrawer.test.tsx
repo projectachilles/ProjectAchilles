@@ -137,6 +137,19 @@ describe('ExecutionDrawer Run Now', () => {
   });
 });
 
+describe('ExecutionDrawer errors', () => {
+  it('an error after the dispatch is shown, not thrown', async () => {
+    api.createTasks.mockResolvedValue(['t-a']);
+    const onTasksCreated = vi.fn(() => { throw new Error('refresh failed'); });
+    render(<ExecutionDrawer open onClose={() => {}} tests={[test('uuid-a', 'Test A')]} onTasksCreated={onTasksCreated} />);
+
+    await selectAgentAndExecute();
+
+    expect(await screen.findByText('Error: refresh failed')).toBeInTheDocument();
+    expect(onTasksCreated).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('ExecutionDrawer Schedule Once', () => {
   it('sends a randomized Once with its timing mode', async () => {
     caps.randomizedOnce = true;

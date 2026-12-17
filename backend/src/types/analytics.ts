@@ -653,6 +653,10 @@ export interface MovementList {
   rows: MovementRow[];
 }
 export type MovementListKey = 'fixed' | 'stillFailing' | 'notRetested' | 'leftUntested' | 'newStopped' | 'newGotThrough';
+export type RetestListKey = 'stillFailing' | 'notRetested' | 'leftUntested';
+export interface RetestPlanTest { testUuid: string; testName: string; hostnames: string[] }
+/** Each test of a work list with the distinct hosts it failed on; covers rows past the list's row limit. */
+export interface RetestPlan { tests: RetestPlanTest[]; runs: number; truncated?: true }
 export interface ScoreMovementResponse {
   window: { from: string; to: string; label: string };
   /** Score pairs in the score at from / at to. */
@@ -686,4 +690,5 @@ export interface ScoreMovementResponse {
   /** Open failures a risk acceptance removes entirely; null when nothing is excluded. */
   riskAccepted: number | null;
   lists: Record<MovementListKey, MovementList>;
+  retest: Record<RetestListKey, RetestPlan>;
 }

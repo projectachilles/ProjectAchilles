@@ -105,6 +105,21 @@ With these two numbers the failing count at the end of the range equals the open
 - A test that only ever produced errors before, and gets its first conclusive result in the range, counts as new.
 - A test last run more than 365 days before the range counts as new again.
 
+### Re-testing a list
+
+The lists **Still failing**, **Not re-tested** and **Left the score untested** have a **Re-test** button beside the title, with the number of runs it would send (for example `Re-test · 9 run(s)`). It closes the list and opens a pane on the right with each failed test on the hosts where it failed. Nothing else is added: a test runs only on the hosts where it failed, not on the whole fleet. The button needs the permission to create tasks, and it is hidden when the list has no runs.
+
+- **One run per test and host.** The runs come from the whole list, not only the 200 rows the popup shows. A cyber-hygiene bundle whose controls failed on one host is one run of the bundle on that host. A plan is limited to 5,000 runs; the pane says when it was cut.
+- **Hosts are matched by name** to the active agents, ignoring case. If two agents have the same name, the one that sent the latest heartbeat is used.
+- **Left out.** A run the pane cannot send is listed under **Left out**, with the reason: `no active agent with this name` or `not in the test library`.
+- **Already queued.** A host that already has this test waiting or running is marked `already queued` and starts unticked. Tick it to run the test again. If the console cannot check which runs are queued, the pane says `Couldn't check for queued runs.` and every host starts ticked.
+- **Choose what runs.** Every other host starts ticked. Untick a host, or remove a test, to leave it out. A test that has no build yet shows a build control, and a test that needs Azure credentials shows a warning. Either one blocks the button only while at least one of its hosts is ticked. The build control stays while the test is in the pane, even with all of its hosts unticked, so a build that is running is not lost.
+- **Run now or schedule.** The pane has the same Run Now and Schedule tabs and settings as the run pane of the Tests page. The button reads `Execute (n)`, or `Schedule (n)` on the Schedule tab.
+- **While it is sending,** the pane cannot be closed: Cancel and the close button are disabled, and Escape or a click outside the pane does nothing, so you always see what was created.
+- **If a request is refused part-way,** what was already created (tasks or schedules) is kept, the pane says how many were created and how many tests were not sent, and only those tests stay in the pane, so you can send them again.
+
+The list does not change when you send the runs. It changes when the results arrive and the card reads them again. Follow the tasks on the **Tasks** page.
+
 ## Breakdowns
 
 The Defense Score can be broken down by:

@@ -222,6 +222,7 @@ export default function DashboardPage() {
           view={movementView}
           lists={movement.data?.lists ?? null}
           periodStart={movement.data?.window.from}
+          retest={movement.data?.retest ?? null}
           loading={movement.loading}
           error={movement.error}
         />
