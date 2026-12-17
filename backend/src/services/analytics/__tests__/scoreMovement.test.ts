@@ -339,6 +339,34 @@ describe('re-test plan', () => {
     expect(plan).toEqual({ tests: [{ testUuid: T1, testName: 'Test', hostnames: ['h1', 'h2', 'h3'] }], runs: 5, truncated: true });
   });
 
+  it('past the limit, a later item of a kept run still names its test', () => {
+    const items = classifyItems({
+      window,
+      ...split([
+        controlOf(1, false, 'CH-1', 'h1'), controlOf(1, false, 'CH-2', 'h1', 'CIS L1'),
+        plain(2, false, { host: 'h2' }), plain(3, false, { host: 'h3' }),
+      ]),
+      knownTests: new Set(KNOWN),
+    });
+    const pick = (f: (i: (typeof items)[number]) => boolean) => {
+      const found = items.find(f);
+      if (!found) throw new Error('item missing');
+      return found;
+    };
+    // (CH, h1) is kept first; the limit is passed by h3; the bundle's name comes only after that.
+    const ordered = [
+      pick((i) => i.controlId === 'CH-1'), pick((i) => i.hostname === 'h2'),
+      pick((i) => i.hostname === 'h3'), pick((i) => i.controlId === 'CH-2'),
+    ];
+    const plan = retestPlanOf(ordered, 2);
+    expect(plan.runs).toBe(3);
+    expect(plan.truncated).toBe(true);
+    expect(plan.tests).toEqual([
+      { testUuid: CH, testName: 'CIS L1', hostnames: ['h1'] },
+      { testUuid: T1, testName: 'Test', hostnames: ['h2'] },
+    ]);
+  });
+
   it('sorts tests by name and hostnames by text', () => {
     const m = build([
       named(plain(3, false, { test: T1, host: 'hb' }), 'Zeta'), named(plain(3, false, { test: T1, host: 'ha' }), 'Zeta'),

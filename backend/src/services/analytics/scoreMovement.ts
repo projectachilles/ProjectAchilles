@@ -245,12 +245,16 @@ function listOf(items: MovementItem[], order: (a: MovementItem, b: MovementItem)
  */
 export function retestPlanOf(items: MovementItem[], limit: number = RETEST_RUN_LIMIT): RetestPlan {
   const seen = new Set<string>();
+  // Runs within the limit: a later item of one of them still names its test.
+  const keptRuns = new Set<string>();
   const kept = new Map<string, { hosts: Set<string>; bundleName?: string; plainName?: string }>();
   for (const item of items) {
     const runKey = `${item.testUuid}\u0000${item.hostname}`;
-    const isNew = !seen.has(runKey);
-    if (isNew) seen.add(runKey);
-    if (seen.size > limit) continue;
+    if (!seen.has(runKey)) {
+      seen.add(runKey);
+      if (keptRuns.size < limit) keptRuns.add(runKey);
+    }
+    if (!keptRuns.has(runKey)) continue;
     let entry = kept.get(item.testUuid);
     if (!entry) kept.set(item.testUuid, (entry = { hosts: new Set() }));
     entry.hosts.add(item.hostname);
