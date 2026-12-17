@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
+import { RotateCw } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/shared/ui';
 import { Button } from '@/components/shared/ui/Button';
 import { RetestDrawer } from '@/components/browser/execution';
@@ -185,7 +186,10 @@ function ListDialog({
               <DialogTitle>{segment.label}</DialogTitle>
             </div>
             {retestRuns > 0 && (
-              <Button size="sm" variant="outline" onClick={onRetest}>
+              // The primary variant: an outline's border is the popup's own
+              // background colour, and the button read as a plain label.
+              <Button size="sm" onClick={onRetest}>
+                <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                 {`Re-test · ${formatCount(retestRuns)} run(s)`}
               </Button>
             )}

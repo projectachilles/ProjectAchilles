@@ -253,6 +253,16 @@ describe('ScoreMovementCard', () => {
       expect(screen.getByRole('button', { name: 'Re-test · 9 run(s)' })).toBeInTheDocument();
     });
 
+    // The outline variant's border is the popup's own background colour, so the
+    // button read as a plain label next to the title and nobody found it.
+    it('draws Re-test as the popup\'s main action, not as an outline', async () => {
+      wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
+      await open('View Not re-tested (5)');
+      const button = screen.getByRole('button', { name: 'Re-test · 9 run(s)' });
+      expect(button.className).toContain('bg-primary');
+      expect(button.className).not.toContain('bg-transparent');
+    });
+
     it('opens the pane with that list\'s plan and closes the popup', async () => {
       wrap(<ScoreMovementCard {...props({ retest: RETEST })} />);
       await open('View Not re-tested (5)');
