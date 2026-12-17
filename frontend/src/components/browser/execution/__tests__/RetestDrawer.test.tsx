@@ -260,6 +260,23 @@ describe('RetestDrawer', () => {
     await enabledButton('Execute (2)');
   });
 
+  it('a test that needs Azure blocks Execute only while a host is ticked for it', async () => {
+    api.getAllTests.mockResolvedValue([
+      libTest('t1', 'Test One'),
+      { ...libTest('t2', 'Test Two'), subcategory: 'identity-tenant' },
+    ]);
+    renderPane();
+
+    expect(await screen.findByText('Azure credentials not configured')).toBeInTheDocument();
+    const execute = await screen.findByRole('button', { name: 'Execute (3)' });
+    await waitFor(() => expect(screen.queryByText('Checking builds...')).not.toBeInTheDocument());
+    expect(execute).toBeDisabled();
+
+    const testTwo = screen.getByRole('group', { name: 'Test Two' });
+    await userEvent.click(within(testTwo).getByRole('checkbox', { name: /host-1/ }));
+    await enabledButton('Execute (2)');
+  });
+
   it('a part-way failure keeps only the unsent tests', async () => {
     caps.preExecutionNotices = false;
     api.createTasks.mockImplementation(async (req: { test_uuid: string }) => {

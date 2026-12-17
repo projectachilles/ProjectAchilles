@@ -1,18 +1,18 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { Button } from '@/components/shared/ui/Button';
 import { Alert } from '@/components/shared/ui/Alert';
-import { agentApi } from '@/services/api/agent';
 import { browserApi } from '@/services/api/browser';
 import { analyticsApi, type IndexInfo, type RetestPlan } from '@/services/api/analytics';
 import { integrationsApi } from '@/services/api/integrations';
 import type { AgentSummary } from '@/types/agent';
 import type { TestMetadata, BuildInfo } from '@/types/test';
-import { resolveRetest, initialSelection, queuedRunKeys, runKey, LEFT_OUT_TEXT } from '@/lib/retestPlan';
+import { resolveRetest, initialSelection, runKey } from '@/lib/retestPlan';
 import { formatCount } from '@/pages/dashboard/scoreMovementView';
 import ExecutionConfig, { type ExecutionConfigState, getDefaultConfigState } from './ExecutionConfig';
-import DrawerBuildSection from './DrawerBuildSection';
+import RetestGroupCard, { LeftOutList } from './RetestGroupCard';
+import { loadActiveAgents, loadQueued, loadBuilds } from './retestLoad';
 import { dispatchRuns, dispatchMessage, isScheduleValid, type DispatchRun } from './dispatchRuns';
 import { useCapabilities } from '@/hooks/useCapabilities';
 
@@ -25,8 +25,6 @@ export interface RetestDrawerProps {
   onTasksCreated?: () => void;
 }
 
-const AGENT_PAGE = 1000;
-const RECENCY_CHUNK = 100;
 const LOAD_ERROR = "Couldn't load the agents and tests for this re-test, try again later";
 
 interface Loaded {
@@ -39,41 +37,6 @@ interface Loaded {
 interface Outcome {
   message: string;
   done: boolean;
-}
-
-/** Every active agent: a host missing from the first page would be wrongly left out. */
-async function loadActiveAgents(): Promise<AgentSummary[]> {
-  const agents: AgentSummary[] = [];
-  for (;;) {
-    const page = await agentApi.listAgents({ status: 'active', limit: AGENT_PAGE, offset: agents.length });
-    agents.push(...page.agents);
-    if (page.agents.length === 0 || agents.length >= page.total) return agents;
-  }
-}
-
-/** Runs already waiting or running; a failed request only means no "already queued" labels. */
-async function loadQueued(uuids: string[]): Promise<Set<string>> {
-  const chunks: string[][] = [];
-  for (let i = 0; i < uuids.length; i += RECENCY_CHUNK) chunks.push(uuids.slice(i, i + RECENCY_CHUNK));
-  try {
-    const answers = await Promise.all(chunks.map((chunk) => agentApi.getTestRecency(chunk)));
-    return queuedRunKeys({ testUuids: uuids, runs: answers.flatMap((a) => a.runs), agents: [] });
-  } catch {
-    return new Set();
-  }
-}
-
-async function loadBuilds(uuids: string[]): Promise<Map<string, BuildInfo | null>> {
-  const entries = await Promise.all(
-    uuids.map(async (uuid) => {
-      try {
-        return [uuid, await browserApi.getBuildInfo(uuid)] as const;
-      } catch {
-        return [uuid, null] as const;
-      }
-    }),
-  );
-  return new Map(entries);
 }
 
 export default function RetestDrawer({ open, onClose, title, plan, onTasksCreated }: RetestDrawerProps) {
@@ -186,7 +149,8 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
   const sending = groups.filter((g) => g.ticked.length > 0);
   const tickedRuns = sending.reduce((n, g) => n + g.ticked.length, 0);
   const allBuilt = sending.every((g) => builds.get(g.test.uuid)?.exists);
-  const needsAzureWarning = azureConfigured === false && groups.some(
+  // Like the build check: a test with no ticked host is not sent, so it never blocks.
+  const needsAzureWarning = azureConfigured === false && sending.some(
     (g) => g.test.integrations?.includes('azure') || g.test.subcategory === 'identity-tenant',
   );
   const canExecute = tickedRuns > 0 && allBuilt && !needsAzureWarning && isScheduleValid(config) && !creating;
@@ -310,87 +274,25 @@ export default function RetestDrawer({ open, onClose, title, plan, onTasksCreate
                     <p className="text-sm text-muted-foreground">Nothing is selected. Tick a host to re-test it.</p>
                   )}
                   {buildsLoading && <p className="text-xs text-muted-foreground">Checking builds...</p>}
-                  {groups.map((g) => {
-                    const uuid = g.test.uuid;
-                    const isOpen = expanded.has(uuid);
-                    const needsBuild = !buildsLoading && g.ticked.length > 0 && !builds.get(uuid)?.exists;
-                    return (
-                      <div key={uuid} role="group" aria-label={g.test.name} className="border border-border rounded-lg p-2">
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            aria-expanded={isOpen}
-                            onClick={() => toggleIn(setExpanded, uuid)}
-                            className="flex items-center gap-1 min-w-0 flex-1 text-left text-sm font-medium"
-                          >
-                            {isOpen ? <ChevronDown className="w-4 h-4 shrink-0" /> : <ChevronRight className="w-4 h-4 shrink-0" />}
-                            <span className="truncate">{g.test.name}</span>
-                          </button>
-                          <span className="text-xs text-muted-foreground shrink-0">
-                            {`${g.ticked.length} of ${g.hosts.length} host(s)`}
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`Remove ${g.test.name}`}
-                            onClick={() => setRemoved((prev) => new Set(prev).add(uuid))}
-                          >
-                            Remove
-                          </Button>
-                        </div>
-                        {needsBuild && (
-                          <div className="mt-2">
-                            <DrawerBuildSection
-                              builds={new Map([[uuid, builds.get(uuid) ?? null]])}
-                              onBuildComplete={handleBuildComplete}
-                            />
-                          </div>
-                        )}
-                        {isOpen && (
-                          <div className="mt-1 pl-5">
-                            {g.hosts.map((h) => {
-                              const key = runKey(uuid, h.agent.id);
-                              return (
-                                <label key={key} className="flex items-center gap-2 py-1 text-sm cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    className="h-4 w-4 appearance-auto accent-primary"
-                                    checked={selection.has(key)}
-                                    onChange={() => toggleIn(setSelection, key)}
-                                  />
-                                  <span className={`inline-block h-2 w-2 rounded-full shrink-0 ${h.agent.is_online ? 'bg-accent' : 'bg-faint'}`} />
-                                  <span className="truncate">{`${h.agent.hostname} (${h.agent.os}/${h.agent.arch})`}</span>
-                                  {h.queued && (
-                                    <span className="ml-auto text-xs text-muted-foreground shrink-0">{' already queued'}</span>
-                                  )}
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {groups.map((g) => (
+                    <RetestGroupCard
+                      key={g.test.uuid}
+                      group={g}
+                      ticked={g.ticked}
+                      selection={selection}
+                      expanded={expanded.has(g.test.uuid)}
+                      build={!buildsLoading && g.ticked.length > 0 && !builds.get(g.test.uuid)?.exists
+                        ? { info: builds.get(g.test.uuid) ?? null, onBuildComplete: handleBuildComplete }
+                        : undefined}
+                      onToggleExpanded={() => toggleIn(setExpanded, g.test.uuid)}
+                      onToggleHost={(key) => toggleIn(setSelection, key)}
+                      onRemove={() => setRemoved((prev) => new Set(prev).add(g.test.uuid))}
+                    />
+                  ))}
                 </div>
               )}
 
-              {resolved.leftOut.length > 0 && (
-                <div>
-                  <h3 className="text-xs font-semibold uppercase text-muted-foreground mb-2">
-                    {`Left out (${resolved.leftOut.length})`}
-                  </h3>
-                  <ul className="space-y-1">
-                    {resolved.leftOut.map((entry, i) => (
-                      <li key={`${entry.testUuid}|${entry.hostname ?? ''}|${i}`} className="flex items-center gap-2 text-sm">
-                        <span className="truncate">
-                          {entry.hostname ? `${entry.hostname} · ${entry.testName}` : entry.testName}
-                        </span>
-                        <span className="ml-auto text-xs text-muted-foreground shrink-0">{LEFT_OUT_TEXT[entry.reason]}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
+              <LeftOutList entries={resolved.leftOut} />
 
               <ExecutionConfig
                 allowRandomizedOnce={randomizedOnce}
