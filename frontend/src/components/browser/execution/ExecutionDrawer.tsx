@@ -6,12 +6,13 @@ import { agentApi } from '@/services/api/agent';
 import { browserApi } from '@/services/api/browser';
 import { analyticsApi, type IndexInfo } from '@/services/api/analytics';
 import { integrationsApi } from '@/services/api/integrations';
-import type { AgentSummary, TaskTestMetadata, ScheduleConfig } from '@/types/agent';
+import type { AgentSummary } from '@/types/agent';
 import type { TestMetadata, BuildInfo } from '@/types/test';
 import type { RunRecencyData } from '@/lib/testRunRecency';
 import AgentSelector from './AgentSelector';
 import ExecutionConfig, { type ExecutionConfigState, getDefaultConfigState } from './ExecutionConfig';
 import DrawerBuildSection from './DrawerBuildSection';
+import { dispatchRuns, dispatchMessage, isScheduleValid, type DispatchRun } from './dispatchRuns';
 import { useCapabilities } from '@/hooks/useCapabilities';
 
 interface ExecutionDrawerProps {
@@ -20,22 +21,6 @@ interface ExecutionDrawerProps {
   tests: TestMetadata[];
   onTasksCreated?: () => void;
 }
-
-/** Server limit for POST /agent/admin/tasks/batch. */
-const MAX_BATCH = 50;
-
-const EMPTY_METADATA: TaskTestMetadata = {
-  category: '',
-  subcategory: '',
-  techniques: [],
-  tactics: [],
-  threat_actor: '',
-  target: [],
-  complexity: '',
-  tags: [],
-  score: null,
-  integrations: [],
-};
 
 export default function ExecutionDrawer({ open, onClose, tests, onTasksCreated }: ExecutionDrawerProps) {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -133,21 +118,6 @@ export default function ExecutionDrawer({ open, onClose, tests, onTasksCreated }
     setConfig((prev) => ({ ...prev, ...updates }));
   }
 
-  function buildScheduleConfig(): ScheduleConfig {
-    // Omit the mode for plain 'fixed'; the backend treats a missing mode as 'fixed'.
-    const mode = config.randomizeMode !== 'fixed' ? config.randomizeMode : undefined;
-    switch (config.scheduleType) {
-      case 'once':
-        return { date: config.scheduleDate, time: config.scheduleTime, randomize_mode: mode };
-      case 'daily':
-        return { time: config.scheduleTime, randomize_mode: mode };
-      case 'weekly':
-        return { days: config.scheduleDays, time: config.scheduleTime, randomize_mode: mode };
-      case 'monthly':
-        return { dayOfMonth: config.scheduleDayOfMonth, time: config.scheduleTime, randomize_mode: mode };
-    }
-  }
-
   const testUuids = useMemo(() => tests.map((t) => t.uuid), [tests]);
 
   // All tests must have builds to proceed
@@ -159,23 +129,7 @@ export default function ExecutionDrawer({ open, onClose, tests, onTasksCreated }
   );
   const needsAzureWarning = hasAzureIntegrationTest && azureConfigured === false;
 
-  const isScheduleValid = (() => {
-    if (config.activeTab !== 'schedule') return true;
-    if (config.randomizeMode === 'fixed' && !config.scheduleTime) return false;
-    if (config.scheduleType === 'once' && !config.scheduleDate) return false;
-    if (config.scheduleType === 'once' && config.scheduleDate) {
-      // Randomized: any date from today on (the server refuses a closed window).
-      if (config.randomizeMode !== 'fixed') {
-        if (config.scheduleDate < new Date().toLocaleDateString('en-CA')) return false;
-      } else if (new Date(`${config.scheduleDate}T${config.scheduleTime}`) <= new Date()) {
-        return false;
-      }
-    }
-    if (config.scheduleType === 'weekly' && config.scheduleDays.length === 0) return false;
-    return true;
-  })();
-
-  const isFormValid = targetAgentIds.length > 0 && allBuilt && !needsAzureWarning && isScheduleValid;
+  const isFormValid = targetAgentIds.length > 0 && allBuilt && !needsAzureWarning && isScheduleValid(config);
 
   async function handleExecute() {
     if (!isFormValid) return;
@@ -184,69 +138,18 @@ export default function ExecutionDrawer({ open, onClose, tests, onTasksCreated }
     try {
       const selectedAgent = agents.find((a) => targetAgentIds.includes(a.id));
       const orgId = selectedAgent?.org_id ?? 'default';
-      const execution_timeout = parseInt(config.timeout) || 300;
-      const priority = parseInt(config.priority) || 1;
-      const target_index = config.targetIndex || undefined;
 
-      // One entry per built test in the selection
-      const built = tests.flatMap((test) => {
+      // One run per built test in the selection, each to the selected agents
+      const built: DispatchRun[] = tests.flatMap((test) => {
         const buildInfo = builds.get(test.uuid);
-        return buildInfo?.exists ? [{ test, binaryName: buildInfo.filename ?? '' }] : [];
+        return buildInfo?.exists
+          ? [{ test, binaryName: buildInfo.filename ?? '', agentIds: targetAgentIds }]
+          : [];
       });
 
-      let totalCreated = 0;
-
-      if (config.activeTab === 'schedule') {
-        for (const { test, binaryName } of built) {
-          await agentApi.createSchedule({
-            name: config.scheduleName || undefined,
-            agent_ids: targetAgentIds,
-            org_id: orgId,
-            test_uuid: test.uuid,
-            test_name: test.name,
-            binary_name: binaryName,
-            execution_timeout,
-            priority,
-            metadata: EMPTY_METADATA,
-            schedule_type: config.scheduleType,
-            schedule_config: buildScheduleConfig(),
-            timezone: config.scheduleTimezone,
-            target_index,
-          });
-          totalCreated++;
-        }
-        setResult(`Created ${totalCreated} schedule(s) for ${targetAgentIds.length} agent(s)`);
-      } else {
-        const requests = built.map(({ test, binaryName }) => ({
-          agent_ids: targetAgentIds,
-          test_uuid: test.uuid,
-          test_name: test.name,
-          binary_name: binaryName,
-          execution_timeout,
-          priority,
-          metadata: EMPTY_METADATA,
-          target_index,
-        }));
-        if (requests.length > 1 && preExecutionNotices) {
-          // Several tests in one Run: one batch request, so one pre-execution
-          // notice (one email) covers them all; all-or-nothing on the server.
-          // The server takes at most MAX_BATCH tests per request.
-          for (let i = 0; i < requests.length; i += MAX_BATCH) {
-            const taskIds = await agentApi.createTasksBatch({ org_id: orgId, requests: requests.slice(i, i + MAX_BATCH) });
-            totalCreated += taskIds.reduce((n, ids) => n + ids.length, 0);
-          }
-        } else {
-          for (const request of requests) {
-            const taskIds = await agentApi.createTasks({ ...request, org_id: orgId });
-            totalCreated += taskIds.length;
-          }
-        }
-        setResult(`Created ${totalCreated} task(s) for ${targetAgentIds.length} agent(s)`);
-      }
-      onTasksCreated?.();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to create';
-      setResult(`Error: ${message}`);
+      const result = await dispatchRuns(built, config, orgId, { preExecutionNotices });
+      setResult(dispatchMessage(result, targetAgentIds.length, built.length - result.sent.length));
+      if (result.created > 0) onTasksCreated?.();
     } finally {
       setCreating(false);
     }
