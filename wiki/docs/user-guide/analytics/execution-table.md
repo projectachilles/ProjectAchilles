@@ -122,6 +122,12 @@ The verdicts are explanatory only; they do not change scoring. The exact rules a
 
 Cyber-hygiene bundles keep the per-control ratio bar and rows described above.
 
+### The reading in the run detail
+
+When [run readings](../integrations/run-readings) are switched on, the run detail of an attack test shows a **Reading** card: a model's explanation of what happened in the run, with the evidence it cites. It does not change the verdict or the score. After each cited EDR alert the console says whether the alert is inside the run, and an amber line says when the console's own check does not support what the reading concludes. See [Run Readings](../integrations/run-readings#where-you-see-a-reading).
+
+Cyber-hygiene bundles, runs that finished before readings were switched on, and results that no task of this console produced (seeded demo data) have no card.
+
 ### Related EDR alerts
 
 - **Multi-stage runs**: a stage's **EDR evidence for this stage** lists only the

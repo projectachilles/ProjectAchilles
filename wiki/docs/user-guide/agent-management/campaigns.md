@@ -116,6 +116,8 @@ Stage 3 (T1005): skipped
 
 Cyber-hygiene bundles are judged by their overall result, and the reason counts compliant controls (`47 of 52 controls compliant; 5 not.`).
 
+**Click a cell** that has a task to open its detail: the state, the reason, what the EDR said, each stage with its exit code and, when [run readings](../integrations/run-readings) are switched on, the run's **Reading** card (a model's explanation of the run, which does not change the cell). With the keyboard, the matrix is one Tab stop: the arrow keys move between cells, `Enter` opens the detail and `Esc` closes it. The detail is not part of the printed page.
+
 EDR alerts reach ProjectAchilles a few minutes after a run (the Defender sync runs every 5 minutes), so a cell can move from **Unprotected** to **Detected** or **Prevented** shortly after the test finishes, and from **Error** to **Protected** when an alert proves the EDR stopped the run. If Elasticsearch cannot be reached, the page says `EDR results unavailable` and falls back to exit codes alone. See [Exit Codes and Outcomes](../analytics/exit-codes-and-outcomes) for the exit-code rules.
 
 When a pair has more than one attempt in the run (a retry), the cell shows the **latest** attempt.

@@ -136,6 +136,7 @@ Returns `201` with `{ "task_ids": [...] }`, one task per agent. When
 | `GET` | `/tasks` | `endpoints:tasks:read` | Flat list. Query: `agent_id`, `status`, `type`, `search`, `limit`, `offset` |
 | `GET` | `/tasks/:id` | `endpoints:tasks:read` | One task |
 | `GET` | `/tasks/:id/verdict` | `endpoints:tasks:read` and `analytics:dashboards:read` | See [Task Verdict](#task-verdict) |
+| `GET` | `/tasks/:id/reading` | `endpoints:tasks:read` and `analytics:dashboards:read` | A model's explanation of the run, shown beside the verdict. See [Run Readings](./run-readings#a-runs-reading) |
 | `POST` | `/tasks/:id/cancel` | `endpoints:tasks:cancel` | `400` (`Cannot cancel task in status: <status>`) for a task that can no longer be cancelled |
 | `DELETE` | `/tasks/:id` | `endpoints:tasks:delete` | See [Delete a Task](#delete-a-task) |
 | `PATCH` | `/tasks/:id/notes` | `endpoints:tasks:notes` | Body: `{ "content": "..." }` |

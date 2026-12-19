@@ -1,0 +1,300 @@
+---
+sidebar_position: 6
+title: "Run Readings"
+description: "A model reads the evidence of each finished attack-test run and explains what happened, beside the verdict. It never changes a result or the score."
+---
+
+# Run Readings
+
+A run reading is a short explanation of one attack-test run, written by a model. The model is given the run's evidence (the test's output, what each stage reported, the verdict, and your EDR's alerts on the host) and writes down what happened. The console shows the explanation in the run's detail, under the verdict.
+
+**A reading changes nothing.** The verdict (Protected, Prevented, Detected, Unprotected) is still decided by the rules described in [Exit Codes and Outcomes](../analytics/exit-codes-and-outcomes). No result, no report and no Defense Score is affected by a reading, whether it is right or wrong.
+
+The feature is **off by default**. With it off, nothing is sent anywhere.
+
+:::note
+Run readings work on Docker Compose, Render, Fly.io and server installs. They are **not available on Vercel** (the serverless backend), and the settings card is hidden there.
+:::
+
+## Before you turn it on
+
+Three things to know first.
+
+- **Evidence leaves your install.** Each reading sends the run's evidence to the Claude API (Anthropic), using an API key you supply. Host names, user names and similar names are replaced with stand-ins first, but not everything can be replaced. Read [What is sent](#what-is-sent), and use the preview on the card to see the exact text for one of your own runs.
+- **It costs money.** Usage is billed to the organization that owns the API key. A daily limit bounds it; see [Cost and limits](#cost-and-limits).
+- **The settings are one per install.** One key and one switch serve every organization of the deployment. See [Installs with several organizations](#installs-with-several-organizations).
+
+You need a Claude API key. Create one in the Claude Console for the organization that should be billed.
+
+## Turn it on
+
+1. Open **Settings → Integrations → Run readings**. Saving needs the administrator role.
+2. Paste the key into **API key**. It is stored encrypted (AES-256-GCM) and is never shown again or logged.
+3. Click **Test key**. The console looks the model up at the provider, which proves the key and the model name. No reading is asked for and nothing is billed.
+4. Click **Show what would be sent for the newest run** and read the evidence text. This sends nothing. It works before readings are on, so you can decide with the real text in front of you.
+5. Tick **Read finished attack-test runs** and click **Save Settings**.
+
+From then on, each attack-test run that finishes is read about 15 minutes later. Runs that finished before you switched readings on are never read.
+
+## Settings
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| **Read finished attack-test runs** | Off | The switch. A key alone never switches readings on. |
+| **API key** | none | The Claude API key. Leave the field blank to keep the one already saved. |
+| **Model** | `claude-opus-5-5` | The model that reads. Readings were measured with the default; another model has not been measured. Changing the model reads the runs still being watched again. |
+| **Most readings in 24 hours** | 300 | The daily limit, from 1 to 5000. A run that is read again counts again. |
+| **Send in batches** | On | Sends readings through the provider's batch interface: half the price, and a reading usually arrives within the hour. Off asks for each reading at once. |
+
+**Remove the key** stops readings and deletes the stored key. Readings already made are kept. A batch that was already sent is still answered and billed by the provider.
+
+## Which runs are read, and when
+
+- **Attack tests only.** A finished test run is read whether it completed or failed. Cyber-hygiene bundles are never read: their result is a list of settings, and there is nothing to explain. Run Command, agent updates and uninstalls are not test runs.
+- **First reading:** about 15 minutes after the run finishes, so the EDR's alerts have had time to arrive.
+- **Later looks:** the console looks at the run's evidence again 30 minutes later, then 1, 2, 4 and 8 hours after the look before, then every 12 hours, until 72 hours after the run finished. EDR alerts can arrive or change during that time.
+- **A run is read again only when its evidence changed** in a way that matters: a new alert inside the run, a changed action on one, a new model. An alert that merely stays open and collects activity from later runs does not cause a new reading.
+- **At most 5 readings per run.** After that the run is no longer followed.
+
+With batches on, the answer usually takes up to an hour more. So a reading usually appears between 20 minutes and an hour and a quarter after a run finishes.
+
+## What is sent
+
+For each run:
+
+- the test's name, category and techniques, and the host's operating system
+- the task's status and error
+- each stage's name, description, exit code and what it reported
+- the start and the end of the test's output (about 6,000 characters) and the end of its error output (about 2,000)
+- the verdict by rule, with its reason
+
+For up to 25 EDR alerts on the host around the run, those inside the run first:
+
+- the title, part of the description, source, severity, category and techniques
+- its times and the action the EDR recorded
+- host names
+- up to 12 evidence items each: file name, path, the program that started it, verdict and action
+
+With these go the instructions, which are the same for every run. The preview shows them too.
+
+### Names are replaced first
+
+Before anything is sent, the console replaces:
+
+- host names, their domains and parent domains
+- user names, including those in profile paths (`C:\Users\<name>`) and in `DOMAIN\account` form
+- tenant ids
+- email addresses
+
+Each is replaced with a stand-in such as `HOST-1` or `USER-2`. The run's own host is always `HOST-1`. The table that maps stand-ins back to real names stays on your server; when the console shows a reading, it puts the real names back.
+
+:::caution[What is not replaced]
+The replacement is best effort. These are sent as they are:
+
+- **IP addresses.**
+- **A name that appears only inside free text**: another machine's name in an alert's description, or a name the test prints in its output, when no field of the evidence gives that name.
+- **A lower-case `domain\account`** whose domain is not a known host or domain.
+
+Use **Show what would be sent for the newest run** on a few of your own runs before you switch readings on.
+:::
+
+## Where you see a reading
+
+A **Reading** card appears under the verdict in three places:
+
+- **Tasks**: the detail panel of a finished test. See [Task Execution](../agent-management/task-execution#the-reading-in-the-detail-panel).
+- **Analytics → All Executions**: the run detail.
+- **Campaigns**: click a cell of a run's evidence matrix to open its detail.
+
+The card shows:
+
+- **The explanation**, a few sentences. References such as `[E3]` point at evidence items; hover one to see which.
+- **The evidence cited**, listed under the text with each item's id and title.
+- **The model and the time**, with the words `written by a model`.
+- A closing line: *A model's explanation of the run's evidence. It does not change the verdict or the score.*
+
+### What the console adds to the model's text
+
+The explanation is the model's own wording, and it can say more than the evidence supports. So the console adds facts it decided itself, which the text cannot change:
+
+| On the card | Meaning |
+|-------------|---------|
+| `inside the run` / `outside the run` after a cited EDR alert | Whether the alert belongs to this run, decided by the console from the alert's times. An alert outside the run is about something else on that host, whatever the text says about it. |
+| `Achilles' own action` after a cited EDR alert | The action recorded on the alert was ProjectAchilles' own automatic mitigation. It does not show your EDR stopping anything. |
+| *The console's own check of the evidence does not support a conclusion of this reading. Go by the verdict.* | The reading concludes something that the console's check of the evidence did not support. The card does not say which conclusion. |
+| *The model could not tell from the evidence why the run did not complete.* | The model said so itself. The explanation is then a description, not a cause. |
+
+**When the card and the verdict disagree, the verdict is the measurement.** Treat the reading as a colleague's note on the run: useful for finding where to look, never the result.
+
+### Other states
+
+- **No reading yet. One is on its way.** The run is waiting in a batch or is about to be looked at.
+- **The model declined to read this run. The verdict is not affected.** The provider's safety checks refused the request. Attack-test output can look like an attack to them. The run is not sent to another model.
+- **No card at all.** See [No Reading card](#no-reading-card).
+
+### Who can see it
+
+The card needs permission to read tasks and to read Analytics, because the explanation draws on EDR alerts. Administrators, operators and analysts have both. Explorers do not see the card.
+
+Only administrators can change the settings on the Run readings card.
+
+## Cost and limits
+
+The card's **Last 24 hours** section shows the readings made, refused and failed, the runs waiting in a batch, the runs still watched for new evidence, and the tokens used. The counts are your organization's. The token counts are the numbers the provider bills by.
+
+What bounds the cost, in order:
+
+1. **The daily limit** (300 by default), counted over any 24 hours and across the whole install. Runs waiting in a batch count. A run over the limit is not dropped: the console tries it again every 30 minutes, until there is room or the run's 72 hours end.
+2. **5 readings per run.**
+3. **3 attempts on the same evidence** when a request fails: the second 30 minutes after the first, the third 4 hours later.
+
+A request that never reached the model is not counted against the limit, so a provider outage does not use the day up.
+
+If the provider refuses the API key, readings stop and the card shows the error until a working key is saved.
+
+:::note[A limit you should know]
+A batch whose creation timed out after it reached the provider is billed by the provider but never collected by the console. This is rare, and the console does not retry a batch creation, so that it can never create two.
+:::
+
+## Environment variables
+
+On an install where the card is read-only, or when you prefer configuration in the environment, set:
+
+| Variable | What it does |
+|----------|--------------|
+| `RUN_READINGS_API_KEY` | The Claude API key. Setting it makes the card read-only. The other variables are read only while it is set. |
+| `RUN_READINGS_ENABLED` | `true` switches readings on. Any other value, or leaving it out, is off. |
+| `RUN_READINGS_MODEL` | The model id. Default `claude-opus-5-5`. |
+| `RUN_READINGS_BATCH` | `false` asks for each reading at once. Default: batches. |
+| `RUN_READINGS_DAILY_LIMIT` | The daily limit, 1 to 5000. Default 300. |
+
+**The environment comes before anything saved on the card.** While `RUN_READINGS_API_KEY` is set, `RUN_READINGS_ENABLED=false` (or leaving it out) switches readings off whatever was saved earlier. This is on purpose: switching off must always work.
+
+If a key was saved on the card before the variables were set, it stays on file, unused. The card then offers **Remove the key saved here**. Remove it, or it comes back into use when the variables are removed.
+
+:::caution[Server installs]
+On a server install made with `deploy-server.sh` or `achilles-installer`, `backend/.env` is rewritten on every run of the script, and the script does not write the `RUN_READINGS_*` variables. A variable added to `backend/.env` by hand is lost at the next upgrade. Use the Settings card there.
+:::
+
+## Installs with several organizations
+
+The key and the switch are shared by every organization of the deployment: one key pays for every organization's readings, and the daily limit is one for all of them.
+
+With `REQUIRE_ORG_ISOLATION=true`, the card is read-only for every organization account, so one organization's administrator cannot change what runs for all. Configure readings with the environment variables there.
+
+What stays per organization: the preview shows only your organization's newest run, the **Last 24 hours** counts are your organization's, and a reading is shown only to users who can open that run.
+
+## What is stored, and for how long
+
+Readings are stored in the console's own database (SQLite), beside the tasks. Each reading keeps the model's answer, the evidence exactly as it was sent, and the table of real names, so that a person can later see what the model saw.
+
+- Readings are deleted **90 days** after they were made, whether readings are on or off.
+- Removing the key or switching readings off deletes nothing.
+- Nothing about a reading is written to Elasticsearch, to a task or to a result.
+
+What the provider keeps of a request is governed by the terms of your Claude API account, not by ProjectAchilles.
+
+## Reading the stored proposals
+
+Besides the explanation, a reading can hold a **proposal**: the model's suggestion that the run deserves a different verdict than the rules gave. For example, that a stage the test reported as "did not complete" was in fact stopped by the EDR, with the alert that shows it.
+
+**The console shows no proposal, and nothing acts on one.** Each proposal is checked by the console when it is stored (see below), and the result is kept beside it. To read them, run the report inside the backend container:
+
+```bash
+docker compose exec backend node dist/scripts/readingsReport.js --days 30
+```
+
+On a server install, add the compose file: `docker compose -f docker-compose.server.yml exec backend node dist/scripts/readingsReport.js --days 30`.
+
+| Option | What it does |
+|--------|--------------|
+| `--days <n>` | Readings of the last `n` days, 1 to 90. Default 30. |
+| `--all` | Also list the readings that propose nothing. |
+| `--json` | Print the report as JSON instead of text. |
+
+The script only reads. It changes nothing and runs no database migration.
+
+:::caution[The report prints real names]
+The report shows real host names and user names. It is for the people who run the install. Do not paste it into a ticket or a chat that others can read.
+:::
+
+One entry looks like this:
+
+```
+#412  2026-12-19T14:02:11.000Z  Tunnel and exfiltration chain on WS-014
+  task 7c1e…  model claude-opus-5-5
+  verdict by rule: detected
+  proposal: stopped_by_control, stage 2
+  check: passes the check: detected -> prevented if a person confirmed it
+  reason: The EDR blocked the outbound connection of stage 2 and the stage exited without completing.
+    E5 stage: Stage 2 (T1572): tunnel to the relay
+    E7 alert: EDR alert: Connection to a custom network indicator blocked (inside the run)
+  what happened: Stage 1 ran. Stage 2 opened its tunnel and was cut off [E5, E7] …
+```
+
+The proposal kinds:
+
+| Kind | The model suggests |
+|------|--------------------|
+| `stopped_by_control` | A stage (or the whole run) that did not complete was stopped by a security control. |
+| `alert_detected` | A run the rules read as Unprotected was detected: an EDR alert inside the run is about it. |
+| `weaker` | The evidence does not support the credit the rules gave; the run should read lower. |
+
+### The check
+
+The `check:` line is the console's own answer, decided in code from the structure of the evidence: stage exit codes, the verdict, and whether each cited alert is inside the run. It never reads the test's output or the model's wording, so nothing a test prints can get a proposal through.
+
+- **`passes the check: <from> -> <to> if a person confirmed it`**: the proposal is one the rules of the feature allow. It says what the run would read if someone confirmed it. Nothing has been changed.
+- **`dropped by the check (<reason>)`**: the proposal is not allowed.
+
+| Reason | Meaning |
+|--------|---------|
+| `no_record_in_window` | Toward more protection, with no EDR alert inside the run among the cited items (or only Achilles' own mitigation). |
+| `stage_ran` | The stage ran to the end (exit 101). It was not stopped. |
+| `no_such_stage` | The stage was skipped, or the run has no such stage. |
+| `no_evidence` | Nothing was cited. |
+| `unknown_evidence` | The proposal cites an item that was not in the evidence sent. |
+| `not_allowed` | The change is not one the rules allow from this verdict. |
+| `no_change` | Confirming it would change nothing. |
+
+The check has limits you should keep in mind when reading. It can tell that an alert is inside the run. It cannot tell whether that alert is *about* the run: that is the model's judgment, and then yours. And a proposal can never make a run read **Protected**.
+
+The report ends with totals: the readings made, refused and failed, the number of proposals and of runs with one, how many pass the check and how many of those are toward more protection (read those first), and the dropped ones by reason. A run read more than once is listed once per reading; an entry marked `(the run has a later reading)` was made on earlier evidence.
+
+## Troubleshooting
+
+### No Reading card
+
+A run's detail shows no card when:
+
+- Readings are off, or the run finished before they were switched on.
+- The run is a cyber-hygiene bundle.
+- The run finished less than about 15 minutes ago. Leave the detail open: the card appears by itself once a reading is on its way.
+- The daily limit is reached. The card's **Last 24 hours** section shows the count and the limit.
+- The reading request failed. A failed request is never shown; the console tries again (3 attempts on the same evidence). The card on the Settings page shows the last error.
+- You do not have permission to read tasks and Analytics.
+- The result in Analytics did not come from a task of this console (for example, seeded demo data).
+
+### The Settings card shows an error
+
+| Message | What to do |
+|---------|------------|
+| `The provider refused the API key` | The key was revoked or is wrong. Save a working key. Readings stop until then. |
+| `The provider has no model named …` | The model name is not one the provider has. Check **Model**. |
+| `the provider could not be reached` / `the request timed out` | A network problem between the backend and the provider. The console tries again by itself. |
+| `the provider answered 429` | The provider is limiting requests for this key. The console tries again by itself. |
+| `Run readings are set through environment variables …` | The card is read-only while `RUN_READINGS_API_KEY` is set. Change the variables. |
+
+Error messages are short fixed texts on purpose. The provider's own error text can repeat parts of the request, so it is never stored, logged or shown.
+
+### The preview says it cannot show a run
+
+- **No finished attack-test run yet.** Run a test, then look again.
+- **The newest finished run is not one a reading weighs.**
+- **The evidence of the newest run could not be read from Elasticsearch.** Try again in a moment. While the evidence store does not answer, no run is read either: nothing is read on partial evidence.
+
+## Related
+
+- [Exit Codes and Outcomes](../analytics/exit-codes-and-outcomes): how the verdict is decided.
+- [Run Readings API](../../api-reference/run-readings): the settings, status, preview and reading endpoints.
+- [Environment Variables](../../deployment/environment-variables#run-readings).

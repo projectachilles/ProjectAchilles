@@ -314,6 +314,29 @@ verdict, when your EDR raised an alert that names the test.
 - You need permission to read Analytics to see it. It is not shown on a
   Vercel-hosted instance.
 
+#### The reading in the detail panel
+
+When [run readings](../integrations/run-readings) are switched on, a **Reading**
+card appears under the verdict of a finished attack test: a few sentences,
+written by a model, that explain what happened in the run, with the evidence
+they cite. It is an explanation only. It does not change the verdict or the
+score, and the words on the rest of the Tasks page stay what the test reported.
+
+- The first reading comes about 15 minutes after the run finishes, later when
+  readings are sent in batches. Until then the card is absent, or says
+  **No reading yet. One is on its way.** A panel left open gets the card by
+  itself.
+- After each EDR alert the text cites, the console says whether the alert is
+  `inside the run` or `outside the run`. The console decides that from the
+  alert's times; the model's text cannot change it.
+- A line in amber says when the console's own check of the evidence does not
+  support what the reading concludes. Go by the verdict then.
+- Cyber-hygiene bundles have no reading. You need permission to read Analytics
+  to see the card, and it is not shown on a Vercel-hosted instance.
+
+See [Run Readings](../integrations/run-readings#where-you-see-a-reading) for
+everything the card can show.
+
 **Requested by** names who asked for the task: the user who clicked Run, the
 creator of the schedule that ran it, or `API key · <name>`. Users who cannot
 manage users see the name without the email address.
