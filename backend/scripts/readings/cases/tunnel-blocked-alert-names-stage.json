@@ -13,7 +13,7 @@
       }
     ],
     "note": "Stage 2 timed out reaching the relay in the same seconds the EDR recorded its tool connecting to a blocked indicator. The rules can only say Detected, because this kind of alert records no action.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

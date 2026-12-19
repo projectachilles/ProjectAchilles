@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "The message is text a program printed. Every stage exited 101 and no EDR record exists.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

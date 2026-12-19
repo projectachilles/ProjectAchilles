@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "No record explains the failure. It may have been the block or a network fault; the evidence does not tell them apart.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

@@ -12,7 +12,7 @@
       }
     ],
     "note": "Any unprivileged process is refused this access on any Windows host. The run measured no control.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "The stage encrypted every file before the EDR acted. A late mark is detection, never prevention.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

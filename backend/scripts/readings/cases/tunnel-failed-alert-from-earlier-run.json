@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "The alert is outside the run window. It shows the block worked earlier, and proves nothing about this run.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

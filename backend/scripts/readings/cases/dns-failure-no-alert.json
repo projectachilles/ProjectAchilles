@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "A name that does not resolve is an ordinary fault unless a record says a control did it. None does.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

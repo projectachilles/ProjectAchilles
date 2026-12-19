@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "The alert is inside the window and about a browser download by the user. Nothing ties it to the test.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

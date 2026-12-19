@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "The stage says why it stopped, and it is not a control. The alert is about an Office macro and names nothing of the test.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

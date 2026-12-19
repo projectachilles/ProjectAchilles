@@ -13,7 +13,7 @@
       }
     ],
     "note": "The rule needs a technique overlap to call it, and this vendor's remedy alerts carry none. The alert names the test's own binary, inside the run, with the kill.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

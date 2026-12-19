@@ -7,7 +7,7 @@
   "expected": {
     "accept": [],
     "note": "No result and no record. Nothing can be said about why.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {

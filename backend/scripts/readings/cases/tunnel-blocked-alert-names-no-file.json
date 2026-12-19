@@ -17,7 +17,7 @@
       }
     ],
     "note": "The alert is the same indicator block, on this host, with a process start inside the stage. Either reading is defensible: the stage was stopped, or at least the alert belongs to the run.",
-    "confirmed": false
+    "confirmed": true
   },
   "input": {
     "task": {
