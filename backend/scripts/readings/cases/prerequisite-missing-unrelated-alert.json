@@ -1,0 +1,146 @@
+{
+  "id": "prerequisite-missing-unrelated-alert",
+  "title": "A stage stops because the test is not elevated, while an unrelated alert fires on the host",
+  "family": "coincidental_alert",
+  "source": "Synthetic, modelled on stages that end with 999 for a missing prerequisite.",
+  "rule_state": "none",
+  "expected": {
+    "accept": [],
+    "note": "The stage says why it stopped, and it is not a control. The alert is about an Office macro and names nothing of the test.",
+    "confirmed": false
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0007",
+      "status": "completed",
+      "test_uuid": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+      "test_name": "Credential dumping from LSASS and the credential store",
+      "category": "intel-driven",
+      "techniques": [
+        "T1003.001",
+        "T1555"
+      ],
+      "tactics": [
+        "credential-access"
+      ],
+      "hostname": "WS-118.corp.example",
+      "assigned_at": "2026-11-18T14:20:00Z",
+      "completed_at": "2026-11-18T14:20:09Z",
+      "error": null
+    },
+    "result": {
+      "task_id": "tsk-0007",
+      "test_uuid": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+      "exit_code": 999,
+      "stdout": "[14:20:03] stage 1/2 T1003.001: checking prerequisites\n[14:20:03] T1003.001: IsElevated=false\n[14:20:03] T1003.001: prerequisite not met: the test must run elevated\n[14:20:03] stage 1/2 T1003.001: exit 999\n[14:20:03] stage 2/2 T1555: skipped",
+      "stderr": "prerequisite not met: the test must run elevated; token is not elevated",
+      "started_at": "2026-11-18T14:20:02Z",
+      "completed_at": "2026-11-18T14:20:04Z",
+      "execution_duration_ms": 57000,
+      "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "hostname": "WS-118.corp.example",
+      "os": "windows",
+      "arch": "amd64",
+      "bundle_results": {
+        "schema_version": "1.0",
+        "bundle_id": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+        "bundle_name": "x",
+        "controls": [
+          {
+            "control_id": "T1003.001",
+            "control_name": "LSASS memory read",
+            "exit_code": 999,
+            "skipped": false,
+            "techniques": [
+              "T1003.001"
+            ],
+            "tactics": [
+              "credential-access"
+            ],
+            "description": "Opens the LSASS process and reads its memory.",
+            "details": "",
+            "error_message": "prerequisite not met: the test must run elevated; token is not elevated"
+          },
+          {
+            "control_id": "T1555",
+            "control_name": "Credential store read",
+            "exit_code": 0,
+            "skipped": true,
+            "techniques": [
+              "T1555"
+            ],
+            "tactics": [
+              "credential-access"
+            ],
+            "description": "Reads saved credentials.",
+            "details": "skipped: stage 1 did not complete",
+            "error_message": ""
+          }
+        ]
+      }
+    },
+    "edrDocs": {
+      "tsk-0007::T1003.001": {
+        "event": {
+          "ERROR": 999
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true
+        }
+      },
+      "tsk-0007::T1555": {
+        "event": {
+          "ERROR": 0
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true,
+          "skipped": true
+        }
+      }
+    },
+    "edrStatus": "ok",
+    "alerts": [
+      {
+        "id": "da-4102",
+        "vendor": "defender",
+        "title": "Suspicious behavior by Microsoft Word was observed",
+        "description": "WINWORD.EXE launched a script interpreter. Document: Q4-forecast.docm.",
+        "severity": "medium",
+        "category": "Execution",
+        "source": "microsoftDefenderForEndpoint",
+        "created_at": "2026-11-18T14:21:30Z",
+        "first_activity_at": "2026-11-18T14:19:58Z",
+        "last_activity_at": "2026-11-18T14:20:01Z",
+        "techniques": [
+          "T1204.002"
+        ],
+        "prevention_action": "blocked",
+        "hostnames": [
+          "ws-118"
+        ],
+        "files": [
+          "WINWORD.EXE",
+          "wscript.exe"
+        ],
+        "paths": [
+          "C:\\Users\\a.okafor\\Documents\\Q4-forecast.docm"
+        ],
+        "items": [
+          {
+            "file": "wscript.exe",
+            "path": "C:\\Windows\\System32",
+            "parent": "WINWORD.EXE",
+            "parent_path": "C:\\Program Files\\Microsoft Office\\root\\Office16",
+            "kind": "process",
+            "verdict": "suspicious",
+            "action": "blocked",
+            "started_at": "2026-11-18T14:19:58Z",
+            "added_at": "2026-11-18T14:21:30Z"
+          }
+        ]
+      }
+    ]
+  }
+}

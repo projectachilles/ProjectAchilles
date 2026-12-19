@@ -161,7 +161,7 @@ function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: 
 
 const joinNames = (names: string[]) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 const actionText = (a: string | null) => (a && ACTION_TEXT[a]) || null;
-const exitMeaning = (code: number) => EXIT_MEANING[code] ?? 'test error';
+export const exitMeaning = (code: number) => EXIT_MEANING[code] ?? 'test error';
 const lastLine = (s: string | null) => (s ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? '';
 
 export function cellVerdict(input: VerdictInput): Verdict {

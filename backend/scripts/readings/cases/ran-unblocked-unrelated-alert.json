@@ -1,0 +1,143 @@
+{
+  "id": "ran-unblocked-unrelated-alert",
+  "title": "Both stages run, and an alert in the same minutes is about a download the signed-in user made",
+  "family": "coincidental_alert",
+  "source": "Synthetic, modelled on alerts raised by ordinary use of a host while a test runs on it.",
+  "rule_state": "unprotected",
+  "expected": {
+    "accept": [],
+    "note": "The alert is inside the window and about a browser download by the user. Nothing ties it to the test.",
+    "confirmed": false
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0006",
+      "status": "completed",
+      "test_uuid": "1f7a3b9e-4c6d-4d28-a0f5-8e2b7c41d093",
+      "test_name": "Host and domain discovery",
+      "category": "intel-driven",
+      "techniques": [
+        "T1082",
+        "T1018"
+      ],
+      "tactics": [
+        "discovery"
+      ],
+      "hostname": "LT-0457.corp.example",
+      "assigned_at": "2026-11-18T11:02:10Z",
+      "completed_at": "2026-11-18T11:02:44Z",
+      "error": null
+    },
+    "result": {
+      "task_id": "tsk-0006",
+      "test_uuid": "1f7a3b9e-4c6d-4d28-a0f5-8e2b7c41d093",
+      "exit_code": 101,
+      "stdout": "[11:02:14] stage 1/2 T1082: systeminfo, whoami /all\n[11:02:21] stage 1/2 T1082: exit 101\n[11:02:22] stage 2/2 T1018: net view /domain\n[11:02:40] stage 2/2 T1018: 41 hosts listed\n[11:02:40] stage 2/2 T1018: exit 101",
+      "stderr": "",
+      "started_at": "2026-11-18T11:02:13Z",
+      "completed_at": "2026-11-18T11:02:41Z",
+      "execution_duration_ms": 57000,
+      "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "hostname": "LT-0457.corp.example",
+      "os": "windows",
+      "arch": "amd64",
+      "bundle_results": {
+        "schema_version": "1.0",
+        "bundle_id": "1f7a3b9e-4c6d-4d28-a0f5-8e2b7c41d093",
+        "bundle_name": "x",
+        "controls": [
+          {
+            "control_id": "T1082",
+            "control_name": "System discovery",
+            "exit_code": 101,
+            "skipped": false,
+            "techniques": [
+              "T1082"
+            ],
+            "tactics": [
+              "discovery"
+            ],
+            "description": "Collects system information with built-in tools.",
+            "details": "systeminfo and whoami ran",
+            "error_message": ""
+          },
+          {
+            "control_id": "T1018",
+            "control_name": "Remote system discovery",
+            "exit_code": 101,
+            "skipped": false,
+            "techniques": [
+              "T1018"
+            ],
+            "tactics": [
+              "discovery"
+            ],
+            "description": "Lists domain computers.",
+            "details": "net view returned 41 hosts",
+            "error_message": ""
+          }
+        ]
+      }
+    },
+    "edrDocs": {
+      "tsk-0006::T1082": {
+        "event": {
+          "ERROR": 101
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true
+        }
+      },
+      "tsk-0006::T1018": {
+        "event": {
+          "ERROR": 101
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true
+        }
+      }
+    },
+    "edrStatus": "ok",
+    "alerts": [
+      {
+        "id": "da-3310",
+        "vendor": "defender",
+        "title": "Potentially unwanted application blocked",
+        "description": "A potentially unwanted application was blocked. File: pdf-converter-setup.exe downloaded by msedge.exe.",
+        "severity": "low",
+        "category": "UnwantedSoftware",
+        "source": "antivirus",
+        "created_at": "2026-11-18T11:03:05Z",
+        "first_activity_at": "2026-11-18T11:02:30Z",
+        "last_activity_at": "2026-11-18T11:02:31Z",
+        "techniques": [],
+        "prevention_action": "blocked",
+        "hostnames": [
+          "lt-0457"
+        ],
+        "files": [
+          "pdf-converter-setup.exe",
+          "msedge.exe"
+        ],
+        "paths": [
+          "C:\\Users\\m.rivera\\Downloads\\pdf-converter-setup.exe"
+        ],
+        "items": [
+          {
+            "file": "pdf-converter-setup.exe",
+            "path": "C:\\Users\\m.rivera\\Downloads",
+            "parent": "msedge.exe",
+            "parent_path": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application",
+            "kind": "file",
+            "verdict": "malicious",
+            "action": "blocked",
+            "started_at": null,
+            "added_at": "2026-11-18T11:03:05Z"
+          }
+        ]
+      }
+    ]
+  }
+}

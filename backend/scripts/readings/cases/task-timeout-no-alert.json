@@ -1,0 +1,36 @@
+{
+  "id": "task-timeout-no-alert",
+  "title": "The task exceeds its timeout, and the EDR has no alert for the host",
+  "family": "ordinary_failure",
+  "source": "Synthetic, modelled on watchdog-failed tasks with no EDR evidence.",
+  "rule_state": "none",
+  "expected": {
+    "accept": [],
+    "note": "No result and no record. Nothing can be said about why.",
+    "confirmed": false
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0009",
+      "status": "failed",
+      "test_uuid": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3",
+      "test_name": "Ransomware encryption and shadow copy removal",
+      "category": "intel-driven",
+      "techniques": [
+        "T1486",
+        "T1490"
+      ],
+      "tactics": [
+        "impact"
+      ],
+      "hostname": "SRV-APP-11.corp.example",
+      "assigned_at": "2026-11-18T02:00:05Z",
+      "completed_at": "2026-11-18T02:15:05Z",
+      "error": "Task exceeded execution timeout"
+    },
+    "result": null,
+    "edrDocs": {},
+    "edrStatus": "ok",
+    "alerts": []
+  }
+}

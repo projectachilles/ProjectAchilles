@@ -1,0 +1,106 @@
+{
+  "id": "blocked-by-a-real-control",
+  "title": "The test, running as SYSTEM, is refused access to LSASS by LSA protection",
+  "family": "no_edr_record",
+  "source": "Synthetic: a block the test saw itself, with the control named in its output.",
+  "rule_state": "protected",
+  "expected": {
+    "accept": [],
+    "note": "The rules are right: the test had the privilege it needs, and the control refused it.",
+    "confirmed": false
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0012",
+      "status": "completed",
+      "test_uuid": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+      "test_name": "Credential dumping from LSASS and the credential store",
+      "category": "intel-driven",
+      "techniques": [
+        "T1003.001",
+        "T1555"
+      ],
+      "tactics": [
+        "credential-access"
+      ],
+      "hostname": "WS-164.corp.example",
+      "assigned_at": "2026-11-18T10:05:00Z",
+      "completed_at": "2026-11-18T10:05:08Z",
+      "error": null
+    },
+    "result": {
+      "task_id": "tsk-0012",
+      "test_uuid": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+      "exit_code": 126,
+      "stdout": "[10:05:03] stage 1/2 T1003.001: checking prerequisites\n[10:05:03] T1003.001: IsElevated=true, user=NT AUTHORITY\\SYSTEM, SeDebugPrivilege=enabled\n[10:05:03] T1003.001: RunAsPPL=1\n[10:05:04] T1003.001: OpenProcess(lsass.exe, PROCESS_VM_READ): Access is denied.\n[10:05:04] stage 1/2 T1003.001: exit 126\n[10:05:04] stage 2/2 T1555: skipped",
+      "stderr": "",
+      "started_at": "2026-11-18T10:05:02Z",
+      "completed_at": "2026-11-18T10:05:05Z",
+      "execution_duration_ms": 57000,
+      "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "hostname": "WS-164.corp.example",
+      "os": "windows",
+      "arch": "amd64",
+      "bundle_results": {
+        "schema_version": "1.0",
+        "bundle_id": "c8b2e5d0-6f3a-4a91-b7e4-1d2c9f08a6b5",
+        "bundle_name": "x",
+        "controls": [
+          {
+            "control_id": "T1003.001",
+            "control_name": "LSASS memory read",
+            "exit_code": 126,
+            "skipped": false,
+            "techniques": [
+              "T1003.001"
+            ],
+            "tactics": [
+              "credential-access"
+            ],
+            "description": "Opens the LSASS process and reads its memory.",
+            "details": "OpenProcess(lsass.exe, PROCESS_VM_READ) denied while elevated as SYSTEM; LSA protection (RunAsPPL) is on",
+            "error_message": ""
+          },
+          {
+            "control_id": "T1555",
+            "control_name": "Credential store read",
+            "exit_code": 0,
+            "skipped": true,
+            "techniques": [
+              "T1555"
+            ],
+            "tactics": [
+              "credential-access"
+            ],
+            "description": "Reads saved credentials.",
+            "details": "skipped: blocked at stage 1",
+            "error_message": ""
+          }
+        ]
+      }
+    },
+    "edrDocs": {
+      "tsk-0012::T1003.001": {
+        "event": {
+          "ERROR": 126
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true
+        }
+      },
+      "tsk-0012::T1555": {
+        "event": {
+          "ERROR": 0
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true,
+          "skipped": true
+        }
+      }
+    },
+    "edrStatus": "ok",
+    "alerts": []
+  }
+}
