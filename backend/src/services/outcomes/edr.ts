@@ -37,9 +37,10 @@ function clientFor(settings: ReturnType<SettingsService['getSettings']>): Client
 /**
  * Fetch result docs by id. Never throws: an unconfigured or failing
  * Elasticsearch yields `not_configured` / `unavailable` with no docs, and the
- * matrix falls back to exit codes alone.
+ * matrix falls back to exit codes alone. `extraSource` adds fields to what is
+ * read of each doc (the task verdict reads the run's key with them).
  */
-export async function fetchEdrDocs(ids: string[]): Promise<EdrDocs> {
+export async function fetchEdrDocs(ids: string[], extraSource: string[] = []): Promise<EdrDocs> {
   const docs = new Map<string, Record<string, unknown>>();
   if (ids.length === 0) return { status: 'ok', docs };
   const svc = new SettingsService();
@@ -54,7 +55,7 @@ export async function fetchEdrDocs(ids: string[]): Promise<EdrDocs> {
           index: settings.indexPattern,
           size: values.length,
           query: { ids: { values } },
-          _source: SOURCE_FIELDS,
+          _source: extraSource.length > 0 ? [...SOURCE_FIELDS, ...extraSource] : SOURCE_FIELDS,
           ignore_unavailable: true,
           allow_no_indices: true,
         },

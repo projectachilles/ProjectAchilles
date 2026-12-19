@@ -135,6 +135,7 @@ Returns `201` with `{ "task_ids": [...] }`, one task per agent. When
 | `POST` | `/tasks/uninstall` | `endpoints:agents:delete` | Asks agents to uninstall. Body: optional `org_id` (the caller's organization when left out), `agent_ids`, optional `cleanup` |
 | `GET` | `/tasks` | `endpoints:tasks:read` | Flat list. Query: `agent_id`, `status`, `type`, `search`, `limit`, `offset` |
 | `GET` | `/tasks/:id` | `endpoints:tasks:read` | One task |
+| `GET` | `/tasks/:id/verdict` | `endpoints:tasks:read` and `analytics:dashboards:read` | See [Task Verdict](#task-verdict) |
 | `POST` | `/tasks/:id/cancel` | `endpoints:tasks:cancel` | `400` (`Cannot cancel task in status: <status>`) for a task that can no longer be cancelled |
 | `DELETE` | `/tasks/:id` | `endpoints:tasks:delete` | See [Delete a Task](#delete-a-task) |
 | `PATCH` | `/tasks/:id/notes` | `endpoints:tasks:notes` | Body: `{ "content": "..." }` |
@@ -142,6 +143,37 @@ Returns `201` with `{ "task_ids": [...] }`, one task per agent. When
 | `POST` | `/catalog/reload` | `tests:sync:execute` | Re-reads the test library into the task catalog |
 
 Task responses never include the task's environment variables (`payload.env_vars`).
+
+### Task Verdict \{#task-verdict}
+
+```
+GET /api/agent/admin/tasks/:id/verdict
+```
+
+The verdict of one finished security test, by the rule Analytics, campaigns and the Finished email share: the stage exit codes plus the EDR flags on the task's result documents, read from Elasticsearch by exact id. The Tasks page's detail panel shows it under what the test reported. `404` for a task that does not exist or belongs to another organization. Not available on the Vercel backend (`taskVerdict` is `false` in `/api/capabilities`).
+
+```json
+{
+  "success": true,
+  "data": {
+    "state": "detected",
+    "reason": "Not blocked, but Defender raised an alert.",
+    "edr": "Defender: alert raised",
+    "edr_status": "ok",
+    "in_analytics": true,
+    "run_key": "bundle::<test uuid>::<hostname>::<event time in ms>",
+    "hostname": "WS-014"
+  }
+}
+```
+
+- `data` is `null` for a task that has no verdict: one that is not a security test, has not finished, or failed without an EDR alert proving the EDR stopped it.
+- `state` is `protected`, `prevented`, `detected`, `unprotected` or `error` (no stage gave a result the rule can use). The Tasks page shows `error` as "No verdict".
+- `edr` is what the EDRs said about the run in a few words, or `null` when none said anything.
+- `edr_status` says what the verdict could weigh: `ok`, `not_configured` (Analytics is not connected) or `unavailable` (Elasticsearch did not answer). With the last two, the verdict comes from the exit codes alone.
+- `in_analytics` is false while none of the task's result documents is in Elasticsearch yet. `run_key` and `hostname` are then `null`; otherwise `run_key` is the run's key in the Executions list (`/analytics?tab=executions&expanded=<run_key>`).
+- A cyber-hygiene bundle is judged by its own result (compliant or not); no EDR alert is read for it.
+- EDR alerts arrive minutes after a run and are re-checked for 72 hours, so the answer can change in that time. It is not cached.
 
 ### Delete a Task \{#delete-a-task}
 
@@ -250,14 +282,15 @@ Tasks per day over the last 30 days, by creation time, for the strip on the Task
     "interval": "day",
     "timeZone": "America/Santo_Domingo",
     "buckets": [
-      { "from": "2026-11-26T04:00:00.000Z", "to": "2026-11-27T03:59:59.999Z", "unprotected": 2, "failed": 0, "noVerdict": 1, "inProgress": 3, "protected": 6, "completed": 4 }
+      { "from": "2026-11-26T04:00:00.000Z", "to": "2026-11-27T03:59:59.999Z", "unprotected": 2, "failed": 0, "noVerdict": 1, "inProgress": 3, "protected": 6, "completed": 4, "hygieneUnprotected": 1, "hygieneProtected": 2 }
     ]
   }
 }
 ```
 
 - `buckets` are whole local days (a day can be 23 or 25 hours when the clocks change), oldest first, zero-filled; the first starts at or before 30 days ago.
-- A task counts as the Tasks page's run timeline counts it: in progress while pending, assigned, downloading or executing; a security test by its outcome (protected, unprotected, else no verdict); any other task completed when it ended with exit code 0 (or no result), else failed.
+- A task counts as the Tasks page's run timeline counts it: in progress while pending, assigned, downloading or executing; a security test by what it reported (`protected` = blocked, `unprotected` = ran unblocked, else `noVerdict`); any other task completed when it ended with exit code 0 (or no result), else failed. The field names are older than the page's words: they count what the tests reported, not the Analytics verdict.
+- `hygieneUnprotected` and `hygieneProtected` are the part of `unprotected` and `protected` that are cyber-hygiene bundles (not compliant, compliant). They are already included in those two counts; the page draws them apart.
 - A day's `from` and `to`, passed to the grouped list as `from` and `to` with the same `type`, list exactly the tasks it counted. With a `search` the two differ: this endpoint counts the tasks that match, the grouped list shows each matching run whole (within the day), so a search by host name lists that run's other hosts too.
 - Only the part of each result the count needs is read (no output, no cyber-hygiene controls). Not cached.
 
@@ -301,6 +334,7 @@ Breakdown keys:
 |-----|---------|
 | `exit:<code>` | Finished runs that ended with that exit code |
 | `stage:<code>` | Multi-stage runs whose result is decided by a stage with that code |
+| `hygiene:<code>` | Cyber-hygiene bundles that ended compliant (`hygiene:126`) or not compliant (`hygiene:101`). These runs are not under `exit:<code>` |
 | `edr-stopped` | Runs ended by an EDR that stopped the agent |
 | `failed:offline`, `failed:timeout`, `failed:other` | Failed runs, by reason |
 
@@ -312,6 +346,8 @@ The metrics response (`GET /api/agent/admin/metrics`) carries the same keys in
 ```json
 { "key": "exit:126", "outcome": "protected", "code": 126, "name": "ExecutionPrevented", "count": 12 }
 ```
+
+`name` is the exit code's name, except that code `101` is `Ran unblocked` and a `hygiene:` row is `Compliant` or `Not compliant`. `task_outcomes_7d.tests` also carries `hygiene_protected` and `hygiene_unprotected`: the part of `protected` and `unprotected` that are cyber-hygiene bundles.
 
 Pass a row's `key` back as `breakdown` to list the tasks behind its `count`. The type-pill counts (`type_counts`) ignore `breakdown`.
 

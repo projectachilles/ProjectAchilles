@@ -76,7 +76,7 @@ beforeEach(() => {
 describe('the Tasks activity strip', () => {
   it('asks once, for the selected type pill, and draws the bars above the list', async () => {
     renderPage();
-    const bar = await screen.findByRole('button', { name: 'Nov 16: 6 tasks, 2 unprotected, 4 protected' });
+    const bar = await screen.findByRole('button', { name: 'Nov 16: 6 tasks, 2 ran unblocked, 4 blocked' });
 
     expect(activity).toHaveBeenCalledTimes(1);
     expect(activity.mock.calls[0][0]).toEqual({ types: ['execute_test'], search: '' });

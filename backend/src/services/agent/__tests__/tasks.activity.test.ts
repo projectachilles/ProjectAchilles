@@ -86,6 +86,26 @@ describe('getTaskActivity', () => {
     expect(bucket).toMatchObject({ protected: 1, unprotected: 1, noVerdict: 2, inProgress: 1, completed: 1, failed: 1 });
   });
 
+  it('counts cyber-hygiene bundles in the same buckets, and again as their own subset', () => {
+    const day = '2026-11-26T15:00:00.000Z';
+    const hygiene = (id: string, exit: number) => {
+      seed({ id, created: utc(day), exit });
+      testDb.prepare(`UPDATE tasks SET result = json_set(result, '$.bundle_results', json(?)) WHERE id = ?`)
+        .run(JSON.stringify({ bundle_category: 'cyber-hygiene', controls: [{ control_id: 'CH-1', exit_code: 126 }] }), id);
+    };
+    seed({ id: 'u', created: utc(day), exit: 101 });
+    seed({ id: 'p', created: utc(day), exit: 126 });
+    hygiene('h1', 101);
+    hygiene('h2', 101);
+    hygiene('h3', 126);
+    hygiene('h4', 999); // reported neither: no result, and no subset
+
+    const bucket = getTaskActivity({}, TZ, NOW).buckets.find((b) => b.from === '2026-11-26T04:00:00.000Z')!;
+
+    // The totals are what they were: the strip's bars and the list under a bar count the same tasks.
+    expect(bucket).toMatchObject({ unprotected: 3, protected: 2, noVerdict: 1, hygieneUnprotected: 2, hygieneProtected: 1 });
+  });
+
   it('counts a run the EDR stopped by killing the agent as protected, as the run timeline does', () => {
     // A failed task: its result is read too (the EDR reconciliation pass writes edr_terminated into it).
     seed({ id: 'killed', created: '2026-11-26 15:00:00', status: 'failed', exit: null });

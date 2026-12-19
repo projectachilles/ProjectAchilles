@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { testOutcome } from '../testOutcome';
+import { exitMeaning, isHygieneOutcome, testOutcome } from '../testOutcome';
 import type { AgentTask } from '@/types/agent';
 
 type Partial = Pick<AgentTask, 'type' | 'status' | 'result'>;
@@ -11,13 +11,14 @@ const run = (exit_code: number, extra: Record<string, unknown> = {}): Partial =>
 
 describe('testOutcome', () => {
   it.each([
-    [126, 'protected', 'Protected'],
-    [105, 'protected', 'Protected'],
-    [127, 'protected', 'Protected'],
-    [101, 'unprotected', 'Unprotected'],
+    // The labels are what the test reported, never a verdict: Analytics gives that.
+    [126, 'protected', 'Blocked'],
+    [105, 'protected', 'Blocked'],
+    [127, 'protected', 'Blocked'],
+    [101, 'unprotected', 'Ran unblocked'],
     [260, 'not-run', 'Not run'],
-    [999, 'test-error', 'Test error'],
-    [1, 'test-error', 'Test error'],
+    [999, 'test-error', 'Did not complete'],
+    [1, 'test-error', 'Did not complete'],
     [259, 'inconclusive', 'Inconclusive'],
     [0, 'inconclusive', 'Inconclusive'],
     [42, 'inconclusive', 'Inconclusive'],
@@ -31,16 +32,22 @@ describe('testOutcome', () => {
     expect(o?.title).toContain('Agent went offline');
   });
 
-  it('an EDR-killed run (reconciled watchdog failure) is Protected, like campaigns and Analytics', () => {
+  it('never uses a verdict word as a label', () => {
+    const labels = [126, 105, 127, 101, 260, 999, 1, 259, 0, 42].map((code) => testOutcome(run(code))!.label);
+    const hygiene = [126, 101].map((code) => testOutcome(run(code, { bundle_results: { bundle_category: 'cyber-hygiene', controls: [{ control_id: 'C1', exit_code: code }] } }))!.label);
+    for (const label of [...labels, ...hygiene]) expect(label).not.toMatch(/protected|prevented|detected/i);
+  });
+
+  it('an EDR-killed run (reconciled watchdog failure) counts as blocked, and says which EDR stopped it', () => {
     const o = testOutcome({
       ...run(-1, { error: 'Agent went offline during execution', edr_terminated: { vendors: ['crowdstrike', 'defender'], alert_ids: ['a1'] } }),
       status: 'failed',
     });
-    expect(o).toMatchObject({ kind: 'protected', label: 'Protected', tone: 'accent' });
+    expect(o).toMatchObject({ kind: 'protected', label: 'Blocked', tone: 'accent' });
     expect(o?.title).toBe('Stopped by CrowdStrike and Defender: the EDR terminated the agent and the test. Stages not reported.');
   });
 
-  it('only colours Unprotected red; runs that never happened are warnings', () => {
+  it('only colours an unblocked run red; runs that never happened are warnings', () => {
     expect(testOutcome(run(101))?.tone).toBe('danger');
     for (const code of [260, 999]) expect(testOutcome(run(code))?.tone).toBe('warning');
     expect(testOutcome({ ...run(-1), status: 'failed' })?.tone).toBe('warning');
@@ -64,7 +71,7 @@ describe('testOutcome', () => {
     expect(testOutcome({ type: 'execute_test', status: 'executing', result: null })).toBeNull();
   });
 
-  it('a bundle is Protected when any stage was blocked, naming the stage', () => {
+  it('a bundle counts as blocked when any stage was blocked, naming the stage', () => {
     const o = testOutcome(run(999, { bundle_results: { bundle_category: 'intel-driven', controls: [
       { control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }, { control_id: 'S3', exit_code: 999 },
     ] } }));
@@ -72,19 +79,55 @@ describe('testOutcome', () => {
     expect(o?.title).toContain('stage 2 (S2)');
   });
 
-  it('a bundle with no blocked stage but one that ran is Unprotected', () => {
+  it('a bundle with no blocked stage but one that ran is an unblocked run', () => {
     const o = testOutcome(run(1, { bundle_results: { bundle_category: 'intel-driven', controls: [
       { control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 0, skipped: true },
     ] } }));
-    expect(o).toMatchObject({ kind: 'unprotected' });
+    expect(o).toMatchObject({ kind: 'unprotected', label: 'Ran unblocked' });
+  });
+
+  it('says what each stage reported, so a stage that did not complete is not read as one that ran', () => {
+    const o = testOutcome(run(999, { bundle_results: { bundle_category: 'intel-driven', controls: [
+      { control_id: 'T1105', exit_code: 101 }, { control_id: 'T1572', exit_code: 999 }, { control_id: 'T1005', exit_code: 0, skipped: true },
+    ] } }));
+    expect(o?.title).toBe('Stage 1 ran unblocked. Stage 2 did not complete, cause not established. Stage 3 skipped.');
+  });
+
+  it('counts the stages of a long chain in place of naming each', () => {
+    const controls = Array.from({ length: 7 }, (_, i) => ({ control_id: `S${i + 1}`, exit_code: i < 2 ? 101 : 999 }));
+    const o = testOutcome(run(999, { bundle_results: { bundle_category: 'intel-driven', controls } }));
+    expect(o?.title).toBe('2 of 7 stages ran without being blocked.');
   });
 
   it('a cyber-hygiene bundle follows its overall exit code and reports compliance', () => {
     const o = testOutcome(run(126, { bundle_results: { bundle_category: 'cyber-hygiene', controls: [
       { control_id: 'C1', exit_code: 126, compliant: true }, { control_id: 'C2', exit_code: 101, compliant: false },
     ] } }));
-    expect(o).toMatchObject({ kind: 'protected' });
+    expect(o).toMatchObject({ kind: 'protected', label: 'Compliant' });
     expect(o?.title).toContain('1 of 2 controls compliant');
+  });
+
+  it('words a cyber-hygiene bundle as compliant or not: nothing in it is blocked or runs', () => {
+    const hygiene = (code: number) => testOutcome(run(code, { bundle_results: { bundle_category: 'cyber-hygiene', controls: [
+      { control_id: 'C1', exit_code: 126, compliant: true }, { control_id: 'C2', exit_code: 101, compliant: false },
+    ] } }));
+    expect(hygiene(101)).toMatchObject({ kind: 'unprotected', label: 'Not compliant', tone: 'danger' });
+    expect(hygiene(101)?.title).toBe('1 of 2 controls compliant. Exit 101: not every control is compliant.');
+    expect(hygiene(126)?.title).toBe('1 of 2 controls compliant. Exit 126: every control is compliant.');
+    // The list's light result carries counts in place of the controls; a bundle with no controls carries neither.
+    const light = testOutcome(run(101, { summary: true, bundle_results: { bundle_category: 'cyber-hygiene', control_counts: { evaluated: 48, compliant: 41 } } }));
+    expect(light).toMatchObject({ label: 'Not compliant' });
+    expect(light?.title).toBe('41 of 48 controls compliant. Exit 101: not every control is compliant.');
+    const bare = testOutcome(run(101, { bundle_results: { bundle_category: 'cyber-hygiene' } }));
+    expect(bare).toMatchObject({ kind: 'unprotected', label: 'Not compliant' });
+    expect(bare?.title).toBe('Exit 101: not every control is compliant.');
+    // One that reported neither is worded like any other test.
+    expect(hygiene(999)).toMatchObject({ kind: 'test-error', label: 'Did not complete' });
+    expect(exitMeaning(run(101, { bundle_results: { bundle_category: 'cyber-hygiene' } }).result!)).toBe('not every control is compliant');
+    expect(exitMeaning(run(101).result!)).toBe('attack ran unblocked');
+    expect(isHygieneOutcome(run(101, { bundle_results: { bundle_category: 'cyber-hygiene' } }))).toBe(true);
+    expect(isHygieneOutcome(run(999, { bundle_results: { bundle_category: 'cyber-hygiene' } }))).toBe(false);
+    expect(isHygieneOutcome(run(101))).toBe(false);
   });
 });
 

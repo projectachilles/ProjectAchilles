@@ -26,6 +26,7 @@ import type {
   FleetHealthMetrics,
   TaskType,
   TaskActivityResponse,
+  TaskVerdict,
 } from '@/types/agent';
 
 export const agentApi = {
@@ -194,6 +195,12 @@ export const agentApi = {
 
   async getTask(taskId: string): Promise<AgentTask> {
     const response = await apiClient.get(`/agent/admin/tasks/${taskId}`);
+    return response.data.data;
+  },
+
+  /** The verdict of a finished test task by the rule Analytics shares; null when it has none. */
+  async getTaskVerdict(taskId: string): Promise<TaskVerdict | null> {
+    const response = await apiClient.get(`/agent/admin/tasks/${taskId}/verdict`);
     return response.data.data;
   },
 

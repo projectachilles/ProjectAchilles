@@ -76,8 +76,8 @@ describe('RunEntry, named form (up to 8 tasks)', () => {
     expect(screen.getByRole('group', { name: /^LockBit Chain, / })).toBeInTheDocument();
     expect(screen.getAllByText('LockBit Chain')).toHaveLength(1);
     expect(marks(container)).toHaveLength(4);
-    expect(screen.getAllByRole('button', { name: /^HOST-\d: Protected$/ })).toHaveLength(4);
-    expect(screen.getAllByRole('img', { name: 'Stage 1 not blocked, stage 2 blocked' })).toHaveLength(4);
+    expect(screen.getAllByRole('button', { name: /^HOST-\d: Blocked$/ })).toHaveLength(4);
+    expect(screen.getAllByRole('img', { name: 'Stage 1 ran unblocked, stage 2 blocked' })).toHaveLength(4);
     expect(screen.getByText('HOST-3')).toBeInTheDocument();
   });
 
@@ -91,7 +91,7 @@ describe('RunEntry, named form (up to 8 tasks)', () => {
         task(4, { type: 'execute_command', payload: cmd, status: 'failed', result: { ...baseResult, exit_code: 1 } }),
       ]),
     );
-    expect(screen.getByRole('button', { name: 'HOST-1: Protected' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'HOST-1: Blocked' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'HOST-2: Executing' })).toHaveTextContent('executing…');
     expect(screen.getByRole('button', { name: 'HOST-3: Completed, exit 0' })).toHaveTextContent('✓ exit 0');
     expect(screen.getByRole('button', { name: 'HOST-4: Failed, exit 1' })).toHaveTextContent('✕ exit 1');
@@ -124,9 +124,9 @@ describe('RunEntry, squares form (9 to 80 tasks)', () => {
     const { container } = setup(group(tasks));
     expect(marks(container)).toHaveLength(22);
     expect(screen.queryByText('HOST-5')).toBeNull();
-    expect(screen.getByRole('button', { name: 'HOST-2: Unprotected' })).toBeInTheDocument();
-    expect(screen.getByText('3 unprotected')).toBeInTheDocument();
-    expect(screen.getByText('19 protected')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'HOST-2: Ran unblocked' })).toBeInTheDocument();
+    expect(screen.getByText('3 ran unblocked')).toBeInTheDocument();
+    expect(screen.getByText('19 blocked')).toBeInTheDocument();
     expect(screen.getByText('22 agents')).toBeInTheDocument();
   });
 });
@@ -137,15 +137,15 @@ describe('RunEntry, bar form (more than 80 tasks)', () => {
   it('draws a bar and no marks until a segment is opened', async () => {
     const { container } = setup(group(tasks));
     expect(marks(container)).toHaveLength(0);
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
     const rows = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(rows).toHaveLength(HOST_LIST_PAGE);
-    for (const row of rows) expect(row).toHaveTextContent('Unprotected');
+    for (const row of rows) expect(row).toHaveTextContent('Ran unblocked');
   });
 
   it('reveals more rows on "Show n more"', async () => {
     setup(group(tasks));
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
     await userEvent.click(screen.getByRole('button', { name: 'Show 12 more' }));
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(20);
     expect(screen.queryByRole('button', { name: /^Show \d+ more$/ })).toBeNull();
@@ -153,8 +153,8 @@ describe('RunEntry, bar form (more than 80 tasks)', () => {
 
   it('closes the list when its open segment is clicked again', async () => {
     setup(group(tasks));
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
     expect(screen.queryByRole('list')).toBeNull();
   });
 });
@@ -177,9 +177,9 @@ describe('RunEntry host list', () => {
     setup(group([task(1), unprotected(2), task(3)]));
     await userEvent.click(screen.getByRole('button', { name: 'Show hosts' }));
     expect(screen.getByRole('button', { name: 'All 3' })).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(screen.getByRole('button', { name: '2 protected' }));
+    await userEvent.click(screen.getByRole('button', { name: '2 blocked' }));
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(2);
-    expect(screen.getByRole('button', { name: '2 protected' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '2 blocked' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('has no row checkboxes when tasks cannot be selected', async () => {
@@ -191,11 +191,11 @@ describe('RunEntry host list', () => {
   it('stays open on the same segment when the run is refreshed with new data', async () => {
     const before = many(81, (n) => (n <= 20 ? unprotected(n) : task(n)));
     const { rerender, onSelectTask } = setup(group(before));
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
     const after = [...before, unprotected(82)];
     rerender(<RunEntry group={group(after)} selectedTaskId={null} onSelectTask={onSelectTask} checkedTaskIds={[]} />);
-    expect(screen.getByRole('button', { name: '21 unprotected' })).toHaveAttribute('aria-pressed', 'true');
-    expect(within(screen.getByRole('list')).getAllByRole('listitem')[0]).toHaveTextContent('Unprotected');
+    expect(screen.getByRole('button', { name: '21 ran unblocked' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByRole('list')).getAllByRole('listitem')[0]).toHaveTextContent('Ran unblocked');
   });
 });
 
@@ -215,14 +215,14 @@ describe('RunEntry host list when its segment empties', () => {
 describe('RunEntry selection', () => {
   it('selects a task from a pill, a square and a list row, and marks the selected one', async () => {
     const named = setup(group([task(1), task(2)]), { selectedTaskId: 't2' });
-    await userEvent.click(screen.getByRole('button', { name: 'HOST-1: Protected' }));
+    await userEvent.click(screen.getByRole('button', { name: 'HOST-1: Blocked' }));
     expect(named.onSelectTask).toHaveBeenCalledWith('t1');
-    expect(screen.getByRole('button', { name: 'HOST-2: Protected' })).toHaveAttribute('aria-current', 'true');
-    expect(screen.getByRole('button', { name: 'HOST-1: Protected' })).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('button', { name: 'HOST-2: Blocked' })).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('button', { name: 'HOST-1: Blocked' })).not.toHaveAttribute('aria-current');
     named.unmount();
 
     const squares = setup(group(many(9)));
-    await userEvent.click(screen.getByRole('button', { name: 'HOST-9: Protected' }));
+    await userEvent.click(screen.getByRole('button', { name: 'HOST-9: Blocked' }));
     expect(squares.onSelectTask).toHaveBeenCalledWith('t9');
     await userEvent.click(screen.getByRole('button', { name: 'Show hosts' }));
     await userEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[0]);
@@ -326,8 +326,8 @@ describe('RunEntry edge cases', () => {
       group([task(1), task('1-retry', { agent_id: 'agent-1', agent_hostname: 'HOST-1' }), task(3, { agent_hostname: null })]),
     );
     expect(marks(container)).toHaveLength(3);
-    expect(screen.getAllByRole('button', { name: 'HOST-1: Protected' })).toHaveLength(2);
-    expect(screen.getByRole('button', { name: '—: Protected' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'HOST-1: Blocked' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '—: Blocked' })).toBeInTheDocument();
     expect(errors).not.toHaveBeenCalled();
   });
 

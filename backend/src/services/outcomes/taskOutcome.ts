@@ -61,11 +61,27 @@ export function taskBucket(task: { type: TaskType; status: TaskStatus; result: T
   return task.status === 'completed' && (!task.result || task.result.exit_code === 0) ? 'completed' : 'failed';
 }
 
+/** A result of a cyber-hygiene bundle: its controls are compliance checks, so it is worded as compliant or not. */
+export function isHygieneResult(result: TaskResult | null | undefined): boolean {
+  return result?.bundle_results?.bundle_category === 'cyber-hygiene';
+}
+
+/**
+ * Whether a finished task counts in the cyber-hygiene part of its bucket: a hygiene bundle whose
+ * exit code says compliant (the protected bucket) or not compliant (the unprotected bucket). The
+ * Tasks page words these apart from attack tests; the buckets themselves do not change.
+ */
+export function isHygieneOutcome(task: { type: TaskType; status: TaskStatus; result: TaskResult | null }): boolean {
+  if (task.type !== 'execute_test' || task.status !== 'completed' || !isHygieneResult(task.result)) return false;
+  const kind = classifyTaskOutcome(task);
+  return kind === 'protected' || kind === 'unprotected';
+}
+
 export const OFFLINE_ERROR = 'Agent went offline during execution';
 export const TIMEOUT_ERROR = 'Task exceeded execution timeout';
 
 export type TaskBreakdownKey = string;
-export const TASK_BREAKDOWN_KEY_RE = /^(exit:-?\d{1,10}|stage:-?\d{1,10}|edr-stopped|failed:(offline|timeout|other))$/;
+export const TASK_BREAKDOWN_KEY_RE = /^(exit:-?\d{1,10}|stage:-?\d{1,10}|hygiene:-?\d{1,10}|edr-stopped|failed:(offline|timeout|other))$/;
 
 /** SQL for "finished in the last 7 days"; pass a table alias when joining tables that also have `status`. */
 export function outcomeWindowSql(alias?: string): string {
@@ -163,6 +179,9 @@ export function taskBreakdown(task: { type: TaskType; status: TaskStatus; result
     return { key: 'failed:other', outcome };
   }
   if (!result) return null;
+  // A hygiene bundle's compliant / not compliant result has its own key, so it is never
+  // listed or counted with an attack test that ended on the same exit code.
+  if (isHygieneOutcome(task)) return { key: `hygiene:${result.exit_code}`, outcome };
 
   const bundle = result.bundle_results;
   const controls = Array.isArray(bundle?.controls)
@@ -187,10 +206,13 @@ export function breakdownLabel(key: TaskBreakdownKey): { code: number | null; na
     case 'failed:timeout': return { code: null, name: 'Timeout' };
     case 'failed:other': return { code: null, name: 'Other failure' };
   }
-  const m = /^(exit|stage):(-?\d+)$/.exec(key);
+  const m = /^(exit|stage|hygiene):(-?\d+)$/.exec(key);
   if (!m) return { code: null, name: key };
   const code = Number(m[2]);
-  let name = resolveErrorName(code);
+  if (m[1] === 'hygiene') return { code, name: code === 101 ? 'Not compliant' : 'Compliant' };
+  // The Tasks page says what the test reported: exit 101 is the attack running unblocked. The
+  // word for the verdict (which also weighs the EDR's alerts) is Analytics' to give.
+  let name = code === 101 ? 'Ran unblocked' : resolveErrorName(code);
   if (m[1] === 'stage') name += code === 101 ? ' · stage ran' : ' · stage blocked';
   return { code, name };
 }

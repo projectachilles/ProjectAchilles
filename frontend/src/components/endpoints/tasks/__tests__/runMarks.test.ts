@@ -4,6 +4,7 @@ import type { TaskGroup } from '@/types/agent';
 import {
   BUCKET_META,
   BUCKET_ORDER,
+  bucketLabel,
   bucketSegments,
   compareWorstFirst,
   findRun,
@@ -64,12 +65,28 @@ describe('BUCKET_ORDER', () => {
 describe('bucketSegments', () => {
   it('counts tasks per bucket, in BUCKET_ORDER, leaving empty buckets out', () => {
     const segments = bucketSegments([prot, unprot, unprot2, running]);
-    expect(segments[0]).toEqual({ key: 'unprotected', label: 'unprotected', tone: 'danger', count: 2 });
+    expect(segments[0]).toEqual({ key: 'unprotected', label: 'ran unblocked', tone: 'danger', count: 2 });
     expect(segments.slice(1)).toEqual(
       BUCKET_ORDER.filter((b) => b === 'in-progress' || b === 'protected').map((b) => ({
         key: b, label: BUCKET_META[b].label, tone: BUCKET_META[b].tone, count: 1,
       })),
     );
+  });
+
+  it('words a cyber-hygiene run as compliant or not, and a run of both kinds with both', () => {
+    const hygiene = (id: string, exit_code: number) =>
+      task(id, { result: { ...task(id).result!, exit_code, bundle_results: { bundle_category: 'cyber-hygiene', controls: [] } } as AgentTask['result'] });
+    expect(bucketSegments([hygiene('h1', 101), hygiene('h2', 126)]).map((s) => [s.key, s.label])).toEqual([
+      ['unprotected', 'not compliant'],
+      ['protected', 'compliant'],
+    ]);
+    // The keys stay the buckets: a chip still filters the host list by bucket.
+    expect(bucketSegments([hygiene('h1', 101), unprot]).map((s) => [s.key, s.label, s.count])).toEqual([
+      ['unprotected', 'ran unblocked or not compliant', 2],
+    ]);
+    expect(bucketLabel('no-verdict', 3, 0)).toBe('no result');
+    expect(bucketLabel('unprotected', 2, 0)).toBe('ran unblocked');
+    expect(bucketLabel('protected', 2, 2)).toBe('compliant');
   });
 
   it('is empty for no tasks', () => {
@@ -161,7 +178,7 @@ describe('taskMarkTone', () => {
   it('is the tone of the test outcome, the same colour as the detail badge', () => {
     expect(taskMarkTone(prot)).toBe('accent');
     expect(taskMarkTone(unprot)).toBe('danger');
-    expect(taskMarkTone(withExit('e', 999))).toBe('warning'); // test error
+    expect(taskMarkTone(withExit('e', 999))).toBe('warning'); // did not complete
     expect(taskMarkTone(withExit('i', 0))).toBe('muted'); // inconclusive: grey, not amber
   });
 

@@ -367,6 +367,7 @@ async function startServer() {
       activityStrip: true,
       scoreMovement: true,
       testRunRecency: true,
+      taskVerdict: true,
       about: true,
       platform: 'docker',
     });

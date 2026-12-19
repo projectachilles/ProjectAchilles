@@ -1,7 +1,7 @@
 import { getDatabase } from './database.js';
 import { taskListConditions } from './tasks.service.js';
 import { activityBuckets, bucketIndexOf } from '../analytics/activityBuckets.js';
-import { bucketResultSql, parseOutcomeResult, taskBucket, type TaskBucket } from '../outcomes/taskOutcome.js';
+import { bucketResultSql, isHygieneOutcome, parseOutcomeResult, taskBucket, type TaskBucket } from '../outcomes/taskOutcome.js';
 import { parseSqliteUtc } from '../edr/agent-kill-evidence.js';
 import type { TaskStatus, TaskType } from '../../types/agent.js';
 
@@ -18,6 +18,10 @@ export interface TaskActivityBucket {
   inProgress: number;
   protected: number;
   completed: number;
+  /** Subset of `protected`: cyber-hygiene bundles that reported compliant. */
+  hygieneProtected: number;
+  /** Subset of `unprotected`: cyber-hygiene bundles that reported not compliant. */
+  hygieneUnprotected: number;
 }
 
 export interface TaskActivityResponse {
@@ -34,7 +38,7 @@ export interface TaskActivityFilters {
   search?: string;
 }
 
-const FIELD: Record<TaskBucket, Exclude<keyof TaskActivityBucket, 'from' | 'to'>> = {
+const FIELD: Record<TaskBucket, Exclude<keyof TaskActivityBucket, 'from' | 'to' | 'hygieneProtected' | 'hygieneUnprotected'>> = {
   unprotected: 'unprotected',
   failed: 'failed',
   'no-verdict': 'noVerdict',
@@ -67,6 +71,7 @@ export function getTaskActivity(filters: TaskActivityFilters, tz: string, nowMs 
     from: new Date(b.from).toISOString(),
     to: new Date(b.to).toISOString(),
     unprotected: 0, failed: 0, noVerdict: 0, inProgress: 0, protected: 0, completed: 0,
+    hygieneProtected: 0, hygieneUnprotected: 0,
   }));
   if (bounds.length > 0) {
     const { conditions, params } = taskListConditions({
@@ -89,7 +94,10 @@ export function getTaskActivity(filters: TaskActivityFilters, tz: string, nowMs 
     for (const row of rows) {
       const i = bucketIndexOf(bounds, parseSqliteUtc(row.created_at));
       if (i < 0) continue;
-      counts[i][FIELD[taskBucket({ type: row.type, status: row.status, result: parseOutcomeResult(row.result) })]]++;
+      const task = { type: row.type, status: row.status, result: parseOutcomeResult(row.result) };
+      const bucket = taskBucket(task);
+      counts[i][FIELD[bucket]]++;
+      if (isHygieneOutcome(task)) counts[i][bucket === 'protected' ? 'hygieneProtected' : 'hygieneUnprotected']++;
     }
   }
 

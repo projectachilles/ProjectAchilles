@@ -7,8 +7,8 @@ import type { AgentMetrics, TaskOutcomes7d } from '@/types/agent';
 
 const breakdown = [
   { key: 'p1', outcome: 'protected' as const, code: 126, name: 'Quarantined', count: 38 },
-  { key: 'stage:101', outcome: 'unprotected' as const, code: 101, name: 'Unprotected · stage ran', count: 20 },
-  { key: 'exit:101', outcome: 'unprotected' as const, code: 101, name: 'Unprotected', count: 16 },
+  { key: 'stage:101', outcome: 'unprotected' as const, code: 101, name: 'Ran unblocked · stage ran', count: 20 },
+  { key: 'exit:101', outcome: 'unprotected' as const, code: 101, name: 'Ran unblocked', count: 16 },
   { key: 'n1', outcome: 'not-run' as const, code: null, name: 'Agent offline', count: 6 },
   { key: 'r1', outcome: 'run-failed' as const, code: 1, name: 'Run failed', count: 10 },
   { key: 'i1', outcome: 'inconclusive' as const, code: null, name: 'Unclear', count: 2 },
@@ -28,17 +28,17 @@ describe('TaskStatLine', () => {
   it('shows the four values', () => {
     render(<TaskStatLine tiles={taskTiles(metrics(outcomes))} outcomes={outcomes} />);
     expect(screen.getByText('last 7 days')).toBeInTheDocument();
-    for (const [v, l] of [['38', 'protected'], ['36', 'unprotected'], ['18', 'no verdict'], ['0', 'in progress']]) {
+    for (const [v, l] of [['38', 'blocked'], ['36', 'ran unblocked'], ['18', 'no result'], ['0', 'in progress']]) {
       expect(screen.getByText(v)).toBeInTheDocument();
       expect(screen.getByText(l)).toBeInTheDocument();
     }
   });
 
-  it('opens the no-verdict menu and reports the chosen row', async () => {
+  it('opens the no-result menu and reports the chosen row', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<TaskStatLine tiles={taskTiles(metrics(outcomes))} outcomes={outcomes} onSelectBreakdown={onSelect} />);
-    await user.click(screen.getByRole('button', { name: 'Show breakdown of 18 no verdict' }));
+    await user.click(screen.getByRole('button', { name: 'Show breakdown of 18 no result' }));
     expect(screen.getByText('Click a row to filter the list · Esc to close')).toBeInTheDocument();
     await user.click(await screen.findByText('Agent offline'));
     expect(onSelect).toHaveBeenCalledWith(breakdown[3], 'no-verdict');
@@ -47,7 +47,7 @@ describe('TaskStatLine', () => {
   it('groups the menu and colours inconclusive bars faint, others warning', async () => {
     const user = userEvent.setup();
     render(<TaskStatLine tiles={taskTiles(metrics(outcomes))} outcomes={outcomes} />);
-    await user.click(screen.getByRole('button', { name: 'Show breakdown of 18 no verdict' }));
+    await user.click(screen.getByRole('button', { name: 'Show breakdown of 18 no result' }));
     const menu = await screen.findByRole('menu');
     expect(menu.querySelectorAll('[data-slot="dropdown-menu-group"]').length).toBeGreaterThan(1);
     const bar = (name: string) =>
@@ -56,34 +56,34 @@ describe('TaskStatLine', () => {
     expect(bar('Agent offline').className).toContain('bg-warning');
   });
 
-  it('opens the unprotected menu with danger bars and reports the chosen row', async () => {
+  it('opens the ran-unblocked menu with danger bars and reports the chosen row', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<TaskStatLine tiles={taskTiles(metrics(outcomes))} outcomes={outcomes} onSelectBreakdown={onSelect} />);
-    await user.click(screen.getByRole('button', { name: 'Show breakdown of 36 unprotected' }));
+    await user.click(screen.getByRole('button', { name: 'Show breakdown of 36 ran unblocked' }));
     const menu = await screen.findByRole('menu');
-    // One untitled group, like Protected.
+    // One untitled group, like Blocked.
     expect(menu.querySelectorAll('[data-slot="dropdown-menu-group"]')).toHaveLength(1);
-    const item = screen.getByText('Unprotected · stage ran').closest('[role="menuitem"]')!;
+    const item = screen.getByText('Ran unblocked · stage ran').closest('[role="menuitem"]')!;
     expect(item.querySelector('span[aria-hidden] > span')!.className).toContain('bg-danger');
     expect(screen.queryByText('Agent offline')).toBeNull();
     await user.click(item);
     expect(onSelect).toHaveBeenCalledWith(breakdown[1], 'unprotected');
   });
 
-  it('Protected, Unprotected and No verdict are triggers; In progress is not', () => {
+  it('Blocked, Ran unblocked and No result are triggers; In progress is not', () => {
     render(<TaskStatLine tiles={taskTiles(metrics(outcomes))} outcomes={outcomes} />);
     expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Show breakdown of 38 protected',
-      'Show breakdown of 36 unprotected',
-      'Show breakdown of 18 no verdict',
+      'Show breakdown of 38 blocked',
+      'Show breakdown of 36 ran unblocked',
+      'Show breakdown of 18 no result',
     ]);
   });
 
   it('a zero count is not a trigger', () => {
     const o = { ...outcomes, tests: { ...outcomes.tests, unprotected: 0 }, breakdown: breakdown.filter((r) => r.outcome !== 'unprotected') };
     render(<TaskStatLine tiles={taskTiles(metrics(o))} outcomes={o} />);
-    expect(screen.queryByRole('button', { name: /unprotected/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /ran unblocked/ })).toBeNull();
   });
 
   it('has no triggers without a breakdown', () => {

@@ -12,7 +12,7 @@ vi.mock('@/hooks/usePolling', () => ({
   usePolling: (callback: () => void, intervalMs: number) => { polls.set(intervalMs, callback); },
 }));
 
-const { TaskActivity } = await import('../TaskActivity');
+const { TaskActivity, daySegments } = await import('../TaskActivity');
 
 const DAY = 86_400_000;
 const START = Date.parse('2026-11-10T00:00:00.000Z');
@@ -29,12 +29,13 @@ function answer(byDay: Record<number, Counts>): TaskActivityResponse {
     })),
   };
 }
-const BUSY = answer({
+const BUSY_DAYS: Record<number, Counts> = {
   11: { protected: 5 },
   13: { completed: 2 },
   16: { unprotected: 2, failed: 1, noVerdict: 1, inProgress: 3, protected: 6, completed: 4 },
   18: { inProgress: 1 },
-});
+};
+const BUSY = answer(BUSY_DAYS);
 
 function setup(props: Partial<React.ComponentProps<typeof TaskActivity>> = {}) {
   const onSelect = vi.fn();
@@ -95,7 +96,7 @@ describe('what it asks', () => {
 describe('what it draws', () => {
   it('counts tasks, coloured as the run timeline colours them, worst at the bottom', async () => {
     setup();
-    const bar = await screen.findByRole('button', { name: 'Nov 16: 17 tasks, 2 unprotected, 1 failed, 1 no verdict, 3 in progress, 6 protected, 4 completed' });
+    const bar = await screen.findByRole('button', { name: 'Nov 16: 17 tasks, 2 ran unblocked, 1 failed, 1 no result, 3 in progress, 6 blocked, 4 completed' });
 
     const segments = within(bar).getAllByTestId('activity-segment');
     expect(segments.map((s) => s.getAttribute('data-segment'))).toEqual(['unprotected', 'failed', 'no-verdict', 'in-progress', 'protected', 'completed']);
@@ -103,6 +104,30 @@ describe('what it draws', () => {
     expect(segments[2]).toHaveClass('bg-warning');
     expect(segments[3]).toHaveClass('bg-info');
     expect(segments[4]).toHaveClass('bg-accent');
+  });
+
+  it('counts cyber-hygiene bundles apart, in the same colour, once any day has one', async () => {
+    getTaskActivity.mockResolvedValue(answer({
+      ...BUSY_DAYS,
+      16: { unprotected: 7, hygieneUnprotected: 5, protected: 6, hygieneProtected: 2 },
+    }));
+    setup();
+    // "Ran unblocked" never counts a bundle that is not compliant: 7 - 5.
+    const bar = await screen.findByRole('button', { name: 'Nov 16: 13 tasks, 2 ran unblocked, 5 not compliant, 4 blocked, 2 compliant' });
+
+    const segments = within(bar).getAllByTestId('activity-segment');
+    expect(segments.map((s) => s.getAttribute('data-segment'))).toEqual(['unprotected', 'unprotected-hygiene', 'protected', 'protected-hygiene']);
+    expect(segments[1]).toHaveClass('bg-danger');
+    expect(segments[3]).toHaveClass('bg-accent');
+    // A day with none of them reads as before.
+    expect(screen.getByRole('button', { name: 'Nov 11: 5 tasks, 5 blocked' })).toBeInTheDocument();
+  });
+
+  it('never counts more hygiene bundles than the bucket holds', () => {
+    const day = { ...answer({}).buckets[0], unprotected: 2, hygieneUnprotected: 9 };
+    expect(daySegments(day, true).filter((s) => s.key.startsWith('unprotected')).map((s) => s.count)).toEqual([0, 2]);
+    // Without a hygiene bundle in the 30 days the segments are the six buckets.
+    expect(daySegments(day, false)).toHaveLength(6);
   });
 
   it('passes the selection through, both ways', async () => {

@@ -221,8 +221,8 @@ describe('buildCadence run activity with 7-day outcomes', () => {
     expect(v.taskActivity).toEqual({
       label: 'Runs · 7d',
       parts: [
-        { text: '4 with a verdict', tone: 'accent' },
-        { text: '3 no verdict', tone: 'warning' },
+        { text: '4 with a result', tone: 'accent' },
+        { text: '3 no result', tone: 'warning' },
         { text: '1 running', tone: 'info' },
       ],
     });

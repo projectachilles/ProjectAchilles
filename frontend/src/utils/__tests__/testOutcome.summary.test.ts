@@ -111,14 +111,14 @@ describe('verdicts from a light result', () => {
   it('reads counts only from a light result: a whole result is judged as before', () => {
     const counts = { evaluated: 3, compliant: 2 };
     const whole = { type: 'execute_test', status: 'completed', result: result({ exit_code: 126, bundle_results: { bundle_category: 'cyber-hygiene', control_counts: counts } }) } as AgentTask;
-    expect(testOutcome(whole)!.title).toBe('Exit 126: execution prevented.');
+    expect(testOutcome(whole)!.title).toBe('Exit 126: every control is compliant.');
     expect(testOutcome({ ...whole, result: { ...whole.result!, summary: true } })!.title).toMatch(/^2 of 3 controls compliant\./);
   });
 
   it('ignores counts that are not numbers', () => {
     for (const control_counts of [{ evaluated: '3', compliant: 2 }, { evaluated: 3 }, 'nope', null]) {
       const light = { type: 'execute_test', status: 'completed', result: { summary: true, exit_code: 126, bundle_results: { bundle_category: 'cyber-hygiene', control_counts } } } as unknown as AgentTask;
-      expect(testOutcome(light)!.title).toBe('Exit 126: execution prevented.');
+      expect(testOutcome(light)!.title).toBe('Exit 126: every control is compliant.');
     }
   });
 });

@@ -478,7 +478,7 @@ cover the last 2 days.
 The task database keeps the agent's raw result, so these places still show the
 run as **Not run** (exit 260) after Analytics shows Protected:
 
-- the Tasks page, its task rows and its 7-day outcome line;
+- the Tasks page, its task rows and its 7-day outcome line (the task's detail panel shows the **Protected** verdict under it);
 - the pre-execution **Finished** email, when it is sent before the next EDR
   poll reconciles the run. Unlike an EDR-killed run, nothing holds the email
   back for a `260`.

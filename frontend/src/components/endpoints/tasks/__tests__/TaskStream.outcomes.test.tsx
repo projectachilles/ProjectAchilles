@@ -33,27 +33,27 @@ const group: TaskGroup = {
 };
 
 describe('TaskStream test outcomes', () => {
-  it('labels exit 126 Protected in the pane, never Failed', () => {
+  it('labels exit 126 Blocked in the pane, never Failed', () => {
     render(<TaskStream groups={[group]} loading={false} />);
     expect(screen.queryByText('Failed')).toBeNull();
-    expect(screen.getAllByText('Protected').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Blocked').length).toBeGreaterThan(0);
     expect(screen.getByText(/execution prevented/)).toBeTruthy();
   });
 
   it('names each mark by its host and outcome', () => {
     render(<TaskStream groups={[group]} loading={false} />);
-    for (const name of ['HOST-a: Protected', 'HOST-b: Run failed', 'HOST-c: Test error', 'HOST-d: Not run']) {
+    for (const name of ['HOST-a: Blocked', 'HOST-b: Run failed', 'HOST-c: Did not complete', 'HOST-d: Not run']) {
       expect(screen.getByRole('button', { name })).toBeTruthy();
     }
   });
 
-  it('counts the run by outcome: 1 protected, 3 that produced no verdict, nothing "failed"', async () => {
+  it('counts the run by outcome: 1 blocked, 3 with no result, nothing "failed"', async () => {
     const { default: userEvent } = await import('@testing-library/user-event');
     render(<TaskStream groups={[group]} loading={false} />);
     await userEvent.click(screen.getByRole('button', { name: 'Show hosts' }));
     const list = screen.getByRole('list').parentElement!;
-    expect(within(list).getByRole('button', { name: '1 protected' })).toBeTruthy();
-    expect(within(list).getByRole('button', { name: '3 no verdict' })).toBeTruthy();
+    expect(within(list).getByRole('button', { name: '1 blocked' })).toBeTruthy();
+    expect(within(list).getByRole('button', { name: '3 no result' })).toBeTruthy();
     expect(within(list).queryByRole('button', { name: /^\d+ failed$/ })).toBeNull(); // no count of "failed": a test that did not run is not a failure
   });
 });
@@ -71,13 +71,15 @@ describe('TaskStream bundle verdict vs final exit', () => {
   };
   const one: TaskGroup = { ...group, batch_id: 'b2', tasks: [bundle], agent_count: 1, status_counts: { completed: 1 } };
 
-  it('labels the exit "Final exit", leaves it uncoloured, and states the stage verdict', () => {
+  it('labels the exit "Final exit", leaves it uncoloured, and says what each stage reported', () => {
     render(<TaskStream groups={[one]} loading={false} />);
     expect(screen.getByText('Final exit')).toBeTruthy();
     expect(screen.queryByText('Exit code')).toBeNull();
-    const exit = screen.getByText(/did not complete, cause not established/).parentElement!;
+    const exit = screen.getByText(/^· did not complete, cause not established|^did not complete, cause not established/).parentElement!;
     expect(exit.className).not.toContain('text-danger');
-    expect(screen.getByText('3 of 4 stages ran without being blocked.')).toBeTruthy();
+    expect(screen.getByText(
+      'Stage 1 ran unblocked. Stage 2 ran unblocked. Stage 3 ran unblocked. Stage 4 did not complete, cause not established. Stage 5 skipped.',
+    )).toBeTruthy();
   });
 
   it('keeps "Exit code" and no reason line when the exit code is the verdict', () => {

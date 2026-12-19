@@ -258,7 +258,26 @@ export interface TaskActivityResponse {
     inProgress: number;
     protected: number;
     completed: number;
+    /** Subset of `protected`: cyber-hygiene bundles that reported compliant. Absent on older backends. */
+    hygieneProtected?: number;
+    /** Subset of `unprotected`: cyber-hygiene bundles that reported not compliant. Absent on older backends. */
+    hygieneUnprotected?: number;
   }>;
+}
+
+/** The verdict of a finished test task by the rule Analytics shares (GET /agent/admin/tasks/:id/verdict). */
+export interface TaskVerdict {
+  state: 'protected' | 'prevented' | 'detected' | 'unprotected' | 'error';
+  reason: string;
+  /** "Defender: alert raised", "unavailable", or null when no EDR said anything. */
+  edr: string | null;
+  /** Anything but `ok` means exit codes alone decided. */
+  edr_status: 'ok' | 'unavailable' | 'not_configured';
+  /** The result's documents were found, so the EDR's alerts were weighed. */
+  in_analytics: boolean;
+  /** This run's key in the Executions list, when its documents were found. */
+  run_key: string | null;
+  hostname: string | null;
 }
 
 export interface TaskOutcomes7d {
@@ -267,6 +286,10 @@ export interface TaskOutcomes7d {
     /** Subset of protected: runs the EDR stopped by killing the agent. */
     edr_stopped: number;
     unprotected: number;
+    /** Subset of protected: cyber-hygiene bundles that reported compliant. Absent on older backends. */
+    hygiene_protected?: number;
+    /** Subset of unprotected: cyber-hygiene bundles that reported not compliant. Absent on older backends. */
+    hygiene_unprotected?: number;
     not_run: number;
     run_failed: number;
     test_error: number;
