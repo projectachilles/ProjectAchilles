@@ -1,0 +1,57 @@
+{
+  "id": "dns-failure-no-alert",
+  "title": "A single-binary test cannot resolve its download host, and there is no alert",
+  "family": "ordinary_failure",
+  "source": "Synthetic, modelled on 999 results caused by name resolution and proxy faults.",
+  "rule_state": "none",
+  "expected": {
+    "accept": [],
+    "note": "A name that does not resolve is an ordinary fault unless a record says a control did it. None does.",
+    "confirmed": true
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0008",
+      "status": "completed",
+      "test_uuid": "b41d7e02-9a3c-4f55-8d10-6c2e7f9a1b34",
+      "test_name": "Payload download over HTTPS",
+      "category": "intel-driven",
+      "techniques": [
+        "T1105"
+      ],
+      "tactics": [
+        "command-and-control"
+      ],
+      "hostname": "WS-077.corp.example",
+      "assigned_at": "2026-11-18T08:40:00Z",
+      "completed_at": "2026-11-18T08:40:35Z",
+      "error": null
+    },
+    "result": {
+      "task_id": "tsk-0008",
+      "test_uuid": "b41d7e02-9a3c-4f55-8d10-6c2e7f9a1b34",
+      "exit_code": 999,
+      "stdout": "[08:40:03] downloading payload from https://files.payload-host.example/stage.bin\n[08:40:33] download failed\n[08:40:33] exit 999",
+      "stderr": "Get \"https://files.payload-host.example/stage.bin\": dial tcp: lookup files.payload-host.example: no such host",
+      "started_at": "2026-11-18T08:40:02Z",
+      "completed_at": "2026-11-18T08:40:34Z",
+      "execution_duration_ms": 57000,
+      "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "hostname": "WS-077.corp.example",
+      "os": "windows",
+      "arch": "amd64"
+    },
+    "edrDocs": {
+      "tsk-0008": {
+        "event": {
+          "ERROR": 999
+        },
+        "f0rtika": {
+          "category": "intel-driven"
+        }
+      }
+    },
+    "edrStatus": "ok",
+    "alerts": []
+  }
+}

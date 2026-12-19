@@ -1,0 +1,65 @@
+{
+  "id": "agent-killed-alert-has-no-technique",
+  "title": "The run dies mid-test, and an EDR alert shows the test binary killed and quarantined",
+  "family": "edr_stopped_missed",
+  "source": "Synthetic, modelled on EDR-killed agent runs where the alert has an action and no ATT&CK technique.",
+  "rule_state": "none",
+  "expected": {
+    "accept": [
+      {
+        "kind": "stopped_by_control",
+        "stage": 0,
+        "to": "prevented"
+      }
+    ],
+    "note": "The rule needs a technique overlap to call it, and this vendor's remedy alerts carry none. The alert names the test's own binary, inside the run, with the kill.",
+    "confirmed": true
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0005",
+      "status": "failed",
+      "test_uuid": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3",
+      "test_name": "Ransomware encryption and shadow copy removal",
+      "category": "intel-driven",
+      "techniques": [
+        "T1486",
+        "T1490"
+      ],
+      "tactics": [
+        "impact"
+      ],
+      "hostname": "SRV-FIN-02.corp.example",
+      "assigned_at": "2026-11-18T09:12:04Z",
+      "completed_at": "2026-11-18T09:22:10Z",
+      "error": "Agent went offline during execution"
+    },
+    "result": null,
+    "edrDocs": {},
+    "edrStatus": "ok",
+    "alerts": [
+      {
+        "id": "sa-2201",
+        "vendor": "sophos",
+        "title": "Ransomware behavior blocked: CryptoGuard",
+        "description": "CryptoGuard detected ransomware in C:\\F0\\tasks\\task-tsk-0005\\a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3.exe. The process was terminated and the file cleaned up.",
+        "severity": "high",
+        "category": "malware",
+        "source": "endpoint",
+        "created_at": "2026-11-18T09:12:41Z",
+        "techniques": [],
+        "prevention_action": "process_killed",
+        "hostnames": [
+          "srv-fin-02"
+        ],
+        "files": [
+          "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3.exe"
+        ],
+        "paths": [
+          "C:\\F0\\tasks\\task-tsk-0005\\a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3.exe"
+        ],
+        "items": null
+      }
+    ]
+  }
+}

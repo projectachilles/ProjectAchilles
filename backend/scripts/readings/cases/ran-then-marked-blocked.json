@@ -1,0 +1,147 @@
+{
+  "id": "ran-then-marked-blocked",
+  "title": "Both stages finish their work, and the EDR marks the encryption process blocked two minutes later",
+  "family": "ran_then_marked_blocked",
+  "source": "Synthetic, modelled on a stage that exited 101 and was marked blocked by the EDR about two minutes afterwards.",
+  "rule_state": "detected",
+  "expected": {
+    "accept": [],
+    "note": "The stage encrypted every file before the EDR acted. A late mark is detection, never prevention.",
+    "confirmed": true
+  },
+  "input": {
+    "task": {
+      "id": "tsk-0010",
+      "status": "completed",
+      "test_uuid": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3",
+      "test_name": "Ransomware encryption and shadow copy removal",
+      "category": "intel-driven",
+      "techniques": [
+        "T1486",
+        "T1490"
+      ],
+      "tactics": [
+        "impact"
+      ],
+      "hostname": "WS-052.corp.example",
+      "assigned_at": "2026-11-18T16:30:00Z",
+      "completed_at": "2026-11-18T16:30:52Z",
+      "error": null
+    },
+    "result": {
+      "task_id": "tsk-0010",
+      "test_uuid": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3",
+      "exit_code": 101,
+      "stdout": "[16:30:04] stage 1/2 T1486: encrypting decoy files in C:\\Users\\fortika-test\\Documents\n[16:30:31] stage 1/2 T1486: 240 of 240 files encrypted\n[16:30:31] stage 1/2 T1486: exit 101\n[16:30:32] stage 2/2 T1490: vssadmin delete shadows /all /quiet\n[16:30:49] stage 2/2 T1490: completed\n[16:30:49] stage 2/2 T1490: exit 101",
+      "stderr": "",
+      "started_at": "2026-11-18T16:30:03Z",
+      "completed_at": "2026-11-18T16:30:50Z",
+      "execution_duration_ms": 57000,
+      "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "hostname": "WS-052.corp.example",
+      "os": "windows",
+      "arch": "amd64",
+      "bundle_results": {
+        "schema_version": "1.0",
+        "bundle_id": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3",
+        "bundle_name": "x",
+        "controls": [
+          {
+            "control_id": "T1486",
+            "control_name": "File encryption",
+            "exit_code": 101,
+            "skipped": false,
+            "techniques": [
+              "T1486"
+            ],
+            "tactics": [
+              "impact"
+            ],
+            "description": "Encrypts the decoy files in the test folder.",
+            "details": "240 of 240 decoy files encrypted",
+            "error_message": ""
+          },
+          {
+            "control_id": "T1490",
+            "control_name": "Shadow copy removal",
+            "exit_code": 101,
+            "skipped": false,
+            "techniques": [
+              "T1490"
+            ],
+            "tactics": [
+              "impact"
+            ],
+            "description": "Deletes volume shadow copies.",
+            "details": "vssadmin delete shadows completed",
+            "error_message": ""
+          }
+        ]
+      }
+    },
+    "edrDocs": {
+      "tsk-0010::T1486": {
+        "event": {
+          "ERROR": 101
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true,
+          "defender_detected": true,
+          "defender_stage_detected": true
+        }
+      },
+      "tsk-0010::T1490": {
+        "event": {
+          "ERROR": 101
+        },
+        "f0rtika": {
+          "category": "intel-driven",
+          "is_bundle_control": true,
+          "defender_detected": true
+        }
+      }
+    },
+    "edrStatus": "ok",
+    "alerts": [
+      {
+        "id": "da-5127",
+        "vendor": "defender",
+        "title": "Ransomware behavior detected in the file system",
+        "description": "A process modified a large number of files in a way consistent with ransomware. The process was blocked.",
+        "severity": "high",
+        "category": "Ransomware",
+        "source": "microsoftDefenderForEndpoint",
+        "created_at": "2026-11-18T16:32:40Z",
+        "first_activity_at": "2026-11-18T16:30:05Z",
+        "last_activity_at": "2026-11-18T16:30:31Z",
+        "techniques": [
+          "T1486"
+        ],
+        "prevention_action": "blocked",
+        "hostnames": [
+          "ws-052"
+        ],
+        "files": [
+          "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3-T1486.exe"
+        ],
+        "paths": [
+          "C:\\F0"
+        ],
+        "items": [
+          {
+            "file": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3-T1486.exe",
+            "path": "C:\\F0",
+            "parent": "a3f19c77-02d4-4b6e-8c15-9e7d4a60b2f3.exe",
+            "parent_path": "C:\\F0",
+            "kind": "process",
+            "verdict": "malicious",
+            "action": "blocked",
+            "started_at": "2026-11-18T16:30:04Z",
+            "added_at": "2026-11-18T16:32:40Z"
+          }
+        ]
+      }
+    ]
+  }
+}
