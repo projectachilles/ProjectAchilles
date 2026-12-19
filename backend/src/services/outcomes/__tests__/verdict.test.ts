@@ -39,7 +39,7 @@ describe('cellVerdict: real customer runs', () => {
       edr: edr({ 't1::T1105': doc(101, { defender_detected: true, defender_stage_detected: true, defender_prevented: true, defender_prevention_action: 'process_killed' }) }),
     }));
     expect(v.state).toBe('detected');
-    expect(v.reason).toBe('Defender raised an alert; it did not stop the test. Stage 2 (T1572) reported a test error (999, prerequisites not met). Stage 3 (T1005) skipped.');
+    expect(v.reason).toBe('Defender raised an alert; it did not stop the test. Stage 2 (T1572) reported no verdict (999: did not complete, cause not established). Stage 3 (T1005) skipped.');
     expect(v.edr).toBe('Defender: alert raised');
     expect(v.stages.map((s) => `${s.label}:${s.exit_code}:${s.outcome}`)).toEqual([
       'Stage 1 (T1105):101:detected', 'Stage 2 (T1572):999:inconclusive', 'Stage 3 (T1005):0:skipped',
@@ -53,7 +53,7 @@ describe('cellVerdict: real customer runs', () => {
       edr: edr({ 't1::T1211': doc(101, { defender_detected: true, defender_stage_detected: true }) }),
     }));
     expect(v.state).toBe('detected');
-    expect(v.reason).toBe('Defender raised an alert; it did not stop the test. Stage 3 (T1574) reported a test error (999, prerequisites not met). Stage 4 (T1559.001) skipped.');
+    expect(v.reason).toBe('Defender raised an alert; it did not stop the test. Stage 3 (T1574) reported no verdict (999: did not complete, cause not established). Stage 4 (T1559.001) skipped.');
     expect(v.edr).toBe('Defender: alert raised');
   });
 
@@ -122,14 +122,14 @@ describe('cellVerdict: rules', () => {
   it('single-binary error: names the exit code and adds the agent error or the last stderr line', () => {
     const v = cellVerdict(base({ exitCode: 999, stderrTail: 'x\nfailed to open policy\n' }));
     expect(v.state).toBe('error');
-    expect(v.reason).toBe('Exit 999: test error, prerequisites not met. failed to open policy');
+    expect(v.reason).toBe('Exit 999: did not complete, cause not established. failed to open policy');
     expect(cellVerdict(base({ exitCode: 1, error: 'binary not found' })).reason).toBe('Exit 1: test error. binary not found');
   });
 
   it('all stages inconclusive and no EDR signal → Error', () => {
     const v = cellVerdict(base({ exitCode: 999, controls: [stage('T1', 999), stage('T2', 0, true)] }));
     expect(v.state).toBe('error');
-    expect(v.reason).toBe('Stage 1 (T1) reported a test error (999, prerequisites not met). Stage 2 (T2) skipped.');
+    expect(v.reason).toBe('Stage 1 (T1) reported no verdict (999: did not complete, cause not established). Stage 2 (T2) skipped.');
   });
 
   it('EDR unavailable: falls back to exit codes and says so', () => {

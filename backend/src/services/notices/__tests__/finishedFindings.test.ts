@@ -268,7 +268,7 @@ describe('buildFindings', () => {
     const p = (hostname: string, state: RunState, reason: string) => pair({ testUuid: 'r', hostname, state, reason });
     const f = run([
       p('LAP-07', 'notRun', 'Did not run'),
-      p('WS-009', 'error', 'Exit 999: test error, prerequisites not met.'),
+      p('WS-009', 'error', 'Exit 999: did not complete, cause not established.'),
       p('WS-011', 'error', 'No result.'),
       p('WS-012', 'error', 'No result.'),
     ]);
