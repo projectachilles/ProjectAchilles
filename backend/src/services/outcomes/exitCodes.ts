@@ -10,7 +10,7 @@ export const ERROR_CODE_MAP: Record<number, { name: string; description: string;
   200: { name: 'NoOutput',                   description: 'No output - quick AV block before execution', category: 'inconclusive' },
   259: { name: 'StillActive',               description: 'Windows STILL_ACTIVE - process timeout',      category: 'inconclusive' },
   260: { name: 'BlockedPreExecution',      description: 'Blocked before execution (access denied) by an EDR/AV or an app-control rule such as Defender ASR - technique not evaluated; Protected (126) once the EDR\'s own alert confirms it', category: 'inconclusive' },
-  999: { name: 'UnexpectedTestError',        description: 'Test error - prerequisites not met',          category: 'error' },
+  999: { name: 'UnexpectedTestError',        description: 'Did not complete - cause not established',     category: 'error' },
 };
 
 /** Resolve an error code to its canonical name, with optional fallback to f0rtika.error_name */

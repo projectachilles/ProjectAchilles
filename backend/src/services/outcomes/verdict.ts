@@ -122,7 +122,7 @@ const EXIT_MEANING: Record<number, string> = {
   200: 'no output',
   259: 'timed out',
   260: 'blocked before execution by an EDR/AV or app control (e.g. Defender ASR), technique not evaluated',
-  999: 'test error, prerequisites not met',
+  999: 'did not complete, cause not established',
 };
 
 const ACTION_TEXT: Record<string, string> = { process_killed: 'process killed', quarantined: 'quarantined', blocked: 'blocked' };
@@ -199,7 +199,7 @@ export function cellVerdict(input: VerdictInput): Verdict {
   const tail = isBundle
     ? stages.flatMap((s) =>
         s.outcome === 'skipped' ? [`${s.label} skipped.`]
-          : s.outcome === 'inconclusive' && s.exit_code !== null ? [`${s.label} reported a test error (${s.exit_code}, ${exitMeaning(s.exit_code).replace(/^test error, /, '')}).`]
+          : s.outcome === 'inconclusive' && s.exit_code !== null ? [`${s.label} reported no verdict (${s.exit_code}: ${exitMeaning(s.exit_code)}).`]
             : [])
     : [];
   const join = (...parts: string[]) => parts.filter(Boolean).join(' ');

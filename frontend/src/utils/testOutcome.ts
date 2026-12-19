@@ -38,7 +38,7 @@ export const EXIT_MEANING: Record<number, string> = {
   200: 'no output',
   259: 'timed out',
   260: 'blocked before launch',
-  999: 'test error, prerequisites not met',
+  999: 'did not complete, cause not established',
 };
 
 const KIND: Record<TestOutcomeKind, { label: string; tone: TestOutcomeTone }> = {

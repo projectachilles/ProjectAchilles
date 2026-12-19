@@ -27,7 +27,7 @@ describe('stageMarks', () => {
 
   it('names a stage that produced no verdict by what its exit code means', () => {
     expect(stageMarks(bundle([{ control_id: 'S1', exit_code: 999 }]))![0]).toEqual({
-      controlId: 'S1', tone: 'warning', label: 'test error, prerequisites not met',
+      controlId: 'S1', tone: 'warning', label: 'did not complete, cause not established',
     });
   });
 

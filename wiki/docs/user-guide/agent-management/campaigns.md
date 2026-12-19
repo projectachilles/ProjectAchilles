@@ -99,7 +99,7 @@ Completed cells use **the same labels and order as Analytics → All Executions*
 | **Prevented** | Nothing reported a block, but a connected EDR (Microsoft Defender, CrowdStrike Falcon, SentinelOne or Sophos) reported that it prevented the activity (quarantined, process killed, or blocked) |
 | **Detected** | A connected EDR raised an alert for the test, but it did not stop it |
 | **Unprotected** | At least one stage ran without being blocked (exit code 101), and no EDR alert matched |
-| **Error** | No stage reached a verdict and no EDR alert matched: for example exit code 999 (prerequisites not met), 1, 259 or 260, or the task failed. A 260 that an EDR's own alert proves was the EDR blocking the launch shows **Protected** instead ([Exit Codes & Outcomes](../analytics/exit-codes-and-outcomes#7-test-blocked-at-launch-by-the-edr)) |
+| **Error** | No stage reached a verdict and no EDR alert matched: for example exit code 999 (the test did not complete and could not establish why), 1, 259 or 260, or the task failed. A 260 that an EDR's own alert proves was the EDR blocking the launch shows **Protected** instead ([Exit Codes & Outcomes](../analytics/exit-codes-and-outcomes#7-test-blocked-at-launch-by-the-edr)) |
 | **Waiting for notice** | The task is queued and the pre-execution notice has not been released yet |
 | **Running** | Queued (no notice), assigned, downloading, or executing |
 | **Not run** | The task expired (the reason shows on hover), or there is no task for the pair |
@@ -108,7 +108,7 @@ Completed cells use **the same labels and order as Analytics → All Executions*
 **Hover a cell** for its reason and, for multi-stage tests, each stage's exit code, for example:
 
 ```
-Defender prevented it (process killed) during stage 2 (T1572). Stage 2 (T1572) reported a test error (999, prerequisites not met). Stage 3 (T1005) skipped.
+Defender prevented it (process killed) during stage 2 (T1572). Stage 2 (T1572) reported no verdict (999: did not complete, cause not established). Stage 3 (T1005) skipped.
 Stage 1 (T1105): 101
 Stage 2 (T1572): 999
 Stage 3 (T1005): skipped

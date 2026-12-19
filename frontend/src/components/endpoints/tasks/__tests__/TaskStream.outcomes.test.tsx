@@ -75,7 +75,7 @@ describe('TaskStream bundle verdict vs final exit', () => {
     render(<TaskStream groups={[one]} loading={false} />);
     expect(screen.getByText('Final exit')).toBeTruthy();
     expect(screen.queryByText('Exit code')).toBeNull();
-    const exit = screen.getByText(/test error, prerequisites not met/).parentElement!;
+    const exit = screen.getByText(/did not complete, cause not established/).parentElement!;
     expect(exit.className).not.toContain('text-danger');
     expect(screen.getByText('3 of 4 stages ran without being blocked.')).toBeTruthy();
   });

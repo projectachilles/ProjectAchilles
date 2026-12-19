@@ -217,7 +217,7 @@ describe('campaign run matrix', () => {
     insertTask({ runId: 'r12', agent: 'a1', test: 't2', status: 'completed', exit: 999, error: 'agent error' });
     const m = (await getRunMatrix('r12', ORG));
     expect(m.cells.t1.a1).toMatchObject({ state: 'error', reason: 'download failed: 404' });
-    expect(m.cells.t2.a1).toMatchObject({ state: 'error', reason: 'Exit 999: test error, prerequisites not met. agent error' });
+    expect(m.cells.t2.a1).toMatchObject({ state: 'error', reason: 'Exit 999: did not complete, cause not established. agent error' });
   });
 
   it('large stdout does not affect the matrix; not_run surfaces result.error as reason', async () => {
