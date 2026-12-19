@@ -30,7 +30,7 @@ import type { EdrTermination } from '../edr/agent-kill-evidence.js';
 // HELPERS
 // ============================================================================
 
-interface TaskRow {
+export interface TaskRow {
   id: string;
   agent_id: string;
   agent_hostname?: string | null;
@@ -60,7 +60,7 @@ interface TaskRow {
   schedule_run?: string | null;
 }
 
-function parseTaskRow(row: TaskRow): Task {
+export function parseTaskRow(row: TaskRow): Task {
   return {
     ...row,
     agent_hostname: row.agent_hostname ?? null,

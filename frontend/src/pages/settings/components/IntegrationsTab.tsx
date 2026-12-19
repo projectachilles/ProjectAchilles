@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect } from 'react';
-import { Database, Cloud, Bell, MailCheck } from 'lucide-react';
+import { Database, Cloud, Bell, MailCheck, FileSearch } from 'lucide-react';
 import { CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { useAnalyticsAuth } from '@/hooks/useAnalyticsAuth';
 import type { IntegrationStatus } from './IntegrationCard';
@@ -12,16 +12,22 @@ import { SentinelOneConfig } from './SentinelOneConfig';
 import { SophosConfig } from './SophosConfig';
 import { AlertsConfig } from './AlertsConfig';
 import { PreExecutionNoticesConfig } from './PreExecutionNoticesConfig';
+import { RunReadingsConfig } from './RunReadingsConfig';
 import { useCapabilities } from '@/hooks/useCapabilities';
 import { integrationsApi } from '@/services/api/integrations';
 import { alertsApi } from '@/services/api/alerts';
 import { sentinelOneApi } from '@/services/api/sentinelone';
 import { sophosApi } from '@/services/api/sophos';
 import { noticesApi } from '@/services/api/notices';
+import { runReadingsApi } from '@/services/api/runReadings';
 
 export function IntegrationsTab() {
   const { configured: analyticsConfigured } = useAnalyticsAuth();
-  const { preExecutionNotices, sentinelone, sophos, alerting } = useCapabilities();
+  const { preExecutionNotices, sentinelone, sophos, alerting, runReadings } = useCapabilities();
+  const [readingsStatus, setReadingsStatus] = useState<IntegrationStatus>('not-configured');
+  const handleReadingsStatusChange = useCallback((enabled: boolean) => {
+    setReadingsStatus(enabled ? 'connected' : 'not-configured');
+  }, []);
   const [noticesStatus, setNoticesStatus] = useState<IntegrationStatus>('not-configured');
   const handleNoticesStatusChange = useCallback((enabled: boolean) => {
     setNoticesStatus(enabled ? 'connected' : 'not-configured');
@@ -111,6 +117,14 @@ export function IntegrationsTab() {
     }).catch(() => {});
   }, [preExecutionNotices]);
 
+  // As for notices: the badge says "connected" only while readings are switched on.
+  useEffect(() => {
+    if (!runReadings) return;
+    runReadingsApi.getSettings().then((settings) => {
+      setReadingsStatus(settings.enabled && settings.configured ? 'connected' : 'not-configured');
+    }).catch(() => {});
+  }, [runReadings]);
+
   return (
     <div className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(280px,1fr))]">
       <IntegrationGridCard
@@ -190,6 +204,17 @@ export function IntegrationsTab() {
           status={noticesStatus}
         >
           <PreExecutionNoticesConfig onStatusChange={handleNoticesStatusChange} />
+        </IntegrationGridCard>
+      )}
+
+      {runReadings && (
+        <IntegrationGridCard
+          icon={FileSearch}
+          title="Run readings"
+          description="A model reads the evidence of each finished attack-test run and explains it. The verdict by rule is unchanged"
+          status={readingsStatus}
+        >
+          <RunReadingsConfig onStatusChange={handleReadingsStatusChange} />
         </IntegrationGridCard>
       )}
     </div>

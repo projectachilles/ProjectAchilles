@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 
-const caps = vi.hoisted(() => ({ sentinelone: false, sophos: false, alerting: true, preExecutionNotices: false }));
+const caps = vi.hoisted(() => ({ sentinelone: false, sophos: false, alerting: true, preExecutionNotices: false, runReadings: false }));
 const getS1Settings = vi.hoisted(() => vi.fn());
 const getSophosSettings = vi.hoisted(() => vi.fn());
 
-vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ preExecutionNotices: caps.preExecutionNotices, sentinelone: caps.sentinelone, sophos: caps.sophos, alerting: caps.alerting }) }));
+vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ preExecutionNotices: caps.preExecutionNotices, sentinelone: caps.sentinelone, sophos: caps.sophos, alerting: caps.alerting, runReadings: caps.runReadings }) }));
 vi.mock('@/hooks/useAnalyticsAuth', () => ({ useAnalyticsAuth: () => ({ configured: false }) }));
 vi.mock('@/services/api/integrations', () => ({
   integrationsApi: {
@@ -20,6 +20,8 @@ vi.mock('@/services/api/sentinelone', () => ({ sentinelOneApi: { getSettings: ge
 vi.mock('@/services/api/sophos', () => ({ sophosApi: { getSettings: getSophosSettings } }));
 const getNoticeSettings = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api/notices', () => ({ noticesApi: { getSettings: getNoticeSettings } }));
+const getReadingsSettings = vi.hoisted(() => vi.fn());
+vi.mock('@/services/api/runReadings', () => ({ runReadingsApi: { getSettings: getReadingsSettings } }));
 // The config forms render only when a card is opened; stub them to keep this test about the grid.
 vi.mock('../AnalyticsConfig', () => ({ AnalyticsConfig: () => null }));
 vi.mock('../AzureConfig', () => ({ AzureConfig: () => null }));
@@ -29,6 +31,7 @@ vi.mock('../SentinelOneConfig', () => ({ SentinelOneConfig: () => null }));
 vi.mock('../SophosConfig', () => ({ SophosConfig: () => null }));
 vi.mock('../AlertsConfig', () => ({ AlertsConfig: () => null }));
 vi.mock('../PreExecutionNoticesConfig', () => ({ PreExecutionNoticesConfig: () => null }));
+vi.mock('../RunReadingsConfig', () => ({ RunReadingsConfig: () => null }));
 
 import { IntegrationsTab } from '../IntegrationsTab';
 
@@ -40,6 +43,8 @@ describe('IntegrationsTab SentinelOne card', () => {
     getNoticeSettings.mockReset().mockResolvedValue({ enabled: false });
     caps.alerting = true;
     caps.preExecutionNotices = false;
+    caps.runReadings = false;
+    getReadingsSettings.mockReset().mockResolvedValue({ configured: false, enabled: false });
   });
 
   it('is hidden, and its settings never requested, when the backend lacks the capability (Vercel)', () => {
@@ -97,5 +102,27 @@ describe('IntegrationsTab SentinelOne card', () => {
     render(<IntegrationsTab />);
     expect(screen.queryByText('Pre-execution notices')).toBeNull();
     expect(getNoticeSettings).not.toHaveBeenCalled();
+  });
+
+  it('the Run readings card is hidden, and its settings never requested, without the capability (Vercel)', () => {
+    render(<IntegrationsTab />);
+    expect(screen.queryByText('Run readings')).toBeNull();
+    expect(getReadingsSettings).not.toHaveBeenCalled();
+  });
+
+  it('the Run readings badge says connected only while readings are switched on', async () => {
+    caps.runReadings = true;
+    getReadingsSettings.mockResolvedValue({ configured: true, enabled: true });
+    const { unmount } = render(<IntegrationsTab />);
+    const card = screen.getByText('Run readings').closest('div.rounded-lg') as HTMLElement;
+    expect(await within(card).findByText('connected')).toBeTruthy();
+    unmount();
+
+    // A saved key with readings off is not "connected": nothing is being sent.
+    getReadingsSettings.mockResolvedValue({ configured: true, enabled: false });
+    render(<IntegrationsTab />);
+    await Promise.resolve();
+    const off = screen.getByText('Run readings').closest('div.rounded-lg') as HTMLElement;
+    expect(within(off).queryByText('connected')).toBeNull();
   });
 });

@@ -15,13 +15,14 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
-import { ANSWER_JSON_SCHEMA, parseAnswer } from '../../src/services/readings/answer.js';
+import { parseAnswer } from '../../src/services/readings/answer.js';
+import { messageParams } from '../../src/services/readings/anthropicProvider.js';
 import type { ReadingAnswer } from '../../src/services/readings/answer.js';
 import { buildEvidencePack, packHash, renderPack } from '../../src/services/readings/evidencePack.js';
 import { GATE_THRESHOLDS, scoreGates } from '../../src/services/readings/gates.js';
 import type { CaseRuns, GateReport, RateGate, ReadingCase, RunOutcome } from '../../src/services/readings/gates.js';
 import { checkProposal } from '../../src/services/readings/proposalCheck.js';
-import { JUDGE_VERSION, RUBRIC, TASK_LINE } from '../../src/services/readings/rubric.js';
+import { JUDGE_VERSION, RUBRIC } from '../../src/services/readings/rubric.js';
 import type { EvidencePack } from '../../src/services/readings/types.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -54,8 +55,6 @@ const PRICES: Record<string, { input: number; output: number; cacheRead: number;
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 type Effort = (typeof EFFORTS)[number];
 
-/** Room for the model's thinking and an answer of a few hundred words. */
-const MAX_TOKENS = 8_000;
 /** Rough characters per token, for the dry run only. */
 const CHARS_PER_TOKEN = 3.6;
 /** Output assumed per reading when estimating before a run. */
@@ -125,14 +124,8 @@ interface Attempt { outcome: RunOutcome; answer: ReadingAnswer | null; usage: Us
 async function readOnce(client: Anthropic, o: Options, pack: EvidencePack): Promise<Attempt> {
   const usage = noUsage();
   try {
-    const res = await client.messages.create({
-      model: o.model,
-      max_tokens: MAX_TOKENS,
-      // The rubric is the same bytes on every request, so it is the cached prefix.
-      system: [{ type: 'text', text: RUBRIC, cache_control: { type: 'ephemeral' } }],
-      messages: [{ role: 'user', content: `${TASK_LINE}\n\n${renderPack(pack)}` }],
-      output_config: { effort: o.effort, format: { type: 'json_schema', schema: ANSWER_JSON_SCHEMA as unknown as Record<string, unknown> } },
-    });
+    // The request the background pass sends (anthropicProvider.ts): what is scored is what ships.
+    const res = await client.messages.create(messageParams(o.model, pack, o.effort));
     usage.input = res.usage.input_tokens;
     usage.output = res.usage.output_tokens;
     usage.cacheRead = res.usage.cache_read_input_tokens ?? 0;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { MAX_ALERTS, alertInRunWindow, buildEvidencePack, packHash, renderPack, stageReport } from '../evidencePack.js';
+import { MAX_ALERTS, alertInRunWindow, buildEvidencePack, packHash, renderPack, stageReport, weighedHash } from '../evidencePack.js';
 import type { AlertInput, ReadingInput } from '../types.js';
 import type { TaskResult } from '../../../types/agent.js';
 
@@ -372,5 +372,69 @@ describe('renderPack', () => {
     expect(text.match(/<evidence id="/g)).toHaveLength(pack.items.length);
     expect(text.match(/<\/evidence>/g)).toHaveLength(pack.items.length);
     expect(text).toContain('< evidence id="E9"');
+  });
+});
+
+describe('weighedHash', () => {
+  // The run is 10:00:00 to 10:01:00.
+  const weighed = (alerts: AlertInput[]) => weighedHash(build(input({ alerts })).pack);
+  const sent = (alerts: AlertInput[]) => packHash(build(input({ alerts })).pack);
+  // Opened hours before the run and still open: an alert of other activity on the host.
+  const old = (over: Partial<AlertInput> = {}) => alert('old', {
+    created_at: T('04:00:00'), first_activity_at: T('04:00:00'), last_activity_at: T('09:00:00'), files: ['other.exe'], ...over,
+  });
+  const item = (n: number, at: string) => ({ file: `f${n}.exe`, kind: 'process', started_at: at, added_at: at });
+  // An alert of the run: one of its processes started inside it.
+  const own = (over: Partial<AlertInput> = {}) => alert('own', {
+    first_activity_at: T('10:00:30'), last_activity_at: T('10:00:40'), items: [item(1, T('10:00:30'))], ...over,
+  });
+
+  it('is the same for the same evidence, and changes with the output, a stage or an alert of the run', () => {
+    expect(weighed([own()])).toBe(weighed([own()]));
+    expect(weighed([own()])).not.toBe(weighed([]));
+    expect(weighedHash(build(input({}, { stdout: 'other output' })).pack)).not.toBe(weighed([]));
+    expect(weighed([own({ prevention_action: 'blocked' })])).not.toBe(weighed([own()]));
+    expect(weighed([own({ items: [item(1, T('10:00:30')), item(2, T('10:00:35'))] })])).not.toBe(weighed([own()]));
+  });
+
+  it('does not change when an alert outside the run goes on being active, gains items or is described anew', () => {
+    const base = weighed([old()]);
+    expect(sent([old({ last_activity_at: T('16:00:00') })])).not.toBe(sent([old()]));
+    expect(weighed([old({ last_activity_at: T('16:00:00') })])).toBe(base);
+    expect(weighed([old({ items: [item(1, T('15:00:00')), item(2, T('16:00:00'))] })])).toBe(base);
+    expect(weighed([old({ description: 'now with more words', severity: 'high' })])).toBe(base);
+  });
+
+  it('changes when that alert is retitled, gets an action, or turns out to be inside the run', () => {
+    const base = weighed([old()]);
+    expect(weighed([old({ title: 'another title' })])).not.toBe(base);
+    expect(weighed([old({ prevention_action: 'blocked' })])).not.toBe(base);
+    expect(weighed([old({ last_activity_at: T('10:00:30') })])).not.toBe(base);
+    expect(weighed([old(), alert('second', { created_at: T('05:00:00') })])).not.toBe(base);
+  });
+
+  it('does not change when an alert of the run goes on being active or gains items past the ones shown', () => {
+    const twelve = Array.from({ length: 12 }, (_, n) => item(n, T('10:00:30')));
+    const base = weighed([own({ items: twelve })]);
+    const grown = own({ items: [...twelve, item(12, T('15:00:00')), item(13, T('16:00:00'))], last_activity_at: T('16:00:00') });
+    expect(sent([grown])).not.toBe(sent([own({ items: twelve })]));
+    expect(weighed([grown])).toBe(base);
+  });
+
+  it('does not change with the number of alerts left out', () => {
+    const many = (n: number) => [own(), ...Array.from({ length: n }, (_, k) => alert(`x${String(k).padStart(3, '0')}`, { created_at: T('04:00:00') }))];
+    const a = build(input({ alerts: many(MAX_ALERTS + 2) })).pack;
+    const b = build(input({ alerts: many(MAX_ALERTS + 9) })).pack;
+    expect(a.alerts_omitted).not.toBe(b.alerts_omitted);
+    // The alerts kept are the same ones, so the reading would be weighing the same evidence.
+    expect(a.items.map((i) => i.title)).toEqual(b.items.map((i) => i.title));
+    expect(weighedHash(a)).toBe(weighedHash(b));
+  });
+
+  it('is not fooled by alert text that looks like the lines it leaves out', () => {
+    const plain = own({ items: [{ file: 'a.exe', kind: 'process', started_at: T('10:00:30'), added_at: T('10:00:30') }] });
+    const odd = own({ items: [{ file: 'a.exe', kind: '(9 more items)', started_at: T('10:00:30'), added_at: T('10:00:30') }] });
+    expect(weighed([odd])).not.toBe(weighed([plain]));
+    expect(weighed([own({ description: 'Activity: first never' })])).not.toBe(weighed([own()]));
   });
 });
