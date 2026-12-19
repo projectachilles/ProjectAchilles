@@ -11,6 +11,14 @@ import type { CrowdStrikeRegion, CrowdStrikeZtaStatus } from '../../types/crowds
 import { CROWDSTRIKE_REGION_BASE_URLS, DEFAULT_CROWDSTRIKE_REGION } from '../crowdstrike/falcon-client.js';
 import { safeTimezone } from '../agent/scheduleTime.js';
 import { isMaskedSecret } from '../alerts/testEmailSettings.js';
+import {
+  RUN_READINGS_DEFAULT_DAILY_LIMIT,
+  RUN_READINGS_DEFAULT_MODEL,
+  RUN_READINGS_MODEL_PATTERN,
+  RUN_READINGS_PROVIDER,
+  validDailyLimit,
+} from '../readings/config.js';
+import type { RunReadingsSettings, RunReadingsSettingsMasked } from '../readings/config.js';
 import type {
   SentinelOneIntegrationSettings,
   SentinelOneCredentials,
@@ -304,6 +312,11 @@ export class IntegrationsSettingsService {
         }
       };
       decryptSophos(settings.sophos);
+
+      // Run readings: the provider key only. Deployment-wide, so no org copy.
+      if (settings.run_readings?.api_key?.startsWith('enc:')) {
+        settings.run_readings.api_key = this.decrypt(settings.run_readings.api_key.slice(4));
+      }
 
       // Per-org sections are decrypted too (the Defender/Azure org sections
       // predate this and are only decrypted at top level — decrypting here
@@ -1862,5 +1875,109 @@ export class IntegrationsSettingsService {
   /** Convenience: update the last_alert_at timestamp. */
   updateLastAlertTimestamp(timestamp: string): void {
     this.saveAlertSettings({ last_alert_at: timestamp });
+  }
+  // ---------------------------------------------------------------------------
+  // Run readings (the model provider). Deployment-wide: one key, one switch.
+  // ---------------------------------------------------------------------------
+
+  /**
+   * RUN_READINGS_API_KEY configures readings from the environment, for installs
+   * where the card is read-only (REQUIRE_ORG_ISOLATION=true). Readings are on
+   * only with RUN_READINGS_ENABLED=true: a key alone never sends anything.
+   */
+  private getEnvRunReadingsSettings(): RunReadingsSettings | null {
+    const apiKey = process.env.RUN_READINGS_API_KEY;
+    if (!apiKey) return null;
+    const model = process.env.RUN_READINGS_MODEL;
+    return {
+      enabled: process.env.RUN_READINGS_ENABLED === 'true',
+      provider: RUN_READINGS_PROVIDER,
+      model: model && RUN_READINGS_MODEL_PATTERN.test(model) ? model : RUN_READINGS_DEFAULT_MODEL,
+      api_key: apiKey,
+      configured: true,
+      batch: process.env.RUN_READINGS_BATCH !== 'false',
+      daily_limit: process.env.RUN_READINGS_DAILY_LIMIT
+        ? validDailyLimit(process.env.RUN_READINGS_DAILY_LIMIT)
+        : RUN_READINGS_DEFAULT_DAILY_LIMIT,
+    };
+  }
+
+  isEnvRunReadingsConfigured(): boolean {
+    return this.getEnvRunReadingsSettings() !== null;
+  }
+
+  /**
+   * Decrypted run-readings settings: the environment when it holds a key, else
+   * the saved section. Never an org's. The environment comes first here, unlike
+   * the EDR sections: `RUN_READINGS_ENABLED=false` must switch readings off
+   * whatever was saved on the card, because what continues otherwise is
+   * evidence leaving the install and a key being billed.
+   */
+  getRunReadingsSettings(): RunReadingsSettings | null {
+    const env = this.getEnvRunReadingsSettings();
+    if (env) return env;
+    const saved = this.getFileSettings()?.run_readings;
+    return saved?.configured && saved.api_key ? saved : null;
+  }
+
+  /**
+   * Save run-readings settings (encrypts the key). A partial update: the key is
+   * replaced only when a new one is given. Readings cannot be switched on
+   * without a key, and switching them on records when, so that runs that
+   * finished before are not sent.
+   */
+  saveRunReadingsSettings(update: Partial<Pick<RunReadingsSettings, 'enabled' | 'model' | 'api_key' | 'batch' | 'daily_limit'>>): void {
+    this.ensureSettingsDir();
+    const existing = this.getRawFileSettingsForWrite();
+    const current = this.getFileSettings()?.run_readings;
+
+    const apiKey = update.api_key || current?.api_key;
+    if (!apiKey) throw new Error('An API key is required to set up run readings');
+    const model = update.model ?? current?.model ?? RUN_READINGS_DEFAULT_MODEL;
+    if (!RUN_READINGS_MODEL_PATTERN.test(model)) throw new Error('The model must be a model id such as claude-opus-5-5');
+    const enabled = update.enabled ?? current?.enabled ?? false;
+
+    existing.run_readings = {
+      enabled,
+      provider: RUN_READINGS_PROVIDER,
+      model,
+      api_key: 'enc:' + this.encrypt(apiKey),
+      configured: true,
+      batch: update.batch ?? current?.batch ?? true,
+      daily_limit: validDailyLimit(update.daily_limit ?? current?.daily_limit ?? RUN_READINGS_DEFAULT_DAILY_LIMIT),
+      enabled_at: enabled ? (current?.enabled && current.enabled_at ? current.enabled_at : new Date().toISOString()) : undefined,
+    };
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), { mode: 0o600 });
+  }
+
+  /** For API responses: the key is never returned, only whether one is set. */
+  getRunReadingsSettingsMasked(): RunReadingsSettingsMasked {
+    const settings = this.getRunReadingsSettings();
+    const envConfigured = this.isEnvRunReadingsConfigured();
+    return {
+      configured: !!settings?.configured,
+      env_configured: envConfigured,
+      enabled: !!settings?.enabled,
+      provider: RUN_READINGS_PROVIDER,
+      model: settings?.model ?? RUN_READINGS_DEFAULT_MODEL,
+      api_key_set: !!settings?.api_key,
+      batch: settings?.batch ?? true,
+      daily_limit: settings?.daily_limit ?? RUN_READINGS_DEFAULT_DAILY_LIMIT,
+      enabled_at: settings?.enabled_at ?? null,
+      saved_section: !!this.getRawFileSettings()?.run_readings,
+    };
+  }
+
+  /**
+   * Remove the saved run-readings section. While the environment supplies the
+   * key this removes only the section that is not in use (so it cannot come
+   * back into use when the variables are removed); readings go on from the
+   * environment.
+   */
+  deleteRunReadingsSettings(): void {
+    const raw = this.getRawFileSettingsForWrite();
+    if (!raw?.run_readings) return;
+    delete raw.run_readings;
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
   }
 }

@@ -569,6 +569,65 @@ export function initializeTables(database: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_deleted_tasks_agent ON deleted_tasks(agent_id);
   `);
 
+  // Run readings (services/readings/store.ts): a model's reading of one test
+  // run, beside the rule verdict. Three tables with no FK, like deleted_tasks:
+  // the tasks table is recreated by CHECK-constraint migrations, and a reading
+  // outlives a deleted task. `run_readings` keeps every reading made (a run is
+  // read again when its evidence changes), `run_reading_queue` one row per run
+  // still being watched, `run_reading_meta` what the last pass reported.
+  // Nothing here is read by the verdict rules or the score.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS run_readings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT NOT NULL,
+      org_id TEXT,
+      identity TEXT NOT NULL,
+      judge_version TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      model TEXT NOT NULL,
+      served_by TEXT,
+      status TEXT NOT NULL,
+      detail TEXT,
+      rule_state TEXT NOT NULL,
+      answer TEXT,
+      checked TEXT,
+      pack TEXT NOT NULL,
+      names TEXT NOT NULL,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+      cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+      batch INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_run_readings_task ON run_readings(task_id, id);
+    CREATE INDEX IF NOT EXISTS idx_run_readings_created ON run_readings(created_at);
+
+    CREATE TABLE IF NOT EXISTS run_reading_queue (
+      task_id TEXT PRIMARY KEY,
+      org_id TEXT,
+      finished_at TEXT NOT NULL,
+      next_check_at TEXT NOT NULL,
+      checks INTEGER NOT NULL DEFAULT 0,
+      settled_identity TEXT,
+      failures INTEGER NOT NULL DEFAULT 0,
+      batch_id TEXT,
+      pending_identity TEXT,
+      pending_pack TEXT,
+      pending_names TEXT,
+      pending_rule_state TEXT,
+      pending_model TEXT,
+      submitted_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_run_reading_queue_due ON run_reading_queue(next_check_at);
+    CREATE INDEX IF NOT EXISTS idx_run_reading_queue_batch ON run_reading_queue(batch_id);
+
+    CREATE TABLE IF NOT EXISTS run_reading_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.
   // Must run after the CREATE TABLE IF NOT EXISTS api_keys above — on a fresh
   // database the table doesn't exist until that statement runs.

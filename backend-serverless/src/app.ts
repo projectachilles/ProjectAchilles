@@ -155,6 +155,7 @@ app.get('/api/capabilities', (_req, res) => {
     activityStrip: false,
     scoreMovement: false,
     taskVerdict: false,
+    runReadings: false,
     sentinelone: false,
     sophos: false,
     alerting: false,

@@ -28,7 +28,10 @@ describe('findOrgKeyedData', () => {
     // A new organization column must be looked at here before this list changes.
     expect(findOrgKeyedData(db, missingFile).tables).toEqual([
       'agents', 'api_keys', 'campaign_runs', 'campaigns', 'cli_auth_codes', 'cli_refresh_tokens',
-      'deleted_tasks', 'enrollment_tokens', 'notice_digests', 'run_notices', 'schedules', 'tasks',
+      'deleted_tasks', 'enrollment_tokens', 'notice_digests', 'run_notices',
+      // Run readings: each row carries the organization of the task it reads, so it is that organization's data.
+      'run_reading_queue', 'run_readings',
+      'schedules', 'tasks',
     ]);
   });
 

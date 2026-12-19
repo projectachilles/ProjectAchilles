@@ -35,6 +35,11 @@ const LINE = 300;
 const STAGE_TEXT = 600;
 const ALERT_DESCRIPTION = 400;
 const ALERT_LIST = 12;
+// Lines of an alert item that `weighedHash` reads or leaves out: written and matched from here, so the two cannot drift.
+const ACTIVITY_LINE = 'Activity: ';
+const ACTION_LINE = 'Action the EDR recorded: ';
+const moreItemsLine = (n: number) => `- (${n} more items)`;
+const MORE_ITEMS_LINE = /^- \(\d+ more items\)$/;
 
 /**
  * A text is read this many times its shown size before names are replaced. A
@@ -433,9 +438,9 @@ export function buildEvidencePack(input: ReadingInput): BuiltPack | null {
     lines.push(`Created: ${isoOr(timeMs(a.created_at), 'unknown')}`);
     const first = timeMs(a.first_activity_at);
     const last = timeMs(a.last_activity_at);
-    if (first !== null || last !== null) lines.push(`Activity: first ${isoOr(first, 'unknown')}, last ${isoOr(last, 'unknown')}`);
+    if (first !== null || last !== null) lines.push(`${ACTIVITY_LINE}first ${isoOr(first, 'unknown')}, last ${isoOr(last, 'unknown')}`);
     lines.push(`Inside the run window: ${inWindow ? 'yes' : 'no'}`);
-    lines.push(`Action the EDR recorded: ${x.action ? cut(x.action, 40) : 'none'}${ownMitigation ? ' (taken by Achilles afterwards, not the EDR\'s own response)' : ''}`);
+    lines.push(`${ACTION_LINE}${x.action ? cut(x.action, 40) : 'none'}${ownMitigation ? ' (taken by Achilles afterwards, not the EDR\'s own response)' : ''}`);
     if (x.techniques.length > 0) lines.push(`Techniques: ${list(x.techniques)}`);
     if (x.hostnames.length > 0) lines.push(`Hosts: ${list(x.hostnames)}`);
     if (x.items.length > 0) {
@@ -454,7 +459,7 @@ export function buildEvidencePack(input: ReadingInput): BuiltPack | null {
           i.action ? `action ${cut(i.action, 40)}` : '',
         ].filter(Boolean).join(', ')}`);
       });
-      if (rawItems.length > ALERT_LIST) lines.push(`- (${rawItems.length - ALERT_LIST} more items)`);
+      if (rawItems.length > ALERT_LIST) lines.push(moreItemsLine(rawItems.length - ALERT_LIST));
     } else {
       lines.push(x.files.length > 0 ? `Files: ${list(x.files)}` : 'Files: none named');
     }
@@ -507,6 +512,34 @@ function canonical(value: unknown): unknown {
 /** One reading per set of evidence: the same pack always hashes the same. */
 export function packHash(pack: EvidencePack): string {
   return createHash('sha256').update(JSON.stringify(canonical(pack))).digest('hex');
+}
+
+/**
+ * The hash a new reading is owed for: the pack less what changes without the
+ * run's evidence changing. An EDR alert stays open for days and keeps gaining
+ * activity and items from later runs on the host, so:
+ * - an alert outside the run window counts by its title, its action and its
+ *   flags only (it can earn no credit; moving into the window changes the flag);
+ * - an alert inside it counts in full, less its last-activity line and its
+ *   count of items not shown;
+ * - the count of alerts left out does not count.
+ * `packHash` stays the hash of everything that was sent.
+ */
+export function weighedHash(pack: EvidencePack): string {
+  const items = pack.items.map((item) => {
+    if (item.kind !== 'alert') return item;
+    const lines = item.text.split('\n');
+    if (item.in_run_window !== true) {
+      return {
+        id: item.id, kind: item.kind, title: item.title, in_run_window: false, own_mitigation: item.own_mitigation === true,
+        text: lines.filter((l) => l.startsWith(ACTION_LINE)).join('\n'),
+      };
+    }
+    return { ...item, text: lines.filter((l) => !l.startsWith(ACTIVITY_LINE) && !MORE_ITEMS_LINE.test(l)).join('\n') };
+  });
+  const weighed: Record<string, unknown> = { ...pack, items };
+  delete weighed.alerts_omitted;
+  return createHash('sha256').update(JSON.stringify(canonical(weighed))).digest('hex');
 }
 
 /** Test output is untrusted text: it must not be able to close its own block or open another. */

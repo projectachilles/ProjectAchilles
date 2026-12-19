@@ -1,6 +1,7 @@
 // Type definitions for external integration settings (Azure / Entra ID, etc.)
 
 import type { AutoResolveMode } from './defender.js';
+import type { RunReadingsSettings } from '../services/readings/config.js';
 import type { CrowdStrikeRegion, CrowdStrikeZtaStatus } from './crowdstrike.js';
 import type { SentinelOneIntegrationSettings, SentinelOneSyncState } from './sentinelone.js';
 import type { SophosIntegrationSettings, SophosSyncState, SophosDiscovery } from './sophos.js';
@@ -210,6 +211,8 @@ export interface IntegrationsSettings {
   sophos_sync?: SophosSyncState & Partial<SophosDiscovery>;
   alerts?: AlertSettings;
   pre_execution_notices?: PreExecutionNoticeSettings;
+  /** Run readings: the model provider's key and switches. Deployment-wide, never per org. */
+  run_readings?: RunReadingsSettings;
   /** Per-org overrides. Key is the Clerk org_id. */
   orgs?: Record<string, OrgIntegrationSettings>;
 }

@@ -1,7 +1,7 @@
 // Run readings: a model's reading of one test run, beside the rule verdict.
 //
-// Nothing here is wired into the console. These types serve the offline pack
-// builder, the proposal check and the scoring script (scripts/readings/).
+// These types serve the pack builder, the proposal check, the background pass
+// (pass.ts) and the scoring script (scripts/readings/).
 
 import type { TaskResult } from '../../types/agent.js';
 import type { EdrStatus } from '../outcomes/edr.js';
@@ -64,7 +64,7 @@ export interface ReadingInput {
     completed_at: string | null;
     /** `tasks.execution_timeout` in seconds: bounds how long the run can have been. */
     execution_timeout?: number | null;
-    /** `tasks.error_message`: the watchdog's or the agent's reason for a failed task. */
+    /** The result's `error`: the watchdog's or the agent's reason for a failed task. */
     error: string | null;
   };
   result: TaskResult | null;

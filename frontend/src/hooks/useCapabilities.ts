@@ -36,6 +36,8 @@ export interface Capabilities {
   testRunRecency: boolean;
   /** A task's verdict by the rule Analytics shares (/api/agent/admin/tasks/:id/verdict; backend-only) */
   taskVerdict: boolean;
+  /** Run readings: the Settings card for the model that reads finished runs. Backend-only. */
+  runReadings: boolean;
   /** About dialog (/api/about: running release, notes, official agent version; backend-only) */
   about: boolean;
   /** Per-test version status (/api/browser/tests/versions; backend-only; backend-serverless has none) */
@@ -70,6 +72,7 @@ const DEFAULT_CAPABILITIES: Capabilities = {
   activityStrip: false,
   testRunRecency: false,
   taskVerdict: false,
+  runReadings: false,
   about: false,
   testVersions: false,
   platform: 'docker',
