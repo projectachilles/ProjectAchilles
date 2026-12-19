@@ -37,6 +37,7 @@ import {
   type RunDetailPanelProps,
 } from './detailParts';
 import { ResultVersion } from './ResultVersion';
+import { RunReading } from '@/components/readings/RunReading';
 import { StageList } from './StageList';
 import { MultiTestAlertsNote } from './MultiTestAlertsNote';
 import { ENDPOINT_VENDOR_IDS, VENDORS } from '../integrations/vendorConfig';
@@ -283,6 +284,8 @@ export function RunDetailPanel(props: RunDetailPanelProps) {
   const versionExec = row.type === 'bundle' ? (row.versionExec ?? row.controls[0]) : row.execution;
   const name = row.type === 'bundle' ? row.bundle_name : row.execution.test_name;
   const category = row.type === 'bundle' ? row.category : row.execution.category;
+  // The task behind the run: every stage of a bundle run comes from one. A cyber-hygiene bundle is never read.
+  const readingTaskId = category === 'cyber-hygiene' ? null : (row.type === 'bundle' ? row.controls[0]?.task_id : row.execution.task_id);
   const techniques =
     row.type === 'bundle'
       ? [...new Set(row.controls.flatMap((c) => c.techniques ?? []))]
@@ -392,6 +395,8 @@ export function RunDetailPanel(props: RunDetailPanelProps) {
         </div>
         {props.showVersions && versionExec && <ResultVersion exec={versionExec} detail />}
       </div>
+
+      <RunReading taskId={readingTaskId} className="mx-4 mt-4" />
 
       {/* Body */}
       <div className="p-4">

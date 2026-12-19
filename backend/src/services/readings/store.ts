@@ -115,6 +115,17 @@ export function latestReading(taskId: string): ReadingRow | null {
   return (getDatabase().prepare('SELECT * FROM run_readings WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(taskId) as ReadingRow | undefined) ?? null;
 }
 
+/** The run's readings of the given status, newest first, at most `limit`. */
+export function latestReadingsWithStatus(taskId: string, status: ReadingStatus, limit: number): ReadingRow[] {
+  return getDatabase().prepare('SELECT * FROM run_readings WHERE task_id = ? AND status = ? ORDER BY id DESC LIMIT ?').all(taskId, status, limit) as ReadingRow[];
+}
+
+/** When the pass looks at the run next and whether it waits in a batch; null for a run it does not watch. */
+export function watchOf(taskId: string): { next_check_at: string; batch_id: string | null } | null {
+  return (getDatabase().prepare('SELECT next_check_at, batch_id FROM run_reading_queue WHERE task_id = ?').get(taskId) as
+    { next_check_at: string; batch_id: string | null } | undefined) ?? null;
+}
+
 export function readingsOf(taskId: string): ReadingRow[] {
   return getDatabase().prepare('SELECT * FROM run_readings WHERE task_id = ? ORDER BY id').all(taskId) as ReadingRow[];
 }

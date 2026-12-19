@@ -25,7 +25,9 @@ vi.mock('../../middleware/clerk.middleware.js', () => ({
     next();
   },
   getUserId: (auth: any) => auth?.userId || auth?.sub || 'test-user-001',
-  requirePermission: () => (_req: any, _res: any, next: any) => next(),
+  // A passthrough that remembers what it was asked for, so a test can read a route's permissions off its stack.
+  requirePermission: (...permissions: string[]) =>
+    Object.assign((_req: any, _res: any, next: any) => next(), { permissions }),
   // Grants everything unless the test lists permissions in req.auth.deny.
   hasRequestPermission: (req: any, ...perms: string[]) => !perms.some((p) => req?.auth?.deny?.includes(p)),
   getUserOrgId: (auth: any) => auth?.orgId,

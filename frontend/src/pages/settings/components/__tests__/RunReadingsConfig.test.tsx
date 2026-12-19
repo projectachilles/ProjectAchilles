@@ -32,7 +32,7 @@ describe('RunReadingsConfig', () => {
     const onStatusChange = vi.fn();
     render(<RunReadingsConfig onStatusChange={onStatusChange} />);
     await screen.findByText(/The verdict by rule stays the measurement/);
-    expect(screen.getByText(/not shown on run pages yet/)).toBeTruthy();
+    expect(screen.getByText(/shown beside the verdict in a run's detail.*marked\s+as written by a model/s)).toBeTruthy();
     expect(enableBox().checked).toBe(false);
     expect(enableBox().disabled).toBe(true);
     expect(screen.getByText('Enter an API key first.')).toBeTruthy();

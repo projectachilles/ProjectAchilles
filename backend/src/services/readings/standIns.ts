@@ -170,7 +170,9 @@ export class StandIns {
   }
 }
 
-const STAND_IN_PATTERN = new RegExp(`\\b${STAND_IN_SHAPE}\\b`, 'g');
+// Bounded as `apply()` bounds a name: by anything but a letter or a digit, so `USER-1_notes.txt` is restored
+// like `USER-1 notes`. `\b` would not do: `_` is a word character.
+const STAND_IN_PATTERN = new RegExp(`(?<![A-Za-z0-9])${STAND_IN_SHAPE}(?![A-Za-z0-9])`, 'g');
 
 /** Put the real names back into a text that came from the model. */
 export function restoreNames(text: string, table: Record<string, string>): string {

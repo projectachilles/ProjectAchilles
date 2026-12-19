@@ -5,7 +5,8 @@
 //   - integrations:write  → save, test and remove the provider key
 // The settings are deployment-wide: one key and one switch, read by the
 // background pass. The preview and the counts are limited to the caller's
-// organization. No route here returns a reading: readings are stored only.
+// organization. No route here returns a reading: a run's explanation is served
+// beside its verdict, by `GET /api/agent/admin/tasks/:id/reading`.
 
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';

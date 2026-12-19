@@ -128,4 +128,28 @@ describe('StandIns', () => {
     expect(table).toEqual({ 'HOST-1': 'WS-014', 'DOMAIN-1': 'corp.example' });
     expect(restoreNames('HOST-1 stopped; HOST-9 unknown; toString-1', table)).toBe('WS-014 stopped; HOST-9 unknown; toString-1');
   });
+
+  it('puts back every name it replaced, also one that touches an underscore or a hyphen', () => {
+    const s = new StandIns();
+    s.addHost('ws-014');
+    s.addUser('jsmith');
+    const original = 'C:\\Users\\jsmith\\jsmith_notes.txt on ws-014_backup and ws-014-old';
+    const sent = s.apply(original);
+    expect(sent).toBe('C:\\Users\\USER-1\\USER-1_notes.txt on HOST-1_backup and HOST-1-old');
+    expect(restoreNames(sent, s.table())).toBe(original);
+  });
+
+  it('restores no part of a longer word or number', () => {
+    const table = { 'HOST-1': 'WS-014', 'USER-1': 'jsmith' };
+    expect(restoreNames('HOST-12 XHOST-1 HOST-1x USER-10 MYUSER-1', table)).toBe('HOST-12 XHOST-1 HOST-1x USER-10 MYUSER-1');
+  });
+
+  it('still never turns the test\'s own stand-in-shaped words into a name', () => {
+    const s = new StandIns();
+    s.addUser('jsmith');
+    // The test's own `USER-1` is rewritten before sending, so nothing that comes back in that shape is its.
+    const sent = s.apply('created USER-1_tmp and USER-1 for jsmith');
+    expect(sent).toBe('created USER_1_tmp and USER_1 for USER-1');
+    expect(restoreNames(sent, s.table())).toBe('created USER_1_tmp and USER_1 for jsmith');
+  });
 });

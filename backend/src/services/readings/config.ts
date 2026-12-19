@@ -49,6 +49,9 @@ export interface RunReadingsSettingsMasked {
   saved_section: boolean;
 }
 
+/** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */
+export const MAX_READINGS_PER_RUN = 5;
+
 export function validDailyLimit(n: unknown): number {
   const v = typeof n === 'number' ? n : Number(n);
   if (!Number.isInteger(v) || v < 1) return RUN_READINGS_DEFAULT_DAILY_LIMIT;

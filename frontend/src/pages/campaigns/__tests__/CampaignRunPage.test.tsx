@@ -1,10 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, within } from '@testing-library/react';
+import { render, screen, act, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 const api = vi.hoisted(() => ({ getRun: vi.fn(), exportRunCsv: vi.fn() }));
 vi.mock('@/services/api/campaigns', () => ({ campaignsApi: api }));
+vi.mock('@/components/readings/RunReading', () => ({
+  RunReading: ({ taskId }: { taskId: string | null | undefined }) => <div data-testid="reading-stub" data-task={taskId ?? ''} />,
+}));
 
 import type { RunMatrix, CellState, CellVersion, RunNotice } from '@/services/api/campaigns';
 import CampaignRunPage from '../CampaignRunPage';
@@ -380,4 +383,160 @@ describe('CampaignRunPage', () => {
       expect(basis.closest('.print\\:hidden')).toBeNull();
     });
   });
+
+  describe('a cell\'s detail', () => {
+    const withStages = () => {
+      const m = matrix(['unprotected', 'not_run']);
+      m.cells.t1.a0 = { ...cell('unprotected', 'A stage ran to completion', [
+        { label: 'Stage 1', exit_code: 101, outcome: 'unprotected' }, { label: 'Stage 2', exit_code: 0, outcome: 'skipped' },
+      ]), task_id: 'task-42', edr: 'Defender: detected' };
+      m.cells.t1.a1 = { ...cell('not_run', 'no windows binary'), task_id: null };
+      return m;
+    };
+
+    it('opens from a cell with a task: state, reason, stages, and the reading of that task', async () => {
+      api.getRun.mockResolvedValue(withStages());
+      setup();
+      await userEvent.click(await screen.findByRole('button', { name: 'Unprotected: Test One on host0' }));
+
+      expect(screen.getByRole('heading', { name: 'Test One' })).toBeInTheDocument();
+      expect(screen.getByTestId('cell-detail-state')).toHaveTextContent('Unprotected');
+      expect(screen.getByText('A stage ran to completion')).toBeInTheDocument();
+      expect(screen.getByText('Defender: detected')).toBeInTheDocument();
+      const stages = within(screen.getByRole('list', { name: 'Stages' })).getAllByRole('listitem');
+      expect(stages.map((li) => li.textContent)).toEqual(['Stage 1101', 'Stage 2skipped']);
+      expect(screen.getByTestId('reading-stub')).toHaveAttribute('data-task', 'task-42');
+
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+      expect(screen.queryByTestId('reading-stub')).toBeNull();
+    });
+
+    it('a cell with no task is not a button', async () => {
+      api.getRun.mockResolvedValue(withStages());
+      setup();
+      await screen.findByRole('button', { name: 'Unprotected: Test One on host0' });
+      expect(screen.queryByRole('button', { name: /Not run/ })).toBeNull();
+      expect(screen.getByText('Not run', { selector: 'td' })).toBeInTheDocument();
+    });
+
+    it('is left out of the printed page', async () => {
+      api.getRun.mockResolvedValue(withStages());
+      setup();
+      await userEvent.click(await screen.findByRole('button', { name: 'Unprotected: Test One on host0' }));
+      expect(screen.getByTestId('reading-stub').closest('.print\\:hidden')).not.toBeNull();
+    });
+
+    it('opens the right run when tests are the rows', async () => {
+      // One host, two tests: tests are the rows, the host the column.
+      const m = matrix(['unprotected']);
+      m.tests = [{ uuid: 't1', name: 'Test One' }, { uuid: 't2', name: 'Test Two' }];
+      m.cells.t1.a0 = { ...cell('unprotected'), task_id: 'task-1' };
+      m.cells.t2 = { a0: { ...cell('protected'), task_id: 'task-2' } };
+      api.getRun.mockResolvedValue(m);
+      setup();
+
+      await userEvent.click(await screen.findByRole('button', { name: 'Protected: Test Two on host0' }));
+      expect(screen.getByRole('heading', { name: 'Test Two' })).toBeInTheDocument();
+      expect(screen.getByTestId('cell-detail-state')).toHaveTextContent('Protected');
+      expect(screen.getByTestId('reading-stub')).toHaveAttribute('data-task', 'task-2');
+      await userEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+      await userEvent.click(screen.getByRole('button', { name: 'Unprotected: Test One on host0' }));
+      expect(screen.getByRole('heading', { name: 'Test One' })).toBeInTheDocument();
+      expect(screen.getByTestId('reading-stub')).toHaveAttribute('data-task', 'task-1');
+    });
+
+    it('stays on its run while the matrix reloads under it, and shows the run\'s new state', async () => {
+      vi.useFakeTimers();
+      const before = matrix(['running', 'running']);
+      before.cells.t1.a0 = { ...cell('running'), task_id: 'task-a' };
+      before.cells.t1.a1 = { ...cell('running'), task_id: 'task-b' };
+      const after = matrix(['unprotected', 'protected']);
+      after.cells.t1.a0 = { ...cell('unprotected', 'A stage ran to completion'), task_id: 'task-a' };
+      after.cells.t1.a1 = { ...cell('protected'), task_id: 'task-b' };
+      api.getRun.mockResolvedValueOnce(before).mockResolvedValue(after);
+      setup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+      // Fake timers: a plain click, userEvent would wait on them.
+      fireEvent.click(screen.getByRole('button', { name: 'Running: Test One on host1' }));
+      expect(screen.getByTestId('cell-detail-state')).toHaveTextContent('Running');
+      expect(screen.getByTestId('reading-stub')).toHaveAttribute('data-task', 'task-b');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(api.getRun).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('dialog', { name: 'Test One on host1' })).toBeInTheDocument();
+      expect(screen.getByTestId('cell-detail-state')).toHaveTextContent('Protected');
+      expect(screen.getByTestId('reading-stub')).toHaveAttribute('data-task', 'task-b');
+    });
+
+    it('closes when its run is no longer in the matrix', async () => {
+      vi.useFakeTimers();
+      const before = matrix(['running', 'running']);
+      const after = matrix(['running']);
+      api.getRun.mockResolvedValueOnce(before).mockResolvedValue(after);
+      setup();
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      // Fake timers: a plain click, userEvent would wait on them.
+      fireEvent.click(screen.getByRole('button', { name: 'Running: Test One on host1' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  describe('the cells and the keyboard', () => {
+    const three = () => {
+      const m = matrix(['unprotected', 'protected', 'not_run', 'detected']);
+      m.cells.t1.a2 = { ...cell('not_run', 'no windows binary'), task_id: null };
+      return m;
+    };
+    const cellButtons = () => screen.getAllByRole('button', { name: /: Test One on host/ });
+
+    it('are one stop for the Tab key, however many there are', async () => {
+      api.getRun.mockResolvedValue(three());
+      setup();
+      await screen.findByRole('table');
+      expect(cellButtons().map((b) => b.tabIndex)).toEqual([0, -1, -1]);
+    });
+
+    it('are moved through with the arrow keys, past a cell that opens nothing', async () => {
+      api.getRun.mockResolvedValue(three());
+      setup();
+      await screen.findByRole('table');
+      const [first, second, third] = cellButtons();
+      first.focus();
+      // Four hosts and one test: hosts are the rows, so the cells run down one column.
+      await userEvent.keyboard('{ArrowDown}');
+      expect(second).toHaveFocus();
+      await userEvent.keyboard('{ArrowDown}');
+      expect(third).toHaveFocus();
+      expect(third).toHaveAccessibleName('Detected: Test One on host3');
+      await userEvent.keyboard('{ArrowDown}');
+      expect(third).toHaveFocus();
+      // The stop for Tab follows the focus.
+      expect(cellButtons().map((b) => b.tabIndex)).toEqual([-1, -1, 0]);
+    });
+
+    it('opening a cell moves the keyboard into its detail, keeps it there, and closing gives it back', async () => {
+      api.getRun.mockResolvedValue(three());
+      setup();
+      await screen.findByRole('table');
+      const second = cellButtons()[1];
+      second.focus();
+      await userEvent.keyboard('{Enter}');
+
+      const close = screen.getByRole('button', { name: 'Close' });
+      expect(close).toHaveFocus();
+      // Tab does not walk out to the cells behind the detail.
+      await userEvent.tab();
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+      await userEvent.tab({ shift: true });
+      expect(screen.getByRole('dialog')).toContainElement(document.activeElement as HTMLElement);
+
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(second).toHaveFocus();
+    });
+  });
 });
+

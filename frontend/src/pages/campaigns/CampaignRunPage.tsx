@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { Download, Printer } from 'lucide-react';
 import { PageContainer, PageHeader } from '@/components/endpoints/Layout';
 import { Button } from '@/components/shared/ui/Button';
 import { Alert } from '@/components/shared/ui/Alert';
 import { Spinner } from '@/components/shared/ui/Spinner';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/shared/ui/Dialog';
+import { RunReading } from '@/components/readings/RunReading';
+import { useMarkGrid } from '@/pages/analytics/components/matrix/matrixGrid';
 import { campaignsApi, type CellState, type RunMatrix, type RunNotice } from '@/services/api/campaigns';
 import { summarizeTestVersion, versionHeader } from './testVersionSummary';
 
@@ -147,6 +151,32 @@ export default function CampaignRunPage() {
   const [matrix, setMatrix] = useState<RunMatrix | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  // The cell whose detail is open, by test and agent: the matrix reloads under it.
+  const [openCell, setOpenCell] = useState<{ test: string; agent: string } | null>(null);
+  // The cells are one stop for the Tab key, moved through with the arrow keys: a run can have 5,000 of them.
+  const { gridProps } = useMarkGrid();
+  // While a cell's detail is open the keyboard stays in it, and closing it gives the focus back to the cell.
+  const detail = useRef<HTMLDivElement | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  const detailOpen = openCell !== null;
+  useEffect(() => {
+    if (!detailOpen) return;
+    detail.current?.querySelector<HTMLElement>('button')?.focus();
+    return () => {
+      if (opener.current?.isConnected) opener.current.focus();
+    };
+  }, [detailOpen]);
+  const keepTabInDetail = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Tab') return;
+    const stops = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button, a[href], [tabindex]:not([tabindex="-1"])'));
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (!first || !last) return;
+    if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  };
 
   const load = useCallback(async () => {
     if (!runId) return;
@@ -213,6 +243,11 @@ export default function CampaignRunPage() {
   const cellAt = (r: string, c: string): Cell | undefined =>
     hostsAsRows ? cells[c]?.[r] : cells[r]?.[c];
   const blocks = chunk(cols, PRINT_COLS);
+  // The open cell as the matrix has it now; gone when a reload no longer has it.
+  const openTest = openCell ? tests.find((t) => t.uuid === openCell.test) : undefined;
+  const openAgent = openCell ? agents.find((a) => a.id === openCell.agent) : undefined;
+  const openData = openCell ? cells[openCell.test]?.[openCell.agent] : undefined;
+  const shown = openTest && openAgent && openData ? { test: openTest.name, host: openAgent.hostname, cell: openData } : null;
   const edrLine = matrix.edr.status === 'unavailable'
     ? 'EDR results unavailable: outcomes use test exit codes only'
     : matrix.edr.sources.length > 0 ? `EDR results from ${matrix.edr.sources.join(' and ')}` : null;
@@ -262,14 +297,31 @@ export default function CampaignRunPage() {
               {blockCols.map((c) => {
                 const cell = cellAt(r.key, c.key);
                 if (!cell) return <td key={c.key} className="border-b border-border px-3 py-2" />;
+                // A cell with a task opens its detail. The printed blocks stay plain text.
+                const opens = screen && cell.task_id !== null;
                 return (
                   <td
                     key={c.key}
                     data-state={cell.state}
                     title={cellTitle(cell)}
-                    className={`whitespace-nowrap border-b border-border px-3 py-2 ${STATE_CLASS[cell.state]}`}
+                    className={`whitespace-nowrap border-b border-border ${opens ? 'p-0' : 'px-3 py-2'} ${STATE_CLASS[cell.state]}`}
                   >
-                    {STATE_LABEL[cell.state]}
+                    {opens ? (
+                      <button
+                        type="button"
+                        aria-label={`${STATE_LABEL[cell.state]}: ${hostsAsRows ? c.label : r.label} on ${hostsAsRows ? r.label : c.label}`}
+                        data-matrix-mark
+                        data-row={r.key}
+                        data-col={c.key}
+                        onClick={(e) => {
+                          opener.current = e.currentTarget;
+                          setOpenCell(hostsAsRows ? { test: c.key, agent: r.key } : { test: r.key, agent: c.key });
+                        }}
+                        className="block w-full cursor-pointer px-3 py-2 text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+                      >
+                        {STATE_LABEL[cell.state]}
+                      </button>
+                    ) : STATE_LABEL[cell.state]}
                   </td>
                 );
               })}
@@ -371,11 +423,11 @@ export default function CampaignRunPage() {
             </span>
           ))}
           <span className="basis-full text-xs text-faint">
-            Prevented and Detected count as protected, as in the Defense Score. Hover a cell for the reason and each stage&apos;s result.
+            Prevented and Detected count as protected, as in the Defense Score. Hover a cell for the reason and each stage&apos;s result; select one for its detail (arrow keys move between them).
           </span>
         </div>
 
-        <div className={`campaign-matrix-scroll max-h-[70vh] overflow-auto rounded-[10px] border border-border ${blocks.length > 1 ? 'print:hidden' : ''}`}>
+        <div {...gridProps} className={`campaign-matrix-scroll max-h-[70vh] overflow-auto rounded-[10px] border border-border ${blocks.length > 1 ? 'print:hidden' : ''}`}>
           {table(cols, true)}
         </div>
         {blocks.length > 1 && (
@@ -391,6 +443,35 @@ export default function CampaignRunPage() {
         <p className="mt-4 text-sm print:hidden">
           <Link to="/tasks/campaigns" className="text-accent hover:underline">Back to campaigns</Link>
         </p>
+
+        {shown && (
+          <div ref={detail} role="dialog" aria-modal="true" aria-label={`${shown.test} on ${shown.host}`} onKeyDown={keepTabInDetail} className="print:hidden">
+            <Dialog open onClose={() => setOpenCell(null)}>
+              <DialogHeader onClose={() => setOpenCell(null)}>
+                <DialogTitle>{shown.test}</DialogTitle>
+                <DialogDescription>{shown.host}</DialogDescription>
+              </DialogHeader>
+              <DialogContent className="pt-0">
+                <span data-testid="cell-detail-state" className={`rounded px-1.5 py-0.5 font-mono text-[11px] uppercase ${STATE_CLASS[shown.cell.state]}`}>
+                  {STATE_LABEL[shown.cell.state]}
+                </span>
+                {shown.cell.reason && <p className="mt-2 text-xs text-muted">{shown.cell.reason}</p>}
+                {shown.cell.edr && <p className="mt-1 text-xs text-muted">{shown.cell.edr}</p>}
+                {shown.cell.stages.length > 0 && (
+                  <ul aria-label="Stages" className="mt-2 space-y-0.5 text-xs text-muted">
+                    {shown.cell.stages.map((st, i) => (
+                      <li key={i} className="flex justify-between gap-3">
+                        <span className="min-w-0 break-words">{st.label}</span>
+                        <span className="shrink-0 font-mono text-faint">{st.outcome === 'skipped' ? 'skipped' : st.exit_code ?? '—'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <RunReading taskId={shown.cell.task_id} className="mt-3" />
+              </DialogContent>
+            </Dialog>
+          </div>
+        )}
       </div>
     </PageContainer>
   );
