@@ -52,12 +52,12 @@ describe('resolveTaskStatusDisplay — honesty rule', () => {
 describe('resolveTaskStatusDisplay — security tests show their outcome', () => {
   const test = (status: AgentTask['status'], r: TaskResult | null) => ({ ...task(status, r), type: 'execute_test' as const });
 
-  it('exit 126 is Protected, not Failed', () => {
-    expect(resolveTaskStatusDisplay(test('completed', result(126)))).toMatchObject({ label: 'Protected', variant: 'success' });
+  it('exit 126 is Blocked, not Failed', () => {
+    expect(resolveTaskStatusDisplay(test('completed', result(126)))).toMatchObject({ label: 'Blocked', variant: 'success' });
   });
 
-  it('exit 101 is Unprotected (the only red outcome)', () => {
-    expect(resolveTaskStatusDisplay(test('completed', result(101)))).toMatchObject({ label: 'Unprotected', variant: 'destructive' });
+  it('exit 101 is Ran unblocked (the only red outcome)', () => {
+    expect(resolveTaskStatusDisplay(test('completed', result(101)))).toMatchObject({ label: 'Ran unblocked', variant: 'destructive' });
   });
 
   it('exit 260 is Not run and a watchdog failure is Run failed, both warnings', () => {

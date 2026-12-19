@@ -23,7 +23,7 @@ const cadence: CadenceView = {
   taskActivity: {
     label: 'Runs · 7d',
     parts: [
-      { text: '131 with a verdict', tone: 'accent' as const },
+      { text: '131 with a result', tone: 'accent' as const },
       { text: '6 no verdict', tone: 'warning' as const },
       { text: '5 running', tone: 'info' as const },
     ],
@@ -38,7 +38,7 @@ describe('TestingCadenceCard', () => {
     expect(screen.getByText('Testing cadence')).toBeInTheDocument();
     expect(screen.getByText('last run 3d ago')).toBeInTheDocument();
     expect(screen.getByText('142 runs in 7d')).toBeInTheDocument();
-    expect(screen.getByText(/131 with a verdict/)).toBeInTheDocument();
+    expect(screen.getByText(/131 with a result/)).toBeInTheDocument();
     expect(screen.getByText('Runs · 7d')).toBeInTheDocument();
     expect(screen.getByText(/APT34 chain on 12 endpoints/)).toBeInTheDocument();
     expect(screen.getByRole('img', { name: /Daily test runs/ })).toBeInTheDocument();

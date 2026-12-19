@@ -5,12 +5,14 @@ import { ActivityStrip } from '@/components/shared/activity/ActivityStrip';
 import { STRIP_HEIGHT_PX, type BucketRef, type StripBucket } from '@/components/shared/activity/activityModel';
 import type { TaskActivityResponse, TaskType } from '@/types/agent';
 import type { TaskBucket } from '@/utils/testOutcome';
-import { BUCKET_META, BUCKET_ORDER } from './runMarks';
+import { BUCKET_META, BUCKET_ORDER, HYGIENE_BUCKET_LABEL } from './runMarks';
 
 /** Read again this often: the list's own refresh (every 10 s) never asks for the strip. */
 export const TASK_ACTIVITY_REFRESH_MS = 60_000;
 
-const FIELD: Record<TaskBucket, Exclude<keyof TaskActivityResponse['buckets'][number], 'from' | 'to'>> = {
+type DayCounts = TaskActivityResponse['buckets'][number];
+
+const FIELD: Record<TaskBucket, Exclude<keyof DayCounts, 'from' | 'to' | 'hygieneProtected' | 'hygieneUnprotected'>> = {
   unprotected: 'unprotected',
   failed: 'failed',
   'no-verdict': 'noVerdict',
@@ -18,6 +20,32 @@ const FIELD: Record<TaskBucket, Exclude<keyof TaskActivityResponse['buckets'][nu
   protected: 'protected',
   completed: 'completed',
 };
+
+/** The part of a bucket that is cyber-hygiene bundles, which the strip words apart (compliant / not compliant). */
+const HYGIENE_FIELD: Partial<Record<TaskBucket, 'hygieneProtected' | 'hygieneUnprotected'>> = {
+  unprotected: 'hygieneUnprotected',
+  protected: 'hygieneProtected',
+};
+
+/**
+ * One day's segments, worst at the bottom (BUCKET_ORDER). With `hygiene` (a
+ * cyber-hygiene bundle ran in the 30 days) the two result buckets are each two
+ * segments of one colour, so "ran unblocked" never counts a bundle that is not
+ * compliant. Every day gets the same segments: the legend reads the first day's.
+ */
+export function daySegments(day: DayCounts, hygiene: boolean): StripBucket['segments'] {
+  return BUCKET_ORDER.flatMap((bucket) => {
+    const { tone, label } = BUCKET_META[bucket];
+    const field = HYGIENE_FIELD[bucket];
+    const own = HYGIENE_BUCKET_LABEL[bucket];
+    if (!hygiene || !field || !own) return [{ key: bucket, tone, label, count: day[FIELD[bucket]] }];
+    const part = Math.min(day[field] ?? 0, day[FIELD[bucket]]);
+    return [
+      { key: bucket, tone, label, count: day[FIELD[bucket]] - part },
+      { key: `${bucket}-hygiene`, tone, label: own, count: part },
+    ];
+  });
+}
 
 interface TaskActivityProps {
   /** The type pill's task types; none = every type. */
@@ -36,8 +64,9 @@ const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone |
 
 /**
  * The activity strip of the Tasks page: tasks per day over the last 30 days,
- * coloured as the run timeline colours them (BUCKET_META, worst at the bottom
- * in BUCKET_ORDER), so a colour here means what it means on the marks below.
+ * coloured and worded as the run timeline colours and words them (BUCKET_META,
+ * worst at the bottom in BUCKET_ORDER), so a colour here means what it means on
+ * the marks below.
  * The counting is the server's (taskBucket, held to the same golden table as
  * the frontend's).
  */
@@ -79,15 +108,11 @@ export function TaskActivity({ types, search, reloadToken, selected, onSelect, l
 
   const data = answer?.scope === scopeKey ? answer.data : null;
 
-  const buckets = useMemo<StripBucket[]>(
-    () =>
-      (data?.buckets ?? []).map((b) => ({
-        from: b.from,
-        to: b.to,
-        segments: BUCKET_ORDER.map((bucket) => ({ key: bucket, tone: BUCKET_META[bucket].tone, label: BUCKET_META[bucket].label, count: b[FIELD[bucket]] })),
-      })),
-    [data],
-  );
+  const buckets = useMemo<StripBucket[]>(() => {
+    const days = data?.buckets ?? [];
+    const hygiene = days.some((b) => (b.hygieneProtected ?? 0) + (b.hygieneUnprotected ?? 0) > 0);
+    return days.map((b) => ({ from: b.from, to: b.to, segments: daySegments(b, hygiene) }));
+  }, [data]);
 
   if (!data) {
     // Holds the bars' place until the first answer, so the list under it does not jump.

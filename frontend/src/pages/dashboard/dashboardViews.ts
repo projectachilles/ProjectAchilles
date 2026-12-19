@@ -71,8 +71,8 @@ export function buildCadence(
     taskActivity = {
       label: 'Runs · 7d',
       parts: [
-        { text: `${t.protected + t.unprotected} with a verdict`, tone: 'accent' },
-        { text: `${t.not_run + t.run_failed + t.test_error + t.inconclusive} no verdict`, tone: 'warning' },
+        { text: `${t.protected + t.unprotected} with a result`, tone: 'accent' },
+        { text: `${t.not_run + t.run_failed + t.test_error + t.inconclusive} no result`, tone: 'warning' },
         { text: `${act?.in_progress ?? 0} running`, tone: 'info' },
       ],
     };

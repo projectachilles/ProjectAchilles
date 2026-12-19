@@ -85,11 +85,13 @@ The agent sends failure context for all error types: binary download failures, S
 
 ## The Tasks Page
 
-The header shows a one-line summary of the last 7 days: for example `last 7 days · 38 protected · 36 unprotected · 16 no verdict · 0 in progress`. The numbers use the same outcome rules as the task rows.
+The Tasks page says **what each test reported**, in the test's own words: blocked, ran unblocked, did not complete. It does not give the verdict. The verdict (Protected, Prevented, Detected, Unprotected) also weighs the alerts of your EDR, which arrive after the run, and it lives in Analytics; the [detail panel](#the-verdict-in-the-detail-panel) shows it for one task.
+
+The header shows a one-line summary of the last 7 days: for example `last 7 days · 38 blocked · 36 ran unblocked · 16 no result · 0 in progress`. The numbers use the same rules as the task rows. When a cyber-hygiene bundle ran in those 7 days, the line also has **compliant** and **not compliant**, and those bundles are not counted under blocked or ran unblocked: a bundle checks settings, so nothing in it is blocked or runs.
 
 ### Outcome breakdown
 
-**Protected**, **Unprotected** and **No verdict** open a menu that lists the exit codes behind the number, for example `126 ExecutionPrevented` or `259 StillActive` (names come from the exit-code table), with a bar and a count for each. Runs that failed without an exit code get their own rows: **Agent offline**, **Timeout** and **Other failure**. **Timeout** means the server gave up waiting for a result (the task exceeded its execution timeout and the agent never reported back); a test the agent itself stopped at its time limit shows as `259 StillActive` instead. No verdict is split into groups (the test did not run, the run failed, the test reported an error, inconclusive).
+**Blocked**, **Ran unblocked**, **Compliant**, **Not compliant** and **No result** open a menu that lists the exit codes behind the number, for example `126 ExecutionPrevented` or `259 StillActive` (names come from the exit-code table; exit `101` is listed as `Ran unblocked`), with a bar and a count for each. Runs that failed without an exit code get their own rows: **Agent offline**, **Timeout** and **Other failure**. **Timeout** means the server gave up waiting for a result (the task exceeded its execution timeout and the agent never reported back); a test the agent itself stopped at its time limit shows as `259 StillActive` instead. No result is split into groups (the test did not run, the run failed, the test did not complete, inconclusive).
 
 Choosing a row filters the task list to that outcome. A chip next to the search box names the filter and its **x** clears it. Press **Esc** to close the menu without choosing. The filter covers security-test tasks from the last 7 days, the same window as the numbers, so the list shows exactly the tasks counted in that row. The pager counts runs, so its total can be lower than the number you clicked. A run shows only its matching tasks, and its header says how many of the run's agents are listed, for example `1 of 5 agents`.
 
@@ -97,7 +99,7 @@ If the list can't load while a filter is on (a network error, or the server is r
 
 ### Activity strip
 
-Under the filter bar, a short row of bars shows **when tasks were created** over the last 30 days: one bar per day, cut in your browser's time zone, as tall as that day's tasks are many. A 300-host run counts 300. The colours are the run timeline's: red unprotected and failed at the bottom, then amber no verdict, blue in progress, green protected and completed.
+Under the filter bar, a short row of bars shows **when tasks were created** over the last 30 days: one bar per day, cut in your browser's time zone, as tall as that day's tasks are many. A 300-host run counts 300. The colours are the run timeline's: red ran unblocked and failed at the bottom, then amber no result, blue in progress, green blocked and completed. When a cyber-hygiene bundle ran in the 30 days, not compliant (red) and compliant (green) are counted apart from ran unblocked and blocked, in the same colours.
 
 - **Click a bar to list that day's tasks.** The list goes back to its first page and keeps the day through its refreshes; the strip keeps showing all 30 days with the bar marked. Click the bar again, or the chip beside the strip, to clear it.
 - **A run that spans two days** (a retry the next day, a schedule run across midnight) lists only that day's tasks under the bar's day; its agent count and status counts still describe the whole run.
@@ -146,8 +148,8 @@ On a pill, a multi-stage test shows one small square per stage, read left to rig
 | Square | Meaning |
 |---|---|
 | Green | The stage was blocked |
-| Red | The stage ran without being blocked |
-| Amber or grey | The stage did not produce a result (for example a test error) |
+| Red | The stage ran unblocked |
+| Amber or grey | The stage did not produce a result (for example it did not complete) |
 | Outline only | The stage was skipped, usually because an earlier stage was blocked |
 
 Other tasks show one square in the colour of their result, the status while they are pending or running, or the exit code of a command. A run's dot on the left takes the colour of its worst result, and is blue while any of its tasks is still in progress.
@@ -165,7 +167,7 @@ On a large screen the task list and the detail of the selected task fill the res
 ## Task Results
 
 Results include:
-- **Exit code** — test-defined outcome code: `101` (attack succeeded — unprotected), `105`/`126`/`127` (blocked or quarantined — protected), `0` (normal exit — inconclusive, varies by test), `1` (binary not recognized / permission denied)
+- **Exit code** — test-defined outcome code: `101` (the attack ran unblocked), `105`/`126`/`127` (blocked or quarantined), `0` (normal exit — inconclusive, varies by test), `1` (binary not recognized / permission denied)
 - **Stdout/Stderr** — Captured output from the test binary
 - **Execution duration**
 - **Timestamp**
@@ -287,7 +289,30 @@ duration, exit code with its meaning, created time, batch id, and the full
 `stdout` / `stderr`. For a multi-stage test the exit code is labelled **Final
 exit**, because it is the last stage's code and can differ from the outcome; a
 line under the title says what decided the outcome (for example
-`Blocked at stage 2 (…), exit 126.`).
+`Blocked at stage 2 (…), exit 126.`). When no stage was blocked, the line says
+what each stage reported, for example `Stage 1 ran unblocked. Stage 2 did not
+complete, cause not established. Stage 3 skipped.` (a test with more than six
+stages gets a count instead).
+
+#### The verdict in the detail panel
+
+Under that line, a finished security test shows its **verdict**: Protected,
+Prevented, Detected, Unprotected or No verdict, with the reason in one sentence
+and an **Open in Analytics** link to the run in the Executions list. It is the
+verdict Analytics, campaigns and the Finished email give, by the same rule: the
+stage exit codes plus the alerts of the connected EDRs. So a test whose stages
+ran unblocked can read **Ran unblocked** in the title and **Detected** in the
+verdict, when your EDR raised an alert that names the test.
+
+- The verdict is read when you open the task, and again once a minute while the
+  run finished less than 72 hours ago, because EDR alerts arrive minutes after a
+  run and can still change it.
+- A line under the reason says when only the exit codes were read: Analytics is
+  not connected, it could not be reached, or the result is not there yet.
+- A run the agent could not finish has a verdict only when an EDR alert proved
+  the EDR stopped it.
+- You need permission to read Analytics to see it. It is not shown on a
+  Vercel-hosted instance.
 
 **Requested by** names who asked for the task: the user who clicked Run, the
 creator of the schedule that ran it, or `API key · <name>`. Users who cannot
@@ -341,14 +366,18 @@ A finished **security test** shows its outcome instead of Completed or Failed, b
 
 | Outcome | Color | Meaning |
 |---------|-------|---------|
-| Protected | Green | Blocked: exit `105`, `126` or `127`, or a stage of a multi-stage test was blocked. Also a run the agent could not finish when an EDR alert proves the EDR killed it |
-| Unprotected | Red | The attack ran: exit `101`, or at least one stage ran and none was blocked |
+| Blocked | Green | Exit `105`, `126` or `127`, or a stage of a multi-stage test was blocked. Also a run the agent could not finish when an EDR alert proves the EDR killed it |
+| Ran unblocked | Red | The attack ran: exit `101`, or at least one stage ran and none was blocked |
+| Compliant | Green | A cyber-hygiene bundle whose controls are all compliant (exit `126`) |
+| Not compliant | Red | A cyber-hygiene bundle with at least one control that is not compliant (exit `101`) |
 | Not run | Amber | Blocked before launch (exit `260`) |
 | Run failed | Amber | The run did not finish (agent offline, timeout, download or verification error) |
-| Test error | Amber | The test reported an error (exit `999` or `1`) |
+| Did not complete | Amber | The test stopped without reporting blocked or ran unblocked (exit `999` or `1`). The exit code does not say why |
 | Inconclusive | Gray | Any other exit code, for example `0` or `259` |
 
-Only **Unprotected** is red: a run that never happened says nothing about the endpoint. Hover an outcome for its one-line reason. The Tasks page reads the task's own result; Analytics can still show the same run as **Prevented** or **Detected** from EDR alerts. See [Exit Codes & Outcomes](../analytics/exit-codes-and-outcomes).
+Only **Ran unblocked** and **Not compliant** are red: a run that never happened says nothing about the endpoint. Hover an outcome for its one-line reason.
+
+These words are what the test reported, not the verdict. **Ran unblocked** means nothing stopped the attack from running; whether your EDR saw it is a separate question, answered by the verdict: Analytics can show the same run as **Detected** or **Prevented** from EDR alerts, and the [detail panel](#the-verdict-in-the-detail-panel) shows that verdict for the selected task. See [Exit Codes & Outcomes](../analytics/exit-codes-and-outcomes).
 
 Commands, agent updates and uninstalls keep **Completed** (green) and **Failed** (red).
 
@@ -381,7 +410,7 @@ Select multiple tasks using checkboxes, then use bulk actions to:
 Only finished tasks can be deleted; cancel an active one instead (the API answers `409` for a task that has not finished). A deleted task
 leaves every list, but ProjectAchilles keeps an archived copy with who deleted it
 and when. Results already in Analytics stay there, and a run that failed because
-the agent went offline can still be recorded as **Protected** when an EDR's
+the agent went offline can still be recorded as **Protected** in Analytics when an EDR's
 alert later proves it stopped the test.
 
 ### Pagination

@@ -33,7 +33,7 @@ const metrics = {
     other: { total: 0, failed: 0 },
     breakdown: [
       { key: 'exit:126', outcome: 'protected', code: 126, name: 'Quarantined', count: 38 },
-      { key: 'stage:101', outcome: 'unprotected', code: 101, name: 'Unprotected · stage ran', count: 36 },
+      { key: 'stage:101', outcome: 'unprotected', code: 101, name: 'Ran unblocked · stage ran', count: 36 },
       { key: 'failed:offline', outcome: 'not-run', code: null, name: 'Agent offline', count: 6 },
       { key: 'exit:1', outcome: 'run-failed', code: 1, name: 'Run failed', count: 10 },
     ],
@@ -59,7 +59,7 @@ function setup(schedules: Schedule[] = [schedule], path = '/tasks') {
 }
 
 async function chooseOffline(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Show breakdown of 16 no verdict' }));
+  await user.click(await screen.findByRole('button', { name: 'Show breakdown of 16 no result' }));
   await user.click(await screen.findByText('Agent offline'));
 }
 
@@ -69,7 +69,7 @@ describe('TasksPage', () => {
   it('shows the stat line in the header', async () => {
     setup();
     expect(await screen.findByText('16')).toBeInTheDocument();
-    expect(screen.getByText('no verdict')).toBeInTheDocument();
+    expect(screen.getByText('no result')).toBeInTheDocument();
     expect(screen.queryByText(/Scheduled Tasks \(/)).toBeNull();
   });
 
@@ -82,20 +82,20 @@ describe('TasksPage', () => {
         expect.objectContaining({ breakdown: 'failed:offline', types: ['execute_test'], offset: 0 }),
       ),
     );
-    expect(await screen.findByText('No verdict › Agent offline · last 7 days')).toBeInTheDocument();
+    expect(await screen.findByText('No result › Agent offline · last 7 days')).toBeInTheDocument();
   });
 
-  it('filters by an unprotected row', async () => {
+  it('filters by a ran-unblocked row', async () => {
     const user = userEvent.setup();
     setup();
-    await user.click(await screen.findByRole('button', { name: 'Show breakdown of 36 unprotected' }));
-    await user.click(await screen.findByText('Unprotected · stage ran'));
+    await user.click(await screen.findByRole('button', { name: 'Show breakdown of 36 ran unblocked' }));
+    await user.click(await screen.findByText('Ran unblocked · stage ran'));
     await waitFor(() =>
       expect(list).toHaveBeenLastCalledWith(
         expect.objectContaining({ breakdown: 'stage:101', types: ['execute_test'], offset: 0 }),
       ),
     );
-    expect(await screen.findByText('Unprotected · stage ran · last 7 days')).toBeInTheDocument();
+    expect(await screen.findByText('Ran unblocked · stage ran · last 7 days')).toBeInTheDocument();
   });
 
   it('clears the filter with the chip x', async () => {
@@ -104,17 +104,17 @@ describe('TasksPage', () => {
     await chooseOffline(user);
     await user.click(await screen.findByRole('button', { name: 'Clear breakdown filter' }));
     await waitFor(() => expect(list.mock.lastCall?.[0]).not.toHaveProperty('breakdown'));
-    expect(screen.queryByText('No verdict › Agent offline · last 7 days')).toBeNull();
+    expect(screen.queryByText('No result › Agent offline · last 7 days')).toBeNull();
   });
 
   it('clears the filter when another type pill is chosen', async () => {
     const user = userEvent.setup();
     setup();
     await chooseOffline(user);
-    await screen.findByText('No verdict › Agent offline · last 7 days');
+    await screen.findByText('No result › Agent offline · last 7 days');
     await user.click(screen.getByRole('tab', { name: /Commands/ }));
     await waitFor(() => expect(list.mock.lastCall?.[0]).not.toHaveProperty('breakdown'));
-    expect(screen.queryByText('No verdict › Agent offline · last 7 days')).toBeNull();
+    expect(screen.queryByText('No result › Agent offline · last 7 days')).toBeNull();
   });
 
   it('Schedules section swaps in the schedule list and hides the run filters', async () => {
@@ -148,7 +148,7 @@ describe('TasksPage', () => {
     await screen.findByTestId('schedule-list');
     await chooseOffline(user);
     expect(await screen.findByTestId('task-stream')).toBeInTheDocument();
-    expect(screen.getByText('No verdict › Agent offline · last 7 days')).toBeInTheDocument();
+    expect(screen.getByText('No result › Agent offline · last 7 days')).toBeInTheDocument();
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ breakdown: 'failed:offline' })));
   });
 
@@ -200,7 +200,7 @@ describe('TasksPage', () => {
     });
     await chooseOffline(user);
     expect(await screen.findByText("Couldn't filter the task list.")).toBeInTheDocument();
-    expect(screen.queryByText('No verdict › Agent offline · last 7 days')).toBeNull();
+    expect(screen.queryByText('No result › Agent offline · last 7 days')).toBeNull();
     await waitFor(() => expect(list.mock.lastCall?.[0]).not.toHaveProperty('breakdown'));
   });
 
@@ -213,7 +213,7 @@ describe('TasksPage', () => {
     list.mockRejectedValue(new Error('Network Error'));
     await chooseOffline(user);
     expect(await screen.findByText("Couldn't load the task list. It will retry.")).toBeInTheDocument();
-    expect(screen.getByText('No verdict › Agent offline · last 7 days')).toBeInTheDocument();
+    expect(screen.getByText('No result › Agent offline · last 7 days')).toBeInTheDocument();
     expect(screen.getByTestId('task-stream')).toHaveAttribute('data-groups', '0');
   });
 
@@ -226,7 +226,7 @@ describe('TasksPage', () => {
     list.mockRejectedValue(new Error('Network Error'));
     await user.click(screen.getByRole('button', { name: /Refresh/ }));
     expect(await screen.findByText("Couldn't load the task list. It will retry.")).toBeInTheDocument();
-    expect(screen.getByText('No verdict › Agent offline · last 7 days')).toBeInTheDocument();
+    expect(screen.getByText('No result › Agent offline · last 7 days')).toBeInTheDocument();
     expect(screen.getByTestId('task-stream')).toHaveAttribute('data-groups', '1');
   });
 });

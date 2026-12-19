@@ -241,7 +241,7 @@ export default function TasksPage() {
     setTaskKind('tests');
     setBreakdownFilter({
       key: row.key,
-      // Exit-101 rows are already named "Unprotected…"; don't repeat the tile.
+      // Exit-101 rows are already named "Ran unblocked…", hygiene rows by their tile's own words; don't repeat the tile.
       label: `${row.name.startsWith(BREAKDOWN_TILE_LABEL[tile]) ? row.name : `${BREAKDOWN_TILE_LABEL[tile]} › ${row.name}`} · last 7 days`,
     });
     setPage(1);

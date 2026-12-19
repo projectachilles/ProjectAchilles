@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { taskTiles, breakdownGroups } from '../taskTiles';
+import { taskTiles, breakdownGroups, breakdownTileOf } from '../taskTiles';
 import type { AgentMetrics } from '@/types/agent';
 
 const base: AgentMetrics = {
@@ -17,18 +17,19 @@ const withOutcomes = (tests: Partial<NonNullable<AgentMetrics['task_outcomes_7d'
 });
 
 describe('taskTiles', () => {
-  it('counts 7-day test runs by outcome, with the no-verdict breakdown', () => {
+  it('counts 7-day test runs by what the tests reported, with the no-result breakdown', () => {
     const { window, tiles } = taskTiles(withOutcomes(
       { protected: 14, edr_stopped: 2, unprotected: 5, not_run: 3, run_failed: 1, test_error: 2 },
       { total: 48, failed: 4 },
     ));
     expect(window).toBe('last 7 days');
     expect(tiles.map((t) => [t.label, t.value])).toEqual([
-      ['Protected', '14'], ['Unprotected', '5'], ['No verdict', '6'], ['In progress', '2'],
+      ['Blocked', '14'], ['Ran unblocked', '5'], ['No result', '6'], ['In progress', '2'],
     ]);
     expect(tiles[0].sub).toBe('incl. 2 stopped by EDR');
     expect(tiles[1].cls).toBe('text-danger');
-    expect(tiles[2].sub).toBe('3 not run · 1 run failed · 2 test error');
+    expect(tiles[1].sub).toBe('what the tests reported; Analytics gives the verdict');
+    expect(tiles[2].sub).toBe('3 not run · 1 run failed · 2 did not complete');
     expect(tiles[3].sub).toBe('+ 48 other tasks · 4 failed');
   });
 
@@ -39,7 +40,7 @@ describe('taskTiles', () => {
     expect(tiles.some((t) => t.value.includes('%'))).toBe(false);
   });
 
-  it('only colours Unprotected red, and only when there is one', () => {
+  it('only colours an unblocked run red, and only when there is one', () => {
     const { tiles } = taskTiles(withOutcomes({ protected: 3 }));
     expect(tiles[1]).toMatchObject({ value: '0', cls: '' });
   });
@@ -57,10 +58,10 @@ describe('breakdownGroups', () => {
     { key: 'a', outcome: 'protected' as const, code: 126, name: 'Quarantined', count: 30 },
     { key: 'b', outcome: 'protected' as const, code: 105, name: 'Blocked', count: 8 },
     { key: 'c', outcome: 'inconclusive' as const, code: null, name: 'Unclear', count: 2 },
-    { key: 'stage:101', outcome: 'unprotected' as const, code: 101, name: 'Unprotected · stage ran', count: 5 },
-    { key: 'exit:101', outcome: 'unprotected' as const, code: 101, name: 'Unprotected', count: 3 },
+    { key: 'stage:101', outcome: 'unprotected' as const, code: 101, name: 'Ran unblocked · stage ran', count: 5 },
+    { key: 'exit:101', outcome: 'unprotected' as const, code: 101, name: 'Ran unblocked', count: 3 },
     { key: 'd', outcome: 'not-run' as const, code: null, name: 'Agent offline', count: 6 },
-    { key: 'e', outcome: 'test-error' as const, code: 999, name: 'Test error', count: 8 },
+    { key: 'e', outcome: 'test-error' as const, code: 999, name: 'UnexpectedTestError', count: 8 },
   ];
   const o = { ...withOutcomes({ protected: 38, not_run: 6, test_error: 8, inconclusive: 2 }).task_outcomes_7d!, breakdown: rows };
 
@@ -71,9 +72,9 @@ describe('breakdownGroups', () => {
     expect(g[0].rows.map((r) => r.key)).toEqual(['a', 'b']);
   });
 
-  it('no verdict is ordered, drops empty groups, totals match', () => {
+  it('no result is ordered, drops empty groups, totals match', () => {
     const g = breakdownGroups(o, 'no-verdict')!;
-    expect(g.map((x) => [x.title, x.total])).toEqual([['Not run', 6], ['Test error', 8], ['Inconclusive', 2]]);
+    expect(g.map((x) => [x.title, x.total])).toEqual([['Not run', 6], ['Did not complete', 8], ['Inconclusive', 2]]);
   });
 
   it('unprotected is one untitled group of the 101 rows', () => {
@@ -85,6 +86,39 @@ describe('breakdownGroups', () => {
 
   it('is null without a breakdown', () => {
     expect(breakdownGroups({ ...o, breakdown: undefined }, 'protected')).toBeNull();
+  });
+
+  it('counts cyber-hygiene bundles apart, as compliant or not, and only when one ran', () => {
+    const { tiles } = taskTiles(withOutcomes({ protected: 14, unprotected: 30, hygiene_protected: 4, hygiene_unprotected: 25, test_error: 2 }));
+    // "Ran unblocked" never counts a bundle that is not compliant: 30 - 25.
+    expect(tiles.map((t) => [t.id, t.label, t.value])).toEqual([
+      ['protected', 'Blocked', '10'],
+      ['unprotected', 'Ran unblocked', '5'],
+      ['compliant', 'Compliant', '4'],
+      ['not-compliant', 'Not compliant', '25'],
+      ['no-verdict', 'No result', '2'],
+      ['in-progress', 'In progress', '2'],
+    ]);
+    expect(tiles[3]).toMatchObject({ cls: 'text-danger', sub: 'cyber-hygiene bundles' });
+    // None ran: the line stays as short as it was.
+    expect(taskTiles(withOutcomes({ protected: 1 })).tiles.map((t) => t.id)).not.toContain('compliant');
+  });
+
+  it('lists the rows of a hygiene tile by their own key, and leaves them out of the attack tiles', () => {
+    const mixed = {
+      ...o,
+      breakdown: [
+        ...rows,
+        { key: 'hygiene:101', outcome: 'unprotected' as const, code: 101, name: 'Not compliant', count: 25 },
+        { key: 'hygiene:126', outcome: 'protected' as const, code: 126, name: 'Compliant', count: 4 },
+      ],
+    };
+    expect(breakdownGroups(mixed, 'not-compliant')![0]).toMatchObject({ title: null, total: 25 });
+    expect(breakdownGroups(mixed, 'compliant')![0].rows.map((r) => r.key)).toEqual(['hygiene:126']);
+    expect(breakdownGroups(mixed, 'unprotected')![0].rows.map((r) => r.key)).toEqual(['stage:101', 'exit:101']);
+    expect(breakdownGroups(mixed, 'protected')![0].total).toBe(38);
+    expect(breakdownTileOf('not-compliant')).toBe('not-compliant');
+    expect(breakdownTileOf('in-progress')).toBeNull();
   });
 
   it('gives tiles ids', () => {

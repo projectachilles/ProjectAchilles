@@ -134,14 +134,14 @@ describe('TaskStream with runs that share a batch', () => {
 describe('TaskStream during a reload', () => {
   it('keeps the entries, an open host list and the selection on screen, and marks the list busy', async () => {
     const { rerender } = render(<TaskStream groups={[big()]} loading={false} />);
-    await userEvent.click(screen.getByRole('button', { name: '20 unprotected' }));
+    await userEvent.click(screen.getByRole('button', { name: '20 ran unblocked' }));
     await userEvent.click(within(screen.getByRole('list')).getAllByRole('listitem')[2]);
     const selected = () => within(screen.getByRole('list')).getAllByRole('listitem')[2].querySelector('[aria-current="true"]');
     expect(selected()).not.toBeNull();
 
     rerender(<TaskStream groups={[big()]} loading />);
     expect(screen.getByTestId('task-list-pane')).toHaveAttribute('aria-busy', 'true');
-    expect(screen.getByRole('button', { name: '20 unprotected' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '20 ran unblocked' })).toHaveAttribute('aria-pressed', 'true');
     expect(selected()).not.toBeNull();
     expect(screen.queryByText('Loading tasks...')).toBeNull();
 

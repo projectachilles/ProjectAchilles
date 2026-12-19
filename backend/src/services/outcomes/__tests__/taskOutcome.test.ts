@@ -58,10 +58,10 @@ describe('classifyTaskOutcome', () => {
 });
 
 describe('TASK_BREAKDOWN_KEY_RE', () => {
-  it.each(['exit:3221225477', 'exit:-1073741819', 'stage:-1', 'stage:126', 'exit:0'])('accepts %s', (k) => {
+  it.each(['exit:3221225477', 'exit:-1073741819', 'stage:-1', 'stage:126', 'exit:0', 'hygiene:101', 'hygiene:126'])('accepts %s', (k) => {
     expect(TASK_BREAKDOWN_KEY_RE.test(k)).toBe(true);
   });
-  it.each(['exit:12345678901', 'stage:12345678901', 'exit:', 'exit:--1'])('rejects %s', (k) => {
+  it.each(['exit:12345678901', 'stage:12345678901', 'exit:', 'exit:--1', 'hygiene:', 'hygiene:x'])('rejects %s', (k) => {
     expect(TASK_BREAKDOWN_KEY_RE.test(k)).toBe(false);
   });
 });
@@ -83,7 +83,11 @@ describe('taskBreakdown', () => {
     expect(key({ name: '', exit: 260, expected: '' })).toBe('exit:260');
     expect(key({ name: '', exit: 999, category: 'intel-driven', stages: [[101], [126], [999]], expected: '' })).toBe('stage:126');
     expect(key({ name: '', exit: 1, category: 'intel-driven', stages: [[101], [0, true]], expected: '' })).toBe('stage:101');
-    expect(key({ name: '', exit: 101, category: 'cyber-hygiene', stages: [[126], [101]], expected: '' })).toBe('exit:101');
+    // A hygiene bundle's compliant / not compliant result has its own key, apart from an attack test's same exit code.
+    expect(key({ name: '', exit: 101, category: 'cyber-hygiene', stages: [[126], [101]], expected: '' })).toBe('hygiene:101');
+    expect(key({ name: '', exit: 126, category: 'cyber-hygiene', stages: [[126], [126]], expected: '' })).toBe('hygiene:126');
+    // One that reported neither is counted with every other run that did not complete.
+    expect(key({ name: '', exit: 999, category: 'cyber-hygiene', stages: [[126], [101]], expected: '' })).toBe('exit:999');
     expect(key({ name: '', status: 'failed', exit: -1, expected: '' }, OFFLINE_ERROR)).toBe('failed:offline');
     expect(key({ name: '', status: 'failed', exit: -1, expected: '' }, TIMEOUT_ERROR)).toBe('failed:timeout');
     expect(key({ name: '', status: 'failed', exit: -1, expected: '' }, 'boom')).toBe('failed:other');
@@ -100,7 +104,11 @@ describe('breakdownLabel', () => {
   it('labels keys', () => {
     expect(breakdownLabel('exit:260')).toEqual({ code: 260, name: 'BlockedPreExecution' });
     expect(breakdownLabel('stage:126')).toEqual({ code: 126, name: 'ExecutionPrevented · stage blocked' });
-    expect(breakdownLabel('stage:101')).toEqual({ code: 101, name: 'Unprotected · stage ran' });
+    // The test's words, never the verdict's: exit 101 is the attack running unblocked.
+    expect(breakdownLabel('exit:101')).toEqual({ code: 101, name: 'Ran unblocked' });
+    expect(breakdownLabel('stage:101')).toEqual({ code: 101, name: 'Ran unblocked · stage ran' });
+    expect(breakdownLabel('hygiene:101')).toEqual({ code: 101, name: 'Not compliant' });
+    expect(breakdownLabel('hygiene:126')).toEqual({ code: 126, name: 'Compliant' });
     expect(breakdownLabel('edr-stopped')).toEqual({ code: null, name: 'EDR stopped the agent' });
     expect(breakdownLabel('failed:offline')).toEqual({ code: null, name: 'Agent offline' });
     expect(breakdownLabel('failed:timeout')).toEqual({ code: null, name: 'Timeout' });

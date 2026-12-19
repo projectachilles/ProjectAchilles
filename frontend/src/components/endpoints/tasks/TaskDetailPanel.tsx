@@ -1,5 +1,6 @@
 /**
- * Detail of the selected task: verdict, facts, output, and its actions.
+ * Detail of the selected task: what the test reported (its badge, from the
+ * exit codes), the verdict Analytics gives it, facts, output, and its actions.
  * Moved as is out of TaskStream so the list beside it can change shape
  * without touching what a task's detail shows.
  */
@@ -9,10 +10,11 @@ import { FileText, Maximize2, RotateCcw, Trash2, XCircle } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { AgentTask, NoticeSummary } from '@/types/agent';
 import { resolveTaskStatusDisplay } from '@/utils/taskStatusDisplay';
-import { EXIT_MEANING, TONE_TEXT, testOutcome } from '@/utils/testOutcome';
+import { TONE_TEXT, exitMeaning, testOutcome } from '@/utils/testOutcome';
 import { Button } from '../../shared/ui/Button';
 import { CopyButton } from '../../shared/ui/CopyButton';
 import TaskStatusBadge from './TaskStatusBadge';
+import { TaskVerdictLine } from './TaskVerdictLine';
 import { formatDuration, normalizeUtc, taskName } from './taskFormat';
 import { useTaskOutput } from './useTaskOutput';
 import { cn } from '@/lib/utils';
@@ -98,6 +100,7 @@ export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDel
           {outcome && outcome.basis !== 'exit' && (
             <p className={cn('mt-2 text-xs', TONE_TEXT[outcome.tone])}>{outcome.title}</p>
           )}
+          <TaskVerdictLine task={task} />
         </div>
         <div className="grid grid-cols-2 gap-3 border-b border-border p-4 md:grid-cols-4">
           <div>
@@ -111,7 +114,7 @@ export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDel
             </div>
           </div>
           <div>
-            {/* A bundle's exit is its last stage's, not the verdict: label it so, and don't colour it as the outcome. */}
+            {/* A bundle's exit is its last stage's, not its result: label it so, and don't colour it as the outcome. */}
             <div className="text-[10px] uppercase tracking-wider text-faint">
               {outcome?.basis === 'stages' ? 'Final exit' : 'Exit code'}
             </div>
@@ -124,8 +127,8 @@ export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDel
               )}
             >
               {task.result?.exit_code ?? '—'}
-              {outcome && task.result && EXIT_MEANING[task.result.exit_code] && (
-                <span className="text-muted"> · {EXIT_MEANING[task.result.exit_code]}</span>
+              {outcome && task.result && exitMeaning(task.result) && (
+                <span className="text-muted"> · {exitMeaning(task.result)}</span>
               )}
             </div>
           </div>

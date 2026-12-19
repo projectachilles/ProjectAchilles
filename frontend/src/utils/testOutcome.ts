@@ -1,11 +1,18 @@
 import type { AgentTask } from '@/types/agent';
 import { killVendorLabel } from '@/pages/analytics/components/executions/stageVerdict';
 
-// What a security-test run means, from its exit code(s). Mirrors the backend's
-// ERROR_CODE_MAP (services/analytics/elasticsearch.ts) and the campaign verdict
-// rule (services/outcomes/verdict.ts): a bundle is Protected when any stage was
-// blocked, Unprotected when none was but one ran. Only Unprotected is red: a
+// What a security-test run reported, from its exit code(s) alone. Mirrors the
+// backend's ERROR_CODE_MAP (services/analytics/elasticsearch.ts): a bundle counts
+// as blocked when any stage was blocked, as ran unblocked when none was but one
+// ran. Only "ran unblocked" (and a hygiene bundle's "not compliant") is red: a
 // run that never happened says nothing about the endpoint.
+//
+// The labels are the test's words, not a verdict: Blocked, Ran unblocked, Did
+// not complete; Compliant / Not compliant for a cyber-hygiene bundle. The
+// verdict (Protected, Prevented, Detected, Unprotected) also weighs the EDR's
+// alerts and is Analytics' to give (services/outcomes/verdict.ts); the task
+// detail shows it beside this report. The kinds keep their older names
+// ('protected', 'unprotected'): they are counted under those names by the API.
 
 export type TestOutcomeKind = 'protected' | 'unprotected' | 'not-run' | 'run-failed' | 'test-error' | 'inconclusive';
 export type TestOutcomeTone = 'accent' | 'danger' | 'warning' | 'muted';
@@ -42,13 +49,38 @@ export const EXIT_MEANING: Record<number, string> = {
 };
 
 const KIND: Record<TestOutcomeKind, { label: string; tone: TestOutcomeTone }> = {
-  protected: { label: 'Protected', tone: 'accent' },
-  unprotected: { label: 'Unprotected', tone: 'danger' },
+  protected: { label: 'Blocked', tone: 'accent' },
+  unprotected: { label: 'Ran unblocked', tone: 'danger' },
   'not-run': { label: 'Not run', tone: 'warning' },
   'run-failed': { label: 'Run failed', tone: 'warning' },
-  'test-error': { label: 'Test error', tone: 'warning' },
+  'test-error': { label: 'Did not complete', tone: 'warning' },
   inconclusive: { label: 'Inconclusive', tone: 'muted' },
 };
+
+/** A cyber-hygiene bundle checks settings; nothing is blocked or runs. Its two results have their own words. */
+const HYGIENE_LABEL: Partial<Record<TestOutcomeKind, string>> = {
+  protected: 'Compliant',
+  unprotected: 'Not compliant',
+};
+
+/** What a hygiene bundle's own exit code means; other codes mean what they mean for any test. */
+const HYGIENE_EXIT_MEANING: Record<number, string> = {
+  101: 'not every control is compliant',
+  126: 'every control is compliant',
+};
+
+const HYGIENE = 'cyber-hygiene';
+
+/** A result of a cyber-hygiene bundle (the backend's isHygieneResult). */
+export function isHygieneResult(result: AgentTask['result']): boolean {
+  return result?.bundle_results?.bundle_category === HYGIENE;
+}
+
+/** Short meaning of a finished test's exit code, in the words of its kind of test. */
+export function exitMeaning(result: NonNullable<AgentTask['result']>): string | undefined {
+  const code = result.exit_code;
+  return (isHygieneResult(result) ? HYGIENE_EXIT_MEANING[code] : undefined) ?? EXIT_MEANING[code];
+}
 
 function exitKind(code: number): TestOutcomeKind {
   if (PROTECTED_CODES.has(code)) return 'protected';
@@ -88,10 +120,26 @@ function stagesOf(result: AgentTask['result']): Stages | null {
   return null;
 }
 
-const describeExit = (code: number) => `Exit ${code}: ${EXIT_MEANING[code] ?? 'unrecognised exit code'}.`;
+const describeExit = (code: number, meaning = EXIT_MEANING[code]) => `Exit ${code}: ${meaning ?? 'unrecognised exit code'}.`;
 
 function outcome(kind: TestOutcomeKind, title: string, basis: TestOutcome['basis'] = 'exit'): TestOutcome {
   return { kind, ...KIND[kind], title, basis };
+}
+
+/** Up to this many stages, an unblocked run's sentence names each stage; beyond it, it counts them. */
+const MAX_STAGE_SENTENCES = 6;
+
+/** "Stage 1 ran unblocked. Stage 2 did not complete, cause not established. Stage 3 skipped." */
+function stageSentences(controls: StageResult[]): string {
+  return controls.map((c, i) => `Stage ${i + 1} ${stageLabel(c)}.`).join(' ');
+}
+
+/** Lower-case words for one stage's result. */
+function stageLabel(c: StageResult): string {
+  if (c.skipped) return 'skipped';
+  if (PROTECTED_CODES.has(c.exit_code)) return 'blocked';
+  if (c.exit_code === 101) return 'ran unblocked';
+  return EXIT_MEANING[c.exit_code] ?? `exit ${c.exit_code}`;
 }
 
 /** The outcome of an execute_test task, or null for other task types and runs still in progress. */
@@ -115,14 +163,21 @@ export function testOutcome(task: Pick<AgentTask, 'type' | 'status' | 'result'>)
 
   const code = task.result.exit_code;
   const bundle = stagesOf(task.result);
-  if (bundle && bundle.category === 'cyber-hygiene') {
-    // The backend counts a light result by this same rule (taskResultSummary.ts): change both.
-    const evaluated = bundle.controls.filter((c) => !c.skipped);
-    const counts = bundle.counts ?? {
-      evaluated: evaluated.length,
-      compliant: evaluated.filter((c) => c.compliant ?? PROTECTED_CODES.has(c.exit_code)).length,
-    };
-    return outcome(exitKind(code), `${counts.compliant} of ${counts.evaluated} controls compliant. ${describeExit(code)}`);
+  if (isHygieneResult(task.result)) {
+    const kind = exitKind(code);
+    const exit = describeExit(code, HYGIENE_EXIT_MEANING[code] ?? EXIT_MEANING[code]);
+    // A bundle that sent no controls (and so no counts) is still a hygiene result: worded by its exit code alone.
+    let title = exit;
+    if (bundle) {
+      // The backend counts a light result by this same rule (taskResultSummary.ts): change both.
+      const evaluated = bundle.controls.filter((c) => !c.skipped);
+      const counts = bundle.counts ?? {
+        evaluated: evaluated.length,
+        compliant: evaluated.filter((c) => c.compliant ?? PROTECTED_CODES.has(c.exit_code)).length,
+      };
+      title = `${counts.compliant} of ${counts.evaluated} controls compliant. ${exit}`;
+    }
+    return { ...outcome(kind, title), label: HYGIENE_LABEL[kind] ?? KIND[kind].label };
   }
   if (bundle) {
     const blocked = bundle.controls.findIndex((c) => !c.skipped && PROTECTED_CODES.has(c.exit_code));
@@ -132,8 +187,10 @@ export function testOutcome(task: Pick<AgentTask, 'type' | 'status' | 'result'>)
     }
     const ran = bundle.controls.filter((c) => !c.skipped && c.exit_code === 101).length;
     if (ran > 0) {
+      // Each stage in the test's words, so a stage that did not complete is not read as one that ran.
+      if (bundle.controls.length <= MAX_STAGE_SENTENCES) return outcome('unprotected', stageSentences(bundle.controls), 'stages');
       const total = bundle.controls.filter((c) => !c.skipped).length;
-      return outcome('unprotected', `${ran} of ${total} stage${total === 1 ? '' : 's'} ran without being blocked.`, 'stages');
+      return outcome('unprotected', `${ran} of ${total} stages ran without being blocked.`, 'stages');
     }
   }
   return outcome(exitKind(code), describeExit(code));
@@ -144,7 +201,7 @@ export type StageTone = TestOutcomeTone | 'hollow';
 export interface StageMark {
   controlId: string;
   tone: StageTone;
-  /** Lower-case words for the stage's result: "blocked", "not blocked", "skipped", or what its exit code means. */
+  /** Lower-case words for the stage's result: "blocked", "ran unblocked", "skipped", or what its exit code means. */
   label: string;
 }
 
@@ -163,14 +220,10 @@ export function stageMarks(task: Pick<AgentTask, 'type' | 'status' | 'result'>):
   if (!bundle || bundle.category === 'cyber-hygiene') return null;
   if (bundle.controls.length === 0 || bundle.controls.length > MAX_STAGE_MARKS) return null;
   return bundle.controls.map((c): StageMark => {
-    if (c.skipped) return { controlId: c.control_id, tone: 'hollow', label: 'skipped' };
-    if (PROTECTED_CODES.has(c.exit_code)) return { controlId: c.control_id, tone: 'accent', label: 'blocked' };
-    if (c.exit_code === 101) return { controlId: c.control_id, tone: 'danger', label: 'not blocked' };
-    return {
-      controlId: c.control_id,
-      tone: KIND[exitKind(c.exit_code)].tone,
-      label: EXIT_MEANING[c.exit_code] ?? `exit ${c.exit_code}`,
-    };
+    const tone: StageTone = c.skipped
+      ? 'hollow'
+      : PROTECTED_CODES.has(c.exit_code) ? 'accent' : c.exit_code === 101 ? 'danger' : KIND[exitKind(c.exit_code)].tone;
+    return { controlId: c.control_id, tone, label: stageLabel(c) };
   });
 }
 
@@ -182,6 +235,16 @@ export function stageMarks(task: Pick<AgentTask, 'type' | 'status' | 'result'>):
 export type TaskBucket = 'unprotected' | 'no-verdict' | 'in-progress' | 'protected' | 'completed' | 'failed';
 
 const IN_PROGRESS = new Set<AgentTask['status']>(['pending', 'assigned', 'downloading', 'executing']);
+
+/**
+ * Whether a finished task counts in the cyber-hygiene part of its bucket: a hygiene bundle that
+ * reported compliant ('protected') or not compliant ('unprotected'). The backend's isHygieneOutcome.
+ */
+export function isHygieneOutcome(task: Pick<AgentTask, 'type' | 'status' | 'result'>): boolean {
+  if (task.type !== 'execute_test' || task.status !== 'completed' || !isHygieneResult(task.result)) return false;
+  const kind = testOutcome(task)?.kind;
+  return kind === 'protected' || kind === 'unprotected';
+}
 
 export function taskBucket(task: Pick<AgentTask, 'type' | 'status' | 'result'>): TaskBucket {
   if (IN_PROGRESS.has(task.status)) return 'in-progress';

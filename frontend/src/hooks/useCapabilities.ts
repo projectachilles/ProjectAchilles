@@ -34,6 +34,8 @@ export interface Capabilities {
   activityStrip: boolean;
   /** Per-agent last run of a test (/api/agent/admin/tasks/test-recency; backend-only) */
   testRunRecency: boolean;
+  /** A task's verdict by the rule Analytics shares (/api/agent/admin/tasks/:id/verdict; backend-only) */
+  taskVerdict: boolean;
   /** About dialog (/api/about: running release, notes, official agent version; backend-only) */
   about: boolean;
   /** Per-test version status (/api/browser/tests/versions; backend-only; backend-serverless has none) */
@@ -67,6 +69,7 @@ const DEFAULT_CAPABILITIES: Capabilities = {
   coverageMatrix: false,
   activityStrip: false,
   testRunRecency: false,
+  taskVerdict: false,
   about: false,
   testVersions: false,
   platform: 'docker',

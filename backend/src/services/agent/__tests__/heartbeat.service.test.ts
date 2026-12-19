@@ -185,12 +185,24 @@ describe('heartbeat.service', () => {
       ins.run('c2', 'execute_command', 'completed', recent, res(255));
       ins.run('c3', 'update_agent', 'failed', recent, res(1));
       ins.run('old', 'execute_test', 'completed', old, res(101)); // outside 7 days
+      // Cyber-hygiene bundles count in the same two buckets, and again as their own subset.
+      const hygiene = (exit_code: number) => res(exit_code, { bundle_results: { bundle_category: 'cyber-hygiene', controls: [] } });
+      ins.run('h1', 'execute_test', 'completed', recent, hygiene(126));
+      ins.run('h2', 'execute_test', 'completed', recent, hygiene(101));
+      ins.run('h3', 'execute_test', 'completed', recent, hygiene(101));
+      ins.run('h4', 'execute_test', 'completed', recent, hygiene(999)); // reported neither: no subset
 
       const { task_outcomes_7d: o } = getAgentMetrics();
       expect(o.tests).toEqual({
-        protected: 2, edr_stopped: 1, unprotected: 1, not_run: 1, run_failed: 1, test_error: 1, inconclusive: 1,
+        protected: 3, edr_stopped: 1, unprotected: 3, hygiene_protected: 1, hygiene_unprotected: 2,
+        not_run: 1, run_failed: 1, test_error: 2, inconclusive: 1,
       });
       expect(o.other).toEqual({ total: 3, failed: 2 });
+      // The breakdown lists them under their own keys and words, never with an attack test's exit 101.
+      const row = (key: string) => o.breakdown.find((r) => r.key === key);
+      expect(row('hygiene:101')).toMatchObject({ outcome: 'unprotected', code: 101, name: 'Not compliant', count: 2 });
+      expect(row('hygiene:126')).toMatchObject({ outcome: 'protected', code: 126, name: 'Compliant', count: 1 });
+      expect(row('exit:101')).toMatchObject({ outcome: 'unprotected', name: 'Ran unblocked', count: 1 });
     });
 
     it('counts outcomes the same with huge stdout/stderr, and ignores a malformed result', () => {

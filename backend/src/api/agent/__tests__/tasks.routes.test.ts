@@ -275,6 +275,35 @@ describe('tasks routes', () => {
     });
   });
 
+  describe('GET /admin/tasks/:id/verdict', () => {
+    const finish = (id: string, exit_code: number) =>
+      testDb.prepare("UPDATE tasks SET status = 'completed', result = ? WHERE id = ?")
+        .run(JSON.stringify({ exit_code, stdout: '', stderr: '', execution_duration_ms: 1 }), id);
+
+    it('gives the verdict of a finished test, from exit codes alone when Analytics is not connected', async () => {
+      insertTestTask(testDb, { id: 'task-001' });
+      finish('task-001', 101);
+
+      const res = await request(createApp()).get('/admin/tasks/task-001/verdict');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toMatchObject({ state: 'unprotected', edr_status: 'not_configured', in_analytics: false, run_key: null });
+    });
+
+    it('answers null for a task with no verdict yet', async () => {
+      insertTestTask(testDb, { id: 'task-001' });
+
+      const res = await request(createApp()).get('/admin/tasks/task-001/verdict');
+
+      expect(res.status).toBe(200);
+      expect(res.body.data).toBeNull();
+    });
+
+    it('returns 404 for nonexistent task', async () => {
+      expect((await request(createApp()).get('/admin/tasks/nonexistent/verdict')).status).toBe(404);
+    });
+  });
+
   describe('POST /admin/tasks/:id/cancel', () => {
     it('cancels a pending task', async () => {
       const app = createApp();
@@ -580,6 +609,22 @@ describe('tasks routes', () => {
       const res = await request(createApp()).get('/admin/tasks/grouped?breakdown=exit:260');
       expect(res.status).toBe(200);
       expect(res.body.data.groups.map((g: { batch_id: string }) => g.batch_id)).toEqual(['x1']);
+    });
+
+    it('lists a cyber-hygiene bundle under its own key, apart from an attack test with the same exit code', async () => {
+      seedExit('attack', 101);
+      testDb.prepare(`
+        INSERT INTO tasks (id, agent_id, org_id, type, status, payload, created_by, ttl, batch_id, completed_at, result)
+        VALUES ('hygiene', 'agent-001', 'org-001', 'execute_test', 'completed', '{}', 'u', 604800, 'hygiene', datetime('now', '-1 day'), ?)
+      `).run(JSON.stringify({
+        exit_code: 101, stdout: '', stderr: '', execution_duration_ms: 1,
+        bundle_results: { bundle_category: 'cyber-hygiene', controls: [{ control_id: 'CH-1', exit_code: 101 }] },
+      }));
+      const listed = async (key: string) =>
+        (await request(createApp()).get(`/admin/tasks/grouped?breakdown=${key}`)).body.data.groups.map((g: { batch_id: string }) => g.batch_id);
+
+      expect(await listed('hygiene:101')).toEqual(['hygiene']);
+      expect(await listed('exit:101')).toEqual(['attack']);
     });
 
     it.each(['exit:3221225477', 'exit:-1073741819'])('accepts %s', async (key) => {

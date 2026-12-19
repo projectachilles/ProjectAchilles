@@ -240,6 +240,10 @@ interface TaskOutcomes7d {
     /** Subset of protected: runs the EDR stopped by killing the agent. */
     edr_stopped: number;
     unprotected: number;
+    /** Subset of protected: cyber-hygiene bundles that reported compliant. */
+    hygiene_protected: number;
+    /** Subset of unprotected: cyber-hygiene bundles that reported not compliant. */
+    hygiene_unprotected: number;
     not_run: number;
     run_failed: number;
     test_error: number;
@@ -256,7 +260,7 @@ function taskOutcomes7d(db: ReturnType<typeof getDatabase>, taskOrgCondition: st
     `SELECT type, status, ${outcomeResultSql()} AS result FROM tasks WHERE ${outcomeWindowSql()}${taskOrgCondition}`
   ).all(...orgParams) as { type: TaskType; status: TaskStatus; result: string | null }[];
 
-  const tests = { protected: 0, edr_stopped: 0, unprotected: 0, not_run: 0, run_failed: 0, test_error: 0, inconclusive: 0 };
+  const tests = { protected: 0, edr_stopped: 0, unprotected: 0, hygiene_protected: 0, hygiene_unprotected: 0, not_run: 0, run_failed: 0, test_error: 0, inconclusive: 0 };
   const other = { total: 0, failed: 0 };
   const key = { protected: 'protected', unprotected: 'unprotected', 'not-run': 'not_run', 'run-failed': 'run_failed', 'test-error': 'test_error', inconclusive: 'inconclusive' } as const;
   const counts = new Map<string, TaskBreakdownRow>();
@@ -270,6 +274,7 @@ function taskOutcomes7d(db: ReturnType<typeof getDatabase>, taskOrgCondition: st
       if (existing) existing.count += 1;
       else counts.set(bd.key, { key: bd.key, outcome: kind, ...breakdownLabel(bd.key), count: 1 });
       if (kind === 'protected' && result?.edr_terminated) tests.edr_stopped += 1;
+      if (bd.key.startsWith('hygiene:')) tests[kind === 'protected' ? 'hygiene_protected' : 'hygiene_unprotected'] += 1;
     } else {
       other.total += 1;
       if (row.status === 'failed' || (result != null && result.exit_code !== 0)) other.failed += 1;

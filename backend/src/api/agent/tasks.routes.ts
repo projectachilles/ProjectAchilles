@@ -38,6 +38,7 @@ import { resolveRequesterLabels, withoutEmail } from '../../services/agent/reque
 import { getAgentRunRecency, getTestRunRecency, MAX_RECENCY_TESTS } from '../../services/agent/testRunHistory.js';
 import { TASK_BREAKDOWN_KEY_RE } from '../../services/outcomes/taskOutcome.js';
 import { getTaskActivity } from '../../services/agent/taskActivity.service.js';
+import { getTaskVerdict } from '../../services/agent/taskVerdict.service.js';
 import { parseTimeZone } from '../timeZoneParam.js';
 import {
   CreateTaskSchema,
@@ -560,6 +561,25 @@ adminTasksRouter.get(
     const task = sanitizeTaskForAdmin(getTask(req.params.id));
 
     res.json({ success: true, data: task });
+  })
+);
+
+/**
+ * GET /admin/tasks/:id/verdict
+ * The verdict of a finished test task by the rule Analytics, campaigns and the
+ * Finished email share (exit codes plus the EDR flags on its result documents),
+ * for the Tasks page's detail panel, which itself shows what the test reported.
+ * `data` is null when the task has no verdict (not a test, still running, or
+ * failed with no proof an EDR stopped it). It names EDR findings, so it needs
+ * the Analytics read permission as well as the task's.
+ */
+adminTasksRouter.get(
+  '/tasks/:id/verdict',
+  requirePermission('endpoints:tasks:read'),
+  requirePermission('analytics:dashboards:read'),
+  asyncHandler(async (req, res) => {
+    requireTaskInScope(req);
+    res.json({ success: true, data: await getTaskVerdict(getTask(req.params.id)) });
   })
 );
 

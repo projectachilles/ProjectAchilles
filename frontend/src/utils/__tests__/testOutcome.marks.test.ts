@@ -11,7 +11,7 @@ const bundle = (controls: Controls, extra: { bundle_category?: string } = {}): S
   task({ result: { ...base, bundle_results: { ...extra, controls } } });
 
 describe('stageMarks', () => {
-  it('gives one mark per stage: not blocked, blocked, skipped', () => {
+  it('gives one mark per stage: ran unblocked, blocked, skipped', () => {
     expect(
       stageMarks(bundle([
         { control_id: 'T1105', exit_code: 101 },
@@ -19,13 +19,13 @@ describe('stageMarks', () => {
         { control_id: 'T1005', exit_code: 0, skipped: true },
       ])),
     ).toEqual([
-      { controlId: 'T1105', tone: 'danger', label: 'not blocked' },
+      { controlId: 'T1105', tone: 'danger', label: 'ran unblocked' },
       { controlId: 'T1572', tone: 'accent', label: 'blocked' },
       { controlId: 'T1005', tone: 'hollow', label: 'skipped' },
     ]);
   });
 
-  it('names a stage that produced no verdict by what its exit code means', () => {
+  it('names a stage that reported neither by what its exit code means', () => {
     expect(stageMarks(bundle([{ control_id: 'S1', exit_code: 999 }]))![0]).toEqual({
       controlId: 'S1', tone: 'warning', label: 'did not complete, cause not established',
     });
@@ -55,7 +55,7 @@ describe('stageMarks', () => {
 
   it('drops a malformed stage and keeps the rest', () => {
     expect(stageMarks(bundle([{ control_id: 'S1' } as never, { control_id: 'S2', exit_code: 101 }]))).toEqual([
-      { controlId: 'S2', tone: 'danger', label: 'not blocked' },
+      { controlId: 'S2', tone: 'danger', label: 'ran unblocked' },
     ]);
   });
 

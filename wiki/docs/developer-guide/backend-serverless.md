@@ -45,6 +45,7 @@ The serverless backend is a subset of `backend/`. New features are often built f
 | `coverageMatrix` | `true` | `false` | Coverage matrix endpoint (latest result per test and host) |
 | `activityStrip` | `true` | `false` | Runs per time bucket for the strip above All Executions |
 | `scoreMovement` | `true` | `false` | What moved the score card on the Dashboard |
+| `taskVerdict` | `true` | `false` | The verdict line in the Tasks page's detail panel |
 | `randomizedOnce`, `testFleet`, `testRunRecency` | `true` | not reported | Randomized Once schedules, per-test fleet results, last-run recency |
 | `buildUpload`, `certGenerate`, `certUpload` | `true` | `true` | |
 

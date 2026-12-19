@@ -7,7 +7,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { breakdownGroups } from '@/pages/endpoints/utils/taskTiles';
+import { breakdownGroups, breakdownTileOf } from '@/pages/endpoints/utils/taskTiles';
 import type { BreakdownTile, TaskTiles } from '@/pages/endpoints/utils/taskTiles';
 import type { TaskBreakdownRow, TaskOutcomes7d } from '@/types/agent';
 
@@ -18,7 +18,7 @@ interface TaskStatLineProps {
   onSelectBreakdown?: (row: TaskBreakdownRow, tile: BreakdownTile) => void;
 }
 
-/** One-line 7-day summary for the Tasks page header; Protected / Unprotected / No verdict open the exit-code breakdown. */
+/** One-line 7-day summary for the Tasks page header; the result counts (blocked, ran unblocked, compliant, not compliant, no result) open the exit-code breakdown. */
 export function TaskStatLine({ tiles, outcomes, onSelectBreakdown }: TaskStatLineProps) {
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -28,8 +28,7 @@ export function TaskStatLine({ tiles, outcomes, onSelectBreakdown }: TaskStatLin
         const value = (
           <span className={`font-mono ${tile.cls}`} title={tile.sub}>{tile.value}</span>
         );
-        const kind: BreakdownTile | null =
-          tile.id === 'protected' || tile.id === 'unprotected' || tile.id === 'no-verdict' ? tile.id : null;
+        const kind = breakdownTileOf(tile.id);
         const groups = kind && outcomes ? breakdownGroups(outcomes, kind) : null;
         const n = Number(tile.value);
         const interactive = kind && groups && n > 0;
@@ -88,7 +87,7 @@ export function TaskStatLine({ tiles, outcomes, onSelectBreakdown }: TaskStatLin
 }
 
 function barClass(tile: BreakdownTile, outcome: TaskBreakdownRow['outcome']): string {
-  if (tile === 'protected') return 'bg-accent';
-  if (tile === 'unprotected') return 'bg-danger';
+  if (tile === 'protected' || tile === 'compliant') return 'bg-accent';
+  if (tile === 'unprotected' || tile === 'not-compliant') return 'bg-danger';
   return outcome === 'inconclusive' ? 'bg-faint' : 'bg-warning';
 }

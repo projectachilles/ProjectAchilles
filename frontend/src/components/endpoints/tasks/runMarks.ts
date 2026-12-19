@@ -5,7 +5,7 @@
  */
 
 import type { AgentTask, TaskGroup } from '@/types/agent';
-import { taskBucket, testOutcome, type TaskBucket } from '@/utils/testOutcome';
+import { isHygieneOutcome, taskBucket, testOutcome, type TaskBucket } from '@/utils/testOutcome';
 import type { BarSegment } from '../../shared/marks/VerdictBar';
 import type { MarkTone } from '../../shared/marks/markTone';
 import { clockTime, normalizeUtc } from './taskFormat';
@@ -35,14 +35,36 @@ export function agentCountLabel(group: Pick<TaskGroup, 'tasks' | 'agent_count'>)
   return listed < group.agent_count ? `${listed} of ${group.agent_count} agents` : `${group.agent_count} agents`;
 }
 
+/**
+ * A bucket's words and colour. The words are what the tests reported, never a
+ * verdict: "ran unblocked" and "blocked" for attack tests, "no result" for a
+ * run that reported neither. The bucket ids keep the API's names.
+ */
 export const BUCKET_META: Record<TaskBucket, { label: string; tone: MarkTone }> = {
-  unprotected: { label: 'unprotected', tone: 'danger' },
-  'no-verdict': { label: 'no verdict', tone: 'warning' },
+  unprotected: { label: 'ran unblocked', tone: 'danger' },
+  'no-verdict': { label: 'no result', tone: 'warning' },
   'in-progress': { label: 'in progress', tone: 'info' },
-  protected: { label: 'protected', tone: 'accent' },
+  protected: { label: 'blocked', tone: 'accent' },
   completed: { label: 'completed', tone: 'accent' },
   failed: { label: 'failed', tone: 'danger' },
 };
+
+/** A cyber-hygiene bundle's two results, counted in the same two buckets under their own words. */
+export const HYGIENE_BUCKET_LABEL: Partial<Record<TaskBucket, string>> = {
+  unprotected: 'not compliant',
+  protected: 'compliant',
+};
+
+/**
+ * The words for a bucket holding `hygiene` cyber-hygiene results out of `count`:
+ * the hygiene words when all are, the attack-test words when none is, both when
+ * a run mixes the two kinds of test (one run is nearly always one test).
+ */
+export function bucketLabel(bucket: TaskBucket, count: number, hygiene: number): string {
+  const own = HYGIENE_BUCKET_LABEL[bucket];
+  if (!own || hygiene === 0) return BUCKET_META[bucket].label;
+  return hygiene >= count ? own : `${BUCKET_META[bucket].label} or ${own}`;
+}
 
 /**
  * Worst first. This one list decides three things an operator sees:
@@ -70,13 +92,15 @@ const rankOf = (task: AgentTask) => RANK.get(taskBucket(task)) ?? BUCKET_ORDER.l
 /** A run's tasks counted per bucket, in BUCKET_ORDER; empty buckets are left out. */
 export function bucketSegments(tasks: AgentTask[]): BarSegment[] {
   const counts = new Map<TaskBucket, number>();
+  const hygiene = new Map<TaskBucket, number>();
   for (const task of tasks) {
     const bucket = taskBucket(task);
     counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+    if (isHygieneOutcome(task)) hygiene.set(bucket, (hygiene.get(bucket) ?? 0) + 1);
   }
   return BUCKET_ORDER.filter((bucket) => counts.has(bucket)).map((bucket) => ({
     key: bucket,
-    label: BUCKET_META[bucket].label,
+    label: bucketLabel(bucket, counts.get(bucket) ?? 0, hygiene.get(bucket) ?? 0),
     tone: BUCKET_META[bucket].tone,
     count: counts.get(bucket) ?? 0,
   }));
@@ -145,7 +169,7 @@ export function runTimeLabel(group: Pick<TaskGroup, 'created_at' | 'batch_ids' |
 /**
  * The colour of one task's mark. For a test it is the tone of its outcome,
  * the same colour as the badge in its detail (so an inconclusive run is grey
- * while a test error is amber, though both count under "no verdict").
+ * while one that did not complete is amber, though both count under "no result").
  */
 export function taskMarkTone(task: AgentTask): MarkTone {
   const bucket = taskBucket(task);
