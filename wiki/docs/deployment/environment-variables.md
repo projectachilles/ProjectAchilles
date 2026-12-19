@@ -197,6 +197,20 @@ Optional. Each integration can be configured in **Settings → Integrations** or
 | `AZURE_TENANT_LABEL` | Display label |
 | `F0_EDR_LAST_SEEN_HOURS` | How recently Sophos or SentinelOne must have seen an endpoint for its console data to be used as evidence for cyber-hygiene bundle controls. 1 to 720 hours. Default `24` |
 
+### Run Readings \{#run-readings}
+
+Optional. [Run readings](../user-guide/integrations/run-readings) can be configured in **Settings → Integrations → Run readings** or with these variables. The settings apply to the whole install. With `REQUIRE_ORG_ISOLATION=true` the card is read-only, so use the variables there. Not available on Vercel.
+
+| Variable | Description |
+|----------|-------------|
+| `RUN_READINGS_API_KEY` | Claude API key that pays for the readings. While it is set, the card is read-only and the other variables below apply |
+| `RUN_READINGS_ENABLED` | `true` switches readings on. Any other value, or leaving it out, switches them off. Default: off |
+| `RUN_READINGS_MODEL` | Model id. An invalid value is ignored. Default `claude-opus-5-5` |
+| `RUN_READINGS_BATCH` | `false` asks for each reading at once instead of in batches (batches cost half). Default: batches |
+| `RUN_READINGS_DAILY_LIMIT` | Most readings asked for in any 24 hours, 1 to 5000. A higher value is read as 5000; any other invalid value is ignored. Default `300` |
+
+Unlike the EDR variables, these come **before** a section saved on the card: `RUN_READINGS_ENABLED=false` beside the key switches readings off whatever was saved, so that switching off always works. On a server install (`deploy-server.sh`, `achilles-installer`) the script rewrites `backend/.env` on every run and does not write these variables, so use the card there.
+
 ### Vercel-Only
 
 | Variable | Description |

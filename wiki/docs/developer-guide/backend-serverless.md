@@ -46,6 +46,7 @@ The serverless backend is a subset of `backend/`. New features are often built f
 | `activityStrip` | `true` | `false` | Runs per time bucket for the strip above All Executions |
 | `scoreMovement` | `true` | `false` | What moved the score card on the Dashboard |
 | `taskVerdict` | `true` | `false` | The verdict line in the Tasks page's detail panel |
+| `runReadings` | `true` | `false` | Run readings: the Settings card, the background pass and the Reading card |
 | `randomizedOnce`, `testFleet`, `testRunRecency` | `true` | not reported | Randomized Once schedules, per-test fleet results, last-run recency |
 | `buildUpload`, `certGenerate`, `certUpload` | `true` | `true` | |
 

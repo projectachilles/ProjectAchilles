@@ -128,6 +128,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/integrations/sophos-auto-resolve',
             'user-guide/integrations/alerting',
             'user-guide/integrations/pre-execution-notices',
+            'user-guide/integrations/run-readings',
           ],
         },
         {
@@ -220,6 +221,7 @@ const sidebars: SidebarsConfig = {
         'api-reference/sentinelone',
         'api-reference/sophos',
         'api-reference/alerting',
+        'api-reference/run-readings',
         'api-reference/bundle-results',
       ],
     },

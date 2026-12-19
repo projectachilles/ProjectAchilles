@@ -291,6 +291,8 @@ Accepts the shared filter parameters. For each multi-stage (non-cyber-hygiene) c
 
 The row endpoints (`GET /api/analytics/executions` and `/executions/paginated`) add `edr_terminated` (`true` for a run proven to be killed by the EDR), `edr_terminated_vendors` (for example `defender`, `crowdstrike`, `sentinelone`), `edr_terminated_alert_ids` (the alert ids that are the evidence) and `stages_unknown`. These rows are Protected as a whole and are excluded from the technique endpoints.
 
+The row endpoints also carry `task_id` when the result came from a task of this console: the id to ask [`GET /api/agent/admin/tasks/:id/reading`](./run-readings#a-runs-reading) with. It is absent on results that no task produced (seeded data, and bundle-control documents written in the older `<bundle id>::<control>` form).
+
 ### Stage Coverage
 
 ```
