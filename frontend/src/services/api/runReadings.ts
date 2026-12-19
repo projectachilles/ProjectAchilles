@@ -55,6 +55,32 @@ export type RunReadingsPreview =
     }
   | { available: false; reason: 'no_run' | 'not_readable' | 'evidence_unavailable' };
 
+/** An evidence item a reading cites: `E3` and what it is. */
+export interface RunReadingCitedItem {
+  id: string;
+  kind: 'test' | 'stage' | 'stdout' | 'stderr' | 'rule_verdict' | 'alert';
+  title: string;
+  /** An alert only: whether it is inside the run, as the console decided from its times. */
+  in_run?: boolean;
+  /** An alert only: the action on it was Achilles' own mitigation. */
+  own_mitigation?: true;
+}
+
+/** What the console is given of a reading: the explanation only. */
+export type RunReading =
+  | {
+      state: 'read';
+      text: string;
+      cause_established: boolean;
+      /** The reading concludes something the console's own check of the evidence did not support. */
+      unsupported: boolean;
+      cited: RunReadingCitedItem[];
+      model: string;
+      read_at: string;
+    }
+  | { state: 'refused'; model: string; read_at: string }
+  | { state: 'waiting' };
+
 export const RUN_READINGS_DEFAULT_MODEL = 'claude-opus-5-5';
 
 const NOT_CONFIGURED: RunReadingsSettings = {
@@ -63,6 +89,16 @@ const NOT_CONFIGURED: RunReadingsSettings = {
 };
 
 export const runReadingsApi = {
+  /**
+   * The reading of one run (null when it has none and none is on its way), and
+   * whether readings are on, so a caller knows if one can still come. Throws
+   * when it cannot be read.
+   */
+  async getReading(taskId: string): Promise<{ reading: RunReading | null; enabled: boolean }> {
+    const response = await apiClient.get(`/agent/admin/tasks/${encodeURIComponent(taskId)}/reading`);
+    return { reading: response.data.data ?? null, enabled: response.data.enabled === true };
+  },
+
   async getSettings(): Promise<RunReadingsSettings> {
     try {
       const response = await apiClient.get('/integrations/run-readings');

@@ -19,7 +19,7 @@ import { parseAnswer } from './answer.js';
 import { BATCH_ID_PATTERN } from './anthropicProvider.js';
 import { collectReadingInput, liveSources } from './collector.js';
 import type { EvidenceSources } from './collector.js';
-import { FIRST_READING_DELAY_MS, READING_RETENTION_DAYS, READING_WINDOW_MS } from './config.js';
+import { FIRST_READING_DELAY_MS, MAX_READINGS_PER_RUN, READING_RETENTION_DAYS, READING_WINDOW_MS } from './config.js';
 import type { RunReadingsSettings } from './config.js';
 import { buildEvidencePack, weighedHash } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
@@ -50,8 +50,7 @@ const RETRY_MS = 30 * 60_000;
 const LAST_RETRY_MS = 4 * 60 * 60_000;
 /** Attempts on the same evidence before the pass stops asking. */
 const MAX_FAILURES = 3;
-/** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */
-export const MAX_READINGS_PER_RUN = 5;
+export { MAX_READINGS_PER_RUN };
 /** A batch still unanswered after this long is given up (the provider ends one at 24 hours). */
 const BATCH_GIVE_UP_MS = 26 * 60 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;

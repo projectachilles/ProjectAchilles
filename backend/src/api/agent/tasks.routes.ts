@@ -39,6 +39,8 @@ import { getAgentRunRecency, getTestRunRecency, MAX_RECENCY_TESTS } from '../../
 import { TASK_BREAKDOWN_KEY_RE } from '../../services/outcomes/taskOutcome.js';
 import { getTaskActivity } from '../../services/agent/taskActivity.service.js';
 import { getTaskVerdict } from '../../services/agent/taskVerdict.service.js';
+import { runReadingView } from '../../services/readings/view.js';
+import { IntegrationsSettingsService } from '../../services/integrations/settings.js';
 import { parseTimeZone } from '../timeZoneParam.js';
 import {
   CreateTaskSchema,
@@ -580,6 +582,37 @@ adminTasksRouter.get(
   asyncHandler(async (req, res) => {
     requireTaskInScope(req);
     res.json({ success: true, data: await getTaskVerdict(getTask(req.params.id)) });
+  })
+);
+
+/**
+ * GET /api/agent/admin/tasks/:id/reading
+ * A model's explanation of the run, beside the verdict by rule: the text, the
+ * evidence items it cites, the model and the time. `data` is null when the run
+ * has no reading and none is on its way; `enabled` says whether readings are
+ * on, so a page knows whether one can still come. It never returns what else
+ * a reading holds (a proposed verdict, the stage findings, the evidence as
+ * sent, the table of real names): see `services/readings/view.ts`. The text
+ * draws on the EDR's alerts, so it needs the Analytics read permission as well
+ * as the task's.
+ */
+function readingsAreOn(): boolean {
+  try {
+    const settings = new IntegrationsSettingsService().getRunReadingsSettings();
+    return !!settings && settings.enabled && settings.configured;
+  } catch {
+    return false;
+  }
+}
+
+adminTasksRouter.get(
+  '/tasks/:id/reading',
+  requirePermission('endpoints:tasks:read'),
+  requirePermission('analytics:dashboards:read'),
+  asyncHandler(async (req, res) => {
+    requireTaskInScope(req);
+    const enabled = readingsAreOn();
+    res.json({ success: true, data: runReadingView(req.params.id, { enabled, nowMs: Date.now() }), enabled });
   })
 );
 

@@ -15,6 +15,7 @@ import { Button } from '../../shared/ui/Button';
 import { CopyButton } from '../../shared/ui/CopyButton';
 import TaskStatusBadge from './TaskStatusBadge';
 import { TaskVerdictLine } from './TaskVerdictLine';
+import { RunReading } from '@/components/readings/RunReading';
 import { formatDuration, normalizeUtc, taskName } from './taskFormat';
 import { useTaskOutput } from './useTaskOutput';
 import { cn } from '@/lib/utils';
@@ -101,6 +102,7 @@ export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDel
             <p className={cn('mt-2 text-xs', TONE_TEXT[outcome.tone])}>{outcome.title}</p>
           )}
           <TaskVerdictLine task={task} />
+          <RunReading taskId={task.type === 'execute_test' ? task.id : null} refreshKey={task.status} className="mt-3" />
         </div>
         <div className="grid grid-cols-2 gap-3 border-b border-border p-4 md:grid-cols-4">
           <div>

@@ -91,6 +91,21 @@ import { ERROR_CODE_MAP, resolveErrorName } from '../outcomes/exitCodes.js';
 import { splitFilterList } from './filterList.js';
 import type { CurrentTestVersion, ResultVersionState } from '../../types/testVersion.js';
 import { documentVersion, versionStateClauses } from './testVersionState.js';
+
+const TASK_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The task behind a result document, whose id is `<task id>` or
+ * `<task id>::<control id>`. Null for a document that is no task's: an id that
+ * is not a UUID (a seeded document), or a legacy `<bundle id>::<control id>`.
+ * The same rule as `taskIdFromDocId` in `reports/reportParsers.ts`.
+ */
+export function taskIdOfHit(docId: unknown, testKey: unknown): string | null {
+  if (typeof docId !== 'string') return null;
+  const prefix = docId.split('::')[0];
+  const key = typeof testKey === 'string' ? testKey.split('::')[0] : '';
+  return TASK_ID_RE.test(prefix) && prefix.toLowerCase() !== key.toLowerCase() ? prefix : null;
+}
 export { ERROR_CODE_MAP, resolveErrorName };
 
 /** Get field value from ES _source — handles both flattened (dot-key) and nested formats */
@@ -3230,8 +3245,10 @@ export class ElasticsearchService {
   private mapHitToExecution(hit: any, currentFingerprints?: Map<string, CurrentTestVersion>): EnrichedTestExecution {
     const source = hit._source;
     const orgUuid = getField(source, 'routing.oid') || '';
+    const taskId = taskIdOfHit(hit._id, getField(source, 'f0rtika.bundle_id') || getField(source, 'f0rtika.test_uuid'));
 
     return {
+      ...(taskId ? { task_id: taskId } : {}),
       test_uuid: getField(source, 'f0rtika.test_uuid') || '',
       test_name: getField(source, 'f0rtika.test_name') || 'Unknown Test',
       hostname: getField(source, 'routing.hostname') || 'Unknown',

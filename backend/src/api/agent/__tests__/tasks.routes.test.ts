@@ -304,6 +304,104 @@ describe('tasks routes', () => {
     });
   });
 
+  describe('GET /admin/tasks/:id/reading', () => {
+    const ANSWER = {
+      what_happened: 'Stage 1 ran on HOST-1 [E1]. Defender raised an alert [E2].',
+      stages: [{ stage: 1, finding: 'stopped_by_control', evidence: ['E2'] }],
+      cause_established: true,
+      proposal: { kind: 'stopped_by_control', stage: 1, weaker_to: 'not_applicable', evidence: ['E2'], reason: 'PROPOSAL-REASON' },
+    };
+    const PACK = {
+      items: [
+        { id: 'E1', kind: 'test', title: 'The test', text: 'PACK-TEXT' },
+        { id: 'E2', kind: 'alert', title: 'Defender alert on HOST-1', text: 'PACK-TEXT', in_run_window: true },
+      ],
+    };
+    const storeReading = (taskId: string, org: string) =>
+      testDb.prepare(`
+        INSERT INTO run_readings (task_id, org_id, identity, judge_version, provider, model, status, rule_state, answer, checked, pack, names, created_at)
+        VALUES (?, ?, 'v1:m:h', 'v1', 'anthropic', 'claude-opus-5-5', 'read', 'unprotected', ?, ?, ?, ?, '2026-12-19T10:00:00.000Z')
+      `).run(taskId, org, JSON.stringify(ANSWER), JSON.stringify({ status: 'accepted', kind: 'stopped_by_control', to: 'prevented' }), JSON.stringify(PACK), JSON.stringify({ 'HOST-1': 'WS-014' }));
+    const appAs = (auth: Record<string, unknown>) => {
+      const app = express();
+      app.use((req, _res, next) => {
+        (req as any).auth = { userId: 'viewer', ...auth };
+        next();
+      });
+      app.use('/admin', adminTasksRouter);
+      app.use(errorHandler);
+      return app;
+    };
+
+    it('gives the explanation of the run, and nothing else the reading holds', async () => {
+      insertTestTask(testDb, { id: 'task-001' });
+      storeReading('task-001', 'org-001');
+
+      const res = await request(createApp()).get('/admin/tasks/task-001/reading');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({
+        success: true,
+        data: {
+          state: 'read',
+          text: 'Stage 1 ran on WS-014 [E1]. Defender raised an alert [E2].',
+          cause_established: true,
+          unsupported: false,
+          cited: [{ id: 'E1', kind: 'test', title: 'The test' }, { id: 'E2', kind: 'alert', title: 'Defender alert on WS-014', in_run: true }],
+          model: 'claude-opus-5-5',
+          read_at: '2026-12-19T10:00:00.000Z',
+        },
+        // No settings file in these tests: readings are off, and a stored reading is still shown.
+        enabled: false,
+      });
+      for (const hidden of ['PROPOSAL-REASON', 'stopped_by_control', 'prevented', 'accepted', 'PACK-TEXT', 'HOST-1']) {
+        expect(res.text).not.toContain(hidden);
+      }
+    });
+
+    it('answers null for a run with no reading', async () => {
+      insertTestTask(testDb, { id: 'task-001' });
+
+      const res = await request(createApp()).get('/admin/tasks/task-001/reading');
+
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true, data: null, enabled: false });
+    });
+
+    it('does not say a reading is on its way while readings are off', async () => {
+      insertTestTask(testDb, { id: 'task-001' });
+      testDb.prepare("INSERT INTO run_reading_queue (task_id, org_id, finished_at, next_check_at) VALUES ('task-001', 'org-001', ?, ?)")
+        .run(new Date().toISOString(), new Date(Date.now() + 60_000).toISOString());
+
+      expect((await request(createApp()).get('/admin/tasks/task-001/reading')).body).toEqual({ success: true, data: null, enabled: false });
+    });
+
+    it('returns 404 for a task that does not exist, even when a reading of that id is stored', async () => {
+      storeReading('gone', 'org-001');
+      expect((await request(createApp()).get('/admin/tasks/gone/reading')).status).toBe(404);
+    });
+
+    it('returns 404 for another organization\'s task', async () => {
+      insertTestAgent(testDb, { id: 'agent-b', org_id: 'org-002' });
+      insertTestTask(testDb, { id: 't-other', agent_id: 'agent-b', org_id: 'org-002' });
+      storeReading('t-other', 'org-002');
+
+      const other = await request(appAs({ orgId: 'org-001' })).get('/admin/tasks/t-other/reading');
+      expect(other.status).toBe(404);
+      expect(other.text).not.toContain('WS-014');
+      expect((await request(appAs({ orgId: 'org-002' })).get('/admin/tasks/t-other/reading')).body.data.state).toBe('read');
+    });
+
+    it('asks for the task and the Analytics read permissions, as the verdict does', () => {
+      const permissionsOf = (path: string) => {
+        const layer = (adminTasksRouter as any).stack.find((l: any) => l.route?.path === path && l.route.methods.get);
+        return layer.route.stack.flatMap((h: any) => h.handle.permissions ?? []);
+      };
+      expect(permissionsOf('/tasks/:id/reading')).toEqual(['endpoints:tasks:read', 'analytics:dashboards:read']);
+      expect(permissionsOf('/tasks/:id/verdict')).toEqual(['endpoints:tasks:read', 'analytics:dashboards:read']);
+    });
+  });
+
   describe('POST /admin/tasks/:id/cancel', () => {
     it('cancels a pending task', async () => {
       const app = createApp();

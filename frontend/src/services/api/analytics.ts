@@ -161,6 +161,8 @@ export type CategoryType = 'intel-driven' | 'mitre-top10' | 'cyber-hygiene' | 'p
  * (the action came from an alert naming THIS stage; absent on older rows).
  */
 export interface EnrichedTestExecution extends TestExecution, EdrResultFlags {
+  /** The task that produced the result, from the document's id. Absent when the id is no task's (a seeded document, a legacy bundle document). */
+  task_id?: string;
   /** When the run started (`routing.run_started_at`); absent on older results. */
   run_started_at?: string;
   category?: CategoryType;

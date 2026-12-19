@@ -161,8 +161,9 @@ export function RunReadingsConfig({ onStatusChange }: RunReadingsConfigProps) {
           EDR's alerts on the host) and writes down what happened.
         </p>
         <p>
-          The verdict by rule stays the measurement. A reading never changes a result or the Defense Score, and it is
-          not shown on run pages yet: for now readings are only stored.
+          The verdict by rule stays the measurement. A reading never changes a result or the Defense Score. Its
+          explanation is shown beside the verdict in a run's detail (Tasks, Analytics, a campaign run's cell), marked
+          as written by a model.
         </p>
       </div>
 
