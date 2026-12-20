@@ -75,6 +75,12 @@ export function confirmText(from: RuleState, to: RuleState): string {
     + 'It is recorded with your name and your reason, and can be revoked.';
 }
 
+/** What a lowering covers, and what it does not notice. Nothing here may be more than the server does. */
+export const SET_ASIDE_COVERS = 'The EDR\'s own records are not changed. It covers what the EDRs had reported when the reading was made: '
+  + 'when one of them later reports something of a new kind on this run (a first alert from another EDR, a first action, an alert naming another stage), '
+  + 'the override stops being in effect at the next check, within 30 minutes at first and 6 hours later on. '
+  + 'A further alert of a kind already reported is not noticed.';
+
 /**
  * What a confirmation that takes protection away does, beyond the verdict: it
  * adds nothing, it sets an EDR's evidence aside, and only the evidence that is
@@ -86,7 +92,7 @@ function setAsideText(from: RuleState, to: RuleState): string {
   const what = to === 'detected'
     ? 'It sets the action an EDR recorded on this run aside: the alert still counts, the action does not.'
     : 'It sets the EDR alerts matched to this run aside: none of them counts as evidence of it.';
-  return `${what} The EDR's own records are not changed. If an EDR later reports evidence on this run that is not there now, the override stops being in effect. `;
+  return `${what} ${SET_ASIDE_COVERS} `;
 }
 
 /** What a revocation does, said before the button. */

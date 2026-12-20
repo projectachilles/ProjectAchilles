@@ -85,8 +85,8 @@ function ownDetected(source: Record<string, unknown>): boolean {
  * docs enriched before it existed fall back to stage detection + a confirmed
  * action, which can't tell a stage alert's action from a bundle-wide one.
  */
-function vendorStagePrevented(source: Record<string, unknown>, v: EvidenceSourceKey): boolean {
-  if (evidenceSetAside(source, 'prevention')) return false;
+function vendorStagePrevented(source: Record<string, unknown>, v: EvidenceSourceKey, setAside = true): boolean {
+  if (setAside && evidenceSetAside(source, 'prevention')) return false;
   if (v === CONFIRMED_SOURCE) return flag(source, `${v}_stage_prevented`);
   const own = getSourceField(source, `f0rtika.${v}_stage_prevented`);
   if (own !== undefined && own !== null) return own === true;
@@ -102,10 +102,10 @@ function stagePrevented(source: Record<string, unknown>): boolean {
  * 0, 101, 105, 126 or 127 (a stage that ran to completion or was protected is
  * never Prevented), and that vendor's own stage alert carried a confirmed action.
  */
-export function stagePreventedBy(source: Record<string, unknown>, vendor: EvidenceSourceKey): boolean {
+export function stagePreventedBy(source: Record<string, unknown>, vendor: EvidenceSourceKey, setAside = true): boolean {
   const code = exitCodeOf(source);
   if (code === undefined || code === 0 || CONCLUSIVE_EXIT_CODES.includes(code)) return false;
-  return vendorStagePrevented(source, vendor);
+  return vendorStagePrevented(source, vendor, setAside);
 }
 
 /**
@@ -116,6 +116,8 @@ export function stagePreventedBy(source: Record<string, unknown>, vendor: Eviden
  * completed stage, or an errored sibling without its own action, can carry.
  * A person's confirmation is rolled up the same way (`confirmedDetected`,
  * `confirmedPrevented`), while the release counts one.
+ * `stagePreventedBy(…, false)` reads the flags as the sources wrote them, which
+ * only this rollup does, to say that a set-aside changed it.
  */
 export function rollupEdrFlags(memberSources: Array<Record<string, unknown>>): EdrGroupRollup {
   const rollup: EdrGroupRollup = {};
@@ -123,9 +125,15 @@ export function rollupEdrFlags(memberSources: Array<Record<string, unknown>>): E
     rollup[`${v}Detected`] = memberSources.some((src) => !evidenceSetAside(src, 'detection') && flag(src, `${v}_detected`));
     rollup[`${v}Prevented`] = memberSources.some((src) => stagePreventedBy(src, v));
   }
-  // Evidence a person set aside, so the run's label can say what its rollups rest on. Only where there is any.
-  if (memberSources.some((src) => evidenceSetAside(src, 'detection'))) rollup.confirmedNotDetected = true;
-  if (memberSources.some((src) => evidenceSetAside(src, 'prevention'))) rollup.confirmedNotPrevented = true;
+  // Whether the flags as the sources wrote them say more than the rules now count: a set-aside that took something away.
+  const sources = evidenceSourceKeys();
+  const lessDetected = memberSources.some((src) => evidenceSetAside(src, 'detection')
+    && sources.some((v) => flag(src, `${v}_detected`) || flag(src, `${v}_stage_detected`)));
+  const lessPrevented = memberSources.some((src) => evidenceSetAside(src, 'prevention') && sources.some((v) => stagePreventedBy(src, v, false)));
+  // Evidence a person set aside, so the run's label can say whose judgment its outcome is. Only where setting it
+  // aside changed a rollup: fields left on a run whose EDR flags have since gone change nothing, and say nothing.
+  if (lessDetected) rollup.confirmedNotDetected = true;
+  if (lessPrevented) rollup.confirmedNotPrevented = true;
   return rollup;
 }
 

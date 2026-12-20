@@ -9,6 +9,7 @@
 // Whether confirming is possible in this release is `confirmationAvailable()`
 // (config.ts), and it is off.
 
+import { NO_EVIDENCE_LIST, parseEvidenceShown } from './evidenceShown.js';
 import type { Task } from '../../types/agent.js';
 import { controlsOf } from '../outcomes/verdict.js';
 import { parseAnswer } from './answer.js';
@@ -130,6 +131,8 @@ export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProp
   if (now.kind === 'weaker') {
     const aside = setAsideOf(now.from, now.to);
     if (!aside.ok) return { ok: false, why: aside.why };
+    // What it would set aside is what the reading was made on: a reading that does not say cannot be confirmed this way.
+    if (!parseEvidenceShown(row.evidence)) return { ok: false, why: NO_EVIDENCE_LIST };
   }
   return { ok: true, proposal: now, pack };
 }

@@ -156,6 +156,31 @@ describe('the evidence source list', () => {
     expect(stagePreventedBy(run(NOT_PREVENTED)[1], 'defender')).toBe(false);
   });
 
+  // The run's label carries "confirmed by a person" from these two keys, and the task verdict names a lowering
+  // only where it changed the verdict: the fields alone, on a run whose EDR flags have gone, change nothing.
+  it('says evidence was set aside only where that changed the rollup', () => {
+    const bare = (aside: Record<string, unknown>, second: Record<string, unknown> = {}) => [
+      nested({ name: '', exit: 101, bundle: true, flags: { ...aside } }),
+      nested({ name: '', exit: 999, bundle: true, flags: { ...second, ...aside } }),
+    ];
+    for (const aside of [NOT_PREVENTED, NOT_DETECTED]) {
+      const rollup = rollupEdrFlags(bare(aside));
+      expect(rollup).not.toHaveProperty('confirmedNotPrevented');
+      expect(rollup).not.toHaveProperty('confirmedNotDetected');
+    }
+    // An alert with no action: setting prevention aside takes nothing away.
+    const alertOnly = rollupEdrFlags(bare(NOT_PREVENTED, { defender_detected: true, defender_stage_detected: true }));
+    expect(alertOnly).toMatchObject({ defenderDetected: true, defenderPrevented: false });
+    expect(alertOnly).not.toHaveProperty('confirmedNotPrevented');
+    // A stage that ran to the end is never Prevented, so an action recorded on it is nothing to set aside either.
+    const completed = rollupEdrFlags([nested({ name: '', exit: 101, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_PREVENTED } })]);
+    expect(completed).not.toHaveProperty('confirmedNotPrevented');
+    // One EDR's alert set aside while another source still... every source is set aside alike: both go.
+    const two = rollupEdrFlags(bare(NOT_DETECTED, { defender_detected: true, sentinelone_detected: true }));
+    expect(two).toMatchObject({ defenderDetected: false, sentineloneDetected: false, confirmedNotDetected: true });
+    expect(two).not.toHaveProperty('confirmedNotPrevented');
+  });
+
   it('rolls a run up with the confirmation beside the vendors', () => {
     const run = [nested({ name: '', exit: 101, bundle: true }), nested({ name: '', exit: 999, bundle: true, flags: STOPPED })];
     expect(rollupEdrFlags(run)).toMatchObject({ confirmedDetected: true, confirmedPrevented: true, defenderDetected: false, defenderPrevented: false });

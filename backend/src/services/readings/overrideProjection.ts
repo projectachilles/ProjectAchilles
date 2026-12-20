@@ -29,7 +29,7 @@ import { SettingsService } from '../analytics/settings.js';
 import { getSharedEsClient } from '../analytics/sharedClient.js';
 import { judgeTask } from '../notices/finishedFindings.js';
 import { fetchEdrDocs } from '../outcomes/edr.js';
-import { EDR_VENDOR_KEYS, edrFlagField } from '../outcomes/vendors.js';
+import { EVIDENCE_FIELDS, EVIDENCE_SINCE_READING, NO_EVIDENCE_LIST, evidenceOn, notShown, parseEvidenceShown } from './evidenceShown.js';
 import { getSourceField } from '../reports/stageOutcome.js';
 import { confirmationAvailable } from './config.js';
 import {
@@ -88,25 +88,7 @@ export function storedDocs(row: Pick<OverrideRow, 'projection_docs'>): Confirmed
   }
 }
 
-/**
- * What the EDRs report on a result document: each flag that is set, and each
- * prevention action with its value. The rules' own inputs, vendor by vendor.
- */
-export function evidenceOn(source: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  for (const v of EDR_VENDOR_KEYS) {
-    for (const kind of ['detected', 'stage_detected', 'prevented', 'stage_prevented'] as const) {
-      if (getSourceField(source, edrFlagField(v, kind)) === true) out.push(`${v}_${kind}`);
-    }
-    const action = getSourceField(source, edrFlagField(v, 'prevention_action'));
-    if (typeof action === 'string' && action !== '') out.push(`${v}_prevention_action=${action}`);
-  }
-  return out;
-}
-const EVIDENCE_FIELDS = EDR_VENDOR_KEYS.flatMap((v) =>
-  (['detected', 'stage_detected', 'prevented', 'stage_prevented', 'prevention_action'] as const).map((kind) => edrFlagField(v, kind)));
-
-const GROWN = 'an EDR reported evidence on the run that was not there when the person confirmed';
+const GROWN = 'an EDR reported evidence on the run that was not there when the reading was made';
 
 /**
  * Whether a lowering no longer covers its run: a document now carries evidence
@@ -179,6 +161,8 @@ export function liveCheck(
   proposal: { kind: string; stage: number; from: RuleState; to: RuleState },
   controlId: string | null,
   run: LiveRun,
+  /** The reading's own list of what the EDRs had reported (`run_readings.evidence`). A lowering needs it. */
+  shownEvidence: string | null = null,
 ): { ok: true; docs: ConfirmedDoc[] } | { ok: false; why: string } {
   if (!task.result) return { ok: false, why: NO_DOCUMENT };
   const expected = resultDocsOf(task.id, task.payload?.test_uuid, task.result);
@@ -203,9 +187,12 @@ export function liveCheck(
   if (after !== proposal.to) {
     return { ok: false, why: `Confirming this proposal would make the run read as "${after}", not as "${proposal.to}" as it proposes` };
   }
-  // A lowering covers the evidence that is on the documents now, and no later one.
-  if (proposal.kind === 'weaker') return { ok: true, docs: expected.map((d) => ({ ...d, evidence: evidenceOn(run.sources.get(d.id) ?? {}) })) };
-  return { ok: true, docs: expected };
+  if (proposal.kind !== 'weaker') return { ok: true, docs: expected };
+  // A lowering covers the evidence the reading was made on, and no other: what the person was shown.
+  const shown = parseEvidenceShown(shownEvidence);
+  if (!shown) return { ok: false, why: NO_EVIDENCE_LIST };
+  if (expected.some((d) => notShown(shown, d.id, run.sources.get(d.id) ?? {}).length > 0)) return { ok: false, why: EVIDENCE_SINCE_READING };
+  return { ok: true, docs: expected.map((d) => ({ ...d, evidence: shown.get(d.id) ?? [] })) };
 }
 
 // ─── Writing and clearing ─────────────────────────────────────────
@@ -441,8 +428,12 @@ async function verify(store: Store, row: OverrideRow, result: ReconcileResult): 
   const docs = storedDocs(row) ?? [];
   const located = await locate(store.client, store.pattern, docs.map((d) => d.id));
   if (evidenceGrew(row, docs, located)) {
-    // The set-aside fields would hide the new evidence too. The sweep of this same pass takes them off, as for every stale override.
-    if (markStale(row, GROWN) === 'stale') result.stale += 1;
+    // The set-aside fields hide the new evidence too, so they come off here and now: the sweep pages through every
+    // override on the documents and stops at the first clearing that fails, which could leave these on for passes.
+    if (markStale(row, GROWN) === 'stale') {
+      result.stale += 1;
+      result.swept += await clearById(store.client, store.pattern, row.id);
+    }
     return;
   }
   const whole = docs.length > 0 && docs.every((d) => located.get(d.id)?.overrideId === row.id && located.get(d.id)?.exitCode === d.exitCode);

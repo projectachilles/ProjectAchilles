@@ -85,6 +85,7 @@ const { createTestDatabase, insertTestAgent, insertTestTask } = await import('..
 const { default: readingsRoutes } = await import('../readings.routes.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
 const { insertReading, insertOverride } = await import('../../services/readings/store.js');
+const { evidenceShown } = await import('../../services/readings/evidenceShown.js');
 type NewReading = import('../../services/readings/store.js').NewReading;
 
 const app = express();
@@ -223,7 +224,13 @@ function run(over: Partial<NewReading> = {}, result: unknown = RESULT, fields: R
     testDb.prepare('UPDATE tasks SET result = ? WHERE id = ?').run(JSON.stringify(result), task);
     fileResult(task, result, fields);
   }
-  return { reading: store({ ...over, task_id: task }), task };
+  // A reading keeps what the EDRs had reported on the run's documents when it was made: here, what is on file now.
+  const evidence = over.evidence !== undefined ? over.evidence : shownNow(task);
+  return { reading: store({ ...over, task_id: task, evidence }), task };
+}
+function shownNow(task: string): string {
+  const ids = [...es.docs.keys()].filter((id) => id === task || id.startsWith(`${task}::`));
+  return evidenceShown(Object.fromEntries(ids.map((id) => [id, { f0rtika: es.fields(id) }])));
 }
 /** A single-binary run that ran to the end with nothing naming it, and a reading that says an alert was about it. */
 const ranRun = (task?: string) => run({ ...ALERT_SEEN, ...(task ? { task_id: task } : {}) }, { exit_code: 101 }, { category: 'intel-driven' });
@@ -342,6 +349,31 @@ describe('confirming a proposal', () => {
     expect(revoked.status).toBe(200);
     expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([{}, {}]);
     expect(judgeTask({ id: task, status: 'completed', category: 'intel-driven', result: RESULT as never }, await fetchEdrDocs([`${task}::S1`, `${task}::S2`])).state).toBe('detected');
+  });
+
+  it('refuses a lowering when an EDR has reported more than the reading was made on', async () => {
+    await reviewOn();
+    const lowering = { checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) };
+    const { reading, task } = run(lowering);
+    // A second EDR's alert reached the documents after the reading; no new reading was asked for
+    // (the run is at its cap, or its 72 hours are over). The rules still give Detected.
+    es.put(`${task}::S2`, 999, { ...es.fields(`${task}::S2`), crowdstrike_detected: true, crowdstrike_stage_detected: true });
+    expect((await request(app).get(`${P}/${reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'unprotected' });
+    const res = await confirm(reading, 'The alert is from the run of the day before.');
+    expect([res.status, res.body.error]).toEqual([409, 'An EDR has reported evidence on this run that was not there when the reading was made. Wait for the run\'s next reading.']);
+    expect(overrides()).toEqual([]);
+    expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([{}, {}]);
+
+    // A reading that kept no list (made before it was kept, or without the EDR's side of the run) cannot take protection away.
+    const NO_LIST = 'This reading does not record what the EDRs had reported on the run when it was made, so it cannot take protection away. Wait for the run\'s next reading.';
+    const old = run({ ...lowering, evidence: null });
+    expect((await request(app).get(`${P}/${old.reading}`)).body.confirm).toEqual({ ok: false, why: NO_LIST });
+    const refused = await confirm(old.reading, 'The alert is from the run of the day before.');
+    expect([refused.status, refused.body.error]).toEqual([409, NO_LIST]);
+    expect(overrides()).toEqual([]);
+    // It can still add evidence: that needs no list.
+    const raising = run({ evidence: null });
+    expect((await confirm(raising.reading)).status).toBe(201);
   });
 
   it('refuses a lowering the exit codes do not give once the evidence is set aside', async () => {

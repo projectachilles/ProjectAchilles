@@ -41,6 +41,8 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 const { createTestDatabase } = await import('../../../__tests__/helpers/db.js');
 const fields = await import('../confirmedFields.js');
 const writer = await import('../overrideProjection.js');
+const shownTexts = await import('../evidenceShown.js');
+const { evidenceShown } = shownTexts;
 const store = await import('../store.js');
 const { ingestResult, resetClient } = await import('../../agent/results.service.js');
 const { collectReadingInput, liveSources } = await import('../collector.js');
@@ -190,9 +192,12 @@ describe('which fields an override puts on which document', () => {
 
 describe('the check before a confirmation', () => {
   const STOP = { kind: 'stopped_by_control', stage: 2, from: 'detected', to: 'prevented' } as const;
-  const check = async (t: Task, proposal: Parameters<typeof writer.liveCheck>[2], controlId: string | null) => {
+  /** `shown`: the reading's own list of what the EDRs had reported; by default, what is on the documents now. */
+  const check = async (t: Task, proposal: Parameters<typeof writer.liveCheck>[2], controlId: string | null, shown?: string | null) => {
     const live = await writer.readLiveRun(t);
-    return live.ok ? writer.liveCheck(t, 'intel-driven', proposal, controlId, live.run) : live;
+    if (!live.ok) return live;
+    const list = shown === undefined ? evidenceShown(Object.fromEntries(live.run.sources)) : shown;
+    return writer.liveCheck(t, 'intel-driven', proposal, controlId, live.run, list);
   };
 
   it('passes when the rules alone give the starting verdict and, with the fields, the proposed one', async () => {
@@ -231,6 +236,38 @@ describe('the check before a confirmation', () => {
       // A raising override keeps no such list.
       fileStaged({ defender_detected: true });
       expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: true, docs: STAGED });
+    });
+
+    it('covers what the reading was made on: refused when the documents carry more, or the reading kept no list', async () => {
+      stopped();
+      const lower = weaker('prevented', 'detected');
+      const atReading = evidenceShown({
+        't1::S1': { f0rtika: { defender_detected: true } },
+        't1::S2': { f0rtika: EDR_STOPPED_STAGE },
+      });
+      expect((await check(stagedTask(), lower, null, atReading)).ok).toBe(true);
+      // A second EDR alerted after the reading: nobody was shown it, and the run still reads Prevented.
+      es.put('t1::S1', 101, { ...es.fields('t1::S1'), crowdstrike_detected: true });
+      expect(await check(stagedTask(), lower, null, atReading)).toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // The same EDR, another action.
+      stopped();
+      es.put('t1::S2', 999, { ...es.fields('t1::S2'), defender_prevention_action: 'quarantined' });
+      expect(await check(stagedTask(), lower, null, atReading)).toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // A document the reading never saw was shown with nothing on it.
+      stopped();
+      expect(await check(stagedTask(), lower, null, evidenceShown({ 't1::S2': { f0rtika: EDR_STOPPED_STAGE } })))
+        .toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // A reading from before the list was kept, made without the EDR's side, or with a damaged list.
+      for (const none of [null, '', 'not json', '[]', '{"t1::S1":"defender_detected"}']) {
+        expect(await check(stagedTask(), lower, null, none)).toEqual({ ok: false, why: shownTexts.NO_EVIDENCE_LIST });
+      }
+      // Less on the documents than at the reading is no new evidence, and the override keeps the reading's list.
+      es.put('t1::S1', 101, { is_bundle_control: true, category: 'intel-driven' });
+      const less = await check(stagedTask(), lower, null, atReading);
+      expect(less).toMatchObject({ ok: true, docs: [{ id: 't1::S1', evidence: ['defender_detected'] }, { id: 't1::S2' }] });
+      // A proposal that adds evidence needs no list.
+      fileStaged({ defender_detected: true });
+      expect((await check(stagedTask(), STOP, 'S2', null)).ok).toBe(true);
     });
 
     it('refuses a verdict the exit codes do not give once the evidence is set aside', async () => {
@@ -859,7 +896,12 @@ describe('a lowering on its documents', () => {
     es.put('t1::S1', 101, { ...es.fields('t1::S1'), defender_stage_detected: true });
     // A lowering is looked at again within the half hour, not after six.
     const soon = later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000);
-    expect(await writer.reconcileOverrideProjections(soon)).toMatchObject({ stale: 1, rewritten: 0 });
+    // The sweep cannot run this pass (it stops at the first failure, and pages through every override):
+    // the fields still come off, because they hide the new evidence with the old.
+    es.state.failListing = true;
+    const pass = await writer.reconcileOverrideProjections(soon);
+    es.state.failListing = false;
+    expect(pass).toMatchObject({ stale: 1, rewritten: 0, swept: 2, failed: 1 });
     expect(stateOf(id)).toBe('stale');
     expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
     expect(es.fields('t1::S1')).toMatchObject({ defender_detected: true, defender_stage_detected: true });

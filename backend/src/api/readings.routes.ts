@@ -391,7 +391,7 @@ router.post(
       if (!live) throw new AppError('The run this proposal is about no longer exists', 409);
       if (!live.ok) throw new AppError(live.why, 409);
       // On the run as it is now: its documents are its result, and the rules give the two verdicts the proposal names.
-      const checked = liveCheck(task!, categoryOf(task!), proposal, run.controlId, live.run);
+      const checked = liveCheck(task!, categoryOf(task!), proposal, run.controlId, live.run, row.evidence);
       if (!checked.ok) throw new AppError(checked.why, 409);
       const id = insertOverride({
         task_id: row.task_id,

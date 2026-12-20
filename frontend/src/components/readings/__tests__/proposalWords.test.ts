@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  DROP_REASON, OVERRIDES_NOTE, OVERRIDES_NOTE_OFF, PROPOSALS_NOTE, PROPOSALS_NOTE_CONFIRMING, checkText, confirmText, countsText, effectText,
+  DROP_REASON, OVERRIDES_NOTE, SET_ASIDE_COVERS, OVERRIDES_NOTE_OFF, PROPOSALS_NOTE, PROPOSALS_NOTE_CONFIRMING, checkText, confirmText, countsText, effectText,
   overridesNote, proposalText, proposalsNote, revokeNote,
 } from '../proposalWords';
 
@@ -80,13 +80,16 @@ describe('the words about confirming', () => {
     expect(confirmText('prevented', 'detected')).toBe(
       'Confirming changes this run\'s verdict from Prevented to Detected, and the Defense Score can change with it. '
       + 'It sets the action an EDR recorded on this run aside: the alert still counts, the action does not. '
-      + 'The EDR\'s own records are not changed. If an EDR later reports evidence on this run that is not there now, the override stops being in effect. '
+      + `${SET_ASIDE_COVERS} `
       + 'It is recorded with your name and your reason, and can be revoked.',
     );
     for (const to of ['unprotected', 'none'] as const) {
       expect(confirmText('detected', to)).toMatch(/It sets the EDR alerts matched to this run aside: none of them counts as evidence of it\./);
-      expect(confirmText('detected', to)).toMatch(/stops being in effect/);
+      expect(confirmText('detected', to)).toContain(SET_ASIDE_COVERS);
     }
+    // It says what is not noticed, and how late a new kind of evidence can be: no more than the server does.
+    expect(SET_ASIDE_COVERS).toMatch(/A further alert of a kind already reported is not noticed\.$/);
+    expect(SET_ASIDE_COVERS).toMatch(/within 30 minutes at first and 6 hours later on/);
     expect(effectText('stale', true)).toBe('Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed');
   });
 

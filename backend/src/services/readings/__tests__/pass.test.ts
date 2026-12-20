@@ -128,8 +128,10 @@ let alerts: AlertInput[];
 let docsStatus: 'ok' | 'unavailable' | 'not_configured';
 let alertsStatus: 'ok' | 'unavailable';
 let lookups: number;
+/** The run's result documents in the analytics store, by id. Empty unless a test files some. */
+let resultDocs = new Map<string, Record<string, unknown>>();
 const sources: EvidenceSources = {
-  docs: async () => { lookups += 1; return { status: docsStatus, docs: new Map() }; },
+  docs: async () => { lookups += 1; return { status: docsStatus, docs: resultDocs }; },
   alerts: async () => ({ status: alertsStatus, alerts, tenantIds: [] }),
 };
 
@@ -149,6 +151,7 @@ beforeEach(() => {
   fake = fakeProvider();
   alerts = [];
   docsStatus = 'ok';
+  resultDocs = new Map();
   alertsStatus = 'ok';
   lookups = 0;
 });
@@ -194,6 +197,27 @@ describe('the readings pass, which runs it reads', () => {
     expect(reading.identity).toBe(readingIdentity('claude-opus-5-5', fake.reads[0]));
     // Nothing the rules read was touched.
     expect(taskRow(id)).toBe(before);
+  });
+
+  // A confirmed proposal that takes protection away covers what the reading was made on, so the reading says what that was.
+  it('keeps what the EDRs had reported on the run\'s result when the pack was built', async () => {
+    finishedRun(id, FIRST_READING_DELAY_MS + MIN);
+    resultDocs = new Map([[id, { f0rtika: { defender_detected: true, defender_prevented: true, defender_prevention_action: 'blocked', crowdstrike_detected: false } }]]);
+    expect(await pass()).toMatchObject({ read: 1 });
+    expect(JSON.parse(latestReading(id)!.evidence!)).toEqual({ [id]: ['defender_detected', 'defender_prevented', 'defender_prevention_action=blocked'] });
+  });
+
+  it('keeps an empty list for a result with no EDR evidence, and none when the EDR\'s side could not be read', async () => {
+    finishedRun(id, FIRST_READING_DELAY_MS + MIN);
+    resultDocs = new Map([[id, { f0rtika: {} }]]);
+    expect(await pass()).toMatchObject({ read: 1 });
+    expect(JSON.parse(latestReading(id)!.evidence!)).toEqual({ [id]: [] });
+
+    const other = '22222222-2222-4222-8222-222222222222';
+    finishedRun(other, FIRST_READING_DELAY_MS + MIN);
+    docsStatus = 'not_configured';
+    expect(await pass()).toMatchObject({ read: 1 });
+    expect(latestReading(other)!.evidence).toBeNull();
   });
 
   it('leaves a run that finished under 15 minutes ago for a later pass', async () => {
@@ -441,11 +465,15 @@ describe('the readings pass, in batches', () => {
   it('sends the due runs as one batch and stores nothing until the answers come', async () => {
     finishedRun(a, 20 * MIN);
     finishedRun(b, 21 * MIN);
+    resultDocs = new Map([[a, { f0rtika: { sentinelone_detected: true } }]]);
     expect(await pass(NOW, batch)).toMatchObject({ submitted: 2, read: 0 });
     expect(fake.batches).toEqual([{ id: 'batch_1', requests: [a, b] }]);
     expect(fake.reads).toHaveLength(0);
     expect(readingsOf(a)).toHaveLength(0);
     expect(queueRow(a)).toMatchObject({ batch_id: 'batch_1', pending_model: 'claude-opus-5-5', pending_rule_state: 'unprotected' });
+    // What the EDRs had reported when the pack was built waits with it: by the time the answer comes the documents may say more.
+    expect(JSON.parse(String(queueRow(a)!.pending_evidence))).toEqual({ [a]: ['sentinelone_detected'] });
+    resultDocs = new Map([[a, { f0rtika: { sentinelone_detected: true, sentinelone_prevented: true } }]]);
 
     // Still running: nothing is sent again, though the runs would be due.
     expect(await pass(NOW + 5 * MIN, batch)).toMatchObject({ submitted: 0, read: 0, looked: 0 });
@@ -455,7 +483,8 @@ describe('the readings pass, in batches', () => {
     expect(await pass(NOW + 10 * MIN, batch)).toMatchObject({ read: 1, refused: 1, submitted: 0 });
     expect(latestReading(a)).toMatchObject({ status: 'read', batch: 1 });
     expect(latestReading(b)).toMatchObject({ status: 'refused', batch: 1 });
-    expect(queueRow(a)).toMatchObject({ batch_id: null, pending_pack: null, pending_names: null });
+    expect(queueRow(a)).toMatchObject({ batch_id: null, pending_pack: null, pending_names: null, pending_evidence: null });
+    expect(JSON.parse(latestReading(a)!.evidence!)).toEqual({ [a]: ['sentinelone_detected'] });
     // The reading is of the evidence as it was when sent.
     expect(latestReading(a)!.identity).toBe(queueRow(a)!.settled_identity);
   });

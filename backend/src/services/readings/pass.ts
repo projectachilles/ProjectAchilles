@@ -21,6 +21,7 @@ import { collectReadingInput, liveSources } from './collector.js';
 import type { EvidenceSources } from './collector.js';
 import { FIRST_READING_DELAY_MS, MAX_READINGS_PER_RUN, READING_RETENTION_DAYS, READING_WINDOW_MS } from './config.js';
 import type { RunReadingsSettings } from './config.js';
+import { evidenceShown } from './evidenceShown.js';
 import { buildEvidencePack, weighedHash } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
 import { providerFor } from './provider.js';
@@ -101,6 +102,8 @@ interface Attempt {
   identity: string;
   pack: string;
   names: string;
+  /** What the EDRs had reported on the result documents the pack was built from; null without the EDR's side. */
+  evidence: string | null;
   ruleState: RuleState;
   model: string;
   batch: boolean;
@@ -156,6 +159,7 @@ function record(a: Attempt, outcome: Exclude<ProviderOutcome, { status: 'credent
       checked,
       pack: a.pack,
       names: a.names,
+      evidence: a.evidence,
       usage: outcome.usage,
       batch: a.batch,
       created_at: new Date(nowMs).toISOString(),
@@ -180,7 +184,7 @@ function record(a: Attempt, outcome: Exclude<ProviderOutcome, { status: 'credent
 function attemptOf(row: QueueRow): Attempt | null {
   if (!row.pending_identity || !row.pending_pack || !row.pending_names || !row.pending_rule_state || !row.pending_model) return null;
   return {
-    row, identity: row.pending_identity, pack: row.pending_pack, names: row.pending_names,
+    row, identity: row.pending_identity, pack: row.pending_pack, names: row.pending_names, evidence: row.pending_evidence ?? null,
     ruleState: row.pending_rule_state as RuleState, model: row.pending_model, batch: true,
   };
 }
@@ -328,6 +332,7 @@ async function onePass(deps: PassDeps): Promise<PassResult> {
       budget -= 1;
       toSend.push({
         row, identity, pack: JSON.stringify(built.pack), names: JSON.stringify(built.names),
+        evidence: collected.ok && collected.input.edrStatus === 'ok' ? evidenceShown(collected.input.edrDocs) : null,
         ruleState: built.pack.rule.state, model: settings.model,
         batch: settings.batch && BATCH_ID_PATTERN.test(row.task_id),
       });
@@ -344,7 +349,7 @@ async function onePass(deps: PassDeps): Promise<PassResult> {
   if (batched.length > 0) {
     const sent = await provider.submitBatch(batched.map((a) => ({ id: a.row.task_id, pack: JSON.parse(a.pack) as EvidencePack })));
     if (sent.ok) {
-      const sends: PendingSend[] = batched.map((a) => ({ task_id: a.row.task_id, identity: a.identity, pack: a.pack, names: a.names, rule_state: a.ruleState, model: a.model }));
+      const sends: PendingSend[] = batched.map((a) => ({ task_id: a.row.task_id, identity: a.identity, pack: a.pack, names: a.names, evidence: a.evidence, rule_state: a.ruleState, model: a.model }));
       markSubmitted(sent.batchId, sends, new Date(now()).toISOString());
       tally.submitted = batched.length;
     } else if (sent.credentials) {
