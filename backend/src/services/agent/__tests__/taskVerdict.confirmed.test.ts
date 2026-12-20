@@ -3,8 +3,8 @@ import type { EdrDocs } from '../../outcomes/edr.js';
 import type { Task } from '../../../types/agent.js';
 
 // The task verdict says when it rests on a person's confirmation, so the Tasks
-// panel can mark it. With confirming mocked on; with it off the answer has no
-// such key (taskVerdict.service.test.ts pins the answer as it always was).
+// panel can mark it. With confirming mocked on; taskVerdict.service.test.ts
+// holds the other side: with it off, flags on a document change nothing.
 
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),

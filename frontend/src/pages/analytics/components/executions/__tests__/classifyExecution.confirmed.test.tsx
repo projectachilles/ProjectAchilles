@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { BundleResultLabel, ExecResultLabel, classifyExecution, confirmedOutcome, type BundleGroup, type ExecutionOutcome } from '../shared';
-import { stageVerdict } from '../stageVerdict';
+import { BundleResultLabel, ExecResultLabel, classifyExecution, confirmedOutcome, getCellValue, type BundleGroup, type ExecutionOutcome } from '../shared';
+import { stageKind, stageOutcomeCounts, stageVerdict } from '../stageVerdict';
+import { StageOutcomeLabel, stageSquareMarks } from '../stageDisplay';
+import { AttackChainStrip } from '../AttackChainStrip';
 import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import type { EnrichedTestExecution } from '@/services/api/analytics';
 
@@ -140,5 +142,61 @@ describe('the stage verdict of an outcome that rests on a confirmation', () => {
     expect(stageVerdict(toExec({ exit: 101, flags: { ...ALERTED, defender_detected: true } }), []).title).toBe('Ran to completion. An EDR alerted but did not stop it.');
     expect(stageVerdict(toExec({ exit: 999, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' } }), []).title)
       .toBe('Ran, then an EDR stopped it.');
+  });
+});
+
+// Every other place that words the same outcome: none of them may read as the rules' own.
+describe('the other labels of an outcome that rests on a confirmation', () => {
+  const stopped = () => toExec({ exit: 999, bundle: true, flags: STOPPED });
+  const byEdr = () => toExec({ exit: 999, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' } });
+  const ran = () => toExec({ exit: 101, bundle: true });
+
+  it('the exported file says so in the Result cell, and only there', () => {
+    expect(getCellValue(stopped(), 'result')).toBe('Prevented (confirmed by a person)');
+    expect(getCellValue(toExec({ exit: 101, flags: ALERTED }), 'result')).toBe('Detected (confirmed by a person)');
+    expect(getCellValue(byEdr(), 'result')).toBe('Prevented');
+    expect(getCellValue(ran(), 'result')).toBe('Unprotected');
+  });
+
+  it('the run\'s results line says how many of a count a person confirmed', () => {
+    expect(stageOutcomeCounts([stopped(), ran()])).toBe('1 prevented (confirmed by a person) · 1 unprotected');
+    expect(stageOutcomeCounts([stopped(), byEdr(), ran()])).toBe('2 prevented (1 confirmed by a person) · 1 unprotected');
+    expect(stageOutcomeCounts([byEdr(), ran()])).toBe('1 prevented · 1 unprotected');
+  });
+
+  it('the stage squares say so in each mark\'s label', () => {
+    expect(stageSquareMarks([ran(), stopped()]).map((m) => m.label)).toEqual(['unprotected', 'prevented (confirmed by a person)']);
+    expect(stageSquareMarks([byEdr()]).map((m) => m.label)).toEqual(['prevented']);
+  });
+
+  it('the attack chain strip says so on the node and in its name', () => {
+    render(<AttackChainStrip stages={[ran(), stopped()]} selectedIndex={null} onSelect={() => {}} />);
+    expect(screen.getByRole('button', { name: 'Stage 2, n: Prevented (confirmed by a person)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stage 1, n: Unprotected' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('confirmed-mark')).toHaveLength(1);
+  });
+});
+
+// Exit 260 is "not run" in the stage view. A 260 stage a person confirmed as stopped is counted as stopped by
+// the run label and the score, so the stage view must not say "not tested, so it isn't scored as protected".
+describe('a stage blocked before launch (260) that a person confirmed as stopped', () => {
+  const confirmed260 = () => toExec({ exit: 260, bundle: true, flags: STOPPED });
+
+  it('reads as stopped in every stage label, with the mark', () => {
+    expect(stageKind(confirmed260())).toBe('prevented');
+    expect(stageVerdict(confirmed260(), []).title).toBe('Stopped by a control: confirmed by a person.');
+    expect(stageOutcomeCounts([confirmed260()])).toBe('1 prevented (confirmed by a person)');
+    render(<StageOutcomeLabel exec={confirmed260()} />);
+    expect(screen.getByText('Prevented')).toBeInTheDocument();
+    expect(screen.getByTestId('confirmed-mark')).toBeInTheDocument();
+  });
+
+  it('leaves every other 260 stage as it was: not run', () => {
+    const plain = toExec({ exit: 260, bundle: true });
+    const byEdr = toExec({ exit: 260, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true } });
+    expect(stageKind(plain)).toBe('not-run');
+    expect(stageKind(byEdr)).toBe('not-run');
+    expect(stageVerdict(plain, []).kind).toBe('not-run');
+    expect(stageOutcomeCounts([plain, byEdr])).toBe('2 not run');
   });
 });

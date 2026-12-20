@@ -261,6 +261,11 @@ export function confirmedOutcome(exec: EnrichedTestExecution): 'prevented' | 'de
   return classifyBy(exec, EDR_VENDOR_KEYS) === outcome ? null : outcome;
 }
 
+/** ` (confirmed by a person)` after an outcome that rests on a confirmation, for a label that is plain text; else empty. */
+export function confirmedSuffix(exec: EnrichedTestExecution): string {
+  return confirmedOutcome(exec) === null ? '' : ` (${CONFIRMED_MARK})`;
+}
+
 /** The stage outcome rule over the evidence sources given. */
 function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[]): ExecutionOutcome {
   if (isSkippedStage(exec)) return 'skipped';
@@ -499,9 +504,10 @@ export function getCellValue(exec: EnrichedTestExecution, key: string): string |
     case 'bundle_name': return exec.is_bundle_control ? exec.bundle_name : '';
     case 'hostname': return exec.hostname;
     // The table's own label (ExecResultLabel), not just the exit code.
+    // A file leaves the console: an outcome that rests on a person's confirmation says so in the cell itself.
     case 'result': return exec.category === 'cyber-hygiene' && exec.skipped === true && isSkippedStage(exec)
       ? 'Not assessed'
-      : EXECUTION_OUTCOME_LABEL[classifyExecution(exec)];
+      : `${EXECUTION_OUTCOME_LABEL[classifyExecution(exec)]}${confirmedSuffix(exec)}`;
     case 'category': return exec.category;
     case 'subcategory': return exec.subcategory;
     case 'threat_actor': return exec.threat_actor;

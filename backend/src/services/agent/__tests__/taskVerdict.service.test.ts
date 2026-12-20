@@ -77,6 +77,19 @@ describe('getTaskVerdict', () => {
     expect(verdict!.run_key).toBe(`bundle::${TEST_UUID}::WS-014::${Date.parse(TIME)}`);
   });
 
+  it('reads no confirmation while confirming is off in this release, whatever a document carries', async () => {
+    const stopped = { confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true, confirmed_override_id: 7 };
+    const result = { exit_code: 999, ...stages(['T1105', 101], ['T1572', 999]) };
+    answer = docs({ 'task-1::T1105': stageDoc(101), 'task-1::T1572': stageDoc(999) });
+    const plain = await getTaskVerdict(task({ result }));
+    answer = docs({ 'task-1::T1105': stageDoc(101, { confirmed_override_id: 7 }), 'task-1::T1572': stageDoc(999, stopped) });
+    const flagged = await getTaskVerdict(task({ result }));
+    // The same answer, key for key: the rules alone, and no word about a confirmation.
+    expect(flagged).toEqual(plain);
+    expect(flagged).not.toHaveProperty('confirmed');
+    expect(flagged?.state).toBe('unprotected');
+  });
+
   it('is Unprotected, and says no alert matched, when the documents carry no EDR flag', async () => {
     answer = docs({ 'task-1::T1105': stageDoc(101), 'task-1::T1572': stageDoc(999) });
 

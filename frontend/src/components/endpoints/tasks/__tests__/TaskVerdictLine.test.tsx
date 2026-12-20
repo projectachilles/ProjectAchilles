@@ -57,11 +57,14 @@ describe('what it shows', () => {
     getTaskVerdict.mockResolvedValue(verdict({ state: 'prevented', reason: 'Stopped by a control during stage 2 (S2): confirmed by a person from the run\'s reading, not by the rules.', confirmed: 'prevented' }));
     const first = show(task());
     expect(await screen.findByTestId('task-verdict-confirmed')).toHaveTextContent('confirmed by a person');
+    // The note on "Verdict" no longer says the exit codes and the EDR alerts alone decided.
+    expect(screen.getByText('Verdict').getAttribute('title')).toContain('A person confirmed this from the run\'s reading');
     first.unmount();
     getTaskVerdict.mockResolvedValue(verdict());
     show(task({ id: 'task-2' }));
     await screen.findByText('Detected');
     expect(screen.queryByTestId('task-verdict-confirmed')).toBeNull();
+    expect(screen.getByText('Verdict').getAttribute('title')).not.toContain('A person confirmed');
   });
 
   it('shows the verdict, its reason and a link to the run in Analytics', async () => {

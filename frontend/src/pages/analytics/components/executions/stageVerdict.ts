@@ -1,6 +1,6 @@
 import type { EnrichedTestExecution } from '@/services/api/analytics';
 import { classifyExecution, confirmedOutcome, stageOwnPrevented, type ExecutionOutcome } from './shared';
-import { EDR_VENDOR_KEYS, PREVENTION_ACTION_PRECEDENCE, edrVendor, edrVendorName, findEdrVendor, type EdrVendorKey } from '@/lib/edrVendors';
+import { CONFIRMED_MARK, EDR_VENDOR_KEYS, PREVENTION_ACTION_PRECEDENCE, edrVendor, edrVendorName, findEdrVendor, type EdrVendorKey } from '@/lib/edrVendors';
 
 export type StageKind = ExecutionOutcome | 'not-run';
 
@@ -10,10 +10,16 @@ export interface StageVerdict {
   body: string;
 }
 
-/** A stage's outcome: classifyExecution's, except exit 260 (blocked before it ran) is 'not-run'. */
+/**
+ * A stage's outcome: classifyExecution's, except exit 260 (blocked before it
+ * ran) is 'not-run'. A 260 stage a person confirmed as stopped is counted as
+ * stopped by the run label and the score, so the stage view says the same.
+ */
 export function stageKind(exec: EnrichedTestExecution): StageKind {
-  return exec.error_code === 260 ? 'not-run' : classifyExecution(exec);
+  return notRun(exec) ? 'not-run' : classifyExecution(exec);
 }
+
+const notRun = (exec: EnrichedTestExecution): boolean => exec.error_code === 260 && confirmedOutcome(exec) === null;
 
 const ACTION_COPY: Record<string, string> = {
   quarantined: 'quarantined the file',
@@ -138,7 +144,7 @@ function skippedBody(exec: EnrichedTestExecution, siblings: EnrichedTestExecutio
 }
 
 export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTestExecution[]): StageVerdict {
-  if (exec.error_code === 260) {
+  if (notRun(exec)) {
     return {
       kind: 'not-run',
       title: 'Stage not run: a control blocked the test binary before it ran.',
@@ -223,14 +229,25 @@ const COUNT_ORDER: Array<[StageKind, string]> = [
   ['inconclusive', 'inconclusive'],
 ];
 
-/** Header results line for a run: non-zero outcome counts joined with " · ". */
+/**
+ * Header results line for a run: non-zero outcome counts joined with " · ".
+ * A count that includes stages resting on a person's confirmation says how
+ * many: "1 prevented (confirmed by a person)", "2 prevented (1 confirmed by a person)".
+ */
 export function stageOutcomeCounts(members: EnrichedTestExecution[]): string {
   const counts = new Map<string, number>();
+  const byPerson = new Map<string, number>();
   for (const m of members) {
     const kind = stageKind(m);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    if (confirmedOutcome(m) !== null) byPerson.set(kind, (byPerson.get(kind) ?? 0) + 1);
   }
   return COUNT_ORDER.filter(([k]) => (counts.get(k) ?? 0) > 0)
-    .map(([k, word]) => `${counts.get(k)} ${word}`)
+    .map(([k, word]) => {
+      const n = counts.get(k)!;
+      const c = byPerson.get(k) ?? 0;
+      const mark = c === 0 ? '' : ` (${c === n ? '' : `${c} `}${CONFIRMED_MARK})`;
+      return `${n} ${word}${mark}`;
+    })
     .join(' · ');
 }
