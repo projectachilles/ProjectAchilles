@@ -150,6 +150,8 @@ describe('cellLabel', () => {
 
   it('says when a person\'s confirmation is why the result reads as it does', () => {
     expect(cellLabel(host, cell({ verdict: 'protected', confirmed: true }), NOW)).toBe('HOST-01: protected (confirmed by a person), 3 days ago');
+    // No verdict because a person set an EDR's stop aside: never "no verdict (confirmed by a person)".
+    expect(cellLabel(host, cell({ verdict: 'no_verdict', confirmed: true }), NOW)).toBe("HOST-01: no verdict (an EDR's stop set aside by a person), 3 days ago");
     expect(cellLabel(host, cell({ verdict: 'unprotected', confirmed: true, earlier: ['protected'] }), NOW))
       .toBe('HOST-01: unprotected (confirmed by a person), 3 days ago; earlier: protected');
   });

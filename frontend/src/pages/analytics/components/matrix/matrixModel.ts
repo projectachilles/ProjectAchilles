@@ -117,6 +117,18 @@ function ratioText(r: MatrixRatio): string {
   return parts.join(', ');
 }
 
+/** What a person confirmed about a result that has no verdict: never the lack of one. */
+export const SET_ASIDE_WORDS = "an EDR's stop set aside by a person";
+
+/**
+ * The words for a cell's confirmed mark. A cell with no verdict is one whose only scored stage was an
+ * EDR's stop that a person set aside: "no verdict (confirmed by a person)" would read as a person
+ * confirming that there is none.
+ */
+export function confirmedWords(cell: Pick<MatrixCell, 'verdict'>): string {
+  return cell.verdict === 'no_verdict' ? SET_ASIDE_WORDS : CONFIRMED_MARK;
+}
+
 /**
  * The accessible name of one mark: what it stands for (a host in a row of one
  * test, a test in a row of one host), what it shows, how old it is.
@@ -125,7 +137,7 @@ export function markLabel(subject: string, cell: MatrixCell | undefined, now: nu
   if (!cell) return `${subject}: never run`;
   const state = cell.ratio ? ratioText(cell.ratio) : cell.verdict ? VERDICT_META[cell.verdict].label : 'no result';
   // The server says when a person's confirmation is why the result reads as it does; the mark only repeats it.
-  const what = cell.confirmed ? `${state} (${CONFIRMED_MARK})` : state;
+  const what = cell.confirmed ? `${state} (${confirmedWords(cell)})` : state;
   const when = agoText(cell.at, now);
   const earlier = cell.earlier?.length ? `; earlier: ${cell.earlier.map((v) => VERDICT_META[v].label).join(', ')}` : '';
   return `${subject}: ${what}${when ? `, ${when}` : ''}${earlier}`;

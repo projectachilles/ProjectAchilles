@@ -12,7 +12,7 @@ vi.mock('../../readings/config.js', async (importOriginal) => ({
   confirmationAvailable: () => true,
 }));
 
-const { EDR_PREVENTED_ERROR_STAGE, OUTCOME_FILTERS, STAGE_OUTCOMES, classifyStage, confirmedChange, rollupEdrFlags, scoredBy, scoredByVendorsAloneClause, stagePreventedBy } = await import('../../reports/stageOutcome.js');
+const { EDR_PREVENTED_ERROR_STAGE, OUTCOME_FILTERS, STAGE_OUTCOMES, classifyStage, confirmedChange, rollupEdrFlags, scoredByVendorsAloneClause, stagePreventedBy } = await import('../../reports/stageOutcome.js');
 const { cellVerdict } = await import('../verdict.js');
 const vendors = await import('../vendors.js');
 const { matches } = await import('../../analytics/__tests__/helpers/inMemoryEs.js');
@@ -87,21 +87,30 @@ describe('the per-stage rule with a person\'s confirmation', () => {
     expect(confirmedChange(flat(c))).toBe(c.mark ?? null);
   });
 
-  it('whether a result is scored agrees in code and as a clause, by the rules and by the EDRs alone', () => {
+  it('the scored results and the ones the EDRs alone would score differ only through a confirmation', () => {
     const scoredByRules = { bool: { should: [{ terms: { 'event.ERROR': [101, 105, 126, 127] } }, EDR_PREVENTED_ERROR_STAGE], minimum_should_match: 1 } };
-    for (const c of CASES) {
-      for (const doc of [flat(c), { ...flat(c), 'f0rtika.defender_stage_detected': true, 'f0rtika.defender_prevention_action': 'blocked' }]) {
-        const scored = scoredBy(doc);
-        expect([c.name, scored.rules, scored.edrsAlone]).toEqual([c.name, matches(scoredByRules, doc), matches(scoredByVendorsAloneClause(), doc)]);
-      }
-    }
-    // The two differ only through a confirmation: a stage confirmed as stopped, and an EDR's stop set aside.
-    const stage = (flags: Record<string, unknown>) => scoredBy(flat({ name: '', exit: 999, bundle: true, flags, expected: 'prevented' }));
+    const scored = (doc: Record<string, unknown>) => ({ rules: matches(scoredByRules, doc), edrsAlone: matches(scoredByVendorsAloneClause(), doc) });
+    const stage = (flags: Record<string, unknown>, exit = 999) => scored(flat({ name: '', exit, bundle: true, flags, expected: 'prevented' }));
+    // A stage confirmed as stopped is scored by the rules alone, whatever run-wide flags an EDR left on it.
     expect(stage(STOPPED)).toEqual({ rules: true, edrsAlone: false });
     expect(stage({ ...STOPPED, ...EDR_STOPPED })).toEqual({ rules: true, edrsAlone: false });
+    // An EDR's stop that a person set aside is scored by the EDRs alone.
     expect(stage({ ...EDR_STOPPED_STAGE, ...NOT_PREVENTED })).toEqual({ rules: false, edrsAlone: true });
+    expect(stage({ ...EDR_STOPPED_STAGE, ...NOT_DETECTED })).toEqual({ rules: false, edrsAlone: true });
+    // An older document: a stage alert with an action and no stage prevention flag is the EDR's own stop.
+    expect(stage({ defender_stage_detected: true, defender_prevention_action: 'blocked' })).toEqual({ rules: true, edrsAlone: true });
+    expect(stage({ ...STOPPED, defender_stage_detected: true, defender_stage_prevented: false, defender_prevention_action: 'blocked' })).toEqual({ rules: true, edrsAlone: false });
+    // Everything else is scored by both or by neither.
     expect(stage(EDR_STOPPED_STAGE)).toEqual({ rules: true, edrsAlone: true });
     expect(stage(EDR_STOPPED)).toEqual({ rules: false, edrsAlone: false });
+    expect(stage(ALERTED)).toEqual({ rules: false, edrsAlone: false });
+    expect(stage(STOPPED, 0)).toEqual({ rules: false, edrsAlone: false });
+    for (const code of [101, 105, 126, 127]) expect(stage({ ...STOPPED, ...NOT_DETECTED }, code)).toEqual({ rules: true, edrsAlone: true });
+    // And with no confirmation on a result the two never differ.
+    for (const c of CASES.filter((k) => !Object.keys(k.flags ?? {}).some((f) => f.startsWith('confirmed_')))) {
+      const both = scored(flat(c));
+      expect([c.name, both.rules]).toEqual([c.name, both.edrsAlone]);
+    }
   });
 
   it('the own-detection rule agrees in code and as a clause', () => {

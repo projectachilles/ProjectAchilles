@@ -5,7 +5,7 @@ import { createEsClient } from './client.js';
 import { RiskAcceptanceService } from '../risk-acceptance/risk-acceptance.service.js';
 import { attackSimulationExclusions } from './attack-simulation-filter.js';
 import { NOT_STAGELESS } from './enrichment-eligibility.js';
-import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags, scoredBy, scoredByVendorsAloneClause, scoringEvidenceFields } from '../reports/stageOutcome.js';
+import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags, scoredByVendorsAloneClause } from '../reports/stageOutcome.js';
 import { AppError, upstreamStatus } from '../../middleware/error.middleware.js';
 import { activityBuckets, bucketIndexOf } from './activityBuckets.js';
 import {
@@ -137,11 +137,6 @@ function getField(source: any, path: string): any {
 
 function esBool(v: unknown): boolean {
   return v === true || v === 'true' || v === 1;
-}
-
-/** top_metrics values as a result's fields: it reports a boolean as "true" / "false" and a missing field as null. */
-function metricsSource(metrics: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(metrics).map(([field, v]) => [field, v === 'true' ? true : v === 'false' ? false : v]));
 }
 
 function parseEsTime(v: unknown): number {
@@ -1530,12 +1525,31 @@ export class ElasticsearchService {
       ...edrPreventionFields(),
       'event.ERROR',
       'f0rtika.error_name',
-      // To say that a result is scored only through a person's confirmation. Not read while confirming is
-      // off, so the request is then what it was.
-      ...(confirmationAvailable() ? scoringEvidenceFields() : []),
     ].map(field => ({ field }));
+    // Whether the result shown is a scored one, by the rules and on the EDRs' own evidence alone, to mark a
+    // result that rests on a person's confirmation. Asked as clauses (the time of the pair's latest result
+    // that matches), never worked out from fields read per result: an EDR's action is a text field on older
+    // indices, which Elasticsearch matches and refuses to read back. Not asked for while confirming is off,
+    // so the request is then what it was.
+    const matchTime = (clause: unknown) => ({
+      filter: clause,
+      aggs: {
+        latest: { top_metrics: { metrics: [{ field: 'routing.event_time' }], sort: { 'routing.event_time': 'desc' } } },
+        ...(firstOfDay ? { earliest: { top_metrics: { metrics: [{ field: 'routing.event_time' }], sort: { 'routing.event_time': 'asc' } } } } : {}),
+      },
+    });
+    const scoringAggs = confirmationAvailable()
+      ? { scored_by_rules: matchTime(this.buildConclusiveResultsFilter()), scored_by_edrs: matchTime(scoredByVendorsAloneClause()) }
+      : {};
+    /** Whether the result at `ts` matches the clause of `agg`: the matching result nearest that end of the bucket is it. */
+    const matchesAt = (agg: any, end: 'latest' | 'earliest', ts: number): boolean => {
+      const top = agg?.[end]?.top?.[0];
+      return top !== undefined && parseEsTime(top.metrics?.['routing.event_time'] ?? top.sort?.[0]) === ts;
+    };
     /** The run of one top_metrics hit; null when it has none or no usable time. */
-    const runOf = (top: any, oid: unknown, testUuid: string, hostname: string): MatrixRun | null => {
+    const runOf = (b: any, end: 'latest' | 'earliest', testUuid: string, hostname: string): MatrixRun | null => {
+      const top = b[end]?.top?.[0];
+      const oid = b.key.oid;
       if (!top) return null;
       const m = top.metrics ?? {};
       const ts = parseEsTime(m['routing.event_time'] ?? top.sort?.[0]);
@@ -1560,13 +1574,14 @@ export class ElasticsearchService {
         testName: '',
         techniques: [],
       };
-      if (confirmationAvailable()) {
+      if (b.scored_by_rules) {
         // A result the rules and the EDRs alone disagree on scoring rests on a confirmation whatever its
-        // flags say (see `scoredBy`). Else only a scored result has an outcome to compare; the vendors' own
-        // flags are among the fields above, so what they alone give needs no further read.
-        const scored = scoredBy(metricsSource(m));
-        if (scored.rules !== scored.edrsAlone
-          || (scored.rules && restsOnConfirmation(run, { detected: hasOwnVendorDetection(flagOf), prevented: hasVendorPrevention(flagOf) }))) run.confirmed = true;
+        // flags say: a stage a person confirmed as stopped is scored by the rules alone and brings the EDRs'
+        // run-wide flags with it; an EDR's stop that was set aside is scored by the EDRs alone. Else only a
+        // scored result has an outcome to compare; the vendors' own flags are among the fields above.
+        const byRules = matchesAt(b.scored_by_rules, end, ts);
+        if (byRules !== matchesAt(b.scored_by_edrs, end, ts)
+          || (byRules && restsOnConfirmation(run, { detected: hasOwnVendorDetection(flagOf), prevented: hasVendorPrevention(flagOf) }))) run.confirmed = true;
       }
       return run;
     };
@@ -1584,17 +1599,18 @@ export class ElasticsearchService {
         latest: { top_metrics: { metrics, sort: { 'routing.event_time': 'desc' } } },
         // Only when asked, so every other request body stays as it was.
         ...(firstOfDay ? { earliest: { top_metrics: { metrics, sort: { 'routing.event_time': 'asc' } } } } : {}),
+        ...scoringAggs,
       },
       (b) => {
         const testUuid = String(b.key.test);
         const hostname = String(b.key.host);
-        const latest = runOf(b.latest?.top?.[0], b.key.oid, testUuid, hostname);
+        const latest = runOf(b, 'latest', testUuid, hostname);
         if (!latest) return;
         runs.push(latest);
         uuidOf.push(testUuid);
         if (!firstOfDay) return;
         // The day's first result, unless it is the latest one (or shares its time).
-        const first = runOf(b.earliest?.top?.[0], b.key.oid, testUuid, hostname);
+        const first = runOf(b, 'earliest', testUuid, hostname);
         if (first && first.ts < latest.ts) {
           runs.push(first);
           uuidOf.push(testUuid);
@@ -1801,6 +1817,9 @@ export class ElasticsearchService {
           detectedCount: Number(b.alerted_stages?.doc_count) || 0,
         };
         if (b.combined_edr) {
+          // Every caller's results are all scored or all unscored (the score's fetches, and the one for runs
+          // with no verdict). A bucket that mixed the two would compare `combined`, which counts an unscored
+          // stage's alert, with `combined_edr`, which does not: do not call this without one of those filters.
           // A scored run: never one the test itself saw blocked (nothing a person confirms reaches that). A
           // lowering can take a stage out of the scored results, and with it the evidence that was set aside:
           // then the outcomes compare equal, and the set-aside on the run's other stages is what says it.

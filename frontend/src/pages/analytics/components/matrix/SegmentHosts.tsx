@@ -4,10 +4,9 @@ import { analyticsApi } from '@/services/api/analytics';
 import type { ExtendedFilterParams, MatrixHostRow, MatrixTest, MatrixVerdict } from '@/services/api/analytics';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
-import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import { MARK_BG, MARK_TEXT } from '@/components/shared/marks/markTone';
 import type { PairRef } from './MatrixRow';
-import { VERDICT_META, agoText, cellLabel, matrixScope } from './matrixModel';
+import { VERDICT_META, agoText, cellLabel, confirmedWords, matrixScope } from './matrixModel';
 
 /** Hosts asked for at a time. */
 export const SEGMENT_HOSTS_PAGE = 25;
@@ -126,7 +125,7 @@ export function SegmentHosts({ params, test, state, onOpenPair, reloadToken, now
                 </span>
                 {shown && <span className={cn('text-[11px]', MARK_TEXT[shown.tone])}>{shown.label}</span>}
                 {/* In words: this list is what a fleet drawn as bars opens, and a bar has no room for the matrix's dot. */}
-                {cell?.confirmed && <span aria-hidden="true" data-testid="segment-confirmed" className="shrink-0 text-[11px] text-faint">{CONFIRMED_MARK}</span>}
+                {cell?.confirmed && <span aria-hidden="true" data-testid="segment-confirmed" className="shrink-0 text-[11px] text-faint">{confirmedWords(cell)}</span>}
                 {cell?.ratio && <span className="font-mono text-[11px] text-foreground">{cell.ratio.compliant}/{cell.ratio.evaluated}</span>}
                 <span className="shrink-0 text-[11px] text-faint">{cell ? agoText(cell.at, now) : ''}</span>
               </button>

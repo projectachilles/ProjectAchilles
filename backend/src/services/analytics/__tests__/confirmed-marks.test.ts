@@ -249,20 +249,56 @@ describe('the mark on a pair whose outcome rests on a confirmation', () => {
     expect(await cellsOf([plain('h1', 999, { ...EDR_STOPPED, ...NOT_PREVENTED })], PLAIN)).toEqual([expect.objectContaining({ verdict: 'no_verdict', confirmed: true })]);
   });
 
+  it('reads no EDR action back per result: older indices hold it as text, which Elasticsearch refuses to read', async () => {
+    useIndex([plain('h1', 999, { ...STOPPED, ...WIDE_ACTION }), ...chain('h2', 999, { ...STOPPED, ...WIDE_ACTION }, SEEN)]);
+    const svc = createService();
+    await svc.getLatestPairs(ANY_STAGE);
+    await svc.getLatestPairs(ALL_STAGES);
+    await svc.getCoverageMatrix(WINDOW, { rows: 'tests' });
+    const read = new Set<string>();
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) return v.forEach(walk);
+      if (v === null || typeof v !== 'object') return;
+      const metrics = (v as { top_metrics?: { metrics?: Array<{ field: string }> } }).top_metrics?.metrics;
+      if (metrics) metrics.forEach((m) => read.add(m.field));
+      Object.values(v).forEach(walk);
+    };
+    walk(mockSearch.mock.calls);
+    expect(read.size).toBeGreaterThan(5);
+    expect([...read].filter((f) => f.endsWith('_prevention_action'))).toEqual([]);
+  });
+
+  it('the day\'s first result is judged by its own scoring, not the latest one\'s', async () => {
+    // Score movement reads each day's first and last result of a pair. Morning: confirmed as stopped.
+    // Evening: the EDR's own stop. Only the morning's result rests on a confirmation.
+    const morning = { ...plain('h1', 999, { ...STOPPED, ...WIDE_ACTION }), 'routing.event_time': '2025-01-10T06:00:00Z' };
+    const evening = { ...plain('h1', 999, EDR_STOPPED), 'routing.event_time': '2025-01-10T18:00:00Z' };
+    const fetch = (docs: Doc[]) => {
+      useIndex(docs);
+      const svc = createService() as unknown as { fetchDocPairRuns(filters: unknown[], opts: { firstOfDay: boolean }): Promise<OutcomeRun[]> };
+      return svc.fetchDocPairRuns([], { firstOfDay: true }).then((runs) => [...runs].sort((a, b) => a.ts - b.ts).map((r) => r.confirmed ?? false));
+    };
+    expect(await fetch([morning, evening])).toEqual([true, false]);
+    // And the other way round.
+    expect(await fetch([{ ...morning, 'routing.event_time': '2025-01-10T20:00:00Z' }, evening])).toEqual([false, true]);
+    // Two results the EDR stopped itself: neither rests on a confirmation.
+    expect(await fetch([{ ...evening, 'routing.event_time': '2025-01-10T06:00:00Z' }, evening])).toEqual([false, false]);
+  });
+
   it('with confirming off no run is marked and no request asks what the EDRs alone report', async () => {
     gate.on = false;
     useIndex(chain('h1', 999, STOPPED));
     const svc = createService();
     const pairs = [...await svc.getLatestPairs(ANY_STAGE), ...await svc.getLatestPairs(ALL_STAGES)] as OutcomeRun[];
     expect(pairs.some((p) => 'confirmed' in p)).toBe(false);
-    expect(JSON.stringify(mockSearch.mock.calls)).not.toMatch(/combined_edr|prevented_edr|set_aside_edr|scored_by_rules|lowered_out|confirmed_override_id/);
-    // Nor is a further field read per result (the same search on a server with confirming on does read it).
-    const readsAction = () => JSON.stringify(mockSearch.mock.calls).includes('{"field":"f0rtika.crowdstrike_prevention_action"}');
-    expect(readsAction()).toBe(false);
+    expect(JSON.stringify(mockSearch.mock.calls)).not.toMatch(/combined_edr|prevented_edr|set_aside_edr|scored_by_rules|scored_by_edrs|lowered_out|confirmed_override_id/);
+    // Nor is a pair asked which of its results the EDRs alone would score (a server with confirming on does ask).
+    const asksScoring = () => /scored_by_rules|scored_by_edrs/.test(JSON.stringify(mockSearch.mock.calls));
+    expect(asksScoring()).toBe(false);
     gate.on = true;
     mockSearch.mockClear();
     await createService().getLatestPairs(ALL_STAGES);
-    expect(readsAction()).toBe(true);
+    expect(asksScoring()).toBe(true);
   });
 });
 
