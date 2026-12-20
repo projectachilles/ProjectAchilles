@@ -201,14 +201,25 @@ function proposalRow(req: Request): ReadingRow {
  * GET /api/integrations/run-readings/proposals/summary — whether the install
  * shows proposals, and how many wait. The console asks this before it draws
  * the Proposals tab, so it answers with the review off too.
+ *
+ * Two more keys, each present only when it says something: `confirming` (true
+ * while this release lets a person confirm a proposal) and `overrides` (how
+ * many confirmed overrides the caller's organization has on record, revoked
+ * ones included: they stay findable and revocable with everything switched
+ * off, so the console must know there is something to show).
  */
 router.get('/proposals/summary', requirePermission('analytics:proposals:read'), (req, res) => {
   const org = callerOrg(req);
+  const onRecord = listOverrides({ state: 'all', limit: 1, offset: 0, org }).total;
+  const more = {
+    ...(confirmationAvailable() ? { confirming: true } : {}),
+    ...(onRecord > 0 ? { overrides: onRecord } : {}),
+  };
   if (!reviewOn()) {
-    res.json({ review: false, counts: null });
+    res.json({ review: false, counts: null, ...more });
     return;
   }
-  res.json({ review: true, counts: proposalCounts(org) });
+  res.json({ review: true, counts: proposalCounts(org), ...more });
 });
 
 /** GET /api/integrations/run-readings/proposals — each run's latest reading that proposes a change, newest first. */
@@ -219,9 +230,30 @@ router.get('/proposals', requirePermission('analytics:proposals:read'), validate
   res.json({ success: true, data: rows.map(proposalSummary), total, limit: query.limit, offset: query.offset });
 });
 
-/** GET /api/integrations/run-readings/proposals/:id — one proposal with the evidence the model was sent. */
+const MOVED_ON = 'This run was looked at again on newer evidence after this reading. Look at its latest reading.';
+const ALREADY_OVERRIDDEN = 'This run already has a confirmed override. Revoke it first.';
+
+/**
+ * Whether the console should offer to confirm this proposal, from what the
+ * database alone says. It is a hint for the page: the confirm route decides,
+ * on the run's result and its documents as they are at that moment.
+ */
+function confirmHint(row: ReadingRow): { ok: true; from: string; to: string } | { ok: false; why: string } {
+  if (activeOverrideOf(row.task_id)) return { ok: false, why: ALREADY_OVERRIDDEN };
+  const can = confirmable(row);
+  if (!can.ok) return { ok: false, why: can.why };
+  if (!isLatestRead(row.id, row.task_id) || evidenceMovedOn(row)) return { ok: false, why: MOVED_ON };
+  return { ok: true, from: can.proposal.from, to: can.proposal.to };
+}
+
+/**
+ * GET /api/integrations/run-readings/proposals/:id — one proposal with the
+ * evidence the model was sent. While this release lets a person confirm a
+ * proposal, `confirm` beside it says whether this one can be (`confirmHint`).
+ */
 router.get('/proposals/:id', requirePermission('analytics:proposals:read'), (req, res) => {
-  res.json({ success: true, data: proposalDetail(proposalRow(req)) });
+  const row = proposalRow(req);
+  res.json({ success: true, data: proposalDetail(row), ...(confirmationAvailable() ? { confirm: confirmHint(row) } : {}) });
 });
 
 /** The name shown beside a person's action. A lookup that fails is not a reason to lose the action. */
@@ -288,7 +320,6 @@ router.post(
 // ---------------------------------------------------------------------------
 
 const CONFIRM_OFF = 'Confirming a proposal is not available in this release';
-const ALREADY_OVERRIDDEN = 'This run already has a confirmed override. Revoke it first.';
 
 /** The index that allows one override in effect per run, answered as the route's own refusal. */
 function uniqueOr409<T>(write: () => T): T {
@@ -342,7 +373,7 @@ router.post(
       if (!can.ok) throw new AppError(can.why, 409);
       const { proposal, pack } = can;
       if (!isLatestRead(row.id, row.task_id) || evidenceMovedOn(row)) {
-        throw new AppError('This run was looked at again on newer evidence after this reading. Look at its latest reading.', 409);
+        throw new AppError(MOVED_ON, 409);
       }
       const task = loadRunTask(row.task_id);
       const run = runStillMatches(task, row, pack, proposal);

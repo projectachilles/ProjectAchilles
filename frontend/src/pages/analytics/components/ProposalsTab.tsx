@@ -2,11 +2,15 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { runReadingsApi } from '@/services/api/runReadings';
-import type { ProposalCounts, ProposalDetail, ProposalJudgment, ProposalListQuery, ProposalSummary } from '@/services/api/runReadings';
+import type { OverrideDetail, ProposalCounts, ProposalDetail, ProposalJudgment, ProposalListQuery, ProposalSummary } from '@/services/api/runReadings';
 import { useHasPermission } from '@/hooks/useAppRole';
 import { useCurrentUser } from '@/lib/auth';
 import { alertFacts, withCitations } from '@/components/readings/RunReading';
-import { PROPOSALS_NOTE, VERDICT_WORD, checkText, countsText, proposalText } from '@/components/readings/proposalWords';
+import {
+  EFFECT_TEXT, PROPOSALS_NOTE, REASON_MAX, REASON_MIN, VERDICT_WORD, checkText, confirmText, countsText, proposalText,
+} from '@/components/readings/proposalWords';
+import { OverridesCard } from '@/components/readings/Overrides';
+import { ReasonForm, Segmented, at, errorText } from '@/components/readings/proposalUi';
 import { cn } from '@/lib/utils';
 
 const PAGE_SIZE = 25;
@@ -18,50 +22,18 @@ const STATE_LABEL: Record<StateFilter, string> = { waiting: 'Waiting', reviewed:
 const CHECK_LABEL: Record<CheckFilter, string> = { all: 'Any check result', accepted: 'Passed the check', dropped: 'Did not pass' };
 const JUDGMENT_WORD: Record<ProposalJudgment, string> = { right: 'Right', wrong: 'Wrong' };
 
-/** `Dec 19, 10:32 AM` in the viewer's zone; the stored text when it is not a time. */
-function at(iso: string | null): string {
-  if (!iso) return '';
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return iso;
-  return new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-const errorText = (err: unknown, fallback: string): string => {
-  const data = (err as { response?: { data?: { error?: unknown } } })?.response?.data;
-  return typeof data?.error === 'string' ? data.error : fallback;
-};
-
-function Segmented<T extends string>({ label, value, options, labels, onChange }: {
-  label: string; value: T; options: readonly T[]; labels: Record<T, string>; onChange: (next: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={label} className="flex items-center gap-1 rounded-lg bg-secondary p-0.5">
-      {options.map((option) => (
-        <button
-          key={option}
-          type="button"
-          aria-pressed={value === option}
-          onClick={() => onChange(option)}
-          className={cn(
-            'rounded-md px-3 py-1 text-xs font-medium transition-colors',
-            value === option ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {labels[option]}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Detail({ readingId, canJudge, onJudged, onClose }: {
-  readingId: number; canJudge: boolean; onJudged: () => void; onClose: () => void;
+function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClose }: {
+  readingId: number; canJudge: boolean; canConfirm: boolean; onJudged: () => void; onConfirmed: () => void; onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ id: number; detail: ProposalDetail } | null>(null);
   const [failed, setFailed] = useState<number | null>(null);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState<{ id: number; override: OverrideDetail } | null>(null);
+  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     let current = true;
@@ -76,19 +48,37 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
     );
     // An answer for a proposal that is no longer the one shown is dropped.
     return () => { current = false; };
-  }, [readingId]);
+  }, [readingId, tick]);
 
   const judge = async (judgment: ProposalJudgment) => {
     setSaving(true);
     setError(null);
     try {
       const detail = await runReadingsApi.reviewProposal(readingId, judgment, note.trim());
-      setLoaded({ id: readingId, detail });
+      // A judgment's answer says nothing about confirming: what was known stays.
+      setLoaded((was) => ({ id: readingId, detail: was?.id === readingId && was.detail.confirm ? { ...detail, confirm: was.detail.confirm } : detail }));
       onJudged();
     } catch (err) {
       setError(errorText(err, 'The judgment could not be saved'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const confirm = async (reason: string) => {
+    setConfirming(true);
+    setConfirmError(null);
+    try {
+      const override = await runReadingsApi.confirmProposal(readingId, reason);
+      setConfirmed({ id: readingId, override });
+      // The proposal is read again: it can no longer be confirmed, and says why.
+      setTick((t) => t + 1);
+      onConfirmed();
+    } catch (err) {
+      // The server's refusal is the fact: the run changed, another person confirmed first, the store is down.
+      setConfirmError(errorText(err, 'The proposal could not be confirmed'));
+    } finally {
+      setConfirming(false);
     }
   };
 
@@ -232,6 +222,39 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
               ) : null}
               {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
             </div>
+
+            {confirmed?.id === readingId ? (
+              <div data-testid="proposal-confirmed" role="status" className="border-t border-border pt-3 text-xs text-foreground">
+                <p>
+                  Confirmed: the run reads as {VERDICT_WORD[confirmed.override.to]}, where the rules alone gave {VERDICT_WORD[confirmed.override.from]}. {EFFECT_TEXT[confirmed.override.effect]}.
+                </p>
+                <p className="mt-1 text-faint">It is listed under Confirmed overrides, where it can be revoked.</p>
+              </div>
+            ) : detail.confirm && (
+              <div data-testid="proposal-confirm" className="border-t border-border pt-3">
+                <p className="text-[10px] uppercase tracking-wider text-faint">Confirming the proposal</p>
+                {!detail.confirm.ok ? (
+                  <p className="mt-1 text-xs text-muted-foreground">This proposal cannot be confirmed. {detail.confirm.why.replace(/\.$/, '')}.</p>
+                ) : canConfirm ? (
+                  <div className="mt-1 space-y-2">
+                    <p className="text-xs text-warning">{confirmText(detail.confirm.from, detail.confirm.to)}</p>
+                    <ReasonForm
+                      id="proposal-confirm-reason"
+                      label="Why the proposal is right"
+                      placeholder="What you checked, for whoever reads this verdict later"
+                      action={`Confirm: the run reads as ${VERDICT_WORD[detail.confirm.to]}`}
+                      min={REASON_MIN}
+                      max={REASON_MAX}
+                      busy={confirming}
+                      onSubmit={confirm}
+                    />
+                  </div>
+                ) : (
+                  <p className="mt-1 text-xs text-muted-foreground">This proposal can be confirmed by a signed-in administrator or operator.</p>
+                )}
+                {confirmError && <p role="alert" className="mt-2 text-xs text-destructive">{confirmError}</p>}
+              </div>
+            )}
           </div>
         )}
       </CardContent>
@@ -241,13 +264,47 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
 
 /**
  * What readings propose, for the people who judge whether each proposal is
- * right. Drawn only when the install shows proposals (Settings, Run readings).
- * Nothing here changes a verdict or the score.
+ * right, and the overrides people confirmed from them. The proposals are
+ * drawn only when the install shows them (Settings, Run readings); the
+ * overrides whenever there is one on record, or the server lets a person
+ * confirm. A judgment changes nothing; a confirmation changes what the run
+ * reads as, and each place that offers one says so.
  */
-export default function ProposalsTab({ counts, onChanged }: {
+export default function ProposalsTab({ counts, onChanged, review = true, confirming = false, overrides = 0 }: {
   counts: ProposalCounts | null;
-  /** A judgment was recorded: the counts are out of date. */
+  /** A judgment, a confirmation or a revocation was recorded: the counts are out of date. */
   onChanged: () => void;
+  /** The install shows proposals to reviewers. */
+  review?: boolean;
+  /** The server's release lets a person confirm a proposal. */
+  confirming?: boolean;
+  /** Confirmed overrides on record, revoked ones included. */
+  overrides?: number;
+}) {
+  const mayConfirm = useHasPermission('analytics:proposals:confirm');
+  const { sessionKind } = useCurrentUser();
+  // The server takes a confirmation or a revocation from a signed-in user only; a break-glass session is not one.
+  const canConfirm = mayConfirm && sessionKind !== 'break_glass';
+  const [confirmedHere, setConfirmedHere] = useState(0);
+  return (
+    <div className="flex flex-col gap-4">
+      {review && (
+        <ProposalsList
+          counts={counts}
+          onChanged={onChanged}
+          canConfirm={canConfirm}
+          onConfirmed={() => { setConfirmedHere((n) => n + 1); onChanged(); }}
+        />
+      )}
+      {(confirming || overrides > 0 || confirmedHere > 0) && (
+        <OverridesCard canRevoke={canConfirm} reloadKey={confirmedHere} onChanged={onChanged} />
+      )}
+    </div>
+  );
+}
+
+function ProposalsList({ counts, onChanged, canConfirm, onConfirmed }: {
+  counts: ProposalCounts | null; onChanged: () => void; canConfirm: boolean; onConfirmed: () => void;
 }) {
   const mayJudge = useHasPermission('analytics:proposals:write');
   const { sessionKind } = useCurrentUser();
@@ -396,6 +453,8 @@ export default function ProposalsTab({ counts, onChanged }: {
           key={selected}
           readingId={selected}
           canJudge={canJudge}
+          canConfirm={canConfirm}
+          onConfirmed={onConfirmed}
           onClose={() => setSelected(null)}
           onJudged={() => {
             // The list and the counts are read again; the proposal stays open, showing the judgment.

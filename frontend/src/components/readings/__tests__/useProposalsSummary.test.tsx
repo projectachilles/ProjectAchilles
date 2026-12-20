@@ -70,4 +70,24 @@ describe('useProposalsSummary', () => {
     await waitFor(() => expect(result.current.counts?.waiting.accepted).toBe(1));
     expect(getProposalsSummary).toHaveBeenCalledTimes(2);
   });
+
+  it('shows the tab for an override on record, also when the install no longer shows proposals', async () => {
+    getProposalsSummary.mockResolvedValue({ review: false, counts: null, confirming: false, overrides: 2 });
+    const { result } = renderHook(() => useProposalsSummary());
+    await waitFor(() => expect(result.current.shown).toBe(true));
+    expect(result.current).toMatchObject({ review: false, counts: null, confirming: false, overrides: 2 });
+  });
+
+  it('passes on whether the server lets a person confirm', async () => {
+    getProposalsSummary.mockResolvedValue({ review: true, counts: COUNTS, confirming: true, overrides: 0 });
+    const { result } = renderHook(() => useProposalsSummary());
+    await waitFor(() => expect(result.current.shown).toBe(true));
+    expect(result.current).toMatchObject({ review: true, confirming: true, overrides: 0 });
+  });
+
+  it('reads an answer that says nothing about confirming as a server that confirms nothing', async () => {
+    const { result } = renderHook(() => useProposalsSummary());
+    await waitFor(() => expect(result.current.shown).toBe(true));
+    expect(result.current).toMatchObject({ review: true, confirming: false, overrides: 0 });
+  });
 });

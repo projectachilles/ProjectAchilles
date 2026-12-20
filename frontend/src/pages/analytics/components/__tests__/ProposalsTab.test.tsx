@@ -5,15 +5,21 @@ import type { ProposalDetail, ProposalSummary } from '@/services/api/runReadings
 // The Proposals tab: what readings propose, for the people who judge them.
 // What it lists, what it shows of one proposal, and that a judgment is only a record.
 
-const api = vi.hoisted(() => ({ listProposals: vi.fn(), getProposal: vi.fn(), reviewProposal: vi.fn() }));
+const api = vi.hoisted(() => ({
+  listProposals: vi.fn(), getProposal: vi.fn(), reviewProposal: vi.fn(),
+  confirmProposal: vi.fn(), listOverrides: vi.fn(), getOverride: vi.fn(), revokeOverride: vi.fn(),
+}));
 vi.mock('@/services/api/runReadings', () => ({ runReadingsApi: api }));
-const env = vi.hoisted(() => ({ canJudge: true, asked: [] as string[][], sessionKind: 'user' }));
+const env = vi.hoisted(() => ({ canJudge: true, canConfirm: true, asked: [] as string[][], sessionKind: 'user' }));
 vi.mock('@/lib/auth', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/auth')>()),
   useCurrentUser: () => ({ sessionKind: env.sessionKind }),
 }));
 vi.mock('@/hooks/useAppRole', () => ({
-  useHasPermission: (...permissions: string[]) => { env.asked.push(permissions); return env.canJudge; },
+  useHasPermission: (...permissions: string[]) => {
+    env.asked.push(permissions);
+    return permissions.includes('analytics:proposals:confirm') ? env.canConfirm : env.canJudge;
+  },
 }));
 // The reading card's module brings its own hook; only its two pure helpers are used here.
 vi.mock('@/components/readings/useRunReading', () => ({ useRunReading: () => ({ state: 'none' }) }));
@@ -54,8 +60,10 @@ const open = async (name = 'Encrypted tunnel C2') => {
 beforeEach(() => {
   vi.clearAllMocks();
   env.canJudge = true;
+  env.canConfirm = true;
   env.asked = [];
   env.sessionKind = 'user';
+  api.listOverrides.mockResolvedValue({ overrides: [], total: 0 });
   api.listProposals.mockResolvedValue({ proposals: [summary(), summary({ reading_id: 8, host: 'WS-020', check: { status: 'dropped', reason: 'stage_ran' }, toward_more_protection: false })], total: 2 });
   api.getProposal.mockResolvedValue(detail());
   api.reviewProposal.mockResolvedValue(detail({ review: { judgment: 'right', note: 'Checked the indicator', by: 'Ana Ruiz', at: '2026-12-19T11:00:00.000Z' } }));
@@ -226,7 +234,7 @@ describe('one proposal', () => {
     const { unmount } = render(<ProposalsTab counts={null} onChanged={() => {}} />);
     await open();
     expect(screen.queryByRole('button', { name: 'The proposal is right' })).toBeNull();
-    expect(env.asked[0]).toEqual(['analytics:proposals:write']);
+    expect(env.asked).toContainEqual(['analytics:proposals:write']);
     unmount();
 
     env.canJudge = true;
@@ -251,5 +259,158 @@ describe('one proposal', () => {
     await screen.findByText('The proposal could not be loaded.');
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByTestId('proposal-detail')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Confirming a proposal. Unlike a judgment it changes what the run reads as,
+// so it is offered only where the server says it can be, and says what it does.
+// ---------------------------------------------------------------------------
+
+const OVERRIDE = {
+  id: 3, task_id: 'task-1', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
+  from: 'detected', to: 'prevented', reason: 'The indicator is set to block.',
+  confirmed: { by: 'Ana Ruiz', at: '2026-12-19T11:05:00.000Z' }, revoked: null, effect: 'in_effect', snapshot: null,
+};
+const CAN = { ok: true, from: 'detected', to: 'prevented' } as const;
+const REASON = 'The indicator is set to block and the alert names the stage.';
+const confirmButton = () => screen.queryByRole('button', { name: 'Confirm: the run reads as Prevented' });
+const write = (text: string) => fireEvent.change(screen.getByLabelText('Why the proposal is right'), { target: { value: text } });
+
+describe('confirming a proposal', () => {
+  it('offers nothing where the server says nothing about confirming', async () => {
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    expect(screen.queryByTestId('proposal-confirm')).toBeNull();
+    expect(confirmButton()).toBeNull();
+  });
+
+  it('says what a confirmation changes, and takes one only with a written reason', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    api.confirmProposal.mockResolvedValue(OVERRIDE);
+    const onChanged = vi.fn();
+    render(<ProposalsTab counts={COUNTS} onChanged={onChanged} confirming />);
+    await open();
+    const section = screen.getByTestId('proposal-confirm');
+    expect(section).toHaveTextContent('Confirming changes what this run reads as: Detected becomes Prevented, in Analytics, in campaigns and in the Defense Score.');
+    expect(section).toHaveTextContent('is shown as confirmed by a person, and can be revoked');
+
+    expect(confirmButton()).toBeDisabled();
+    write('too short');
+    expect(confirmButton()).toBeDisabled();
+    // Spaces are not a reason.
+    write('          ');
+    expect(confirmButton()).toBeDisabled();
+    write(`  ${REASON}  `);
+    expect(confirmButton()).toBeEnabled();
+    fireEvent.click(confirmButton()!);
+
+    const done = await screen.findByTestId('proposal-confirmed');
+    expect(api.confirmProposal).toHaveBeenCalledWith(7, REASON);
+    expect(done).toHaveTextContent('Confirmed: the run reads as Prevented, where the rules alone gave Detected. In effect.');
+    expect(onChanged).toHaveBeenCalled();
+    // The form is gone: one confirmation, not two.
+    expect(confirmButton()).toBeNull();
+  });
+
+  it('sends nothing for a short reason, however the form is submitted', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    write('short');
+    fireEvent.submit(screen.getByLabelText('Why the proposal is right').closest('form')!);
+    await act(async () => {});
+    expect(api.confirmProposal).not.toHaveBeenCalled();
+  });
+
+  it('says so when the confirmation is recorded but not yet written on the run\'s results', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    api.confirmProposal.mockResolvedValue({ ...OVERRIDE, effect: 'pending' });
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    write(REASON);
+    fireEvent.click(confirmButton()!);
+    expect(await screen.findByTestId('proposal-confirmed')).toHaveTextContent('Confirmed, not yet written on the run\'s results.');
+  });
+
+  it('shows the server\'s refusal and keeps the form', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    api.confirmProposal.mockRejectedValue({ response: { data: { error: 'The run\'s result no longer matches what the reading was given' } } });
+    const onChanged = vi.fn();
+    render(<ProposalsTab counts={COUNTS} onChanged={onChanged} confirming />);
+    await open();
+    write(REASON);
+    fireEvent.click(confirmButton()!);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The run\'s result no longer matches what the reading was given');
+    expect(screen.queryByTestId('proposal-confirmed')).toBeNull();
+    expect(confirmButton()).not.toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it('says why a proposal cannot be confirmed, and offers no form', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: { ok: false, why: 'This run already has a confirmed override. Revoke it first.' } }));
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    expect(screen.getByTestId('proposal-confirm')).toHaveTextContent('This proposal cannot be confirmed. This run already has a confirmed override. Revoke it first.');
+    expect(screen.getByTestId('proposal-confirm').textContent).not.toContain('..');
+    expect(confirmButton()).toBeNull();
+  });
+
+  it('offers no form to a user without the permission, or in a break-glass session', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    env.canConfirm = false;
+    const first = render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    expect(confirmButton()).toBeNull();
+    expect(screen.getByTestId('proposal-confirm')).toHaveTextContent('can be confirmed by a signed-in administrator or operator');
+    expect(env.asked).toContainEqual(['analytics:proposals:confirm']);
+    // The judgment is another permission, and is still offered.
+    expect(screen.getByRole('button', { name: 'The proposal is right' })).toBeTruthy();
+    first.unmount();
+
+    env.canConfirm = true;
+    env.sessionKind = 'break_glass';
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    expect(confirmButton()).toBeNull();
+  });
+
+  it('keeps what it knows about confirming after a judgment', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'The proposal is right' }));
+    await screen.findByTestId('proposal-judgment');
+    expect(confirmButton()).not.toBeNull();
+  });
+});
+
+describe('the confirmed overrides beside the proposals', () => {
+  it('are not drawn on a server that confirms nothing and has none on record', async () => {
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} />);
+    await screen.findAllByRole('button', { name: 'Encrypted tunnel C2' });
+    expect(screen.queryByTestId('overrides-card')).toBeNull();
+    expect(api.listOverrides).not.toHaveBeenCalled();
+  });
+
+  it('are drawn when one is on record, also with the proposals switched off', async () => {
+    api.listOverrides.mockResolvedValue({ overrides: [OVERRIDE], total: 1 });
+    render(<ProposalsTab counts={null} onChanged={() => {}} review={false} overrides={1} />);
+    expect(await screen.findByTestId('overrides-card')).toHaveTextContent('Detected to Prevented');
+    // No proposals list, and no request for one.
+    expect(screen.queryByText(PROPOSALS_NOTE)).toBeNull();
+    expect(api.listProposals).not.toHaveBeenCalled();
+  });
+
+  it('are read again after a confirmation made in the tab', async () => {
+    api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
+    api.confirmProposal.mockResolvedValue(OVERRIDE);
+    render(<ProposalsTab counts={COUNTS} onChanged={() => {}} confirming />);
+    await open();
+    await waitFor(() => expect(api.listOverrides).toHaveBeenCalledTimes(1));
+    write(REASON);
+    fireEvent.click(confirmButton()!);
+    await screen.findByTestId('proposal-confirmed');
+    await waitFor(() => expect(api.listOverrides).toHaveBeenCalledTimes(2));
   });
 });

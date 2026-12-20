@@ -1,14 +1,24 @@
 import { useCallback, useEffect, useState } from 'react';
 import { runReadingsApi } from '@/services/api/runReadings';
-import type { ProposalCounts } from '@/services/api/runReadings';
+import type { ProposalCounts, ProposalsSummary } from '@/services/api/runReadings';
 import { useCapabilities } from '@/hooks/useCapabilities';
 import { useHasPermission } from '@/hooks/useAppRole';
 
 export interface ProposalsSummaryState {
-  /** The Proposals tab is drawn: the server has readings, the install shows proposals, and this user may read them. */
+  /**
+   * The Proposals tab is drawn: the server has readings, this user may read
+   * proposals, and the install shows proposals or has a confirmed override on
+   * record (one stays findable and revocable after proposals are switched off).
+   */
   shown: boolean;
+  /** The install shows proposals to reviewers. */
+  review: boolean;
   counts: ProposalCounts | null;
-  /** Read the counts again, after a judgment. */
+  /** The server's release lets a person confirm a proposal. */
+  confirming: boolean;
+  /** Confirmed overrides on record, revoked ones included. */
+  overrides: number;
+  /** Read the counts again, after a judgment, a confirmation or a revocation. */
   reload: () => void;
 }
 
@@ -23,7 +33,7 @@ export function useProposalsSummary(): ProposalsSummaryState {
   const { runReadings: served } = useCapabilities();
   const allowed = useHasPermission('analytics:proposals:read');
   const wanted = served && allowed;
-  const [answer, setAnswer] = useState<{ review: boolean; counts: ProposalCounts | null } | null>(null);
+  const [answer, setAnswer] = useState<ProposalsSummary | null>(null);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
@@ -37,6 +47,14 @@ export function useProposalsSummary(): ProposalsSummaryState {
   }, [wanted, tick]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  const shown = wanted && answer?.review === true;
-  return { shown, counts: shown ? answer?.counts ?? null : null, reload };
+  const review = wanted && answer?.review === true;
+  const overrides = wanted ? answer?.overrides ?? 0 : 0;
+  return {
+    shown: review || overrides > 0,
+    review,
+    counts: review ? answer?.counts ?? null : null,
+    confirming: wanted && answer?.confirming === true,
+    overrides,
+    reload,
+  };
 }

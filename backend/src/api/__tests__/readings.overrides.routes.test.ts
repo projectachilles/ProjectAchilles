@@ -885,6 +885,75 @@ describe('who may do what', () => {
   });
 });
 
+describe('what the console is told before it offers anything', () => {
+  const revoke = (id: number) => request(app).post(`${O}/${id}/revoke`).send({ reason: 'The alert was about another process.' });
+
+  it('says in the summary that confirming is available, and how many overrides are on record, each only when it says something', async () => {
+    await reviewOn();
+    const { reading } = run();
+    // Nothing on record: the answer has no key about overrides.
+    expect(Object.keys((await request(app).get(`${P}/summary`)).body).sort()).toEqual(['confirming', 'counts', 'review']);
+    expect((await request(app).get(`${P}/summary`)).body.confirming).toBe(true);
+
+    const id = (await confirm(reading)).body.data.id as number;
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+    // A revoked override is still on record, and still counted: it must stay findable.
+    expect((await revoke(id)).status).toBe(200);
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+
+    // With confirming and the review both off, the answer is the old one plus the count.
+    gate.on = false;
+    await request(app).post(BASE).send({ review: false });
+    expect((await request(app).get(`${P}/summary`)).body).toEqual({ review: false, counts: null, overrides: 1 });
+  });
+
+  it('counts the caller organization\'s overrides only', async () => {
+    await reviewOn();
+    const { reading } = run();
+    expect((await confirm(reading)).status).toBe(201);
+    who.org = 'org-002';
+    expect((await request(app).get(`${P}/summary`)).body).not.toHaveProperty('overrides');
+  });
+
+  it('says beside a proposal whether it can be confirmed, and why not', async () => {
+    await reviewOn();
+    const hint = async (reading: number) => (await request(app).get(`${P}/${reading}`)).body.confirm;
+
+    const { reading } = run({ task_id: 'task-a' });
+    expect(await hint(reading)).toEqual({ ok: true, from: 'detected', to: 'prevented' });
+
+    const weaker = run({ task_id: 'task-b', checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
+    expect(await hint(weaker.reading)).toEqual({ ok: false, why: NOT_HONOURED });
+
+    const dropped = run({ task_id: 'task-c', checked: DROPPED });
+    expect((await hint(dropped.reading)).ok).toBe(false);
+
+    const older = run({ task_id: 'task-d' });
+    run({ task_id: 'task-d', checked: NONE, answer: JSON.stringify(proposal({ kind: 'none', stage: 0, evidence: [] })) });
+    expect(await hint(older.reading)).toEqual({ ok: false, why: MOVED_ON });
+
+    expect((await confirm(reading)).status).toBe(201);
+    expect(await hint(reading)).toEqual({ ok: false, why: 'This run already has a confirmed override. Revoke it first.' });
+  });
+
+  it('is a hint only: the route still decides on the run as it is', async () => {
+    await reviewOn();
+    // The reading's pack and today's check agree, so the hint says yes; the run's result changed since.
+    const changed = run({}, { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }] } });
+    expect((await request(app).get(`${P}/${changed.reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'prevented' });
+    expect((await confirm(changed.reading)).body.error).toBe(CHANGED);
+  });
+
+  it('says nothing about confirming while it is off', async () => {
+    await reviewOn();
+    const { reading } = run();
+    gate.on = false;
+    const res = await request(app).get(`${P}/${reading}`);
+    expect(Object.keys(res.body).sort()).toEqual(['data', 'success']);
+    expect((await request(app).get(`${P}/summary`)).body).toEqual({ review: true, counts: expect.any(Object) });
+  });
+});
+
 describe('the off switch, below the route', () => {
   it('refuses the write itself while confirming is off', () => {
     gate.on = false;

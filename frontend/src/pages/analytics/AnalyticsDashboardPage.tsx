@@ -1078,7 +1078,13 @@ function AnalyticsDashboard() {
           <RiskAcceptancesTab onActiveCountChange={setActiveRiskCount} />
         ) : activeTab === 'proposals' ? (
           /* What run readings propose, for reviewers */
-          <ProposalsTab counts={proposals.counts} onChanged={proposals.reload} />
+          <ProposalsTab
+            counts={proposals.counts}
+            onChanged={proposals.reload}
+            review={proposals.review}
+            confirming={proposals.confirming}
+            overrides={proposals.overrides}
+          />
         ) : activeTab === 'dashboard' ? (
           /* Dashboard Tab */
           <div className="flex flex-col gap-4">
