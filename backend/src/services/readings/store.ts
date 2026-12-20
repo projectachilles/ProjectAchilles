@@ -135,6 +135,19 @@ export function latestReadingsWithStatus(taskId: string, status: ReadingStatus, 
   return getDatabase().prepare('SELECT * FROM run_readings WHERE task_id = ? AND status = ? ORDER BY id DESC LIMIT ?').all(taskId, status, limit) as ReadingRow[];
 }
 
+/** The organization of each of these tasks that still has a row: a deleted task has none and is left out. */
+export function taskOrgsOf(taskIds: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (let i = 0; i < taskIds.length; i += 500) {
+    const chunk = taskIds.slice(i, i + 500);
+    const rows = getDatabase()
+      .prepare(`SELECT id, org_id FROM tasks WHERE id IN (${chunk.map(() => '?').join(', ')})`)
+      .all(...chunk) as Array<{ id: string; org_id: string }>;
+    for (const row of rows) out.set(row.id, row.org_id);
+  }
+  return out;
+}
+
 /** When the pass looks at the run next and whether it waits in a batch; null for a run it does not watch. */
 export function watchOf(taskId: string): { next_check_at: string; batch_id: string | null } | null {
   return (getDatabase().prepare('SELECT next_check_at, batch_id FROM run_reading_queue WHERE task_id = ?').get(taskId) as

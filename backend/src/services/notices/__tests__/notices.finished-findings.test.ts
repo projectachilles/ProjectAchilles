@@ -40,6 +40,12 @@ const { mockSendMail, mockFetchEdrDocs, mockReadAdvice, mockCreateAdviceReader, 
 });
 
 vi.mock('../../outcomes/edr.js', () => ({ fetchEdrDocs: mockFetchEdrDocs }));
+// Whether the server counts a person's confirmations (off in this release; one test switches it on).
+const confirming = vi.hoisted(() => ({ on: false }));
+vi.mock('../../readings/config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../readings/config.js')>()),
+  confirmationAvailable: () => confirming.on,
+}));
 vi.mock('../../edr/edr-configured.js', () => ({ isAnyEdrConfigured: () => edrOn.value }));
 vi.mock('../guidanceLookup.js', () => ({
   createAdviceReader: mockCreateAdviceReader,
@@ -372,6 +378,41 @@ describe('Finished email with findings', () => {
     // The run and the previous result were judged on one answer.
     expect(mockFetchEdrDocs).toHaveBeenCalledTimes(1);
     expect(mockFetchEdrDocs).toHaveBeenCalledWith(['r1', 'e7']);
+  });
+
+  describe('a previous result that a person confirmed as stopped by a control', () => {
+    const CONFIRMED_STOPPED = {
+      event: { ERROR: 999 },
+      f0rtika: { confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true, confirmed_override_id: 7 },
+    };
+    const arrange = () => {
+      insertSentNotice('n1');
+      earlier({ id: 'e7', createdAt: '2026-12-07 09:00:00', exit: 999 });
+      run({ id: 'r1' });
+      mockFetchEdrDocs.mockImplementation(async () => ({
+        status: 'ok',
+        docs: new Map<string, Record<string, unknown>>([['e7', CONFIRMED_STOPPED]]),
+      }));
+    };
+    afterEach(() => { confirming.on = false; });
+
+    it('is named as Prevented, and as confirmed by a person, on a server that counts confirmations', async () => {
+      confirming.on = true;
+      arrange();
+      await processNotices(NOW);
+      const html = finishedMails()[0].html;
+      expect(html).toContain('Act first · newly unprotected (1)');
+      expect(html).toMatch(/Was <strong[^>]*>Prevented<\/strong> on Dec 7 \(confirmed by a person\)\./);
+    });
+
+    it('is no result to compare with in this release, and the email says nothing of a confirmation', async () => {
+      arrange();
+      await processNotices(NOW);
+      const html = finishedMails()[0].html;
+      expect(html).toContain('First result (1)');
+      expect(html).not.toContain('newly unprotected (1)');
+      expect(html).not.toContain('confirmed by a person');
+    });
   });
 
   it('uses a previous result that lives only in deleted_tasks', async () => {

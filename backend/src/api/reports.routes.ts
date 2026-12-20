@@ -114,6 +114,10 @@ router.get('/executions', requirePermission('analytics:dashboards:read'), asyncH
     includeAcceptedRisks: hasRequestPermission(req, 'analytics:risk:read'),
     // Acceptances are scoped by the caller's Clerk org (as the risk-acceptance routes do), not the ES agent-org filter.
     acceptanceOrg: getUserOrgId(req.auth),
+    // A run's reading, only on request and only for a caller who may see it on the run itself (the reading
+    // route asks for both permissions), from the caller's own organization.
+    includeReadings: param('readings') === 'true' && hasRequestPermission(req, 'endpoints:tasks:read'),
+    readingsOrg: getUserOrgId(req.auth),
   });
 
   res.json({ success: true, data: report });

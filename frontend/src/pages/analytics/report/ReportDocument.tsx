@@ -1,7 +1,6 @@
 // Section order, page breaks and the @page rules (spec §5.4).
 import type { ExecutionReport } from '@/services/api/reports';
-import { RUN_STRIP_MAX_RUNS } from './lib/outcomes';
-import { confirmedBasis, runVersionsBasis } from './lib/runs';
+import { confirmedBasis, runVersionsBasis, showsRunStrips } from './lib/runs';
 import { Sheet, type SheetHead } from './sections/Sheet';
 import { ScopeList, orgLabel, windowText } from './sections/scope';
 import { Cover } from './sections/Cover';
@@ -52,9 +51,7 @@ export function pageCss(report: ExecutionReport, paper: Paper, marking: Marking)
 
 export function ReportDocument({ report, paper, marking }: { report: ExecutionReport; paper: Paper; marking: Marking }) {
   const head = headFor(report);
-  const showStrips = report.totals.runs > 0
-    && report.totals.runs <= RUN_STRIP_MAX_RUNS
-    && report.runs.length === report.totals.runs;
+  const showStrips = showsRunStrips(report);
   const versionsBasis = runVersionsBasis(report.runs);
 
   return (
@@ -83,6 +80,7 @@ export function ReportDocument({ report, paper, marking }: { report: ExecutionRe
               edrVendors={report.meta.edrVendors}
               versions={versionsBasis ? { basis: versionsBasis, generatedAt: report.meta.generatedAt, tz: report.meta.tz } : undefined}
               confirmed={confirmedBasis(report)}
+              readings={showStrips && report.meta.readings === 'included'}
             />
           </>
         )}

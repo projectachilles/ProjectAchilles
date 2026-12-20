@@ -127,6 +127,24 @@ The explanation is the model's own wording, and it can say more than the evidenc
 
 **When the card and the verdict disagree, the verdict is the measurement.** Treat the reading as a colleague's note on the run: useful for finding where to look, never the result.
 
+### In the execution report \{#in-the-execution-report}
+
+The [execution report](../analytics/execution-report) can print readings too, and only when you ask it to. Tick **Run readings** in the report's toolbar. The report is built again, and each run in **Appendix B · Run timelines** that has a reading gets it under its timeline:
+
+- the explanation, labelled **Reading**, with the model and the time and the line *A model's explanation of the run's evidence. It does not change the verdict or the score.*
+- the evidence it cites, with `inside the run` / `outside the run` and `Achilles' own action` after each EDR alert, as on the card
+- the two warning lines from the table above, when they apply
+
+The Method page then explains what a reading is. Nothing else in the report changes: every outcome, rate and score is the same with the box ticked or not.
+
+Things to know:
+
+- **The box starts unticked every time**, and the choice is not remembered. A reading is a model's text about your hosts and alerts, and a report is a document that leaves the console, so it is a decision for each report.
+- **Readings are printed with the run timelines only**, which a report has when its scope is 25 runs or fewer. With more runs, the toolbar says so; narrow the filters to print them.
+- The toolbar says how many of the report's runs have a reading. A run has none when it finished before readings were switched on, when it is a cyber-hygiene bundle, when its reading has not been made yet, or when its task was deleted from the Tasks page.
+- The box is shown to people who can see the Reading card (see [Who can see it](#who-can-see-it)). It is there whether or not readings are switched on; with readings off and none stored, the toolbar says that no run has one.
+- A proposed verdict is never printed.
+
 ### Other states
 
 - **No reading yet. One is on its way.** The run is waiting in a batch or is about to be looked at.

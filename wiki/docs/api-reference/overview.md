@@ -168,7 +168,7 @@ A caller without an organization (a single-organization install) sees everything
 
 | Method | Path | Notes |
 |--------|------|-------|
-| `GET` | `/executions` | Payload of the print-ready execution report. Takes the Analytics filters (`org`, `from`, `to`, `result`, `hostnames`, `tests`, `techniques`, `categories`, `severities`, `threatActors`, `tags`, `errorNames`, `errorCodes`, `bundleNames`) and `tz` (default `UTC`). An unknown `result` returns `400` |
+| `GET` | `/executions` | Payload of the print-ready execution report. Takes the Analytics filters (`org`, `from`, `to`, `result`, `hostnames`, `tests`, `techniques`, `categories`, `severities`, `threatActors`, `tags`, `errorNames`, `errorCodes`, `bundleNames`) and `tz` (default `UTC`). An unknown `result` returns `400`. `readings=true` adds each listed run's [reading](./run-readings#in-the-execution-report) (not on Vercel) |
 | `GET` | `/sb-pc-2026-001` | SB-PC-2026-001 JSON export. Query: `from`, `to`, `org`, `org_code`, `vendor`, `bundle_uuid`, `tags`, `hostnames`, `tests`, `bundle_names` |
 
 **Console identity** (`/api/settings/identity`, not on Vercel).

@@ -302,10 +302,12 @@ export async function buildRunFindings(input: RunFindingsInput): Promise<RunFind
     for (const g of pending) {
       const c = candidates.get(g.key);
       if (!c) continue;
-      const { state } = judgeEarlier(c, edr);
+      const { state, verdict } = judgeEarlier(c, edr);
       if (isConclusive(state)) {
         const hygiene = c.row.category === HYGIENE ? hygieneView(c.result?.bundle_results?.controls) : null;
-        previous.set(g.key, { state, at: resultTime(c.row), hygiene });
+        // The email names this result ("Was Prevented on …"): when a person's confirmation is why it
+        // reads so, it says that too. The verdict carries it only on a server that counts confirmations.
+        previous.set(g.key, { state, at: resultTime(c.row), hygiene, ...(verdict?.confirmed ? { confirmed: true as const } : {}) });
         previousOffset.set(g.key, c.offset);
       } else if (round < PREVIOUS_LOOKBACK) {
         next.push(g);

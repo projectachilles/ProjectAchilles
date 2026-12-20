@@ -15,7 +15,8 @@ vi.mock('@/services/api/reports', async (importOriginal) => ({
   reportsApi: { getExecutionReport: getReportMock },
 }));
 vi.mock('../../hooks/useAnalyticsAuth', () => ({ useAnalyticsAuth: () => analyticsAuth }));
-vi.mock('../../hooks/useAppRole', () => ({ useCanAccessModule: () => canAccessSettings.value }));
+// The report page asks whether to offer run readings (useHasPermission): not here.
+vi.mock('../../hooks/useAppRole', () => ({ useCanAccessModule: () => canAccessSettings.value, useHasPermission: () => false }));
 vi.mock('../../components/shared/Layout', () => ({
   default: ({ children }: { children: React.ReactNode }) => <div data-testid="app-shell">{children}</div>,
 }));

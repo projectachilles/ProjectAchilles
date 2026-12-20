@@ -13,7 +13,7 @@
 import { parseAnswer } from './answer.js';
 import { MAX_READINGS_PER_RUN } from './config.js';
 import { restoreNames } from './standIns.js';
-import { latestReadingsWithStatus, watchOf } from './store.js';
+import { latestReadingsWithStatus, taskOrgsOf, watchOf } from './store.js';
 import type { ReadingRow } from './store.js';
 import type { EvidencePack, ItemKind } from './types.js';
 
@@ -107,6 +107,36 @@ export function explanationOf(row: ReadingRow): Extract<RunReadingView, { state:
     model: row.served_by || row.model,
     read_at: row.created_at,
   };
+}
+
+/** The model's explanation of one run, as the console shows it. */
+export type RunExplanation = Extract<RunReadingView, { state: 'read' }>;
+
+/**
+ * The explanation of each of these runs that has one, for the execution
+ * report: the same view the card shows (`explanationOf`, the newest reading
+ * that holds an explanation), and nothing a card does not show. `orgId` is
+ * the caller's organization. A run gets nothing where its own route answers
+ * 404: its task is gone (deleted tasks keep their results and their
+ * readings), or is another organization's. A caller with no organization
+ * sees every organization's, as there. The reading's own organization is
+ * held to the caller's as well.
+ */
+export function runExplanations(taskIds: readonly string[], orgId: string | undefined): Map<string, RunExplanation> {
+  const out = new Map<string, RunExplanation>();
+  const ids = [...new Set(taskIds)];
+  const tasks = taskOrgsOf(ids);
+  for (const taskId of ids) {
+    if (!tasks.has(taskId) || (orgId && tasks.get(taskId) !== orgId)) continue;
+    for (const row of latestReadingsWithStatus(taskId, 'read', MAX_READINGS_PER_RUN)) {
+      if (orgId && row.org_id !== orgId) continue;
+      const explanation = explanationOf(row);
+      if (!explanation) continue;
+      out.set(taskId, explanation);
+      break;
+    }
+  }
+  return out;
 }
 
 /** A look this far ahead, or this overdue, still counts as a reading on its way. */

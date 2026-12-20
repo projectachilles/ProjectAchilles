@@ -304,9 +304,25 @@ function itemLeft(it: ItemBase, links?: Links): string {
   return `<div style="font-weight:600;">${escapeHtml(it.testName)}</div><div style="color:#52525b;margin-top:2px;">${hostsLine(it)}</div>${third ? `<div style="margin-top:2px;">${third}</div>` : ''}`;
 }
 
+/**
+ * Says that the earlier result an item is compared with read as it did because a person confirmed a
+ * reading's proposal, and not by the rules alone: on all `of` hosts, or on `n` of them. Empty when none.
+ */
+function confirmedNote(n: number | undefined, of: number): string {
+  if (!n) return '';
+  return n >= of ? 'confirmed by a person' : `on ${n} of ${of} hosts confirmed by a person`;
+}
+
+/** The small grey line under a row's right-hand text that carries `confirmedNote`. */
+function previousConfirmedLine(n: number | undefined, of: number): string {
+  const note = confirmedNote(n, of);
+  return note ? `<span style="color:#71717a;font-size:12px;">previous result ${note}</span>` : '';
+}
+
 function newItemCard(it: NewItem, timezone: string, links: Links): string {
   const fewer = it.previousHostCount < it.hostCount ? ` on ${it.previousHostCount} of ${it.hostCount} hosts` : '';
-  const was = `Was <strong style="color:${DEFENDED_COLOUR[it.previousState]};">${STATE_LABEL[it.previousState]}</strong> on ${escapeHtml(shortDate(it.previousAt, timezone))}${fewer}.`;
+  const note = confirmedNote(it.previousConfirmed, it.previousHostCount);
+  const was = `Was <strong style="color:${DEFENDED_COLOUR[it.previousState]};">${STATE_LABEL[it.previousState]}</strong> on ${escapeHtml(shortDate(it.previousAt, timezone))}${fewer}${note ? ` (${note})` : ''}.`;
   const stages = it.stagesRan !== null && it.stagesRan > 1 ? ` All ${it.stagesRan} stages ran, none was stopped.` : '';
   const techniques = techniqueLabels(it.techniques);
   let advice = '';
@@ -336,9 +352,12 @@ function stillSection(sec: Section<StillItem>, d: FinishedEmailData, links: Link
   if (sec.pairs === 0) return '';
   const rows = sec.items.map((it) => ({
     left: itemLeft(it, links),
-    right: it.since
-      ? `${it.sinceBounded ? 'since at least ' : 'since '}${escapeHtml(shortDate(it.since, d.timezone))}<br><span style="color:#71717a;font-size:12px;">${plural(daysBetween(it.since, d.finishedAt, d.timezone), 'day', 'days')}</span>`
-      : '',
+    right: [
+      it.since
+        ? `${it.sinceBounded ? 'since at least ' : 'since '}${escapeHtml(shortDate(it.since, d.timezone))}<br><span style="color:#71717a;font-size:12px;">${plural(daysBetween(it.since, d.finishedAt, d.timezone), 'day', 'days')}</span>`
+        : '',
+      previousConfirmedLine(it.previousConfirmed, it.hostCount),
+    ].filter(Boolean).join('<br>'),
   }));
   return [findingsHeading(`Still unprotected (${sec.pairs})`, '#b45309'), listRows(rows), moreLine(sec.more, links)].join('\n');
 }
@@ -353,7 +372,10 @@ function fixedSection(sec: Section<FixedItem>, links: Links): string {
   if (sec.pairs === 0) return '';
   const rows = sec.items.map((it) => ({
     left: itemLeft(it),
-    right: `<span style="color:${DEFENDED_COLOUR[it.state]};">now ${STATE_LABEL[it.state]}</span>${it.edr ? `<br><span style="color:#71717a;font-size:12px;">${escapeHtml(it.edr)}</span>` : ''}`,
+    right: [
+      `<span style="color:${DEFENDED_COLOUR[it.state]};">now ${STATE_LABEL[it.state]}</span>${it.edr ? `<br><span style="color:#71717a;font-size:12px;">${escapeHtml(it.edr)}</span>` : ''}`,
+      previousConfirmedLine(it.previousConfirmed, it.hostCount),
+    ].filter(Boolean).join('<br>'),
   }));
   return [findingsHeading(`Fixed since the previous run (${sec.pairs})`, '#15803d'), listRows(rows), moreLine(sec.more, links)].join('\n');
 }

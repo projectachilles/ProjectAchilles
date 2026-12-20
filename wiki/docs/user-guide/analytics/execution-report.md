@@ -14,6 +14,8 @@ The execution report turns whatever the **All Executions** tab currently shows i
 2. Open **Export → Report (PDF)**. The report opens in a new tab with the same filters in its address, so you can bookmark it and regenerate it later. A preset such as **Last 30 days** re-resolves when you regenerate; use a custom date range to pin the window. **Back to analytics** returns to the same filters.
 3. Choose **Paper** (A4 or Letter) and **Marking** (TLP level, or None), then select **Print / Save as PDF** and choose *Save as PDF* in the browser's print dialog. The report starts with A4 and TLP:AMBER and remembers your choice in this browser.
 
+For people who can see a run's [reading](../integrations/run-readings), the toolbar also has a **Run readings** box (also on an install where readings were never switched on: no run has one there, and the toolbar says so). Tick it to print each run's reading, a model's explanation of the run's evidence, under its timeline in Appendix B. It starts unticked every time, and it changes no number in the report. See [In the execution report](../integrations/run-readings#in-the-execution-report).
+
 The report builds first, so **Print / Save as PDF** is enabled only once it is ready. If the build fails, the page shows the error with a **Retry** button.
 
 The marking appears on the cover and in the bottom-left footer of every page, next to the report ID. Page numbers sit in the bottom-right corner. The footer marking, the running headers and the page numbers print in Chromium-based browsers (Chrome, Edge). Other browsers omit them and print the same pages with the marking on the cover only. The first page has no running header. The report prints its colours and bars as shown, so you do not need to tick *Background graphics*.
@@ -28,7 +30,7 @@ The marking appears on the cover and in the bottom-left footer of every page, ne
 | One page per test | A kill-chain flow for multi-stage bundles, or a control table for cyber-hygiene bundles and single tests. Shows the latest result on each endpoint and the most recent correlated EDR alerts. Up to 40 tests get a page. |
 | Findings | Up to six techniques whose stage protection rate is below 75% (with at least three conclusive results), ranked and weighted toward exfiltration and impact, with remediation excerpts from the test's defense guidance. Also the techniques that held, the time to first EDR alert, and accepted risks when you are allowed to see them. |
 | Appendix A | The execution log, newest first. A scope over 500 runs shows its newest 500 and says so. |
-| Appendix B | Per-run timelines with the start, EDR alerts at their real times and the completion. Only when the scope has 25 runs or fewer. |
+| Appendix B | Per-run timelines with the start, EDR alerts at their real times and the completion. Only when the scope has 25 runs or fewer. With **Run readings** ticked, each run's reading is printed under its timeline. |
 | Method | Outcome definitions, the Defense Score and stage protection rate, data sources and limits. |
 
 If no execution matches the filters, the report says so and lists them instead of printing empty sections.
@@ -73,6 +75,7 @@ A missing value is never printed as "none". If an optional lookup fails or times
 - **Stage coverage** that could not be loaded reads *unavailable* under its heading.
 - **Accepted risks** that could not be loaded read *unavailable*.
 - **Run start times** that could not be loaded mean the timelines show completion only.
+- **Run readings** that were asked for and could not be loaded are named as such above the timelines, and the report is printed without them.
 - When part of the data in scope could not be read, the cover and summary show a banner with the number of shards affected, and the totals may be incomplete.
 
 Each of these issues is also listed under *Some sections are incomplete* on the executive summary. When no EDR vendor is configured, the report leaves out the alert columns, alert tables, the latency plot and the vendor sources, so an install with no EDR connected (Microsoft Defender, CrowdStrike Falcon, SentinelOne or Sophos) sees no alert content. The outcome definitions on the Method page still describe Prevented and Detected.

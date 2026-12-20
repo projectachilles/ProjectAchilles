@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
-import { createTestDatabase } from '../../../__tests__/helpers/db.js';
+import { createTestDatabase, insertTestAgent, insertTestTask } from '../../../__tests__/helpers/db.js';
 
 let testDb: Database.Database;
 vi.mock('../../agent/database.js', async (importOriginal) => ({
@@ -8,7 +8,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
   getDatabase: () => testDb,
 }));
 
-const { citedIds, explanationOf, runReadingView: viewAt } = await import('../view.js');
+const { citedIds, explanationOf, runExplanations, runReadingView: viewAt } = await import('../view.js');
 const { insertReading, latestReading } = await import('../store.js');
 type NewReading = import('../store.js').NewReading;
 type ReadingAnswer = import('../answer.js').ReadingAnswer;
@@ -280,6 +280,70 @@ describe('runReadingView', () => {
   it('restores a stand-in that touches an underscore, as it was replaced', () => {
     store({ answer: JSON.stringify(answerOf({ what_happened: 'It wrote C:\\Users\\USER-1\\USER-1_notes.txt on HOST-1_backup, not on HOST-12 or XHOST-1 [E1].' })) });
     expect(runReadingView('task-1')).toMatchObject({ text: 'It wrote C:\\Users\\ana.ruiz\\ana.ruiz_notes.txt on WS-014_backup, not on HOST-12 or XHOST-1 [E1].' });
+  });
+});
+
+describe('runExplanations (the execution report)', () => {
+  /** The runs' own tasks: a reading is printed only where the run's route would answer. */
+  const tasks = (orgs: Record<string, string> = { 'task-1': 'org-001', 'task-2': 'org-001', 'task-3': 'org-001' }) => {
+    insertTestAgent(testDb, { id: 'agent-001' });
+    for (const [id, org_id] of Object.entries(orgs)) insertTestTask(testDb, { id, agent_id: 'agent-001', org_id });
+  };
+
+  it('gives each run the explanation its card shows, and nothing for a run without one', () => {
+    store({ answer: JSON.stringify(answerOf({ what_happened: 'First reading [E1].' })) });
+    store({ answer: JSON.stringify(answerOf({ what_happened: 'Second reading of HOST-1 [E4].' })) });
+    store({ answer: JSON.stringify(answerOf({ what_happened: '  ' })) });
+    store({ status: 'failed', answer: null, checked: null, detail: 'the provider answered 529' });
+    store({ task_id: 'task-2', status: 'refused', answer: null, checked: null, detail: 'cyber' });
+    store({ task_id: 'task-3', answer: JSON.stringify(answerOf({ what_happened: 'Another run [E1].' })) });
+    tasks();
+    const got = runExplanations(['task-1', 'task-2', 'task-3', 'task-none', 'task-1'], undefined);
+    expect([...got.keys()]).toEqual(['task-1', 'task-3']);
+    expect(got.get('task-1')).toEqual(runReadingView('task-1'));
+    expect(got.get('task-1')).toMatchObject({ text: 'Second reading of WS-014 [E4].', cited: [{ id: 'E4', kind: 'alert', in_run: true }] });
+    expect(got.get('task-3')).toEqual(runReadingView('task-3'));
+  });
+
+  it('holds nothing but the explanation: no proposal, no check result, no pack text, no names table', () => {
+    store();
+    tasks();
+    const text = JSON.stringify([...runExplanations(['task-1'], 'org-001').values()]);
+    for (const hidden of ['PROPOSAL-REASON-TEXT', 'CHECKED-RESULT-TEXT', 'secret pack text', 'stopped_by_control', 'prevented', 'USER-1', 'HOST-1']) {
+      expect(text).not.toContain(hidden);
+    }
+    expect(Object.keys(runExplanations(['task-1'], 'org-001').get('task-1')!).sort())
+      .toEqual(['cause_established', 'cited', 'model', 'read_at', 'state', 'text', 'unsupported']);
+  });
+
+  it('shows a caller in an organization only that organization\'s readings', () => {
+    store();
+    store({ task_id: 'task-2', org_id: 'org-002' });
+    store({ task_id: 'task-3', org_id: null });
+    tasks({ 'task-1': 'org-001', 'task-2': 'org-002', 'task-3': 'default' });
+    expect([...runExplanations(['task-1', 'task-2', 'task-3'], 'org-001').keys()]).toEqual(['task-1']);
+    expect([...runExplanations(['task-1', 'task-2', 'task-3'], 'org-002').keys()]).toEqual(['task-2']);
+    // A caller without an organization (an install with no organizations) sees them all, as on the run's own route.
+    expect([...runExplanations(['task-1', 'task-2', 'task-3'], undefined).keys()]).toEqual(['task-1', 'task-2', 'task-3']);
+  });
+
+  it('gives nothing where the run\'s own route answers 404: a deleted task, another organization\'s task', () => {
+    store();
+    store({ task_id: 'task-2' });
+    store({ task_id: 'task-3' });
+    // task-1 has no row (deleted: its results and its readings stay), task-2 is another organization's
+    // whatever its reading's row says, task-3 is the caller's.
+    tasks({ 'task-2': 'org-002', 'task-3': 'org-001' });
+    expect([...runExplanations(['task-1', 'task-2', 'task-3'], 'org-001').keys()]).toEqual(['task-3']);
+    expect([...runExplanations(['task-1', 'task-2', 'task-3'], undefined).keys()]).toEqual(['task-2', 'task-3']);
+  });
+
+  it('gives nothing for no run, and reads more runs than one statement takes', () => {
+    store();
+    tasks();
+    expect(runExplanations([], undefined).size).toBe(0);
+    const many = Array.from({ length: 1200 }, (_, i) => `absent-${i}`);
+    expect([...runExplanations([...many, 'task-1'], 'org-001').keys()]).toEqual(['task-1']);
   });
 });
 

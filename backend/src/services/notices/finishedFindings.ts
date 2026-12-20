@@ -61,19 +61,33 @@ export interface RunPair {
   hygiene: HygieneView | null;
   accepted: boolean;
 }
-export interface PreviousResult { state: ConclusiveState; at: string; hygiene: HygieneView | null }
+export interface PreviousResult {
+  state: ConclusiveState; at: string; hygiene: HygieneView | null;
+  /** The earlier result reads as it does because a person confirmed a reading's proposal (the verdict's `confirmed`). Absent otherwise. */
+  confirmed?: true;
+}
 export interface Streak { since: string; bounded: boolean }
 export interface Advice { techniqueId: string | null; excerpt: string | null }
 
 export interface ItemBase { testUuid: string; testName: string; hosts: string[]; hostCount: number; techniques: string[] }
 export interface NewItem extends ItemBase {
   previousState: DefendedState; previousAt: string; previousHostCount: number;
+  /** Of the `previousHostCount` hosts, how many had that state by a person's confirmation. Absent when none. */
+  previousConfirmed?: number;
   /** N when on every host the same N stages ran and none was stopped; else null. */
   stagesRan: number | null;
   advice: Advice | null;
 }
-export interface StillItem extends ItemBase { since: string | null; sinceBounded: boolean }
-export interface FixedItem extends ItemBase { state: DefendedState; edr: string | null }
+export interface StillItem extends ItemBase {
+  since: string | null; sinceBounded: boolean;
+  /** Hosts whose previous result was Unprotected by a person's confirmation (an EDR's evidence set aside). Absent when none. */
+  previousConfirmed?: number;
+}
+export interface FixedItem extends ItemBase {
+  state: DefendedState; edr: string | null;
+  /** Hosts whose previous result was Unprotected by a person's confirmation. Absent when none. */
+  previousConfirmed?: number;
+}
 export interface NoResultItem extends ItemBase { state: 'error' | 'notRun'; reason: string }
 export interface HygieneItem {
   testName: string; hostname: string; unprotected: boolean;
@@ -143,6 +157,15 @@ function base(group: RunPair[]): ItemBase {
     testUuid: group[0].testUuid, testName: group[0].testName,
     hosts: hosts.slice(0, LIMITS.hosts), hostCount: hosts.length, techniques: unionTechniques(group),
   };
+}
+
+/**
+ * How many of a group's hosts have a previous result that a person's confirmation decided, as the
+ * field an item carries: absent when none, so an email with no confirmation in it is what it was.
+ */
+function previousConfirmedOf(group: RunPair[], previous: Map<string, PreviousResult>): { previousConfirmed?: number } {
+  const hosts = new Set(group.filter((p) => previous.get(p.pairKey)?.confirmed).map((p) => p.hostname));
+  return hosts.size > 0 ? { previousConfirmed: hosts.size } : {};
 }
 
 const byBreadth = (a: ItemBase, b: ItemBase) => b.hostCount - a.hostCount || byName(a.testName, b.testName);
@@ -228,8 +251,10 @@ export function buildFindings(input: {
     const previousAt = matching.reduce((latest, r) => (time(r.at) > time(latest) ? r.at : latest), matching[0].at);
     // Only when it holds on every host: the same number of stages ran, and none was stopped.
     const n = g[0].unstoppedStages;
+    const confirmed = matching.filter((r) => r.confirmed).length;
     return {
       ...base(g), previousState, previousAt, previousHostCount: matching.length,
+      ...(confirmed > 0 ? { previousConfirmed: confirmed } : {}),
       stagesRan: n !== null && g.every((p) => p.unstoppedStages === n) ? n : null, advice: null,
     };
   }).sort(byBreadth);
@@ -247,7 +272,7 @@ export function buildFindings(input: {
       return pr ? { since: pr.at, bounded: true } : null;
     }).filter((e): e is Streak => e !== null);
     const earliest = entries.reduce<Streak | null>((e, c) => (e === null || time(c.since) < time(e.since) ? c : e), null);
-    return { ...base(g), since: earliest?.since ?? null, sinceBounded: entries.some((e) => e.bounded) };
+    return { ...base(g), since: earliest?.since ?? null, sinceBounded: entries.some((e) => e.bounded), ...previousConfirmedOf(g, previous) };
   }).sort(byBreadth);
 
   const firstItems: ItemBase[] = groupByTest(first).map(base).sort(byBreadth);
@@ -256,6 +281,7 @@ export function buildFindings(input: {
     ...base(g),
     state: mostCommon(g.map((p) => p.state as DefendedState), DEFENDED_ORDER),
     edr: g.find((p) => p.edr)?.edr ?? null,
+    ...previousConfirmedOf(g, previous),
   })).sort(byBreadth);
 
   // One line per test and state; its reason is the most common one (ties: the first).

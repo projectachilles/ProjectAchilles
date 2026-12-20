@@ -4,8 +4,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { filtersFromSearchParams, toApiParams } from '@/hooks/useAnalyticsFilters';
 import { reportsApi, type ExecutionReport } from '@/services/api/reports';
+import { useCapabilities } from '@/hooks/useCapabilities';
+import { useHasPermission } from '@/hooks/useAppRole';
 import { MARKINGS, ReportDocument, type Marking, type Paper } from './ReportDocument';
 import { readChoice, writeChoice } from './lib/persist';
+import { readingsStatus } from './lib/runs';
 import './report.css';
 
 const PAPERS: readonly Paper[] = ['A4', 'Letter'];
@@ -28,11 +31,19 @@ export default function AnalyticsReportPage() {
   const [attempt, setAttempt] = useState(0);
   const [paper, setPaper] = useState<Paper>(() => readChoice(PAPER_KEY, 'A4', PAPERS));
   const [marking, setMarking] = useState<Marking>(() => readChoice(MARKING_KEY, 'TLP:AMBER', MARKINGS));
+  // Run readings in the report: offered only where the console shows a run's reading (a server with
+  // readings, and both of the card's permissions), and asked for by a tick each time. Never remembered:
+  // a reading is a model's text about the run's evidence, and it goes into a document that leaves the console.
+  const { runReadings: readingsServed } = useCapabilities();
+  const mayReadReadings = useHasPermission('endpoints:tasks:read', 'analytics:dashboards:read');
+  const readingsOffered = readingsServed && mayReadReadings;
+  const [readingsTicked, setReadingsTicked] = useState(false);
+  const withReadings = readingsOffered && readingsTicked;
 
   useEffect(() => {
     let cancelled = false;
     setState({ status: 'loading' });
-    reportsApi.getExecutionReport({ ...params, tz }).then(
+    reportsApi.getExecutionReport({ ...params, tz, ...(withReadings ? { readings: 'true' as const } : {}) }).then(
       (report) => { if (!cancelled) setState({ status: 'ready', report }); },
       (err: unknown) => {
         // The message only: apiClient already replaces it with the backend's error text.
@@ -40,7 +51,7 @@ export default function AnalyticsReportPage() {
       },
     );
     return () => { cancelled = true; };
-  }, [params, tz, attempt]);
+  }, [params, tz, attempt, withReadings]);
 
   useEffect(() => {
     const previous = document.title;
@@ -48,6 +59,7 @@ export default function AnalyticsReportPage() {
     return () => { document.title = previous; };
   }, [state]);
 
+  const readingsNote = withReadings && state.status === 'ready' ? readingsStatus(state.report) : null;
   const backParams = new URLSearchParams(query);
   backParams.set('tab', 'executions');
   const backHref = `/analytics?${backParams.toString()}`;
@@ -79,11 +91,18 @@ export default function AnalyticsReportPage() {
           >
             {MARKINGS.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
+          {readingsOffered && (
+            <label htmlFor="rp-readings" title="Print each run's reading, a model's explanation of the run's evidence, under its timeline. It does not change the verdict or the score.">
+              <input id="rp-readings" type="checkbox" checked={readingsTicked} onChange={(e) => setReadingsTicked(e.target.checked)} />
+              Run readings
+            </label>
+          )}
           <button type="button" className="rp-btn" onClick={() => window.print()} disabled={state.status !== 'ready'}>
             Print / Save as PDF
           </button>
         </div>
       </div>
+      {readingsNote && <p className="rp-toolbar-note rp-hint" role="status" data-testid="rp-readings-status">{readingsNote}</p>}
       {state.status === 'loading' && <div className="rp-state"><p className="rp-muted" role="status">Building report…</p></div>}
       {state.status === 'error' && (
         <div className="rp-state">

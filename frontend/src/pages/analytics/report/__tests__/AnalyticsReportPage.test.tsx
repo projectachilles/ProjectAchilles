@@ -11,6 +11,11 @@ vi.mock('@/services/api/reports', async (importOriginal) => ({
   reportsApi: { getExecutionReport: getReportMock },
 }));
 
+// Where the console shows a run's reading: a server with readings, and both of the card's permissions.
+const readingsEnv = vi.hoisted(() => ({ served: false, granted: true }));
+vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ runReadings: readingsEnv.served }) }));
+vi.mock('@/hooks/useAppRole', () => ({ useHasPermission: () => readingsEnv.granted }));
+
 const { default: AnalyticsReportPage } = await import('../AnalyticsReportPage');
 const { ReportDocument, cssString, pageCss } = await import('../ReportDocument');
 
@@ -26,6 +31,93 @@ function renderAt(url: string) {
 }
 
 const pageStyle = () => document.querySelector('style[data-report-page]');
+
+describe('run readings in the report', () => {
+  beforeEach(() => {
+    getReportMock.mockReset();
+    stubMemoryStorage();
+    readingsEnv.served = true;
+    readingsEnv.granted = true;
+  });
+  afterEach(() => {
+    readingsEnv.served = false;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const READING = {
+    text: 'Stage 3 lost its connection [E2].', causeEstablished: true, unsupported: false,
+    cited: [{ id: 'E2', kind: 'stage', title: 'Stage 3' }], model: 'claude-opus-5-5', readAt: '2026-10-12T13:10:00.000Z',
+  };
+  const answer = (params: { readings?: string }) => Promise.resolve(params.readings === 'true'
+    ? makeReport({ runs: [makeRun({ reading: READING })], meta: { readings: 'included' } })
+    : makeReport({ runs: [makeRun()] }));
+
+  it('are off by default: the first request does not ask for them and nothing about them is shown', async () => {
+    getReportMock.mockImplementation(answer);
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    expect(screen.getByRole('checkbox', { name: 'Run readings' })).not.toBeChecked();
+    expect(getReportMock).toHaveBeenCalledTimes(1);
+    expect('readings' in getReportMock.mock.calls[0][0]).toBe(false);
+    expect(screen.queryByTestId('rp-run-reading')).toBeNull();
+    expect(screen.queryByTestId('rp-readings-status')).toBeNull();
+  });
+
+  it('a tick builds the report again with them, and says how many runs have one; unticking takes them out', async () => {
+    getReportMock.mockImplementation(answer);
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Run readings' }));
+    expect(await screen.findByTestId('rp-run-reading')).toHaveTextContent('Stage 3 lost its connection [E2].');
+    expect(getReportMock).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-30d', readings: 'true' }));
+    expect(screen.getByTestId('rp-readings-status')).toHaveTextContent('1 of 1 run has a reading');
+    expect(screen.getByTestId('rp-method-readings')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Run readings' }));
+    await waitFor(() => expect(screen.queryByTestId('rp-run-reading')).toBeNull());
+    expect('readings' in getReportMock.mock.calls[2][0]).toBe(false);
+    expect(screen.queryByTestId('rp-readings-status')).toBeNull();
+  });
+
+  it('the tick is not remembered: it is asked for each time', async () => {
+    getReportMock.mockImplementation(answer);
+    const first = renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Run readings' }));
+    await screen.findByTestId('rp-run-reading');
+    first.unmount();
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    expect(screen.getByRole('checkbox', { name: 'Run readings' })).not.toBeChecked();
+    expect('readings' in getReportMock.mock.lastCall![0]).toBe(false);
+  });
+
+  it('a tick the server does not answer is said, not left as a ticked box with nothing printed', async () => {
+    // A server older than the option, or one that reads the role as lower than the console does.
+    getReportMock.mockImplementation(() => Promise.resolve(makeReport({ runs: [makeRun()] })));
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Run readings' }));
+    expect(await screen.findByTestId('rp-readings-status')).toHaveTextContent('This server did not include run readings in the report.');
+    expect(screen.queryByTestId('rp-run-reading')).toBeNull();
+    expect(screen.queryByTestId('rp-method-readings')).toBeNull();
+  });
+
+  it('are not offered on a server without readings, or to someone who may not see a run\'s reading', async () => {
+    getReportMock.mockImplementation(answer);
+    readingsEnv.served = false;
+    const first = renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    expect(screen.queryByRole('checkbox', { name: 'Run readings' })).toBeNull();
+    first.unmount();
+    readingsEnv.served = true;
+    readingsEnv.granted = false;
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    expect(screen.queryByRole('checkbox', { name: 'Run readings' })).toBeNull();
+    for (const call of getReportMock.mock.calls) expect('readings' in call[0]).toBe(false);
+  });
+});
 
 describe('AnalyticsReportPage', () => {
   let storage: Storage;
