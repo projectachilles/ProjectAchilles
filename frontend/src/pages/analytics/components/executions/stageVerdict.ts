@@ -1,5 +1,5 @@
 import type { EnrichedTestExecution } from '@/services/api/analytics';
-import { classifyExecution, confirmedOutcome, stageOwnPrevented, type ExecutionOutcome } from './shared';
+import { classifyExecution, confirmedOutcome, stageOwnPrevented, type ConfirmedOutcome, type ExecutionOutcome } from './shared';
 import { CONFIRMED_MARK, EDR_VENDOR_KEYS, PREVENTION_ACTION_PRECEDENCE, edrVendor, edrVendorName, findEdrVendor, type EdrVendorKey } from '@/lib/edrVendors';
 
 export type StageKind = ExecutionOutcome | 'not-run';
@@ -19,7 +19,28 @@ export function stageKind(exec: EnrichedTestExecution): StageKind {
   return notRun(exec) ? 'not-run' : classifyExecution(exec);
 }
 
-const notRun = (exec: EnrichedTestExecution): boolean => exec.error_code === 260 && confirmedOutcome(exec) === null;
+/** Exit 260, unless a person confirmed evidence on it. Evidence a person set aside leaves a 260 stage not run, as it was. */
+const notRun = (exec: EnrichedTestExecution): boolean => exec.error_code === 260 && !raised(confirmedOutcome(exec));
+const raised = (c: ConfirmedOutcome | null): boolean => c === 'prevented' || c === 'detected';
+
+/**
+ * What a stage's label says a person confirmed, or null: `confirmedOutcome`,
+ * except on a stage shown as not run, whose label no evidence decides.
+ */
+export function stageConfirmed(exec: EnrichedTestExecution): ConfirmedOutcome | null {
+  return stageKind(exec) === 'not-run' ? null : confirmedOutcome(exec);
+}
+
+/** ` (confirmed by a person)` after a stage label that rests on a confirmation; else empty. */
+export function stageConfirmedSuffix(exec: EnrichedTestExecution): string {
+  return stageConfirmed(exec) === null ? '' : ` (${CONFIRMED_MARK})`;
+}
+
+/** What a set-aside says about a stage, after the stage's own sentence. */
+const SET_ASIDE_COPY = {
+  not_prevented: 'An EDR recorded an action on this run. A person confirmed from the run\'s reading that it did not stop the test, so it is not counted.',
+  not_detected: 'EDR alerts were matched to this run. A person confirmed from the run\'s reading that they are not evidence of it, so they are not counted.',
+} as const;
 
 const ACTION_COPY: Record<string, string> = {
   quarantined: 'quarantined the file',
@@ -152,6 +173,8 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
     };
   }
   const kind = classifyExecution(exec);
+  const confirmed = confirmedOutcome(exec);
+  const aside = confirmed === 'not_prevented' || confirmed === 'not_detected' ? confirmed : null;
   switch (kind) {
     case 'protected':
       return {
@@ -177,6 +200,14 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
       };
     }
     case 'detected': {
+      if (aside) {
+        // The EDR's action is on the row, and the rules leave it out: never worded as if the EDR had not acted.
+        return {
+          kind,
+          title: 'An EDR alerted. Its action is not counted: confirmed by a person.',
+          body: `${vendorLabel(stageEdr(exec)) ?? 'An EDR'} raised an alert naming this stage's binary. ${SET_ASIDE_COPY[aside]}`,
+        };
+      }
       if (confirmedOutcome(exec) === 'detected') {
         return {
           kind,
@@ -193,6 +224,13 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
       };
     }
     case 'unprotected':
+      if (aside) {
+        return {
+          kind,
+          title: 'Ran to completion with no block. The EDR alerts are not counted: confirmed by a person.',
+          body: SET_ASIDE_COPY[aside],
+        };
+      }
       return {
         kind,
         title: 'Ran to completion with no block and no alert.',
@@ -208,13 +246,20 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
       }
       return { kind, title: 'Did not run.', body: skippedBody(exec, siblings) };
     default: {
+      const errored = `${exec.error_name ?? 'Error'} (${exec.error_code ?? 'unknown'}) counts as neither protected nor unprotected.`;
+      if (aside) {
+        // An EDR's action on the row is no "likely cause" here: a person confirmed it is not.
+        return {
+          kind: 'inconclusive',
+          title: 'Not scored: the stage ended with an error. The EDR evidence is not counted: confirmed by a person.',
+          body: `${errored} ${SET_ASIDE_COPY[aside]}`,
+        };
+      }
       const evidence = preventionSentence(exec);
       return {
         kind: 'inconclusive',
         title: 'Not scored: the stage ended with an error.',
-        body:
-          `${exec.error_name ?? 'Error'} (${exec.error_code ?? 'unknown'}) counts as neither protected nor unprotected.` +
-          (evidence ? ` ${evidence.slice(0, -1)}, which is the likely cause.` : ''),
+        body: errored + (evidence ? ` ${evidence.slice(0, -1)}, which is the likely cause.` : ''),
       };
     }
   }
@@ -240,7 +285,7 @@ export function stageOutcomeCounts(members: EnrichedTestExecution[]): string {
   for (const m of members) {
     const kind = stageKind(m);
     counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    if (confirmedOutcome(m) !== null) byPerson.set(kind, (byPerson.get(kind) ?? 0) + 1);
+    if (stageConfirmed(m) !== null) byPerson.set(kind, (byPerson.get(kind) ?? 0) + 1);
   }
   return COUNT_ORDER.filter(([k]) => (counts.get(k) ?? 0) > 0)
     .map(([k, word]) => {

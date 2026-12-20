@@ -279,7 +279,7 @@ export interface TaskVerdict {
   run_key: string | null;
   hostname: string | null;
   /** Set when the verdict rests on a person's confirmation of the run's reading, and not on the rules alone. */
-  confirmed?: 'prevented' | 'detected';
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 
 export interface TaskOutcomes7d {

@@ -73,6 +73,21 @@ describe('the words about confirming', () => {
     const text = confirmText('detected', 'prevented');
     expect(text).toBe('Confirming changes this run\'s verdict from Detected to Prevented, and the Defense Score can change with it. It is recorded with your name and your reason, and can be revoked.');
     expect(text).not.toMatch(/shown as confirmed|in campaigns|in Analytics/);
+    expect(confirmText('unprotected', 'detected')).not.toMatch(/aside/);
+  });
+
+  it('say what a confirmation that takes protection away sets aside, and that it covers only the evidence there now', () => {
+    expect(confirmText('prevented', 'detected')).toBe(
+      'Confirming changes this run\'s verdict from Prevented to Detected, and the Defense Score can change with it. '
+      + 'It sets the action an EDR recorded on this run aside: the alert still counts, the action does not. '
+      + 'The EDR\'s own records are not changed. If an EDR later reports evidence on this run that is not there now, the override stops being in effect. '
+      + 'It is recorded with your name and your reason, and can be revoked.',
+    );
+    for (const to of ['unprotected', 'none'] as const) {
+      expect(confirmText('detected', to)).toMatch(/It sets the EDR alerts matched to this run aside: none of them counts as evidence of it\./);
+      expect(confirmText('detected', to)).toMatch(/stops being in effect/);
+    }
+    expect(effectText('stale', true)).toBe('Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed');
   });
 
   it('call no override counted on a server whose release reads none', () => {

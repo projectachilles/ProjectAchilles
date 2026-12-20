@@ -66,7 +66,7 @@ describe('the list', () => {
     render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
     const card = await screen.findByTestId('overrides-card');
     await screen.findAllByRole('button', { name: 'Encrypted tunnel C2' });
-    expect(card).toHaveTextContent('Not in effect: the run\'s result changed after it was confirmed');
+    expect(card).toHaveTextContent('Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed');
     expect(card).toHaveTextContent('Confirmed, not yet written on the run\'s results');
     expect(card).toHaveTextContent('Revoked, still being taken off the run\'s results');
   });
@@ -171,7 +171,7 @@ describe('one override', () => {
     expect(await screen.findByTestId('override-revoked')).toHaveTextContent('Revoked by Luis Mora');
     expect(api.revokeOverride).toHaveBeenCalledWith(3, WHY);
     // The form that held the focus is gone: the record of the revocation has it.
-    expect(screen.getByTestId('override-revoked')).toHaveFocus();
+    await waitFor(() => expect(screen.getByTestId('override-revoked')).toHaveFocus());
     expect(screen.getByTestId('override-standing')).toHaveTextContent('Revoked');
     expect(revokeButton()).toBeNull();
     expect(onChanged).toHaveBeenCalledTimes(1);

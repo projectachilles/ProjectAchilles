@@ -111,7 +111,33 @@ export const CONFIRMED_MARK = 'confirmed by a person';
  */
 export type EdrResultFlags =
   { [K in EvidenceSourceKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
-  & { [K in EdrVendorKey as `${K}_prevention_action`]?: string };
+  & { [K in EdrVendorKey as `${K}_prevention_action`]?: string }
+  & EvidenceSetAside;
 
-/** Bundle-group rollups of the flags (e.g. `crowdstrikePrevented`, `confirmedPrevented`). */
-export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean };
+/**
+ * Evidence a person set aside on a result (a confirmed proposal that takes
+ * protection away). The EDRs' own flags stay on the row as the EDRs wrote
+ * them, and the outcome rules leave them out: `confirmed_not_prevented` every
+ * source's prevention, `confirmed_not_detected` every source's evidence,
+ * detection and prevention. Mirrors `NOT_PREVENTED_FIELD` /
+ * `NOT_DETECTED_FIELD` in the backend's outcomes/vendors.ts. A server sends
+ * them only where true, and only while its release lets a person confirm.
+ */
+export interface EvidenceSetAside {
+  confirmed_not_prevented?: boolean;
+  confirmed_not_detected?: boolean;
+}
+
+/** What a lowering sets aside on a row: nothing, the prevention, or all of the evidence. */
+export function evidenceSetAside(row: EvidenceSetAside): 'not_detected' | 'not_prevented' | null {
+  return row.confirmed_not_detected === true ? 'not_detected' : row.confirmed_not_prevented === true ? 'not_prevented' : null;
+}
+
+/**
+ * Bundle-group rollups of the flags (e.g. `crowdstrikePrevented`,
+ * `confirmedPrevented`), as the server's rules count them: a source's rollup
+ * is false where a person set its evidence aside, and `confirmedNotPrevented`
+ * / `confirmedNotDetected` then say so.
+ */
+export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean }
+  & { confirmedNotPrevented?: boolean; confirmedNotDetected?: boolean };

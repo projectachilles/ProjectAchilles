@@ -314,7 +314,7 @@ describe('confirming a proposal', () => {
     expect(api.confirmProposal).toHaveBeenCalledWith(7, REASON);
     expect(done).toHaveTextContent('Confirmed: the run reads as Prevented, where the rules alone gave Detected. In effect.');
     // The form that held the focus is gone: the result has it.
-    expect(done).toHaveFocus();
+    await waitFor(() => expect(done).toHaveFocus());
     expect(onChanged).toHaveBeenCalled();
     // The form is gone: one confirmation, not two.
     expect(confirmButton()).toBeNull();

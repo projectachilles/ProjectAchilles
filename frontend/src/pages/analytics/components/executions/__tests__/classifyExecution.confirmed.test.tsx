@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { BundleResultLabel, ExecResultLabel, classifyExecution, confirmedOutcome, getCellValue, type BundleGroup, type ExecutionOutcome } from '../shared';
+import { BundleResultLabel, ExecResultLabel, classifyExecution, confirmedOutcome, getCellValue, mapGroupsToDisplayRows, type BundleGroup, type ExecutionOutcome } from '../shared';
 import { stageKind, stageOutcomeCounts, stageVerdict } from '../stageVerdict';
 import { StageOutcomeLabel, stageSquareMarks } from '../stageDisplay';
 import { AttackChainStrip } from '../AttackChainStrip';
@@ -14,6 +14,12 @@ import type { EnrichedTestExecution } from '@/services/api/analytics';
 
 const STOPPED = { confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true };
 const ALERTED = { confirmed_detected: true };
+// Evidence a person set aside (a confirmed proposal that takes protection away), as the writer puts it on every document of the run.
+const NOT_PREVENTED = { confirmed_not_prevented: true };
+const NOT_DETECTED = { confirmed_not_prevented: true, confirmed_not_detected: true };
+// What an EDR's own alert leaves on a stage it stopped, and on a standalone test it stopped.
+const EDR_STOPPED_STAGE = { defender_detected: true, defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' };
+const EDR_STOPPED = { defender_detected: true, defender_prevented: true, defender_prevention_action: 'blocked' };
 
 interface Case { name: string; exit?: number; bundle?: boolean; flags?: Record<string, unknown>; expected: ExecutionOutcome }
 const CASES: Case[] = [
@@ -32,6 +38,19 @@ const CASES: Case[] = [
   { name: 'a confirmation flag set to false counts for nothing', exit: 999, bundle: true, flags: { confirmed_stage_detected: false, confirmed_stage_prevented: false }, expected: 'inconclusive' },
   { name: 'a made-up prevention action on the confirmation counts for nothing', exit: 999, bundle: true, flags: { confirmed_stage_detected: true, confirmed_prevention_action: 'blocked' }, expected: 'detected' },
   { name: 'an EDR\'s own evidence still counts beside it', exit: 999, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true }, expected: 'prevented' },
+  // Lowering: the EDR's flags stay on the document, and the rules leave them out.
+  { name: 'a stage an EDR stopped, its action set aside: the alert still counts', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_PREVENTED }, expected: 'detected' },
+  { name: 'a stage an EDR stopped, all of its evidence set aside', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED }, expected: 'inconclusive' },
+  { name: 'a stage that ran and was alerted on, the alert set aside', exit: 101, bundle: true, flags: { defender_detected: true, defender_stage_detected: true, ...NOT_DETECTED }, expected: 'unprotected' },
+  { name: 'a stage that ran and was alerted on, only prevention set aside: nothing to take away', exit: 101, bundle: true, flags: { defender_detected: true, defender_stage_detected: true, ...NOT_PREVENTED }, expected: 'detected' },
+  { name: 'a standalone test that ran and was alerted on, the alert set aside', exit: 101, flags: { defender_detected: true, ...NOT_DETECTED }, expected: 'unprotected' },
+  { name: 'a stage stopped by an older-form flag pair (stage alert + action), the action set aside', exit: 999, bundle: true, flags: { crowdstrike_stage_detected: true, crowdstrike_prevention_action: 'process_killed', ...NOT_PREVENTED }, expected: 'detected' },
+  { name: 'detection set aside takes the prevention with it, whatever the other field says', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, confirmed_not_detected: true }, expected: 'inconclusive' },
+  { name: 'every EDR is set aside, not one', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, sentinelone_stage_detected: true, sentinelone_stage_prevented: true, ...NOT_DETECTED }, expected: 'inconclusive' },
+  { name: 'a person\'s own confirmation of a stop is set aside like an EDR\'s', exit: 999, bundle: true, flags: { ...STOPPED, ...NOT_PREVENTED }, expected: 'detected' },
+  { name: 'a stage the test itself saw blocked is out of reach', exit: 126, bundle: true, flags: { ...NOT_DETECTED }, expected: 'protected' },
+  { name: 'a standalone test the test itself saw blocked is out of reach', exit: 105, flags: { ...EDR_STOPPED, ...NOT_DETECTED }, expected: 'protected' },
+  { name: 'a set-aside field that is false sets nothing aside', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, confirmed_not_prevented: false, confirmed_not_detected: false }, expected: 'prevented' },
 ];
 
 // As the API's mapHitToExecution leaves a row: every vendor flag false unless
@@ -198,5 +217,117 @@ describe('a stage blocked before launch (260) that a person confirmed as stopped
     expect(stageKind(byEdr)).toBe('not-run');
     expect(stageVerdict(plain, []).kind).toBe('not-run');
     expect(stageOutcomeCounts([plain, byEdr])).toBe('2 not run');
+  });
+});
+
+// A confirmed proposal that takes protection away. The EDR's flags are still on the row, so every label that
+// words the outcome must follow the rule and say whose judgment the lower outcome is.
+describe('an outcome lowered by evidence a person set aside', () => {
+  const mark = () => screen.queryByTestId('confirmed-mark');
+  const stoppedByEdr = (aside: Record<string, unknown> = {}) => toExec({ exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...aside } });
+  const alertedRun = (aside: Record<string, unknown> = {}) => toExec({ exit: 101, flags: { defender_detected: true, ...aside } });
+
+  it('confirmedOutcome names what was set aside, only where it changes the outcome', () => {
+    expect(confirmedOutcome(stoppedByEdr(NOT_PREVENTED))).toBe('not_prevented');
+    expect(confirmedOutcome(stoppedByEdr(NOT_DETECTED))).toBe('not_detected');
+    expect(confirmedOutcome(alertedRun(NOT_DETECTED))).toBe('not_detected');
+    // The same run's other stages, where there was nothing to take away.
+    expect(confirmedOutcome(toExec({ exit: 101, bundle: true, flags: NOT_DETECTED }))).toBeNull();
+    expect(confirmedOutcome(alertedRun(NOT_PREVENTED))).toBeNull();
+    expect(confirmedOutcome(toExec({ exit: 126, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED } }))).toBeNull();
+    expect(confirmedOutcome(stoppedByEdr())).toBeNull();
+  });
+
+  it.each<[string, EnrichedTestExecution, string]>([
+    ['prevention set aside', stoppedByEdr(NOT_PREVENTED), 'Detected'],
+    ['all evidence set aside on a stage that errored', stoppedByEdr(NOT_DETECTED), 'Inconclusive'],
+    ['the alert set aside on a run that ran to the end', alertedRun(NOT_DETECTED), 'Unprotected'],
+  ])('the row label follows and carries the mark: %s', (_name, exec, label) => {
+    render(<ExecResultLabel exec={exec} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(screen.queryByText(/blocked/i)).toBeNull();
+    expect(mark()).toHaveTextContent(CONFIRMED_MARK);
+  });
+
+  it('a row the set-aside does not change carries no mark', () => {
+    render(<ExecResultLabel exec={toExec({ exit: 101, bundle: true, flags: NOT_DETECTED })} />);
+    expect(screen.getByText('Unprotected')).toBeInTheDocument();
+    expect(mark()).toBeNull();
+  });
+
+  it('the stage verdict says the EDR acted and a person confirmed it does not count', () => {
+    expect(stageVerdict(stoppedByEdr(NOT_PREVENTED), [])).toEqual({
+      kind: 'detected',
+      title: 'An EDR alerted. Its action is not counted: confirmed by a person.',
+      body: 'Defender raised an alert naming this stage\'s binary. An EDR recorded an action on this run. A person confirmed from the run\'s reading that it did not stop the test, so it is not counted.',
+    });
+    const errored = stageVerdict(toExec({ exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED }, }), []);
+    expect(errored.kind).toBe('inconclusive');
+    expect(errored.title).toBe('Not scored: the stage ended with an error. The EDR evidence is not counted: confirmed by a person.');
+    // Never "Defender reports it blocked it, which is the likely cause": a person confirmed it is not.
+    expect(errored.body).not.toMatch(/likely cause|reports it/);
+    expect(errored.body).toMatch(/they are not evidence of it, so they are not counted\.$/);
+    expect(stageVerdict(alertedRun(NOT_DETECTED), [])).toEqual({
+      kind: 'unprotected',
+      title: 'Ran to completion with no block. The EDR alerts are not counted: confirmed by a person.',
+      body: 'EDR alerts were matched to this run. A person confirmed from the run\'s reading that they are not evidence of it, so they are not counted.',
+    });
+    // Never "no alert": there was one.
+    expect(stageVerdict(alertedRun(NOT_DETECTED), []).title).not.toMatch(/no alert/);
+    // A stage of the run with nothing to take away keeps its own words.
+    expect(stageVerdict(toExec({ exit: 101, bundle: true, flags: NOT_DETECTED }), []).title).toBe('Ran to completion with no block and no alert.');
+  });
+
+  it('the exported file, the results line, the squares and the chain strip say so', () => {
+    const ran = toExec({ exit: 101, bundle: true, flags: NOT_PREVENTED });
+    expect(getCellValue(stoppedByEdr(NOT_PREVENTED), 'result')).toBe('Detected (confirmed by a person)');
+    expect(getCellValue(alertedRun(NOT_DETECTED), 'result')).toBe('Unprotected (confirmed by a person)');
+    expect(stageOutcomeCounts([ran, stoppedByEdr(NOT_PREVENTED)])).toBe('1 detected (confirmed by a person) · 1 unprotected');
+    expect(stageSquareMarks([ran, stoppedByEdr(NOT_PREVENTED)]).map((m) => m.label)).toEqual(['unprotected', 'detected (confirmed by a person)']);
+    render(<AttackChainStrip stages={[ran, stoppedByEdr(NOT_PREVENTED)]} selectedIndex={null} onSelect={() => {}} />);
+    expect(screen.getByRole('button', { name: 'Stage 2, n: Detected (confirmed by a person)' })).toBeInTheDocument();
+    expect(screen.getAllByTestId('confirmed-mark')).toHaveLength(1);
+  });
+
+  it('a stage blocked before launch (260) stays not run, with no mark', () => {
+    const blocked = toExec({ exit: 260, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED } });
+    expect(stageKind(blocked)).toBe('not-run');
+    expect(stageVerdict(blocked, []).kind).toBe('not-run');
+    expect(stageOutcomeCounts([blocked])).toBe('1 not run');
+    expect(stageSquareMarks([blocked]).map((m) => m.label)).toEqual(['stage not run']);
+  });
+
+  const group = (over: Partial<BundleGroup>): BundleGroup => ({
+    type: 'bundle', key: 'k', bundle_id: 'b', bundle_name: 'Chain', hostname: 'h', timestamp: '2026-12-19T12:00:00Z',
+    controls: [], protectedCount: 0, unprotectedCount: 1, totalCount: 2, category: 'intel-driven', ...over,
+  });
+
+  it('the server\'s group keeps what it says was set aside on its way to the list', () => {
+    const rep = toExec({ exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED } });
+    const server = {
+      groupKey: 'g', type: 'bundle', representative: rep, members: [rep], protectedCount: 0, unprotectedCount: 1, totalCount: 2,
+      defenderDetected: false, defenderPrevented: false, confirmedNotPrevented: true, confirmedNotDetected: true,
+    } as Parameters<typeof mapGroupsToDisplayRows>[0][number];
+    const [row] = mapGroupsToDisplayRows([server]);
+    expect(row).toMatchObject({ type: 'bundle', confirmedNotPrevented: true, confirmedNotDetected: true, defenderDetected: false });
+    render(<BundleResultLabel group={row as BundleGroup} />);
+    expect(screen.getByText('Unprotected')).toBeInTheDocument();
+    expect(mark()).toHaveTextContent(CONFIRMED_MARK);
+    // A group with nothing set aside gets no such key.
+    const [plain] = mapGroupsToDisplayRows([{ ...server, confirmedNotPrevented: undefined, confirmedNotDetected: undefined }]);
+    expect(Object.keys(plain).filter((k) => k.startsWith('confirmedNot'))).toEqual([]);
+  });
+
+  // The server's rollups already leave the set-aside evidence out; the two extra keys say that some was.
+  it.each<[string, Partial<BundleGroup>, string, boolean]>([
+    ['prevention set aside, the alert still counted', { defenderDetected: true, defenderPrevented: false, confirmedNotPrevented: true }, 'Detected', true],
+    ['all evidence set aside', { defenderDetected: false, defenderPrevented: false, confirmedNotPrevented: true, confirmedNotDetected: true }, 'Unprotected', true],
+    ['all evidence set aside, no stage ran to the end', { unprotectedCount: 0, confirmedNotPrevented: true, confirmedNotDetected: true }, 'Inconclusive', true],
+    ['a run the test saw blocked is out of reach', { protectedCount: 1, confirmedNotPrevented: true, confirmedNotDetected: true }, 'Protected', false],
+    ['nothing set aside', { defenderDetected: true }, 'Detected', false],
+  ])('the run label: %s', (_name, over, label, marked) => {
+    render(<BundleResultLabel group={group(over)} />);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(mark() !== null).toBe(marked);
   });
 });
