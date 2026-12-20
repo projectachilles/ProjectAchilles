@@ -350,16 +350,17 @@ Only a proposal that passed [the check](#the-check), and only on the run's lates
 
 Some things can never be confirmed:
 
-- **Protected.** Protected is what the test itself reported, and no confirmation produces it.
+- **Protected.** Protected comes from the test's own exit code, or from an EDR's block of the test before it ran. No confirmation produces it.
 - **Anything against what the test itself reported.** A stage that ran to completion (exit 101) is never confirmed as stopped. A run that is Protected by its own exit code cannot be lowered, and a lowering never starts from Unprotected or from no verdict.
 
 The console also refuses a confirmation, and says why, when:
 
 - the run has a later reading, or was looked at again on newer evidence;
 - the run's result is no longer the one the reading was made on (for example, the agent reported late);
-- the run already has an override in effect. Revoke that one first;
+- the run already has an override that was not revoked, also one that is no longer in effect. Revoke that one first;
 - the run has no result in the analytics store, or the store cannot be reached;
-- the rules no longer give the run the verdict the proposal starts from.
+- the rules no longer give the run the verdict the proposal starts from, or would not give it the proposed verdict with the confirmation (for example, a lowering "to Unprotected" on a run whose exit codes give no verdict);
+- for a lowering: an EDR has reported something on the run that was not there when the reading was made. See [Setting evidence aside](#setting-evidence-aside).
 
 The page tells you most of these before you write anything: where it cannot offer the confirmation, it says why. The final decision is made when you press the button, on the run as it is at that moment.
 
@@ -381,6 +382,7 @@ Who can confirm:
 Changes:
 
 - **The run's verdict**, wherever a verdict is shown: the Executions list and the run detail in Analytics, the verdict line in the Tasks detail panel, a campaign run's cell, the coverage matrix and the execution report.
+- One exception: an **alert confirmed as about a multi-stage run** changes the run's verdict and the score, and no single stage. The execution report shows stages, so there it appears only in the count.
 - **The Defense Score** and the views built on it can change, because the run now counts as the confirmed verdict.
 
 Does not change:
@@ -397,13 +399,13 @@ A verdict that rests on a confirmation says so wherever it is worded:
 |-------|--------------|
 | Executions list, run detail, stage detail | **confirmed by a person** after the outcome. The CSV export's Result cell carries the same words. |
 | Tasks detail panel, campaign cell detail | The verdict line and the reason say a person confirmed it from the run's reading. |
-| Defense Score tile | A line such as *3 runs in this period read as they do because a person confirmed a reading's proposal*. |
+| Defense Score tile | In Analytics, a row **Confirmed by a person** with the number of runs. On the Dashboard, *· 3 confirmed by a person* in the tile's caption. Hovering either explains it: *3 runs in this period read as they do because a person confirmed a reading's proposal*. |
 | Coverage matrix | A dot in the corner of the cell, explained in the legend. |
 | Campaign run page | A `†` after the state, on screen and in print, with a line under the totals. |
-| Execution report | The stages are named in words under the run (*S3 confirmed by a person*), and the summary and Method pages carry the count. |
+| Execution report | The stages a confirmation changed are named in words under the run (*S3 confirmed by a person*), and the summary and Method pages carry the count. |
 | Finished email | Where it compares with an earlier result that a confirmation decided, it says *confirmed by a person*. |
 
-Two things to know about the marks:
+Things to know about the marks:
 
 - A mark is shown only where the confirmation makes the difference. A run that an EDR's own evidence already puts in the same state is not marked.
 - Some places carry no mark: the bar the coverage matrix draws in place of cells (above 150 hosts, or when the page is narrow), and the small dots of a cell's earlier results.
@@ -420,9 +422,11 @@ It covers what the EDRs had reported when the reading was made, and nothing late
 
 - When an EDR later reports something of a new kind on the run (a first alert from another EDR, a first action, an alert naming another stage), the override **stops being in effect** at the next check. Checks run about every half hour in the 4 days after the confirmation, and every 6 hours after that.
 - A further alert of a kind already reported is not noticed.
-- A reading that holds no record of what the EDRs had reported cannot be used to take protection away, and the page says so. That is the case for a reading made before this was recorded, for a run with more than 24 stages, and for a reading made while an EDR's alerts could not be read. Only a later reading of the run can be confirmed, and one is made only when the run's evidence changes while the run is still being read.
+- A reading that holds no record of what the EDRs had reported cannot be used to take protection away, and the page says so. That is the case for a reading made before this was recorded and for a run with more than 24 stages.
+- A lowering is also refused when an EDR has reported something on the run since the reading was made.
+- In both cases only a later reading of the run can be confirmed, and one is made only when the run's evidence changes while the run is still being read (72 hours, 5 readings). After that the refusal stays.
 
-The alerts that are set aside stay in the EDR as they are. If auto-resolve closed them as security testing, they stay closed.
+**Nothing tells the EDR.** The alerts that are set aside stay matched to the test on the alert side. If auto-resolve closed them as security testing, they stay closed, and one that is still open is closed by the next auto-resolve pass all the same. When you confirm that an alert is not about the run, look at that alert in the EDR yourself.
 
 ### Where an override stands
 
@@ -444,8 +448,8 @@ Revoking needs the same permission and a signed-in session. It works whatever is
 
 ### What is kept
 
-- **Overrides are never deleted.** A reading is deleted after 90 days; the override keeps its own copy of the cited evidence, with real host and user names. Plan for that when you decide who may confirm.
-- People are shown by name, or by email address when no name is known.
+- **Overrides are never deleted.** A reading is deleted after 90 days; the override keeps its own copy of the cited evidence, with real host and user names. Everyone who can read the Proposals tab can read it, and so can a `read`-scope API key, also when proposals are hidden.
+- People are shown by name, or by email address when no name is known. When neither could be looked up, the console says *a person*.
 - **Use one console per analytics store.** A console removes any confirmation on the results that it has no record of. Two consoles writing to the same Elasticsearch would remove each other's.
 
 ## Troubleshooting
