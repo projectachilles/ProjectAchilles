@@ -235,6 +235,59 @@ export function hasEdrPrevention(flag: (field: string) => boolean): boolean {
   return evidenceSourceKeys().some((v) => flag(edrFlagField(v, 'prevented')));
 }
 
+// ── What the EDRs alone report ──
+// The same questions with no confirmation counted and nothing set aside. Only
+// for saying that a person's confirmation is why a result reads as it does
+// (a mark on it), never for an outcome: every rule above reads
+// `evidenceSourceKeys()` and honours a set-aside.
+
+/** `edrDetectedTerms` over the vendors alone. */
+export function vendorDetectedTerms(): QueryDslQueryContainer[] {
+  return EDR_VENDOR_KEYS.map((v) => ({ term: { [edrFlagField(v, 'detected')]: true } }));
+}
+
+/** `edrPreventedTerms` over the vendors alone. */
+export function vendorPreventedTerms(): QueryDslQueryContainer[] {
+  return EDR_VENDOR_KEYS.map((v) => ({ term: { [edrFlagField(v, 'prevented')]: true } }));
+}
+
+/**
+ * A document on which a person set evidence aside and an EDR reported some.
+ * For a chain's run: the stage a lowering changed can have left the scored
+ * results altogether (an error-coded stage is scored only while its prevention
+ * counts), so its siblings cannot show what was taken away, only that a
+ * set-aside is in effect on a run the EDRs reported on.
+ */
+export function setAsideOnVendorEvidenceClause(): QueryDslQueryContainer {
+  return {
+    bool: {
+      filter: [
+        { term: { [NOT_PREVENTED_FIELD]: true } },
+        {
+          bool: {
+            should: EDR_VENDOR_KEYS.flatMap((v) => (['detected', 'stage_detected', 'prevented'] as const)
+              .map((k) => ({ term: { [edrFlagField(v, k)]: true } }))),
+            minimum_should_match: 1,
+          },
+        },
+      ],
+    },
+  };
+}
+
+/** `hasOwnEdrDetection` over the vendors alone. */
+export function hasOwnVendorDetection(flag: (field: string) => boolean): boolean {
+  const bundleControl = flag('f0rtika.is_bundle_control');
+  return EDR_VENDOR_KEYS.some((v) =>
+    flag(edrFlagField(v, 'stage_detected'))
+    || (!bundleControl && flag(edrFlagField(v, 'detected'))));
+}
+
+/** `hasEdrPrevention` over the vendors alone. */
+export function hasVendorPrevention(flag: (field: string) => boolean): boolean {
+  return EDR_VENDOR_KEYS.some((v) => flag(edrFlagField(v, 'prevented')));
+}
+
 /**
  * The per-vendor enrichment flags on a result row (API field names).
  * `<key>_stage_prevented` stays absent (not false) on docs enriched before it

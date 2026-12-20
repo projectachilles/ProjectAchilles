@@ -11,6 +11,12 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 vi.mock('../../agent/test-catalog.service.js', () => ({
   getTestMetadata: (uuid: string) => ({ uuid, name: `Test ${uuid}`, techniques: [] }),
 }));
+// Whether the release lets a person confirm a reading's proposal: off, as shipped, unless a test turns it on.
+const confirming = vi.hoisted(() => ({ on: false }));
+vi.mock('../../readings/config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../readings/config.js')>()),
+  confirmationAvailable: () => confirming.on,
+}));
 const s1Configured = vi.hoisted(() => ({ value: false }));
 const { mockFetchEdrDocs } = vi.hoisted(() => ({
   mockFetchEdrDocs: vi.fn(async (_ids: string[]): Promise<{ status: 'ok' | 'unavailable' | 'not_configured'; docs: Map<string, Record<string, unknown>> }> =>
@@ -339,6 +345,38 @@ describe('campaign run matrix', () => {
         JSON.stringify({ exit_code: exit, stdout: 'x', stderr: '', bundle_results: { controls } }), runId);
       return id;
     }
+
+    it('says on the cell that a person\'s confirmation is why it reads as it does', async () => {
+      insertRun('e9', 'c1', snap(['t1', 't2', 't3'], ['a1']));
+      const stages = [{ control_id: 'T1105', exit_code: 101, skipped: false }, { control_id: 'T1572', exit_code: 999, skipped: false }];
+      const byPerson = bundleTask('e9', 'a1', 't1', 999, stages);
+      const byEdr = bundleTask('e9', 'a1', 't2', 999, stages);
+      const lowered = bundleTask('e9', 'a1', 't3', 999, stages);
+      const edrStopped = { is_bundle_control: true, defender_detected: true, defender_stage_detected: true, defender_prevented: true, defender_stage_prevented: true, defender_prevention_action: 'process_killed' };
+      mockFetchEdrDocs.mockImplementation(async () => ({
+        status: 'ok',
+        docs: new Map<string, Record<string, unknown>>([
+          [`${byPerson}::T1572`, { event: { ERROR: 999 }, f0rtika: { is_bundle_control: true, confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true } }],
+          [`${byEdr}::T1572`, { event: { ERROR: 999 }, f0rtika: edrStopped }],
+          [`${lowered}::T1105`, { event: { ERROR: 101 }, f0rtika: { is_bundle_control: true, defender_detected: true, confirmed_not_prevented: true } }],
+          [`${lowered}::T1572`, { event: { ERROR: 999 }, f0rtika: { ...edrStopped, confirmed_not_prevented: true } }],
+        ]),
+      }));
+      confirming.on = true;
+      try {
+        const { cells } = await getRunMatrix('e9', ORG);
+        expect(cells.t1.a1).toMatchObject({ state: 'prevented', confirmed: 'prevented' });
+        expect(cells.t1.a1.reason).toContain('confirmed by a person');
+        expect(cells.t2.a1).toMatchObject({ state: 'prevented' });
+        expect(cells.t2.a1).not.toHaveProperty('confirmed');
+        expect(cells.t3.a1).toMatchObject({ state: 'detected', confirmed: 'not_prevented' });
+      } finally {
+        confirming.on = false;
+      }
+      // As shipped the confirmation is not read, so there is nothing to say.
+      const off = (await getRunMatrix('e9', ORG)).cells;
+      expect([off.t1.a1.state, 'confirmed' in off.t1.a1, off.t3.a1.state, 'confirmed' in off.t3.a1]).toEqual(['unprotected', false, 'prevented', false]);
+    });
 
     it('looks up stage docs by task id :: control id and labels the cell like Analytics', async () => {
       insertRun('e1', 'c1', snap(['t1', 't2'], ['a1']));

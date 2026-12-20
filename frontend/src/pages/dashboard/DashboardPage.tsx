@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { FlaskConical, Server, ShieldAlert, Star } from 'lucide-react';
 import { CrowdStrikeLogo, DefenderLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { cn } from '@/lib/utils';
-import { isLowSample, POSTURE_HELP, postureCaption, postureWindowLabel } from '@/lib/posture';
+import { isLowSample, POSTURE_HELP, postureCaption, postureWindowLabel, withConfirmedNote } from '@/lib/posture';
 import { isSameTimeRange, TIME_RANGE_PRESETS, timeRangeButtonLabel } from '@/lib/timeRange';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useCapabilities } from '@/hooks/useCapabilities';
@@ -43,15 +43,17 @@ export default function DashboardPage() {
   );
 
   const defenseCurrent = { score: data.defenseCurrentScore, pairCount: data.defensePairCount };
+  // A person's confirmation can be in the score: the tile says how many are in effect on the period's results.
+  const defenseNote = withConfirmedNote(
+    postureCaption(defenseCurrent.pairCount, data.defenseDelta, windowLabel), POSTURE_HELP, data.defenseScore?.confirmed,
+  );
 
   const kpis: KpiCardProps[] = [
     {
       label: `Defense score (${windowLabel})`,
       value: defenseCurrent.score != null ? `${defenseCurrent.score.toFixed(1)}%` : '—',
-      sub: data.analyticsConfigured
-        ? postureCaption(defenseCurrent.pairCount, data.defenseDelta, windowLabel)
-        : 'not configured',
-      title: POSTURE_HELP,
+      sub: data.analyticsConfigured ? defenseNote.caption : 'not configured',
+      title: defenseNote.help,
       icon: ShieldAlert,
       to: '/analytics',
       tone: isLowSample(defenseCurrent.pairCount)

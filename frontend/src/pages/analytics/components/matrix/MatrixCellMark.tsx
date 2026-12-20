@@ -36,6 +36,14 @@ function Gauge({ ratio, className }: { ratio: MatrixRatio; className?: string })
   );
 }
 
+/**
+ * The corner dot of a result that reads as it does because a person confirmed a reading's proposal.
+ * The same dot in every form, the legend's too; the mark's name says it in words.
+ */
+export function ConfirmedDot({ className }: { className?: string }) {
+  return <span aria-hidden="true" data-testid="confirmed-dot" className={cn('block h-[5px] w-[5px] rounded-full bg-foreground', className)} />;
+}
+
 interface MatrixCellMarkProps {
   form: MarkForm;
   /** What the mark stands for in its row: the hostname in a row of one test, the test's name in a row of one host. */
@@ -89,7 +97,8 @@ export function MatrixCellMark({ form, subject, cell, open, onToggle, row, col, 
     title: label,
     onClick: onToggle,
   };
-  const focus = 'outline-offset-1 hover:outline hover:outline-1 hover:outline-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent';
+  const focus = 'relative outline-offset-1 hover:outline hover:outline-1 hover:outline-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent';
+  const dot = cell.confirmed ? <ConfirmedDot className={cn('absolute', form === 'squares' ? '-right-px -top-px' : 'right-[3px] top-[3px]')} /> : null;
   const opened = open && 'outline outline-2 outline-accent';
 
   if (form === 'squares') {
@@ -98,7 +107,7 @@ export function MatrixCellMark({ form, subject, cell, open, onToggle, row, col, 
         <Gauge ratio={cell.ratio} className="h-full rounded-none" />
       </button>
     ) : (
-      <button {...shared} className={cn(SHAPE.squares, MARK_BG[meta?.tone ?? 'muted'], focus, opened)} />
+      <button {...shared} className={cn(SHAPE.squares, MARK_BG[meta?.tone ?? 'muted'], focus, opened)}>{dot}</button>
     );
   }
 
@@ -123,6 +132,7 @@ export function MatrixCellMark({ form, subject, cell, open, onToggle, row, col, 
     return (
       <button {...shared} className={cn(SHAPE.small, 'grid place-items-center text-[12px] font-bold', tone, focus, opened)}>
         <span aria-hidden="true">{meta?.glyph}</span>
+        {dot}
       </button>
     );
   }
@@ -136,6 +146,7 @@ export function MatrixCellMark({ form, subject, cell, open, onToggle, row, col, 
           <span key={i} data-testid="earlier-dot" data-verdict={verdict} className={cn('h-1.5 w-1.5 rounded-full', MARK_BG[VERDICT_META[verdict].tone])} />
         ))}
       </span>
+      {dot}
     </button>
   );
 }

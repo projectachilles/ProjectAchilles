@@ -1,15 +1,56 @@
 // Helpers over the report's runs, shared by the test pages, the execution log
 // and the run-strip appendix.
-import type { OutcomeCounts, ReportAlert, ReportRun, ReportRunStage, ReportStage, ReportTest } from '@/services/api/reports';
+import type { ExecutionReport, OutcomeCounts, ReportAlert, ReportRun, ReportRunStage, ReportStage, ReportTest } from '@/services/api/reports';
 import { agentKillNote, killVendorLabel } from '../../components/executions/stageVerdict';
 import { timeOf, truncate } from './format';
 import { emptyCounts } from './outcomes';
-import { findEdrVendor } from '@/lib/edrVendors';
+import { CONFIRMED_MARK, findEdrVendor, type ConfirmedCount } from '@/lib/edrVendors';
 import { VERSION_STATE_LABEL } from '../../components/executions/versionLabels';
 import { isConfirmedPrevention } from '../../utils/prevention';
 
+/** Stages named in a run's "confirmed by a person" line before "+N more". */
+const CONFIRMED_STAGES_SHOWN = 6;
+/** The sign beside one stage's mark where there is no room for the words; a caption under the table spells it out. */
+export const CONFIRMED_SIGN = '†';
+
+/** What the "confirmed by a person" line needs of a stage. */
+export interface ConfirmableStage {
+  confirmed?: string;
+  order?: number;
+  controlId?: string | null;
+}
+
 /** Longest stage name printed beside a stage label in an alert row. */
 const STAGE_NAME_MAX = 34;
+
+/**
+ * The line under a run's stages that names the ones a person's confirmation decided: "S3 confirmed by a
+ * person", or the words alone for a test of one result. Null when the run has none. A stage is numbered
+ * as the test's kill-chain chevrons and per-stage columns number it (`testStages`, by control id): a
+ * run's own order counts only the stages the report fetched for that run, which a filtered report can
+ * make fewer than the test's.
+ */
+export function confirmedStagesText(stages: ConfirmableStage[], testStages?: ReadonlyArray<{ controlId: string | null; order: number }>): string | null {
+  const marked = stages.filter((s) => s.confirmed);
+  if (marked.length === 0) return null;
+  const staged = marked.filter((s) => s.controlId != null && s.order !== undefined);
+  if (staged.length === 0) return CONFIRMED_MARK;
+  const orderOf = (s: ConfirmableStage) => testStages?.find((t) => t.controlId === s.controlId)?.order ?? s.order;
+  const shown = staged.slice(0, CONFIRMED_STAGES_SHOWN).map((s) => `S${orderOf(s)}`).join(', ');
+  const more = staged.length - CONFIRMED_STAGES_SHOWN;
+  return `${shown}${more > 0 ? ` +${more} more` : ''} ${CONFIRMED_MARK}`;
+}
+
+/**
+ * Whether the Method page has to explain confirmations: the count of overrides in effect on the
+ * results in scope, null when only a marked stage says one is there, undefined when nothing does
+ * (every report of a server that confirms nothing).
+ */
+export function confirmedBasis(report: Pick<ExecutionReport, 'totals' | 'runs'>): ConfirmedCount | null | undefined {
+  const count = report.totals.confirmed;
+  if (count && count.overrides > 0) return count;
+  return report.runs.some((r) => r.stages.some((s) => s.confirmed)) ? null : undefined;
+}
 
 export function countStages(stages: ReportRunStage[]): OutcomeCounts {
   const c = emptyCounts();

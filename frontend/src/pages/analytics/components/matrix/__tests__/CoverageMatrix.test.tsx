@@ -133,6 +133,56 @@ describe('rows', () => {
   });
 });
 
+describe('a result a person confirmed', () => {
+  /** Three hosts: a confirmed protected, a confirmed (lowered) unprotected, and one the rules alone decided. */
+  const CONFIRMED = response({
+    tests: [row({
+      key: 'c1', testUuid: 'c1', name: 'Chain A', kind: 'chain', counts: counts({ protected: 2, unprotected: 1 }),
+      cells: [
+        { i: 0, verdict: 'protected', at: at(1), confirmed: true },
+        { i: 1, verdict: 'unprotected', at: at(2), confirmed: true },
+        { i: 2, verdict: 'protected', at: at(3) },
+      ],
+    })],
+  });
+  const marksOf = () => within(rowOf('Chain A')).getAllByTestId('matrix-mark');
+  const dotted = () => marksOf().map((m) => within(m).queryByTestId('confirmed-dot') !== null);
+
+  it('carries a dot and says so in its name; the legend explains the dot', async () => {
+    getCoverageMatrix.mockResolvedValue(CONFIRMED);
+    setup();
+    await screen.findByRole('heading', { name: 'Chain A' });
+
+    expect(dotted()).toEqual([true, true, false]);
+    expect(marksOf().map((m) => m.getAttribute('aria-label'))).toEqual([
+      'HOST-01: protected (confirmed by a person), 1 day ago',
+      'HOST-02: unprotected (confirmed by a person), 2 days ago',
+      'HOST-03: protected, 3 days ago',
+    ]);
+    const legend = within(screen.getByRole('list', { name: 'States' })).getByTestId('legend-confirmed');
+    expect(legend).toHaveTextContent('confirmed by a person');
+    expect(within(legend).getByTestId('confirmed-dot')).toBeInTheDocument();
+  });
+
+  it('keeps the dot in the smaller forms', async () => {
+    for (const hostCount of [30, 100]) {
+      const hosts = hostsOf(hostCount);
+      getCoverageMatrix.mockResolvedValue(response({ hosts, tests: CONFIRMED.tests }));
+      const view = setup();
+      await screen.findByRole('heading', { name: 'Chain A' });
+      expect(dotted().slice(0, 3)).toEqual([true, true, false]);
+      view.unmount();
+    }
+  });
+
+  it('has no dot and no legend entry where no result is confirmed', async () => {
+    setup();
+    await screen.findByRole('heading', { name: 'Chain A' });
+    expect(screen.queryByTestId('confirmed-dot')).toBeNull();
+    expect(screen.queryByTestId('legend-confirmed')).toBeNull();
+  });
+});
+
 describe('forms', () => {
   it('3 hosts in 900 px are tiles: glyph, age, earlier results, hostnames above', async () => {
     setup();

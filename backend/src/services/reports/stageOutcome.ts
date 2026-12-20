@@ -12,7 +12,7 @@
 // Its twin is frontend/src/pages/analytics/components/executions/__tests__/classifyExecution.test.ts.
 
 import type { OutcomeCounts, StageOutcome } from '../../types/reports.js';
-import { CONFIRMED_SOURCE, edrFlagField, edrOwnDetectedClause, evidenceSourceKeys, hasOwnEdrDetection, setAside, unlessSetAside } from '../outcomes/vendors.js';
+import { CONFIRMED_SOURCE, EDR_VENDOR_KEYS, edrFlagField, edrOwnDetectedClause, evidenceSourceKeys, setAside, unlessSetAside } from '../outcomes/vendors.js';
 import type { EdrGroupRollup, EvidenceSourceKey } from '../outcomes/vendors.js';
 
 export const STAGE_OUTCOMES: readonly StageOutcome[] = [
@@ -64,19 +64,33 @@ export function evidenceSetAside(source: Record<string, unknown>, what: 'detecti
   return setAside((field) => getSourceField(source, field) === true, what);
 }
 
+/**
+ * Whose evidence a classification counts, and whether evidence a person set
+ * aside is left out. `classifyStage` reads every source and honours a
+ * set-aside; the two other readings exist only so `confirmedChange` can say
+ * that a person's confirmation is why a result reads as it does.
+ */
+interface Weighing { sources: readonly EvidenceSourceKey[]; setAside: boolean }
+
+const asideOn = (source: Record<string, unknown>, w: Weighing, what: 'detection' | 'prevention'): boolean =>
+  w.setAside && evidenceSetAside(source, what);
+
 /** This stage's own EDR detection flag is set (stage-level, never bundle-level `*_detected`). */
-function stageDetected(source: Record<string, unknown>): boolean {
-  if (evidenceSetAside(source, 'detection')) return false;
-  return evidenceSourceKeys().some((v) => flag(source, `${v}_stage_detected`));
+function stageDetected(source: Record<string, unknown>, w: Weighing): boolean {
+  if (asideOn(source, w, 'detection')) return false;
+  return w.sources.some((v) => flag(source, `${v}_stage_detected`));
 }
 
 /**
- * The doc's own EDR detection (hasOwnEdrDetection): its stage flag, or on a
- * standalone test the test-level flag, which names that test alone. The
- * Defense Score and campaign verdicts read a standalone test's alert the same way.
+ * The doc's own EDR detection (the rule of `hasOwnEdrDetection`): its stage
+ * flag, or on a standalone test the test-level flag, which names that test
+ * alone. The Defense Score and campaign verdicts read a standalone test's
+ * alert the same way.
  */
-function ownDetected(source: Record<string, unknown>): boolean {
-  return hasOwnEdrDetection((field) => getSourceField(source, field) === true);
+function ownDetected(source: Record<string, unknown>, w: Weighing): boolean {
+  if (asideOn(source, w, 'detection')) return false;
+  const bundleControl = getSourceField(source, 'f0rtika.is_bundle_control') === true;
+  return w.sources.some((v) => flag(source, `${v}_stage_detected`) || (!bundleControl && flag(source, `${v}_detected`)));
 }
 
 /**
@@ -93,8 +107,9 @@ function vendorStagePrevented(source: Record<string, unknown>, v: EvidenceSource
   return flag(source, `${v}_stage_detected`) && confirmedAction(source, `${v}_prevention_action`);
 }
 
-function stagePrevented(source: Record<string, unknown>): boolean {
-  return evidenceSourceKeys().some((v) => vendorStagePrevented(source, v));
+function stagePrevented(source: Record<string, unknown>, w: Weighing): boolean {
+  if (asideOn(source, w, 'prevention')) return false;
+  return w.sources.some((v) => vendorStagePrevented(source, v, false));
 }
 
 /**
@@ -139,6 +154,32 @@ export function rollupEdrFlags(memberSources: Array<Record<string, unknown>>): E
 
 /** Classify one stage or standalone-test result exactly like the console's ExecResultLabel. */
 export function classifyStage(source: Record<string, unknown>): StageOutcome {
+  return classifyWith(source, { sources: evidenceSourceKeys(), setAside: true });
+}
+
+/**
+ * What a person's confirmation changed on one result, or null: the outcome
+ * the EDRs' own evidence alone gives is another one. `prevented` / `detected`:
+ * the person confirmed evidence the rules did not have. `not_prevented` /
+ * `not_detected`: the person set an EDR's prevention, or all of the EDRs'
+ * evidence, aside, and the outcome is lower than the flags as they are would
+ * give. The twin of the console's `confirmedOutcome` (shared.tsx): every
+ * place that words such a result says it was confirmed by a person. Always
+ * null while confirming is off (no confirmed source, nothing set aside).
+ */
+export type ConfirmedChange = 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
+
+export function confirmedChange(source: Record<string, unknown>): ConfirmedChange | null {
+  const sources = evidenceSourceKeys();
+  const outcome = classifyWith(source, { sources, setAside: true });
+  const aside: ConfirmedChange | null = evidenceSetAside(source, 'detection') ? 'not_detected'
+    : evidenceSetAside(source, 'prevention') ? 'not_prevented' : null;
+  if (aside && classifyWith(source, { sources, setAside: false }) !== outcome) return aside;
+  if (outcome !== 'prevented' && outcome !== 'detected') return null;
+  return classifyWith(source, { sources: EDR_VENDOR_KEYS, setAside: true }) === outcome ? null : outcome;
+}
+
+function classifyWith(source: Record<string, unknown>, w: Weighing): StageOutcome {
   const code = exitCodeOf(source);
   const isBundle = getSourceField(source, 'f0rtika.is_bundle_control') === true;
   if (isBundle && code === 0 && (getSourceField(source, 'f0rtika.skipped') === true || getSourceField(source, 'f0rtika.category') !== 'cyber-hygiene')) return 'skipped';
@@ -151,8 +192,8 @@ export function classifyStage(source: Record<string, unknown>): StageOutcome {
     // missing code or exit 0 (ran to completion) is never an EDR block, so it
     // never upgrades. No evidence ⇒ inconclusive, unchanged.
     if (code !== undefined && code !== 0) {
-      if (stagePrevented(source)) return 'prevented';
-      if (stageDetected(source)) return 'detected';
+      if (stagePrevented(source, w)) return 'prevented';
+      if (stageDetected(source, w)) return 'detected';
     }
     return 'inconclusive';
   }
@@ -160,7 +201,7 @@ export function classifyStage(source: Record<string, unknown>): StageOutcome {
   // Exit 101: the stage ran to completion. An EDR action recorded on it (a
   // block flag, a quarantine) landed after the fact, so it is never Prevented:
   // Detected when this doc's own detection flag is set, else Unprotected.
-  if (ownDetected(source)) return 'detected';
+  if (ownDetected(source, w)) return 'detected';
   return 'unprotected';
 }
 
@@ -242,6 +283,29 @@ const ERROR_CODED: Clause = {
 export const EDR_PREVENTED_ERROR_STAGE: Clause = {
   bool: { filter: [ERROR_CODED, STAGE_PREVENTION_SIGNAL] },
 };
+
+/**
+ * The results the EDRs' own evidence alone would score: a conclusive code, or
+ * an error-coded stage an EDR's stage alert stopped, with no confirmation
+ * counted and nothing set aside. Where this and the scored-results filter
+ * disagree about a result, a person's confirmation is why: a stage confirmed
+ * as stopped is scored by the rules alone (and brings the EDRs' run-wide flags
+ * into the scored results with it), an EDR's stop that was set aside by the
+ * EDRs alone. Only for a mark, never for an outcome. Always asked as a clause:
+ * an EDR's action is a text field on older indices, which Elasticsearch
+ * matches in a query and refuses to read back per result.
+ */
+export function scoredByVendorsAloneClause(): Clause {
+  return {
+    bool: {
+      should: [
+        { terms: { 'event.ERROR': CONCLUSIVE_EXIT_CODES } },
+        { bool: { filter: [ERROR_CODED, { bool: { should: EDR_VENDOR_KEYS.map(stagePreventionClause), minimum_should_match: 1 } }] } },
+      ],
+      minimum_should_match: 1,
+    },
+  };
+}
 
 /** ownDetected() in ES: the stage flag, or a standalone test's test-level flag. */
 const OWN_DETECTED: Clause = edrOwnDetectedClause() as Clause;

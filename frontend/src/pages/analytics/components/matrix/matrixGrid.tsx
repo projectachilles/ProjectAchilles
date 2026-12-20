@@ -4,6 +4,8 @@ import { MARK_BG, MARK_TEXT } from '@/components/shared/marks/markTone';
 import type { MatrixVerdict } from '@/services/api/analytics';
 import { stripColumns } from './MatrixRow';
 import { VERDICT_META, type MatrixForm } from './matrixModel';
+import { ConfirmedDot } from './MatrixCellMark';
+import { CONFIRMED_MARK } from '@/lib/edrVendors';
 
 /**
  * What rows of tests and rows of hosts share: one Tab stop with arrow keys,
@@ -117,8 +119,11 @@ export function ColumnHeader({ columns, form, testId, mono = false, long = false
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 const LEGEND: MatrixVerdict[] = ['protected', 'detected', 'unprotected', 'no_verdict', 'risk_accepted'];
 
-/** How much the matrix holds, and what each glyph means. */
-export function MatrixSummary({ hostCount, testCount, windowLabel }: { hostCount: number; testCount: number; windowLabel: string }) {
+/**
+ * How much the matrix holds, and what each glyph means. `confirmed`: some mark shown has the dot of a
+ * result a person confirmed, so the legend explains the dot (and only then).
+ */
+export function MatrixSummary({ hostCount, testCount, windowLabel, confirmed = false }: { hostCount: number; testCount: number; windowLabel: string; confirmed?: boolean }) {
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
       <p className="text-[13px] text-muted">
@@ -135,6 +140,12 @@ export function MatrixSummary({ hostCount, testCount, windowLabel }: { hostCount
           <span aria-hidden="true" className={cn('h-2.5 w-2.5 rounded-[2px]', MARK_BG.hollow)} />
           never run
         </li>
+        {confirmed && (
+          <li data-testid="legend-confirmed" className="inline-flex items-center gap-1">
+            <ConfirmedDot />
+            {CONFIRMED_MARK}
+          </li>
+        )}
       </ul>
     </div>
   );

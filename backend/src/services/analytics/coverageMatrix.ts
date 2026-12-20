@@ -51,6 +51,8 @@ interface ModelCell {
   ratio?: MatrixRatio;
   atMs: number;
   earlier?: MatrixVerdict[];
+  /** The result shown reads as it does by a person's confirmation (the run's `confirmed`). */
+  confirmed?: true;
 }
 
 /** The whole matrix; testsView and hostsView cut a response out of it. */
@@ -242,10 +244,16 @@ function cellOf(slot: Slot, history: Map<string, MatrixRun[]>): ModelCell {
       earlier.push(VERDICT_OF[classifyPairOutcome(r)]);
       if (earlier.length === MATRIX_EARLIER_RUNS) break;
     }
-    return { verdict: VERDICT_OF[classifyPairOutcome(shown.run)], atMs: shown.run.ts, ...(earlier.length > 0 ? { earlier } : {}) };
+    return {
+      verdict: VERDICT_OF[classifyPairOutcome(shown.run)],
+      atMs: shown.run.ts,
+      ...(earlier.length > 0 ? { earlier } : {}),
+      ...(shown.run.confirmed ? { confirmed: true as const } : {}),
+    };
   }
   const ran = newest(slot.others.filter((e) => e.state === 'noVerdict'));
-  if (ran) return { verdict: 'no_verdict', atMs: ran.run.ts };
+  // No verdict because a person set aside the EDR's stop of its one scored stage: said on the cell too.
+  if (ran) return { verdict: 'no_verdict', atMs: ran.run.ts, ...(ran.run.confirmed ? { confirmed: true as const } : {}) };
   return { verdict: 'risk_accepted', atMs: newest(slot.others)!.run.ts };
 }
 
@@ -313,6 +321,7 @@ function toCell(i: number, cell: ModelCell): MatrixCell {
     ...(cell.ratio ? { ratio: cell.ratio } : {}),
     at: new Date(cell.atMs).toISOString(),
     ...(cell.earlier ? { earlier: cell.earlier } : {}),
+    ...(cell.confirmed ? { confirmed: true as const } : {}),
   };
 }
 

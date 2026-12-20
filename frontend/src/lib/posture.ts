@@ -1,8 +1,22 @@
 /** Helpers for the "latest result per test x endpoint" posture Defense Score. */
+import { CONFIRMED_MARK, confirmedCountText, type ConfirmedCount } from './edrVendors';
 
 export const MIN_POSTURE_PAIRS = 10;
 export const POSTURE_HELP =
   'Share of test × endpoint pairs whose most recent result in the selected window was blocked or detected.';
+
+/**
+ * A score tile's caption and help text when confirmed overrides are in effect on the period's
+ * results: the caption gains their number, the help says what that means. With none, both are
+ * returned as given.
+ */
+export function withConfirmedNote(caption: string, help: string, confirmed: ConfirmedCount | null | undefined): { caption: string; help: string } {
+  if (!confirmed || confirmed.overrides <= 0) return { caption, help };
+  return {
+    caption: `${caption} · ${confirmed.overrides.toLocaleString('en-US')} ${CONFIRMED_MARK}`,
+    help: `${help}\n${confirmedCountText(confirmed)}. Analytics → Proposals lists them.`,
+  };
+}
 
 export function isLowSample(pairCount: number | null | undefined): boolean {
   return pairCount == null || pairCount < MIN_POSTURE_PAIRS;

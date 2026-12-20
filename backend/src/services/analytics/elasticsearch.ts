@@ -5,7 +5,7 @@ import { createEsClient } from './client.js';
 import { RiskAcceptanceService } from '../risk-acceptance/risk-acceptance.service.js';
 import { attackSimulationExclusions } from './attack-simulation-filter.js';
 import { NOT_STAGELESS } from './enrichment-eligibility.js';
-import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags } from '../reports/stageOutcome.js';
+import { EDR_PREVENTED_ERROR_STAGE, SKIPPED as SKIPPED_FILTER, rollupEdrFlags, scoredByVendorsAloneClause } from '../reports/stageOutcome.js';
 import { AppError, upstreamStatus } from '../../middleware/error.middleware.js';
 import { activityBuckets, bucketIndexOf } from './activityBuckets.js';
 import {
@@ -19,7 +19,7 @@ import {
 } from './posture.js';
 import type { OutcomeFilters, PairRun, PostureWindow } from './posture.js';
 import type { OutcomeRun } from './outcomeBreakdown.js';
-import { countPairOutcomes } from './outcomeBreakdown.js';
+import { countPairOutcomes, restsOnConfirmation } from './outcomeBreakdown.js';
 import { summarizeStageCoverage } from './stageCoverage.js';
 import { pairControlId, pairTestUuid } from './pairKeys.js';
 import { buildCoverageModel, hostsView, testsView } from './coverageMatrix.js';
@@ -37,11 +37,18 @@ import {
   edrPreventionFields,
   hasEdrPrevention,
   hasOwnEdrDetection,
+  hasOwnVendorDetection,
+  hasVendorPrevention,
   setAsideFields,
+  setAsideOnVendorEvidenceClause,
+  vendorDetectedTerms,
+  vendorPreventedTerms,
   CONFIRMED_SOURCE,
 } from '../outcomes/vendors.js';
 import type { EdrResultFlags } from '../outcomes/vendors.js';
 import { confirmationAvailable } from '../readings/config.js';
+import { overridesInEffectAggs, overridesInEffectOf } from '../readings/confirmedFields.js';
+import type { OverridesInEffect } from '../readings/confirmedFields.js';
 import type {
   ExecutionActivityResponse,
   ExecutionsActivityResponse,
@@ -1519,8 +1526,30 @@ export class ElasticsearchService {
       'event.ERROR',
       'f0rtika.error_name',
     ].map(field => ({ field }));
+    // Whether the result shown is a scored one, by the rules and on the EDRs' own evidence alone, to mark a
+    // result that rests on a person's confirmation. Asked as clauses (the time of the pair's latest result
+    // that matches), never worked out from fields read per result: an EDR's action is a text field on older
+    // indices, which Elasticsearch matches and refuses to read back. Not asked for while confirming is off,
+    // so the request is then what it was.
+    const matchTime = (clause: unknown) => ({
+      filter: clause,
+      aggs: {
+        latest: { top_metrics: { metrics: [{ field: 'routing.event_time' }], sort: { 'routing.event_time': 'desc' } } },
+        ...(firstOfDay ? { earliest: { top_metrics: { metrics: [{ field: 'routing.event_time' }], sort: { 'routing.event_time': 'asc' } } } } : {}),
+      },
+    });
+    const scoringAggs = confirmationAvailable()
+      ? { scored_by_rules: matchTime(this.buildConclusiveResultsFilter()), scored_by_edrs: matchTime(scoredByVendorsAloneClause()) }
+      : {};
+    /** Whether the result at `ts` matches the clause of `agg`: the matching result nearest that end of the bucket is it. */
+    const matchesAt = (agg: any, end: 'latest' | 'earliest', ts: number): boolean => {
+      const top = agg?.[end]?.top?.[0];
+      return top !== undefined && parseEsTime(top.metrics?.['routing.event_time'] ?? top.sort?.[0]) === ts;
+    };
     /** The run of one top_metrics hit; null when it has none or no usable time. */
-    const runOf = (top: any, oid: unknown, testUuid: string, hostname: string): MatrixRun | null => {
+    const runOf = (b: any, end: 'latest' | 'earliest', testUuid: string, hostname: string): MatrixRun | null => {
+      const top = b[end]?.top?.[0];
+      const oid = b.key.oid;
       if (!top) return null;
       const m = top.metrics ?? {};
       const ts = parseEsTime(m['routing.event_time'] ?? top.sort?.[0]);
@@ -1529,21 +1558,32 @@ export class ElasticsearchService {
       const code = m['event.ERROR'] == null ? Number.NaN : Number(m['event.ERROR']);
       const codes = Number.isFinite(code) ? [code] : [];
       const isProtected = esBool(m['f0rtika.is_protected']);
-      return {
+      const flagOf = (f: string): boolean => esBool(m[f]);
+      const run: MatrixRun = {
         pairKey: `${oid ?? ''}|${testUuid}|${hostname}`,
         ts,
         // Each doc is its own pair here (per-stage in all-stages mode), so it
         // needs its own evidence: a bundle stage is never credited for an
         // alert that named a sibling stage (edrOwnDetectedClause).
-        protected: isProtected || hasOwnEdrDetection((f) => esBool(m[f])),
+        protected: isProtected || hasOwnEdrDetection(flagOf),
         strictProtected: isProtected,
-        edrPrevented: hasEdrPrevention((f) => esBool(m[f])),
+        edrPrevented: hasEdrPrevention(flagOf),
         errorCodes: codes,
         errorNames: errorNamesFor(codes, typeof m['f0rtika.error_name'] === 'string' ? [m['f0rtika.error_name']] : []),
         hostname,
         testName: '',
         techniques: [],
       };
+      if (b.scored_by_rules) {
+        // A result the rules and the EDRs alone disagree on scoring rests on a confirmation whatever its
+        // flags say: a stage a person confirmed as stopped is scored by the rules alone and brings the EDRs'
+        // run-wide flags with it; an EDR's stop that was set aside is scored by the EDRs alone. Else only a
+        // scored result has an outcome to compare; the vendors' own flags are among the fields above.
+        const byRules = matchesAt(b.scored_by_rules, end, ts);
+        if (byRules !== matchesAt(b.scored_by_edrs, end, ts)
+          || (byRules && restsOnConfirmation(run, { detected: hasOwnVendorDetection(flagOf), prevented: hasVendorPrevention(flagOf) }))) run.confirmed = true;
+      }
+      return run;
     };
     await this.paginateComposite(
       filters,
@@ -1559,17 +1599,18 @@ export class ElasticsearchService {
         latest: { top_metrics: { metrics, sort: { 'routing.event_time': 'desc' } } },
         // Only when asked, so every other request body stays as it was.
         ...(firstOfDay ? { earliest: { top_metrics: { metrics, sort: { 'routing.event_time': 'asc' } } } } : {}),
+        ...scoringAggs,
       },
       (b) => {
         const testUuid = String(b.key.test);
         const hostname = String(b.key.host);
-        const latest = runOf(b.latest?.top?.[0], b.key.oid, testUuid, hostname);
+        const latest = runOf(b, 'latest', testUuid, hostname);
         if (!latest) return;
         runs.push(latest);
         uuidOf.push(testUuid);
         if (!firstOfDay) return;
         // The day's first result, unless it is the latest one (or shares its time).
-        const first = runOf(b.earliest?.top?.[0], b.key.oid, testUuid, hostname);
+        const first = runOf(b, 'earliest', testUuid, hostname);
         if (first && first.ts < latest.ts) {
           runs.push(first);
           uuidOf.push(testUuid);
@@ -1708,6 +1749,38 @@ export class ElasticsearchService {
         edr_terminated: { filter: { term: { 'f0rtika.edr_terminated': true } } },
         // Stage coverage: a launch block has no stages either.
         edr_launch_blocked: { filter: { term: { 'f0rtika.edr_launch_blocked': true } } },
+        // What the EDRs alone report (`combined` and `prevented` with no confirmation counted and nothing
+        // set aside), to mark a run whose outcome rests on a person's confirmation. Asked over the results the
+        // EDRs alone would score: a stage a person confirmed as stopped is scored through the confirmation, and
+        // would bring the EDRs' run-wide flags with it. Not asked for while confirming is off, so the request
+        // is then what it was.
+        ...(confirmationAvailable() ? {
+          combined_edr: {
+            filter: {
+              bool: {
+                filter: [scoredByVendorsAloneClause()],
+                should: [{ term: { 'f0rtika.is_protected': true } }, ...vendorDetectedTerms()],
+                minimum_should_match: 1,
+              },
+            },
+          },
+          prevented_edr: {
+            filter: {
+              bool: {
+                filter: [
+                  scoredByVendorsAloneClause(),
+                  { bool: { should: vendorDetectedTerms(), minimum_should_match: 1 } },
+                  { bool: { should: vendorPreventedTerms(), minimum_should_match: 1 } },
+                ],
+              },
+            },
+          },
+          set_aside_edr: { filter: setAsideOnVendorEvidenceClause() },
+          // Which kind of run this is (this fetch also reads the runs with no scored result), and whether a
+          // lowering is why it has none: a stage the EDRs alone would score that the rules no longer do.
+          scored_by_rules: { filter: this.buildConclusiveResultsFilter() },
+          lowered_out: { filter: { bool: { filter: [scoredByVendorsAloneClause()], must_not: [this.buildConclusiveResultsFilter()] } } },
+        } : {}),
       },
       (b) => {
         const ts = parseEsTime(b.key?.ts);
@@ -1743,6 +1816,22 @@ export class ElasticsearchService {
           blockedCount: (Number(b.strict?.doc_count) || 0) + (Number(b.edr_stopped?.doc_count) || 0),
           detectedCount: Number(b.alerted_stages?.doc_count) || 0,
         };
+        if (b.combined_edr) {
+          // Every caller's results are all scored or all unscored (the score's fetches, and the one for runs
+          // with no verdict). A bucket that mixed the two would compare `combined`, which counts an unscored
+          // stage's alert, with `combined_edr`, which does not: do not call this without one of those filters.
+          // A scored run: never one the test itself saw blocked (nothing a person confirms reaches that). A
+          // lowering can take a stage out of the scored results, and with it the evidence that was set aside:
+          // then the outcomes compare equal, and the set-aside on the run's other stages is what says it.
+          // A run with no scored result has no outcome to compare: only a lowering that left it with none.
+          const rests = (b.scored_by_rules?.doc_count ?? 0) > 0
+            ? !run.strictProtected && ((b.set_aside_edr?.doc_count ?? 0) > 0 || restsOnConfirmation(run, {
+              detected: (b.combined_edr.doc_count ?? 0) > 0,
+              prevented: (b.prevented_edr?.doc_count ?? 0) > 0,
+            }))
+            : (b.lowered_out?.doc_count ?? 0) > 0;
+          if (rests) run.confirmed = true;
+        }
         if (opts.latestOnly) {
           const cur = latest.get(run.pairKey);
           if (cur === undefined || run.ts >= cur.run.ts) latest.set(run.pairKey, { run, bundleId });
@@ -2263,6 +2352,41 @@ export class ElasticsearchService {
     const { window, runs } = await this.latestPostureFor(scope, 'score');
     const summary = summarizePairs(latestPairsAsOf(runs, window.toMs, window.freshnessMs));
     return { score: summary.score, pairCount: summary.pairCount, windowLabel: window.label };
+  }
+
+  /**
+   * Confirmed overrides in effect on the results of the period and filters
+   * given (run readings): for the views that show a score, so they can say a
+   * person's judgment is in it. A count beside the score, never part of it.
+   * null when none is in effect; while confirming is off, null without a request.
+   */
+  async getOverridesInEffect(params: AnalyticsQueryParams & Partial<ExtendedAnalyticsQueryParams>): Promise<OverridesInEffect | null> {
+    const aggs = overridesInEffectAggs();
+    if (Object.keys(aggs).length === 0) return null;
+    const response = await this.client.search({
+      index: this.settings.indexPattern,
+      size: 0,
+      query: { bool: { filter: this.overridesInEffectFilters(params) } },
+      aggs,
+    } as any);
+    return overridesInEffectOf(response.aggregations);
+  }
+
+  /**
+   * The results the count of overrides is taken over: the ones the score of the same request reads. On the
+   * latest basis that is the score's own period (held to a year before its end, so "All time" counts what
+   * the score can show) and the filter bar without the outcome filters, which that score applies to each
+   * pair after its latest result is picked and no search over results can repeat.
+   */
+  private overridesInEffectFilters(params: AnalyticsQueryParams & Partial<ExtendedAnalyticsQueryParams>): any[] {
+    if (params.basis !== 'latest') return this.buildExtendedFilters(params);
+    const window = this.resolveLatestWindow(params);
+    return [
+      this.buildTestDataFilter(),
+      { range: { 'routing.event_time': { gte: new Date(window.fromMs).toISOString(), lte: new Date(window.toMs).toISOString() } } },
+      ...this.withOrgFilter([], params.org),
+      ...this.buildFilterBarClauses(params, { excludeOutcome: true }),
+    ];
   }
 
   /** Defense Score, basis=latest. Same snapshot and calculation as the trend's last point. */

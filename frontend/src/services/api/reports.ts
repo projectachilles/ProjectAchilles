@@ -1,6 +1,6 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { ExtendedFilterParams, ResultVersionState, StageCoverageResponse } from './analytics';
-import type { EdrVendorKey } from '@/lib/edrVendors';
+import type { ConfirmedCount, EdrVendorKey } from '@/lib/edrVendors';
 
 // ─── SB-PC-2026-001 compliance report ─────────────────────────────
 
@@ -164,6 +164,8 @@ export interface ReportTotals {
   actors: number;
   outcomes: OutcomeCounts;
   highImpactUnprotected: number;
+  /** Confirmed overrides in effect on the results in scope. Absent when none is. */
+  confirmed?: ConfirmedCount;
 }
 
 export interface ReportDefenseScore {
@@ -275,6 +277,11 @@ export interface ReportRunStage {
   techniques?: string[];
   tactics?: string[];
   highImpact: boolean;
+  /**
+   * The stage reads as it does because a person confirmed a reading's proposal: what the
+   * confirmation added (`prevented`, `detected`) or set aside (`not_prevented`, `not_detected`).
+   */
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 
 export interface ReportAlert {

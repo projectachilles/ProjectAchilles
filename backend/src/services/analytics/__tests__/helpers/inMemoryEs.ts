@@ -3,8 +3,8 @@
 // ─── In-memory ES ─────────────────────────────────────────────────
 // Covers the query DSL and aggregations the posture, executions-score and
 // chain-depth paths issue: term/terms/exists/range/bool queries; filter,
-// terms (field or the bundle-group script), composite, top_metrics and
-// top_hits aggregations. Docs are flat (dotted keys). One composite page
+// terms (field or the bundle-group script), composite, top_metrics,
+// top_hits and cardinality (of a field) aggregations. Docs are flat (dotted keys). One composite page
 // holds every bucket (no after_key), which ends paginateComposite.
 
 export type Doc = Record<string, unknown>;
@@ -111,6 +111,9 @@ function runAgg(def: any, docs: Doc[]): any {
   if (def.top_hits) {
     const hits = [...docs].sort(byTimeDesc).slice(0, def.top_hits.size).map(d => ({ _source: d }));
     return { hits: { hits } };
+  }
+  if (def.cardinality?.field) {
+    return { value: new Set(docs.flatMap(d => asArray(d[def.cardinality.field]))).size };
   }
   throw new Error(`unsupported aggregation: ${JSON.stringify(def)}`);
 }

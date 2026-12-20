@@ -10,6 +10,25 @@ function ledgerRow(label: string): HTMLElement {
 }
 
 describe('HeroMetricsCard (Defense ledger)', () => {
+  describe('"Confirmed by a person" row', () => {
+    it('says how many overrides are in effect on the window\'s results, and what that means on hover', () => {
+      render(<HeroMetricsCard defenseScore={80} pairCount={10} uniqueEndpoints={3} executedTests={4} confirmed={{ overrides: 3, setAside: 1 }} />);
+      const row = screen.getByTestId('score-confirmed');
+      expect(row).toHaveTextContent('Confirmed by a person');
+      expect(within(row).getByText('3 runs · 1 lowered')).toBeInTheDocument();
+      expect(row).toHaveAttribute('title', '3 runs in this period read as they do because a person confirmed a reading\'s proposal (1 lowered the result). Analytics → Proposals lists them.');
+    });
+
+    it('is not drawn at all when there is none', () => {
+      const { unmount } = render(<HeroMetricsCard defenseScore={80} pairCount={10} uniqueEndpoints={3} executedTests={4} />);
+      expect(screen.queryByTestId('score-confirmed')).toBeNull();
+      expect(screen.queryByText(/confirmed by a person/i)).toBeNull();
+      unmount();
+      render(<HeroMetricsCard defenseScore={80} pairCount={10} uniqueEndpoints={3} executedTests={4} confirmed={{ overrides: 0, setAside: 0 }} />);
+      expect(screen.queryByTestId('score-confirmed')).toBeNull();
+    });
+  });
+
   describe('"Inconclusive" row', () => {
     it('is the share of test x endpoint pairs with no conclusive result yet', () => {
       // 15 scored pairs + 4 pairs whose tests were blocked before they ran.

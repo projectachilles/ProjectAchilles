@@ -1,7 +1,10 @@
 import type { StageOutcome } from '@/services/api/reports';
 import { COUNTED_OUTCOMES, OUTCOME_LABEL, shapeOf } from '../lib/outcomes';
+import { confirmedStagesText, type ConfirmableStage } from '../lib/runs';
+import { CONFIRMED_MARK } from '@/lib/edrVendors';
 
-export interface GlyphDatum {
+/** `confirmed` (with the stage's `order` and `controlId`): a person's confirmation is why the stage reads as it does. */
+export interface GlyphDatum extends ConfirmableStage {
   outcome: StageOutcome;
   highImpact?: boolean;
 }
@@ -26,10 +29,14 @@ export function GlyphIcon({ outcome, highImpact, size = 9 }: GlyphDatum & { size
 /**
  * Up to `max` glyphs, then one count: "+44" for glyphs not drawn and, when the run has stages the
  * backend did not fetch, "(+10 not fetched)" (the run strip's wording). The count sits on its own line
- * under the glyphs, so only the glyph row sets the width of the cell it is in.
+ * under the glyphs, so only the glyph row sets the width of the cell it is in. Under that, the stages
+ * whose outcome a person's confirmation decided are named in words (all of the run's, drawn or not):
+ * a mark on an 8 px glyph would not survive print.
  */
-export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0 }: {
+export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0, testStages }: {
   stages: GlyphDatum[];
+  /** The test's stages, so a confirmed stage is numbered as the test numbers it. */
+  testStages?: ReadonlyArray<{ controlId: string | null; order: number }>;
   size?: number;
   gap?: number;
   max?: number;
@@ -41,16 +48,19 @@ export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0 }
     stages.length > max ? `+${(stages.length - max).toLocaleString('en-US')}` : '',
     notFetched > 0 ? `(+${notFetched.toLocaleString('en-US')} not fetched)` : '',
   ].filter(Boolean).join(' ');
+  const confirmed = confirmedStagesText(stages, testStages);
+  const nameOf = (s: GlyphDatum) => `${OUTCOME_LABEL[s.outcome]}${s.confirmed ? ` (${CONFIRMED_MARK})` : ''}`;
   return (
     <>
       <span className="rp-glyph-row">
-        <svg width={width} height={size} viewBox={`0 0 ${width} ${size}`} role="img" aria-label={shown.map((s) => OUTCOME_LABEL[s.outcome]).join(', ')}>
+        <svg width={width} height={size} viewBox={`0 0 ${width} ${size}`} role="img" aria-label={shown.map(nameOf).join(', ')}>
           {shown.map((s, i) => (
             <Glyph key={i} outcome={s.outcome} highImpact={s.highImpact} x={i * (size + gap)} y={0} size={size} />
           ))}
         </svg>
       </span>
       {more && <span className="rp-more">{more}</span>}
+      {confirmed && <span className="rp-confirmed" data-testid="rp-confirmed-stages">{confirmed}</span>}
     </>
   );
 }

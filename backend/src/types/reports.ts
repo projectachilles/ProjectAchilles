@@ -78,6 +78,12 @@ export interface ReportTotals {
   actors: number;
   outcomes: OutcomeCounts;
   highImpactUnprotected: number;
+  /**
+   * Confirmed overrides in effect on the results in scope (run readings: a person confirmed what a
+   * reading proposed, and the outcomes above count it). Absent when there is none. `setAside`: of
+   * those, the ones that set an EDR's evidence aside.
+   */
+  confirmed?: { overrides: number; setAside: number };
 }
 
 export interface ReportDefenseScore {
@@ -189,6 +195,12 @@ export interface ReportRunStage {
   techniques?: string[];
   tactics?: string[];
   highImpact: boolean;
+  /**
+   * Set when a person's confirmation is why the stage reads as it does: the EDRs' own evidence alone
+   * gives another outcome. `prevented` / `detected`: evidence a person confirmed. `not_prevented` /
+   * `not_detected`: evidence of an EDR a person set aside. The report marks such a stage.
+   */
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 
 export interface ReportAlert {

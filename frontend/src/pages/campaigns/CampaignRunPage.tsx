@@ -9,6 +9,7 @@ import { Spinner } from '@/components/shared/ui/Spinner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/shared/ui/Dialog';
 import { RunReading } from '@/components/readings/RunReading';
 import { useMarkGrid } from '@/pages/analytics/components/matrix/matrixGrid';
+import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import { campaignsApi, type CellState, type RunMatrix, type RunNotice } from '@/services/api/campaigns';
 import { summarizeTestVersion, versionHeader } from './testVersionSummary';
 
@@ -45,6 +46,15 @@ const STATE_CLASS: Record<CellState, string> = {
   not_run: 'bg-raised text-muted',
   na: 'bg-raised text-faint',
 };
+
+/**
+ * The sign after the state of a cell that reads as it does because a person confirmed a reading's
+ * proposal (the server says which). A character, so it prints with the cell; the line under the
+ * totals spells it out.
+ */
+const CONFIRMED_SIGN = '†';
+const stateText = (c: { state: CellState; confirmed?: string }) => (c.confirmed ? `${STATE_LABEL[c.state]} ${CONFIRMED_SIGN}` : STATE_LABEL[c.state]);
+const stateName = (c: { state: CellState; confirmed?: string }) => (c.confirmed ? `${STATE_LABEL[c.state]} (${CONFIRMED_MARK})` : STATE_LABEL[c.state]);
 
 const TERMINAL: CellState[] = ['protected', 'prevented', 'detected', 'unprotected', 'error', 'not_run'];
 /** Counted as protected, like the Defense Score. */
@@ -253,6 +263,7 @@ export default function CampaignRunPage() {
     : matrix.edr.sources.length > 0 ? `EDR results from ${matrix.edr.sources.join(' and ')}` : null;
   const asOfLocal = new Date(matrix.as_of).toLocaleString();
   const basis = versionBasis(matrix);
+  const anyConfirmed = Object.values(matrix.cells).some((row) => Object.values(row).some((c) => c.confirmed));
   const versionLine = (a: Axis) => a.version && (
     <span data-testid="test-version" className="block text-xs font-normal text-muted">{a.version.text}</span>
   );
@@ -309,7 +320,7 @@ export default function CampaignRunPage() {
                     {opens ? (
                       <button
                         type="button"
-                        aria-label={`${STATE_LABEL[cell.state]}: ${hostsAsRows ? c.label : r.label} on ${hostsAsRows ? r.label : c.label}`}
+                        aria-label={`${stateName(cell)}: ${hostsAsRows ? c.label : r.label} on ${hostsAsRows ? r.label : c.label}`}
                         data-matrix-mark
                         data-row={r.key}
                         data-col={c.key}
@@ -319,9 +330,9 @@ export default function CampaignRunPage() {
                         }}
                         className="block w-full cursor-pointer px-3 py-2 text-left hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
                       >
-                        {STATE_LABEL[cell.state]}
+                        {stateText(cell)}
                       </button>
-                    ) : STATE_LABEL[cell.state]}
+                    ) : stateText(cell)}
                   </td>
                 );
               })}
@@ -425,6 +436,11 @@ export default function CampaignRunPage() {
           <span className="basis-full text-xs text-faint">
             Prevented and Detected count as protected, as in the Defense Score. Hover a cell for the reason and each stage&apos;s result; select one for its detail (arrow keys move between them).
           </span>
+          {anyConfirmed && (
+            <span data-testid="confirmed-legend" className="basis-full text-xs text-muted">
+              {`${CONFIRMED_SIGN} ${CONFIRMED_MARK} from the run's reading, not by the rules alone.`}
+            </span>
+          )}
         </div>
 
         <div {...gridProps} className={`campaign-matrix-scroll max-h-[70vh] overflow-auto rounded-[10px] border border-border ${blocks.length > 1 ? 'print:hidden' : ''}`}>
@@ -455,6 +471,7 @@ export default function CampaignRunPage() {
                 <span data-testid="cell-detail-state" className={`rounded px-1.5 py-0.5 font-mono text-[11px] uppercase ${STATE_CLASS[shown.cell.state]}`}>
                   {STATE_LABEL[shown.cell.state]}
                 </span>
+                {shown.cell.confirmed && <span data-testid="cell-detail-confirmed" className="ml-2 text-[11px] text-muted">{CONFIRMED_MARK}</span>}
                 {shown.cell.reason && <p className="mt-2 text-xs text-muted">{shown.cell.reason}</p>}
                 {shown.cell.edr && <p className="mt-1 text-xs text-muted">{shown.cell.edr}</p>}
                 {shown.cell.stages.length > 0 && (

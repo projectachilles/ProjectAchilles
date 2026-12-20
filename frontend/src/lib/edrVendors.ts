@@ -105,6 +105,36 @@ export const EVIDENCE_SOURCE_KEYS: readonly EvidenceSourceKey[] = [...EDR_VENDOR
 export const CONFIRMED_MARK = 'confirmed by a person';
 
 /**
+ * How many confirmed overrides are in effect on the results of a period, as
+ * the server counts them (one per run, however many stages it has), and how
+ * many of those set an EDR's evidence aside. Absent from an answer when none is.
+ */
+export interface ConfirmedCount {
+  overrides: number;
+  setAside: number;
+}
+
+/**
+ * The count in words, for the places that show a number a confirmation can be
+ * in. It says "in this period", never "in this score": a run with a later
+ * result of the same test on the same endpoint is in the period and not in a
+ * latest-result score.
+ */
+/** The count as a figure beside its label: "2 runs", "2 runs · 1 lowered". */
+export function confirmedCountShort(count: ConfirmedCount): string {
+  const n = count.overrides;
+  const runs = `${n.toLocaleString('en-US')} ${n === 1 ? 'run' : 'runs'}`;
+  return count.setAside > 0 ? `${runs} · ${Math.min(count.setAside, n).toLocaleString('en-US')} lowered` : runs;
+}
+
+export function confirmedCountText(count: ConfirmedCount): string {
+  const n = count.overrides;
+  const runs = `${n.toLocaleString('en-US')} ${n === 1 ? 'run' : 'runs'} in this period ${n === 1 ? 'reads' : 'read'} as ${n === 1 ? 'it does' : 'they do'} because a person confirmed a reading's proposal`;
+  if (count.setAside <= 0) return runs;
+  return `${runs} (${count.setAside >= n ? (n === 1 ? 'it lowered the result' : 'all lowered the result') : `${count.setAside.toLocaleString('en-US')} lowered the result`})`;
+}
+
+/**
  * The per-source flags on a result row. `<key>_stage_prevented` is absent
  * (not false) on rows enriched before it existed. Only a vendor has a
  * prevention action.

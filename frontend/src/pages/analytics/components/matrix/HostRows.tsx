@@ -205,7 +205,12 @@ export function HostRows({ params, reloadToken, openPair, onOpenPair, renderPair
 
   return (
     <Card className="p-4" aria-busy={loading}>
-      <MatrixSummary hostCount={meta.hostCount} testCount={meta.testCount} windowLabel={meta.windowLabel} />
+      <MatrixSummary
+        hostCount={meta.hostCount}
+        testCount={meta.testCount}
+        windowLabel={meta.windowLabel}
+        confirmed={hosts.some((h) => [...h.byTest.values()].some((c) => c.confirmed))}
+      />
 
       {failure && <div className="mb-3">{failure}</div>}
       {outcomeFiltered && <p className="mb-3 text-[12px] text-faint">Outcome filters apply to the List view only.</p>}

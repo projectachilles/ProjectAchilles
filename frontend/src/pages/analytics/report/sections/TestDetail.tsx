@@ -1,13 +1,13 @@
 import type { ExecutionReport, ReportRun, ReportTest } from '@/services/api/reports';
 import { OUTCOME_LABEL, conclusive, defended, protectionRate } from '../lib/outcomes';
 import { fmtAlertCount, fmtCount, fmtDateTime, fmtLatency, fmtPct, fmtShortDate, fmtTime, plural, timeOf } from '../lib/format';
-import { alertActionText, alertStageText, vendorName } from '../lib/runs';
+import { CONFIRMED_SIGN, alertActionText, alertStageText, vendorName } from '../lib/runs';
 import { KillChainFlow } from '../diagrams/KillChainFlow';
 import { OutcomeBar } from '../diagrams/OutcomeBar';
 import { GlyphIcon, GlyphRow, OutcomeLegend } from '../diagrams/StageGlyph';
 import { Sheet, type SheetHead } from './Sheet';
 import { AlertsIncompleteNote } from './scope';
-import { EDR_VENDOR_KEYS } from '@/lib/edrVendors';
+import { CONFIRMED_MARK, EDR_VENDOR_KEYS } from '@/lib/edrVendors';
 
 const MATRIX_MAX_HOSTS = 12;
 /** Up to this many stages each get a column; a longer control list becomes one glyph row per endpoint. */
@@ -72,7 +72,7 @@ function EndpointMatrix({ test, runs, tz, sampled }: { test: ReportTest; runs: R
             <tr key={r.hostname}>
               <td className="rp-mono rp-id">{r.hostname}</td>
               {wide ? (
-                <td><GlyphRow stages={r.stages.filter((x) => x.outcome !== 'skipped')} max={MATRIX_GLYPHS_MAX} /></td>
+                <td><GlyphRow stages={r.stages.filter((x) => x.outcome !== 'skipped')} max={MATRIX_GLYPHS_MAX} testStages={test.stages} /></td>
               ) : (
                 test.stages.map((s) => {
                   const rs = r.stages.find((x) => x.controlId === s.controlId) ?? (test.stages.length === 1 ? r.stages[0] : undefined);
@@ -82,6 +82,7 @@ function EndpointMatrix({ test, runs, tz, sampled }: { test: ReportTest; runs: R
                         <>
                           <GlyphIcon outcome={rs.outcome} highImpact={rs.highImpact} />
                           {words && <span className="rp-muted"> {OUTCOME_LABEL[rs.outcome]}</span>}
+                          {rs.confirmed && <span className="rp-muted" aria-label={CONFIRMED_MARK}> {CONFIRMED_SIGN}</span>}
                         </>
                       ) : '—'}
                     </td>
@@ -94,6 +95,9 @@ function EndpointMatrix({ test, runs, tz, sampled }: { test: ReportTest; runs: R
         </tbody>
       </table>
       {!words && <OutcomeLegend highImpact />}
+      {!wide && shown.some((r) => r.stages.some((s) => s.confirmed)) && (
+        <p className="rp-caption" data-testid="rp-confirmed-sign">{CONFIRMED_SIGN} {CONFIRMED_MARK}</p>
+      )}
     </div>
   );
 }
