@@ -11,7 +11,7 @@ const { RunReadingsConfig } = await import('../RunReadingsConfig');
 const KEY = 'sk-test-key-0123456789abcdef0123456789';
 const settings = (over: Record<string, unknown> = {}) => ({
   configured: false, env_configured: false, enabled: false, provider: 'anthropic', model: 'claude-opus-5-5',
-  api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false, ...over,
+  api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false, review: false, ...over,
 });
 const status = (over: Record<string, unknown> = {}) => ({
   enabled: true, daily_limit: 300, last_pass_at: '2026-12-19T12:00:00.000Z', last_error: null,
@@ -51,7 +51,7 @@ describe('RunReadingsConfig', () => {
     fireEvent.click(enableBox());
     fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
     await screen.findByText(/Runs that finish from now on are read about 15 minutes after they finish/);
-    expect(api.saveSettings).toHaveBeenCalledWith({ enabled: true, model: 'claude-opus-5-5', api_key: KEY, batch: true, daily_limit: 300 });
+    expect(api.saveSettings).toHaveBeenCalledWith({ enabled: true, model: 'claude-opus-5-5', api_key: KEY, batch: true, daily_limit: 300, review: false });
     expect(keyInput().value).toBe('');
     expect(keyInput().placeholder).toBe('Leave blank to keep current');
     expect(onStatusChange).toHaveBeenLastCalledWith(true);
@@ -65,7 +65,27 @@ describe('RunReadingsConfig', () => {
     fireEvent.click(enableBox());
     fireEvent.click(screen.getByRole('button', { name: 'Update Settings' }));
     await screen.findByText('Saved. Readings are off: nothing is sent.');
-    expect(api.saveSettings).toHaveBeenCalledWith({ enabled: false, model: 'claude-opus-5-5', api_key: undefined, batch: false, daily_limit: 50 });
+    expect(api.saveSettings).toHaveBeenCalledWith({ enabled: false, model: 'claude-opus-5-5', api_key: undefined, batch: false, daily_limit: 50, review: false });
+  });
+
+  it('shows proposals to reviewers only when switched on, apart from the readings switch, and says a judgment changes nothing', async () => {
+    api.getSettings.mockResolvedValue(settings({ configured: true, api_key_set: true }));
+    api.saveSettings.mockResolvedValue({ success: true, settings: settings({ configured: true, api_key_set: true, review: true }) });
+    render(<RunReadingsConfig />);
+    const box = await screen.findByLabelText('Show proposals to reviewers') as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/A judgment changes no verdict and no score/)).toBeTruthy();
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole('button', { name: 'Update Settings' }));
+    await waitFor(() => expect(api.saveSettings).toHaveBeenCalledWith(
+      { enabled: false, model: 'claude-opus-5-5', api_key: undefined, batch: true, daily_limit: 300, review: true },
+    ));
+    await waitFor(() => expect((screen.getByLabelText('Show proposals to reviewers') as HTMLInputElement).checked).toBe(true));
+  });
+
+  it('cannot show proposals without a key', async () => {
+    render(<RunReadingsConfig />);
+    expect((await screen.findByLabelText('Show proposals to reviewers') as HTMLInputElement).disabled).toBe(true);
   });
 
   it('refuses a daily limit outside 1 to 5000 before asking the server', async () => {

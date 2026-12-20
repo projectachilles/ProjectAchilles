@@ -1,0 +1,397 @@
+import { useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { runReadingsApi } from '@/services/api/runReadings';
+import type { ProposalCounts, ProposalDetail, ProposalJudgment, ProposalListQuery, ProposalSummary } from '@/services/api/runReadings';
+import { useHasPermission } from '@/hooks/useAppRole';
+import { alertFacts, withCitations } from '@/components/readings/RunReading';
+import { PROPOSALS_NOTE, VERDICT_WORD, checkText, countsText, proposalText } from '@/components/readings/proposalWords';
+import { cn } from '@/lib/utils';
+
+const PAGE_SIZE = 25;
+
+type StateFilter = ProposalListQuery['state'];
+type CheckFilter = ProposalListQuery['check'];
+
+const STATE_LABEL: Record<StateFilter, string> = { waiting: 'Waiting', reviewed: 'Judged', all: 'All' };
+const CHECK_LABEL: Record<CheckFilter, string> = { all: 'Any check result', accepted: 'Passed the check', dropped: 'Did not pass' };
+const JUDGMENT_WORD: Record<ProposalJudgment, string> = { right: 'Right', wrong: 'Wrong' };
+
+/** `Dec 19, 10:32 AM` in the viewer's zone; the stored text when it is not a time. */
+function at(iso: string | null): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  return new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+const errorText = (err: unknown, fallback: string): string => {
+  const data = (err as { response?: { data?: { error?: unknown } } })?.response?.data;
+  return typeof data?.error === 'string' ? data.error : fallback;
+};
+
+function Segmented<T extends string>({ label, value, options, labels, onChange }: {
+  label: string; value: T; options: readonly T[]; labels: Record<T, string>; onChange: (next: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-1 rounded-lg bg-secondary p-0.5">
+      {options.map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={value === option}
+          onClick={() => onChange(option)}
+          className={cn(
+            'rounded-md px-3 py-1 text-xs font-medium transition-colors',
+            value === option ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {labels[option]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Detail({ readingId, canJudge, onJudged, onClose }: {
+  readingId: number; canJudge: boolean; onJudged: () => void; onClose: () => void;
+}) {
+  const [loaded, setLoaded] = useState<{ id: number; detail: ProposalDetail } | null>(null);
+  const [failed, setFailed] = useState<number | null>(null);
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let current = true;
+    runReadingsApi.getProposal(readingId).then(
+      (detail) => {
+        if (!current) return;
+        setLoaded({ id: readingId, detail });
+        setNote(detail.review?.note ?? '');
+        setFailed(null);
+        setError(null);
+      },
+      () => { if (current) setFailed(readingId); },
+    );
+    // An answer for a proposal that is no longer the one shown is dropped.
+    return () => { current = false; };
+  }, [readingId]);
+
+  const judge = async (judgment: ProposalJudgment) => {
+    setSaving(true);
+    setError(null);
+    try {
+      const detail = await runReadingsApi.reviewProposal(readingId, judgment, note.trim());
+      setLoaded({ id: readingId, detail });
+      onJudged();
+    } catch (err) {
+      setError(errorText(err, 'The judgment could not be saved'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const detail = loaded?.id === readingId ? loaded.detail : null;
+  return (
+    <Card data-testid="proposal-detail">
+      <CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <CardTitle className="text-base font-semibold">
+            {detail ? `${detail.test} on ${detail.host}` : 'Proposal'}
+          </CardTitle>
+          <button type="button" onClick={onClose} className="text-xs text-muted-foreground hover:text-foreground">Close</button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {failed === readingId ? (
+          <p role="status" className="text-sm text-muted-foreground">The proposal could not be loaded.</p>
+        ) : !detail ? (
+          <div className="flex items-center justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+        ) : (
+          <div className="space-y-4 text-sm">
+            <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+              <div>
+                <dt className="text-[10px] uppercase tracking-wider text-faint">Verdict by rule</dt>
+                <dd className="text-foreground">{VERDICT_WORD[detail.rule_state]}</dd>
+                {detail.rule_reason && <dd className="text-xs text-muted-foreground">{detail.rule_reason}</dd>}
+              </div>
+              <div>
+                <dt className="text-[10px] uppercase tracking-wider text-faint">The reading proposes</dt>
+                <dd className="text-foreground">{proposalText(detail.proposal.kind, detail.proposal.stage, detail.proposal.weaker_to)}</dd>
+                <dd className="text-xs text-muted-foreground">written by a model · {detail.model} · {at(detail.read_at)}</dd>
+              </div>
+            </dl>
+
+            <div
+              data-testid="proposal-check"
+              className={cn('rounded-md border p-2.5 text-xs', detail.check.status === 'accepted' ? 'border-border text-muted' : 'border-warning/40 text-warning')}
+            >
+              <p className="text-[10px] uppercase tracking-wider text-faint">The console's check</p>
+              <p className="mt-1">{checkText(detail.check)}.</p>
+              <p className="mt-1 text-faint">
+                The check reads exit codes, times and which items are cited. It cannot tell whether an alert inside the run is about the run: that is yours to judge.
+              </p>
+            </div>
+
+            {detail.proposal.reason && (
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-faint">The model's reason</p>
+                <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-muted">{detail.proposal.reason}</p>
+              </div>
+            )}
+
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-faint">The model's explanation of the run</p>
+              <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-muted">{withCitations(detail.explanation, detail.evidence)}</p>
+              {!detail.cause_established && (
+                <p className="mt-1 text-[11px] text-warning">The model could not tell from the evidence why the run did not complete.</p>
+              )}
+            </div>
+
+            {detail.stages.length > 0 && (
+              <div>
+                <p className="text-[10px] uppercase tracking-wider text-faint">Stages, as the test reported them</p>
+                <ul className="mt-1 space-y-0.5 font-mono text-xs text-muted">
+                  {detail.stages.map((stage) => (
+                    <li key={stage.number}>Stage {stage.number}: exit {stage.exit_code} ({stage.report.replace(/_/g, ' ')})</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div>
+              <p className="text-[10px] uppercase tracking-wider text-faint">Evidence the model was sent</p>
+              <ul aria-label="Evidence" className="mt-1 space-y-1">
+                {detail.evidence.map((item) => (
+                  <li key={item.id}>
+                    <details open={item.cited} className={cn('rounded border', item.cited ? 'border-primary/40' : 'border-border')}>
+                      <summary className="cursor-pointer px-2.5 py-1.5 text-xs">
+                        <span className="font-mono text-faint">{item.id}</span>{' '}
+                        <span className="text-foreground">{item.title}</span>
+                        {item.cited && <span className="text-primary">{' '}· cited by the proposal</span>}
+                        {alertFacts(item) && (
+                          <span data-testid="evidence-alert-facts" className={cn(!item.in_run || item.own_mitigation ? 'text-warning' : 'text-faint')}>
+                            {' '}· {alertFacts(item)}
+                          </span>
+                        )}
+                      </summary>
+                      <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-border p-2.5 text-[11px] text-muted">{item.text}</pre>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="border-t border-border pt-3">
+              {detail.review && (
+                <p data-testid="proposal-judgment" className="mb-2 text-xs text-foreground">
+                  Judged {JUDGMENT_WORD[detail.review.judgment].toLowerCase()} by {detail.review.by} · {at(detail.review.at)}
+                  {detail.review.note ? `: ${detail.review.note}` : ''}
+                </p>
+              )}
+              {!detail.latest ? (
+                <p className="text-xs text-muted-foreground">This run has a later reading, made on newer evidence. This one can no longer be judged.</p>
+              ) : detail.check.status === 'unknown' ? (
+                <p className="text-xs text-muted-foreground">A proposal whose check could not be read cannot be judged.</p>
+              ) : canJudge ? (
+                <div className="space-y-2">
+                  <label className="block text-xs text-muted-foreground" htmlFor="proposal-note">Note (optional)</label>
+                  <textarea
+                    id="proposal-note"
+                    value={note}
+                    maxLength={1000}
+                    onChange={(e) => setNote(e.target.value)}
+                    rows={2}
+                    placeholder="What decided it, for whoever reads this later"
+                    className="w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => judge('right')}
+                      className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-raised disabled:opacity-50"
+                    >
+                      The proposal is right
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => judge('wrong')}
+                      className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-raised disabled:opacity-50"
+                    >
+                      The proposal is wrong
+                    </button>
+                    {saving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+                  </div>
+                  <p className="text-[11px] text-faint">Your judgment is recorded with your name. It does not change the verdict or the score.</p>
+                </div>
+              ) : null}
+              {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * What readings propose, for the people who judge whether each proposal is
+ * right. Drawn only when the install shows proposals (Settings, Run readings).
+ * Nothing here changes a verdict or the score.
+ */
+export default function ProposalsTab({ counts, onChanged }: {
+  counts: ProposalCounts | null;
+  /** A judgment was recorded: the counts are out of date. */
+  onChanged: () => void;
+}) {
+  const canJudge = useHasPermission('analytics:proposals:write');
+  const [state, setState] = useState<StateFilter>('waiting');
+  const [check, setCheck] = useState<CheckFilter>('all');
+  const [page, setPage] = useState(1);
+  const [answer, setAnswer] = useState<{ key: string; proposals: ProposalSummary[]; total: number } | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [tick, setTick] = useState(0);
+
+  const key = `${state}|${check}|${page}`;
+  useEffect(() => {
+    let current = true;
+    runReadingsApi.listProposals({ state, check, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }).then(
+      (result) => {
+        if (!current) return;
+        setAnswer({ key, ...result });
+        setFailedKey(null);
+      },
+      () => { if (current) setFailedKey(key); },
+    );
+    return () => { current = false; };
+  }, [key, state, check, page, tick]);
+
+  const filter = <T,>(set: (next: T) => void) => (next: T) => {
+    set(next);
+    setPage(1);
+    setSelected(null);
+  };
+  const loading = answer?.key !== key && failedKey !== key;
+  const proposals = answer?.key === key ? answer.proposals : [];
+  const total = answer?.key === key ? answer.total : 0;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold">Proposals</CardTitle>
+            <div className="flex flex-wrap items-center gap-2">
+              <Segmented label="Judgment" value={state} options={['waiting', 'reviewed', 'all'] as const} labels={STATE_LABEL} onChange={filter(setState)} />
+              <Segmented label="Check result" value={check} options={['all', 'accepted', 'dropped'] as const} labels={CHECK_LABEL} onChange={filter(setCheck)} />
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">{PROPOSALS_NOTE}</p>
+          {counts && (
+            <ul data-testid="proposal-counts" className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+              {countsText(counts).map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          )}
+        </CardHeader>
+        <CardContent>
+          {failedKey === key ? (
+            <p role="status" className="py-8 text-center text-sm text-muted-foreground">The proposals could not be loaded.</p>
+          ) : loading ? (
+            <div className="flex items-center justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+          ) : proposals.length === 0 ? (
+            <p className="py-8 text-center text-sm text-muted-foreground">
+              {state === 'waiting' ? 'No proposal waits for a judgment.' : 'No proposals to show.'}
+            </p>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border text-left">
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">Test</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">Host</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">Verdict by rule</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">The reading proposes</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">The console's check</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">Read</th>
+                      <th className="pb-2 font-medium text-muted-foreground">Judgment</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {proposals.map((p) => (
+                      <tr key={p.reading_id} className={cn('border-b border-border/50', selected === p.reading_id ? 'bg-raised' : 'hover:bg-raised/50')}>
+                        <td className="py-2.5 pr-3">
+                          <button
+                            type="button"
+                            aria-expanded={selected === p.reading_id}
+                            onClick={() => setSelected(selected === p.reading_id ? null : p.reading_id)}
+                            className="text-left font-medium text-foreground underline-offset-2 hover:underline"
+                          >
+                            {p.test || 'Run'}
+                          </button>
+                        </td>
+                        <td className="py-2.5 pr-3 text-foreground">{p.host}</td>
+                        <td className="py-2.5 pr-3 text-muted-foreground">{VERDICT_WORD[p.rule_state]}</td>
+                        <td className="py-2.5 pr-3 text-foreground">{proposalText(p.kind, p.stage)}</td>
+                        <td className={cn('py-2.5 pr-3 text-xs', p.check.status === 'accepted' ? 'text-muted-foreground' : 'text-warning')}>{checkText(p.check)}</td>
+                        <td className="whitespace-nowrap py-2.5 pr-3 text-xs text-muted-foreground">{at(p.read_at)}</td>
+                        <td className="py-2.5 text-xs">
+                          {p.review
+                            ? <span className="text-foreground">{JUDGMENT_WORD[p.review.judgment]}{p.review.by ? ` · ${p.review.by}` : ''}</span>
+                            : <span className="text-muted-foreground">Waiting</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {totalPages > 1 && (
+                <div className="mt-4 flex items-center justify-between border-t border-border pt-3">
+                  <span className="text-xs text-muted-foreground">Page {page} of {totalPages} ({total} total)</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Previous page"
+                      onClick={() => { setPage((n) => Math.max(1, n - 1)); setSelected(null); }}
+                      disabled={page <= 1}
+                      className="rounded-md p-1.5 transition-colors hover:bg-raised disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next page"
+                      onClick={() => { setPage((n) => Math.min(totalPages, n + 1)); setSelected(null); }}
+                      disabled={page >= totalPages}
+                      className="rounded-md p-1.5 transition-colors hover:bg-raised disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {selected !== null && (
+        <Detail
+          readingId={selected}
+          canJudge={canJudge}
+          onClose={() => setSelected(null)}
+          onJudged={() => {
+            // The list and the counts are read again; the proposal stays open, showing the judgment.
+            setTick((t) => t + 1);
+            onChanged();
+          }}
+        />
+      )}
+    </div>
+  );
+}

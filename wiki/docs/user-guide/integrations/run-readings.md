@@ -45,6 +45,7 @@ From then on, each attack-test run that finishes is read about 15 minutes later.
 | **Model** | `claude-opus-5-5` | The model that reads. Readings were measured with the default; another model has not been measured. Changing the model reads the runs still being watched again. |
 | **Most readings in 24 hours** | 300 | The daily limit, from 1 to 5000. A run that is read again counts again. |
 | **Send in batches** | On | Sends readings through the provider's batch interface: half the price, and a reading usually arrives within the hour. Off asks for each reading at once. |
+| **Show proposals to reviewers** | Off | Adds the Proposals tab to Analytics for administrators and operators. See [Reviewing proposals](#reviewing-proposals). It needs a saved key and works with readings switched off. |
 
 **Remove the key** stops readings and deletes the stored key. Readings already made are kept. A batch that was already sent is still answered and billed by the provider.
 
@@ -167,6 +168,7 @@ On an install where the card is read-only, or when you prefer configuration in t
 | `RUN_READINGS_MODEL` | The model id. Default `claude-opus-5-5`. |
 | `RUN_READINGS_BATCH` | `false` asks for each reading at once. Default: batches. |
 | `RUN_READINGS_DAILY_LIMIT` | The daily limit, 1 to 5000. Default 300. |
+| `RUN_READINGS_REVIEW` | `true` shows proposals to reviewers. Any other value, or leaving it out, is off. |
 
 **The environment comes before anything saved on the card.** While `RUN_READINGS_API_KEY` is set, `RUN_READINGS_ENABLED=false` (or leaving it out) switches readings off whatever was saved earlier. This is on purpose: switching off must always work.
 
@@ -182,23 +184,71 @@ The key and the switch are shared by every organization of the deployment: one k
 
 With `REQUIRE_ORG_ISOLATION=true`, the card is read-only for every organization account, so one organization's administrator cannot change what runs for all. Configure readings with the environment variables there.
 
-What stays per organization: the preview shows only your organization's newest run, the **Last 24 hours** counts are your organization's, and a reading is shown only to users who can open that run.
+What stays per organization: the preview shows only your organization's newest run, the **Last 24 hours** counts are your organization's, a reading is shown only to users who can open that run, and the Proposals tab lists only your organization's runs. The switch that shows proposals is shared, like the others.
 
 ## What is stored, and for how long
 
 Readings are stored in the console's own database (SQLite), beside the tasks. Each reading keeps the model's answer, the evidence exactly as it was sent, and the table of real names, so that a person can later see what the model saw.
 
 - Readings are deleted **90 days** after they were made, whether readings are on or off.
+- A reviewer's judgment of a proposal is kept after the reading is deleted: who judged, when, right or wrong, the note, and what the proposal and its check were. The evidence is not kept with it.
 - Removing the key or switching readings off deletes nothing.
 - Nothing about a reading is written to Elasticsearch, to a task or to a result.
 
 What the provider keeps of a request is governed by the terms of your Claude API account, not by ProjectAchilles.
 
-## Reading the stored proposals
+## Reviewing proposals
 
 Besides the explanation, a reading can hold a **proposal**: the model's suggestion that the run deserves a different verdict than the rules gave. For example, that a stage the test reported as "did not complete" was in fact stopped by the EDR, with the alert that shows it.
 
-**The console shows no proposal, and nothing acts on one.** Each proposal is checked by the console when it is stored (see below), and the result is kept beside it. To read them, run the report inside the backend container:
+**Nothing acts on a proposal.** The verdict by rule, every result and the Defense Score stay as they are, whatever a reading proposes and whatever a reviewer makes of it. Each proposal is checked by the console when it is stored ([the check](#the-check)), and the result is kept beside it.
+
+Proposals are shown in one place, and only when you switch it on: tick **Show proposals to reviewers** on the Run readings card and save. Administrators and operators then have a **Proposals** tab in Analytics. The tab's badge counts the proposals nobody has judged yet.
+
+### The list
+
+The tab lists each run's **latest** reading, when it proposes a change. A run that was read again on newer evidence is listed with its newest reading only; if that one proposes nothing, the run leaves the list.
+
+| Column | What it shows |
+|--------|---------------|
+| **Test**, **Host** | The run. Click the test to open the proposal. |
+| **Verdict by rule** | What the rules gave the run when it was read. |
+| **The reading proposes** | The proposal in a sentence, for example *A security control stopped stage 2*. |
+| **The console's check** | Whether the proposal passed the check, and the change it would mean (*Detected to Prevented*), or why it did not pass. |
+| **Read** | When the reading was made. |
+| **Judgment** | *Waiting*, or *Right* / *Wrong* with who judged it. |
+
+Two filters narrow the list: **Waiting / Judged / All**, and **Any check result / Passed the check / Did not pass**. The list opens on what waits.
+
+### One proposal
+
+Opening a proposal shows what you need to judge it:
+
+- the verdict by rule with its reason, and the proposal;
+- what the console's check made of it;
+- the model's reason for the proposal and its explanation of the run;
+- each stage's exit code, as the test reported it;
+- **every evidence item the model was sent**, with real names put back. The items the proposal cites are open and marked. After each EDR alert the console writes *inside the run* or *outside the run*, and *Achilles' own action* when the action on the alert was Achilles' automatic mitigation.
+
+The check reads structure: exit codes, times and which items are cited. It cannot tell whether an alert inside the run is **about** the run. That is the question you are answering. Typical things to look at: whether the alert names a process or file of this test, and whether the EDR blocked or only reported (an indicator set to audit raises the same alert as one set to block).
+
+### Recording a judgment
+
+Choose **The proposal is right** or **The proposal is wrong**, with an optional note saying what decided it. The judgment is stored with your name and the time, and the proposal moves from *Waiting* to *Judged*. A second judgment on the same proposal replaces the first.
+
+Above the list the tab counts what waits and what was judged, and counts apart the proposals that **passed the check toward more protection** (a run that would read better than the rules say). Those are the ones where a wrong proposal matters most, so that count is the one to watch before trusting proposals with anything.
+
+Things to know:
+
+- **A judgment changes no verdict and no score.** It is a record of what a person made of the proposal.
+- Recording one needs a signed-in session. An API key or a CLI token can read the queue but cannot judge.
+- A reading the run has a later one for can no longer be judged: judge the later one.
+- Administrators and operators can read the queue and judge. Analysts and explorers do not see the tab.
+- Switching the review off hides the tab and keeps every judgment.
+
+### The report script
+
+The same proposals can be read without the console, by the people who run the install. Run the report inside the backend container:
 
 ```bash
 docker compose exec backend node dist/scripts/readingsReport.js --days 30

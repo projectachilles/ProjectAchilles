@@ -14,7 +14,7 @@ All routes require authentication: a signed-in session or an [API key](./program
 Run readings exist only in `backend/` (Docker Compose, the public / on-prem server, Render, Fly.io). `GET /api/capabilities` reports `runReadings: true` there and `runReadings: false` on Vercel, where `backend-serverless/` mounts none of these routes.
 :::
 
-No endpoint returns a reading's proposal, the result of the console's check of it, the stage findings, the evidence as it was sent or the table of real names. A run's reading is the explanation only.
+A run's reading is the explanation only. A reading's proposal, the result of the console's check of it and the evidence as it was sent are returned by the [proposals](#proposals) endpoints alone, and only while the install shows proposals to reviewers. No endpoint returns the table of real names.
 
 ## Settings
 
@@ -55,6 +55,7 @@ Requires `integrations:read`. The key is never returned.
 | `daily_limit` | The most readings asked for in any 24 hours, across the install. |
 | `enabled_at` | When readings were last switched on from the console, or `null`. Runs that finished before are not read. |
 | `saved_section` | A key saved from the console is on file. With `env_configured` it is not in use. |
+| `review` | Proposals are shown to reviewers: the [proposals](#proposals) endpoints answer. |
 
 ### Save the settings
 
@@ -70,7 +71,8 @@ Requires `integrations:write`. A partial update: send only what changes.
   "model": "claude-opus-5-5",
   "api_key": "<claude-api-key>",
   "batch": true,
-  "daily_limit": 300
+  "daily_limit": 300,
+  "review": false
 }
 ```
 
@@ -81,6 +83,7 @@ Requires `integrations:write`. A partial update: send only what changes.
 | `api_key` | 20 to 512 characters, no spaces. Stored AES-256-GCM encrypted. Omit it to keep the saved key. |
 | `batch` | Boolean. |
 | `daily_limit` | A whole number from 1 to 5000. |
+| `review` | Boolean. Shows proposals to reviewers. Needs a saved key; does not need `enabled`. |
 
 The response is `{ "success": true, "settings": { … } }` with the masked settings above.
 
@@ -257,6 +260,135 @@ Notes:
 - A cyber-hygiene bundle and a run that finished before readings were switched on have no reading (`data: null`).
 - A run is read about 15 minutes after it finishes and can be read again, up to 5 times, while its evidence changes in the 72 hours after it. The answer is not cached.
 
+## Proposals \{#proposals}
+
+Base path: `/api/integrations/run-readings/proposals`
+
+What readings propose, for the people who judge whether each proposal is right. See [Reviewing proposals](../user-guide/integrations/run-readings#reviewing-proposals).
+
+- Reading needs `analytics:proposals:read`; recording a judgment needs `analytics:proposals:write` **and a signed-in user's session**. An API key, a CLI token and a break-glass session get `403 This action requires a signed-in user session` on the judgment route.
+- Every route is limited to the caller's organization. Another organization's reading is a `404`.
+- While the install does not show proposals (`review: false`), the list, the detail and the judgment route answer `409 Proposals are not shown on this install`. The summary answers either way.
+- **A judgment changes no verdict, result or score.**
+
+### Summary
+
+```
+GET /api/integrations/run-readings/proposals/summary
+```
+
+```json
+{
+  "review": true,
+  "counts": {
+    "waiting": { "accepted": 3, "dropped": 1 },
+    "reviewed": { "right": 12, "wrong": 2 },
+    "toward_more": { "right": 9, "wrong": 1 }
+  }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `review` | The install shows proposals. When `false`, `counts` is `null`. |
+| `counts.waiting` | Proposals nobody has judged, by what the console's check made of them. |
+| `counts.reviewed` | Judgments recorded, all time. They outlive the readings. |
+| `counts.toward_more` | Of the judged, the proposals that passed the check toward more protection. |
+
+### List
+
+```
+GET /api/integrations/run-readings/proposals?state=waiting&check=all&limit=25&offset=0
+```
+
+| Parameter | Values | Default |
+|-----------|--------|---------|
+| `state` | `waiting`, `reviewed`, `all` | `waiting` |
+| `check` | `accepted`, `dropped`, `all` | `all` |
+| `limit` | 1 to 100 | 25 |
+| `offset` | 0 or more | 0 |
+
+Listed is each run's latest reading, when it proposes a change, newest first.
+
+```json
+{
+  "success": true,
+  "total": 4,
+  "limit": 25,
+  "offset": 0,
+  "data": [
+    {
+      "reading_id": 412,
+      "task_id": "0f8b6c1e-…",
+      "test": "Encrypted tunnel C2",
+      "host": "WS-014",
+      "read_at": "2026-12-19T10:32:00.000Z",
+      "model": "claude-opus-5-5",
+      "rule_state": "detected",
+      "kind": "stopped_by_control",
+      "stage": 2,
+      "check": { "status": "accepted", "from": "detected", "to": "prevented" },
+      "toward_more_protection": true,
+      "review": null
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `rule_state` | The verdict by rule the reading was given: `protected`, `prevented`, `detected`, `unprotected` or `none`. |
+| `kind` | `stopped_by_control`, `alert_detected` or `weaker`. |
+| `stage` | The stage the proposal is about; `0` for the run as a whole. |
+| `check` | `{ "status": "accepted", "from", "to" }`, `{ "status": "dropped", "reason" }` (the reasons are listed in the [guide](../user-guide/integrations/run-readings#the-check)) or `{ "status": "unknown" }`. |
+| `toward_more_protection` | The proposal passed the check and would make the run read more protected. |
+| `review` | `null`, or `{ "judgment": "right" \| "wrong", "by", "at" }`. |
+
+### One proposal
+
+```
+GET /api/integrations/run-readings/proposals/:id
+```
+
+`:id` is a `reading_id`. The answer's `data` holds the list's fields and:
+
+| Field | Meaning |
+|-------|---------|
+| `latest` | `false` when the run has a later reading. Such a reading cannot be judged. |
+| `run` | `status`, `started_at`, `ended_at`. |
+| `rule_reason` | The rules' reason for the verdict. |
+| `stages` | Each stage's `number`, `exit_code` and `report` (`ran`, `blocked`, `did_not_complete`, `skipped`). |
+| `proposal` | `kind`, `stage`, `weaker_to`, the model's `reason`, and the ids of the `evidence` it cites. |
+| `explanation`, `cause_established` | As in [a run's reading](#a-runs-reading). |
+| `evidence` | Every item the model was sent: `id`, `kind`, `title`, `text` and `cited`; for an alert also `in_run`, and `own_mitigation` when true. Real names are put back. |
+| `review` | `null`, or `{ "judgment", "note", "by", "at" }`. |
+
+`404 Proposal not found`: no such reading, another organization's, or one that proposes nothing.
+
+### Record a judgment
+
+```
+POST /api/integrations/run-readings/proposals/:id/review
+```
+
+```json
+{ "judgment": "right", "note": "The indicator is set to block, and the alert names the stage's process." }
+```
+
+| Field | Rule |
+|-------|------|
+| `judgment` | `right` or `wrong`. |
+| `note` | Optional, up to 1,000 characters. |
+
+The answer is the proposal as above, with `review` filled in. A second judgment on the same reading replaces the first.
+
+| Status | When |
+|--------|------|
+| `400` | The body fails validation. |
+| `403` | No `analytics:proposals:write`, or the caller is not a signed-in user's session. |
+| `404` | No such proposal for the caller's organization, or its stored check cannot be read. |
+| `409` | The install does not show proposals, or the run has a later reading (`This run has a later reading, made on newer evidence. Judge that one.`). |
+
 ## Environment variables
 
-`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH` and `RUN_READINGS_DAILY_LIMIT` configure readings without the console. They come before anything saved through `POST /`. See [Environment Variables](../deployment/environment-variables#run-readings).
+`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH`, `RUN_READINGS_DAILY_LIMIT` and `RUN_READINGS_REVIEW` configure readings without the console. They come before anything saved through `POST /`. See [Environment Variables](../deployment/environment-variables#run-readings).

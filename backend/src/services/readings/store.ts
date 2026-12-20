@@ -1,5 +1,6 @@
 // Run readings in SQLite: every reading made, the runs still being watched,
-// and what the last pass reported. All SQL on the three tables is here.
+// what the last pass reported, and what reviewers made of the proposals. All
+// SQL on the four tables is here.
 //
 // Times in these tables are ISO strings written by this module and compared as
 // text. `tasks.completed_at` is SQLite's own `YYYY-MM-DD HH:MM:SS` (UTC), so
@@ -293,6 +294,171 @@ export function countsSince(sinceIso: string, orgId: string | undefined): Readin
     counts.output_tokens += m.o ?? 0;
     counts.cache_read_tokens += m.cr ?? 0;
     counts.cache_write_tokens += m.cw ?? 0;
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// Proposals and their reviews (the Proposals tab). A review is a reviewer's
+// judgment of what a reading proposes; nothing reads it to decide a verdict.
+// ---------------------------------------------------------------------------
+
+export type ProposalJudgment = 'right' | 'wrong';
+
+export interface ReviewRow {
+  id: number;
+  reading_id: number;
+  task_id: string;
+  org_id: string | null;
+  judgment: ProposalJudgment;
+  note: string | null;
+  proposal_kind: string;
+  check_status: string;
+  check_from: string | null;
+  check_to: string | null;
+  /** 1 when the proposal passed the check and is toward more protection than the rules gave. */
+  toward_more: number;
+  reviewed_by: string;
+  reviewed_by_name: string | null;
+  reviewed_at: string;
+}
+
+export interface ProposalFilter {
+  /** The caller's organization; undefined reads every organization's. */
+  org: string | undefined;
+  state: 'waiting' | 'reviewed' | 'all';
+  check: 'accepted' | 'dropped' | 'all';
+  limit: number;
+  offset: number;
+}
+
+/** What a list of proposals needs of a reading: never the whole pack. Texts are in stand-ins. */
+export interface ProposalListRow {
+  id: number;
+  task_id: string;
+  org_id: string | null;
+  model: string;
+  served_by: string | null;
+  rule_state: RuleState;
+  created_at: string;
+  checked: string | null;
+  names: string;
+  kind: string | null;
+  stage: number | null;
+  weaker_to: string | null;
+  test: string | null;
+  host: string | null;
+  judgment: ProposalJudgment | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+}
+
+/**
+ * The readings a reviewer looks at: a run's latest reading, when it proposes a
+ * change. A reading the run has a later one for was made on earlier evidence
+ * and is no longer listed. `checked` is written by this server, so its status
+ * is what the filter reads, never the model's own words. Stored JSON is read
+ * through `CASE WHEN json_valid(…)`: `json_extract` throws on text that is not
+ * JSON, and one damaged row must not take the list down (SQLite promises the
+ * order of evaluation inside a CASE, not across an AND).
+ */
+const PROPOSAL_WHERE = `
+  r.status = 'read'
+  AND CASE WHEN json_valid(r.checked) THEN json_extract(r.checked, '$.status') END IN (%CHECKS%)
+  AND CASE WHEN json_valid(r.answer) THEN json_extract(r.answer, '$.proposal.kind') END IN ('stopped_by_control', 'alert_detected', 'weaker')
+  AND r.id = (SELECT MAX(l.id) FROM run_readings l WHERE l.task_id = r.task_id AND l.status = 'read')
+`;
+
+function proposalWhere(f: Pick<ProposalFilter, 'org' | 'state' | 'check'>): { sql: string; args: string[] } {
+  const checks = f.check === 'all' ? "'accepted', 'dropped'" : `'${f.check === 'accepted' ? 'accepted' : 'dropped'}'`;
+  let sql = PROPOSAL_WHERE.replace('%CHECKS%', checks);
+  const args: string[] = [];
+  if (f.org) {
+    sql += ' AND r.org_id = ?';
+    args.push(f.org);
+  }
+  if (f.state === 'waiting') sql += ' AND v.id IS NULL';
+  if (f.state === 'reviewed') sql += ' AND v.id IS NOT NULL';
+  return { sql, args };
+}
+
+export function listProposals(f: ProposalFilter): { rows: ProposalListRow[]; total: number } {
+  const db = getDatabase();
+  const where = proposalWhere(f);
+  const from = 'FROM run_readings r LEFT JOIN run_proposal_reviews v ON v.reading_id = r.id WHERE';
+  const total = (db.prepare(`SELECT COUNT(*) AS n ${from} ${where.sql}`).get(...where.args) as { n: number }).n;
+  // The pack is read for the rows of this page only: a row holds everything that was sent.
+  const rows = db.prepare(`
+    SELECT r.id, r.task_id, r.org_id, r.model, r.served_by, r.rule_state, r.created_at, r.checked, r.names,
+      CASE WHEN json_valid(r.answer) THEN json_extract(r.answer, '$.proposal.kind') END AS kind,
+      CASE WHEN json_valid(r.answer) THEN json_extract(r.answer, '$.proposal.stage') END AS stage,
+      CASE WHEN json_valid(r.answer) THEN json_extract(r.answer, '$.proposal.weaker_to') END AS weaker_to,
+      CASE WHEN json_valid(r.pack) THEN json_extract(r.pack, '$.run.test') END AS test,
+      CASE WHEN json_valid(r.pack) THEN json_extract(r.pack, '$.run.host') END AS host,
+      v.judgment, v.reviewed_by_name, v.reviewed_at
+    ${from} ${where.sql}
+    ORDER BY r.id DESC LIMIT ? OFFSET ?
+  `).all(...where.args, f.limit, f.offset) as ProposalListRow[];
+  return { rows, total };
+}
+
+/** One stored reading by id, whatever its status. */
+export function readingById(id: number): ReadingRow | null {
+  return (getDatabase().prepare('SELECT * FROM run_readings WHERE id = ?').get(id) as ReadingRow | undefined) ?? null;
+}
+
+/** Whether this is its run's latest reading: a later one was made on newer evidence. */
+export function isLatestRead(readingId: number, taskId: string): boolean {
+  const latest = getDatabase().prepare("SELECT MAX(id) AS id FROM run_readings WHERE task_id = ? AND status = 'read'").get(taskId) as { id: number | null };
+  return latest.id === readingId;
+}
+
+export function reviewOf(readingId: number): ReviewRow | null {
+  return (getDatabase().prepare('SELECT * FROM run_proposal_reviews WHERE reading_id = ?').get(readingId) as ReviewRow | undefined) ?? null;
+}
+
+export type NewReview = Omit<ReviewRow, 'id'>;
+
+/** Record a judgment. A second one on the same reading replaces the first: the row is what the reviewers think now. */
+export function saveReview(r: NewReview): void {
+  getDatabase().prepare(`
+    INSERT INTO run_proposal_reviews (reading_id, task_id, org_id, judgment, note, proposal_kind, check_status, check_from, check_to,
+      toward_more, reviewed_by, reviewed_by_name, reviewed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(reading_id) DO UPDATE SET judgment = excluded.judgment, note = excluded.note,
+      reviewed_by = excluded.reviewed_by, reviewed_by_name = excluded.reviewed_by_name, reviewed_at = excluded.reviewed_at
+  `).run(r.reading_id, r.task_id, r.org_id, r.judgment, r.note, r.proposal_kind, r.check_status, r.check_from, r.check_to,
+    r.toward_more, r.reviewed_by, r.reviewed_by_name, r.reviewed_at);
+}
+
+export interface ProposalCounts {
+  /** Proposals nobody has judged yet, by what the console's check made of them. */
+  waiting: { accepted: number; dropped: number };
+  /** Judgments recorded, all time: they outlive the readings. */
+  reviewed: { right: number; wrong: number };
+  /** Of those, the proposals that passed the check toward more protection: the ones a wrong answer matters most for. */
+  toward_more: { right: number; wrong: number };
+}
+
+export function proposalCounts(org: string | undefined): ProposalCounts {
+  const db = getDatabase();
+  const waiting = (check: 'accepted' | 'dropped'): number => {
+    const where = proposalWhere({ org, state: 'waiting', check });
+    return (db.prepare(`SELECT COUNT(*) AS n FROM run_readings r LEFT JOIN run_proposal_reviews v ON v.reading_id = r.id WHERE ${where.sql}`)
+      .get(...where.args) as { n: number }).n;
+  };
+  const counts: ProposalCounts = {
+    waiting: { accepted: waiting('accepted'), dropped: waiting('dropped') },
+    reviewed: { right: 0, wrong: 0 },
+    toward_more: { right: 0, wrong: 0 },
+  };
+  const rows = db.prepare(`
+    SELECT judgment, toward_more, COUNT(*) AS n FROM run_proposal_reviews ${org ? 'WHERE org_id = ?' : ''} GROUP BY judgment, toward_more
+  `).all(...(org ? [org] : [])) as Array<{ judgment: string; toward_more: number; n: number }>;
+  for (const r of rows) {
+    if (r.judgment !== 'right' && r.judgment !== 'wrong') continue;
+    counts.reviewed[r.judgment] += r.n;
+    if (r.toward_more === 1) counts.toward_more[r.judgment] += r.n;
   }
   return counts;
 }

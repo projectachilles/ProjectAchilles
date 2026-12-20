@@ -14,7 +14,7 @@ vi.mock('os', async () => {
 const { IntegrationsSettingsService } = await import('../settings.js');
 const FILE = realPath.join(tmpHome, '.projectachilles', 'integrations.json');
 const KEY = 'sk-test-key-0123456789abcdef0123456789';
-const ENV = ['RUN_READINGS_API_KEY', 'RUN_READINGS_ENABLED', 'RUN_READINGS_MODEL', 'RUN_READINGS_BATCH', 'RUN_READINGS_DAILY_LIMIT'];
+const ENV = ['RUN_READINGS_API_KEY', 'RUN_READINGS_ENABLED', 'RUN_READINGS_MODEL', 'RUN_READINGS_BATCH', 'RUN_READINGS_DAILY_LIMIT', 'RUN_READINGS_REVIEW'];
 
 describe('IntegrationsSettingsService, run readings', () => {
   beforeEach(() => {
@@ -32,7 +32,7 @@ describe('IntegrationsSettingsService, run readings', () => {
     expect(svc.getRunReadingsSettings()).toBeNull();
     expect(svc.getRunReadingsSettingsMasked()).toEqual({
       configured: false, env_configured: false, enabled: false, provider: 'anthropic', model: 'claude-opus-5-5',
-      api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false,
+      api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false, review: false,
     });
   });
 
@@ -87,6 +87,18 @@ describe('IntegrationsSettingsService, run readings', () => {
     expect(Date.parse(svc.getRunReadingsSettings()!.enabled_at!)).toBeGreaterThan(Date.parse(first));
   });
 
+  it('shows proposals to reviewers only when told to, apart from the readings switch, and keeps the choice on a partial update', () => {
+    const svc = new IntegrationsSettingsService();
+    svc.saveRunReadingsSettings({ api_key: KEY, enabled: true });
+    expect(svc.getRunReadingsSettingsMasked().review).toBe(false);
+    svc.saveRunReadingsSettings({ review: true, enabled: false });
+    expect(svc.getRunReadingsSettingsMasked()).toMatchObject({ review: true, enabled: false });
+    svc.saveRunReadingsSettings({ daily_limit: 10 });
+    expect(svc.getRunReadingsSettingsMasked().review).toBe(true);
+    svc.saveRunReadingsSettings({ review: false });
+    expect(svc.getRunReadingsSettingsMasked().review).toBe(false);
+  });
+
   it('bounds the daily limit', () => {
     const svc = new IntegrationsSettingsService();
     svc.saveRunReadingsSettings({ api_key: KEY, daily_limit: 9_999_999 });
@@ -137,6 +149,15 @@ describe('IntegrationsSettingsService, run readings', () => {
       expect(new IntegrationsSettingsService().getRunReadingsSettings()).toMatchObject({ model: 'claude-opus-5-5', daily_limit: 300 });
     });
 
+    it('shows proposals only with RUN_READINGS_REVIEW=true, whatever the card saved', () => {
+      const svc = new IntegrationsSettingsService();
+      svc.saveRunReadingsSettings({ api_key: 'sk-saved-key-0123456789abcdef0123456789', review: true });
+      process.env.RUN_READINGS_API_KEY = KEY;
+      expect(svc.getRunReadingsSettingsMasked().review).toBe(false);
+      process.env.RUN_READINGS_REVIEW = 'true';
+      expect(svc.getRunReadingsSettingsMasked().review).toBe(true);
+    });
+
     it('a switch with no key is nothing', () => {
       process.env.RUN_READINGS_ENABLED = 'true';
       expect(new IntegrationsSettingsService().getRunReadingsSettings()).toBeNull();
@@ -149,7 +170,7 @@ describe('IntegrationsSettingsService, run readings', () => {
       Object.assign(process.env, { RUN_READINGS_API_KEY: KEY, RUN_READINGS_ENABLED: 'false' });
       // Nothing of the saved section is in use: not its switch, its key, its model or its limit.
       expect(svc.getRunReadingsSettings()).toEqual({
-        enabled: false, provider: 'anthropic', model: 'claude-opus-5-5', api_key: KEY, configured: true, batch: true, daily_limit: 300,
+        enabled: false, provider: 'anthropic', model: 'claude-opus-5-5', api_key: KEY, configured: true, batch: true, daily_limit: 300, review: false,
       });
       expect(svc.getRunReadingsSettingsMasked()).toMatchObject({ env_configured: true, enabled: false, enabled_at: null, saved_section: true });
     });

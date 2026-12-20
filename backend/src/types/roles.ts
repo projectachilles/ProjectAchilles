@@ -24,6 +24,8 @@ export type Permission =
   | 'analytics:executions:archive'
   | 'analytics:risk:read'
   | 'analytics:risk:write'
+  | 'analytics:proposals:read'
+  | 'analytics:proposals:write'
   // Endpoints module
   | 'endpoints:agents:read'
   | 'endpoints:agents:write'
@@ -68,6 +70,8 @@ const ALL_PERMISSIONS: readonly Permission[] = [
   'analytics:executions:archive',
   'analytics:risk:read',
   'analytics:risk:write',
+  'analytics:proposals:read',
+  'analytics:proposals:write',
   'endpoints:agents:read',
   'endpoints:agents:write',
   'endpoints:agents:delete',
@@ -125,6 +129,9 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'analytics:settings:read',
     'analytics:risk:read',
     'analytics:risk:write',
+    // Run readings — read what a reading proposes and record a judgment of it (the write routes take a signed-in session only)
+    'analytics:proposals:read',
+    'analytics:proposals:write',
     // Endpoints — full read/write/create, cancel tasks (no deletes, no command tasks)
     'endpoints:agents:read',
     'endpoints:agents:write',
