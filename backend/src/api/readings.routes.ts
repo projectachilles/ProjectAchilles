@@ -23,7 +23,9 @@
 //   - analytics:proposals:read    → the list and one override
 // Confirming is off in this release (`confirmationAvailable()`), so no
 // override can exist. Listing and revoking answer whatever is switched off.
-// Nothing reads an override to decide a verdict, a result or the score.
+// A confirmed override reaches the verdict rules and the score as fields on
+// the run's result documents (services/readings/overrideProjection.ts), which
+// those rules read only while confirming is available.
 
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -40,10 +42,11 @@ import { sessionRowIsLive } from '../services/auth/sessions.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
 import { IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { userText } from '../services/readings/anthropicProvider.js';
-import { collectReadingInput } from '../services/readings/collector.js';
+import { categoryOf, collectReadingInput } from '../services/readings/collector.js';
 import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER, confirmationAvailable } from '../services/readings/config.js';
 import type { RunReadingsSettings } from '../services/readings/config.js';
 import { buildEvidencePack } from '../services/readings/evidencePack.js';
+import { applyProjection, clearProjection, liveCheck, readLiveRun } from '../services/readings/overrideProjection.js';
 import { confirmable, overrideDetail, overrideSummary, runStillMatches, snapshotOf } from '../services/readings/overrides.js';
 import { lastPass } from '../services/readings/pass.js';
 import { providerFor } from '../services/readings/provider.js';
@@ -301,9 +304,16 @@ function uniqueOr409<T>(write: () => T): T {
  * POST /api/integrations/run-readings/proposals/:id/confirm — a person
  * confirms what a reading proposes, with a written reason. Refused in this
  * release (`confirmationAvailable()`), and then only: a signed-in session; a
- * proposal the console's check passes today as it did when it was stored; a
- * run nothing was asked about on newer evidence since; a run whose result is
- * still what the reading was given; a run with no override in effect.
+ * proposal the console's check passes today as it did when it was stored, of
+ * a kind the verdict rules honour; a run nothing was asked about on newer
+ * evidence since; a run whose result is still what the reading was given, in
+ * the database and in the analytics store; a run the rules alone still read
+ * as the proposal's starting verdict, and read as the proposed one with the
+ * confirmation; a run with no override in effect.
+ *
+ * The override is then written on the run's result documents. When that write
+ * fails the override is on record as `pending` and the next pass writes it:
+ * the answer's `effect` says which.
  */
 router.post(
   '/proposals/:id/confirm',
@@ -316,9 +326,12 @@ router.post(
     const userId = getUserId(req.auth);
     if (!userId) throw new AppError('Authentication required', 401);
     const { reason } = req.body as { reason: string };
-    // The one wait comes first. Everything that decides is then read and written under one write lock,
-    // so nothing (the run's result, a later reading, the session) can change between the look and the write.
+    // The waits come first: the person's name, and the run's result documents. Everything that decides is
+    // then read and written under one write lock, so nothing (the run's result, a later reading, the session)
+    // can change between the look and the write; the documents read here are held to the run's result there.
     const name = await nameOf(userId);
+    const taskBefore = loadRunTask(asked.task_id);
+    const live = taskBefore ? await readLiveRun(taskBefore) : null;
     const sessionCookie = (res.locals.oidcSession as { cookieValue?: string } | undefined)?.cookieValue;
     const { id, row, proposal } = uniqueOr409(() => inWriteTransaction(() => {
       if (sessionCookie !== undefined && !sessionRowIsLive(sessionCookie)) throw new AppError('Not signed in', 401);
@@ -331,9 +344,15 @@ router.post(
       if (!isLatestRead(row.id, row.task_id) || evidenceMovedOn(row)) {
         throw new AppError('This run was looked at again on newer evidence after this reading. Look at its latest reading.', 409);
       }
-      const run = runStillMatches(loadRunTask(row.task_id), row, pack, proposal);
+      const task = loadRunTask(row.task_id);
+      const run = runStillMatches(task, row, pack, proposal);
       if (!run.ok) throw new AppError(run.why, 409);
       if (activeOverrideOf(row.task_id)) throw new AppError(ALREADY_OVERRIDDEN, 409);
+      if (!live) throw new AppError('The run this proposal is about no longer exists', 409);
+      if (!live.ok) throw new AppError(live.why, 409);
+      // On the run as it is now: its documents are its result, and the rules give the two verdicts the proposal names.
+      const checked = liveCheck(task!, categoryOf(task!), proposal, run.controlId, live.run);
+      if (!checked.ok) throw new AppError(checked.why, 409);
       const id = insertOverride({
         task_id: row.task_id,
         org_id: row.org_id,
@@ -350,10 +369,17 @@ router.post(
         confirmed_by: userId,
         confirmed_by_name: name,
         confirmed_at: new Date().toISOString(),
+        projection_docs: JSON.stringify(checked.docs),
       });
       return { id, row, proposal };
     }));
     console.log(`[Run readings] Proposal confirmed for task ${row.task_id}: ${proposal.from} to ${proposal.to} (override ${id}, by ${userId})`);
+    // The record stands whatever happens next; a write that fails here is finished by the next pass.
+    try {
+      await applyProjection(id);
+    } catch (err) {
+      console.warn(`[Run readings] Override ${id}: its result documents could not be updated, will try again: ${err instanceof Error ? err.message : String(err)}`);
+    }
     res.status(201).json({ success: true, data: overrideDetail(overrideById(id)!) });
   }),
 );
@@ -388,6 +414,8 @@ router.get('/overrides/:id', requirePermission('analytics:proposals:read'), (req
  * POST /api/integrations/run-readings/overrides/:id/revoke — take a confirmed
  * override out of effect, with a written reason. The row stays, as history.
  * Never refused for a switch: revoking must work when confirming does not.
+ * Its fields are then taken off the run's result documents; when that write
+ * fails the next pass does it, and the answer's `effect` is `removing`.
  */
 router.post(
   '/overrides/:id/revoke',
@@ -408,6 +436,11 @@ router.post(
       }
     });
     console.log(`[Run readings] Override ${row.id} revoked for task ${row.task_id} (by ${userId})`);
+    try {
+      await clearProjection(row.id);
+    } catch (err) {
+      console.warn(`[Run readings] Override ${row.id}: its result documents could not be updated, will try again: ${err instanceof Error ? err.message : String(err)}`);
+    }
     res.json({ success: true, data: overrideDetail(overrideById(row.id)!) });
   }),
 );

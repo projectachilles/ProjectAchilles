@@ -21,6 +21,7 @@
  */
 
 import type { QueryDslQueryContainer } from '@elastic/elasticsearch/lib/api/types.js';
+import { confirmationAvailable } from '../readings/config.js';
 export interface EdrVendor {
   key: string;
   name: string;
@@ -84,21 +85,50 @@ export function edrVendor(key: EdrVendorKey): EdrVendor {
 
 export type EdrFlagKind = 'detected' | 'stage_detected' | 'prevented' | 'prevention_action' | 'stage_prevented';
 
+/**
+ * A person's confirmation of what a run reading proposed (run readings,
+ * `services/readings/overrides.ts`). It is not a vendor and is never in
+ * `EDR_VENDORS`: it has no settings, no alerts and no name of a product. It
+ * is one more source of the evidence the outcome rules weigh, written on the
+ * run's result documents as fields of its own, `f0rtika.confirmed_detected`,
+ * `_stage_detected`, `_prevented` and `_stage_prevented`, with the meaning the
+ * vendor flags of those names have. It carries no `_prevention_action`:
+ * `_stage_prevented` says it outright.
+ */
+export const CONFIRMED_SOURCE = 'confirmed';
+export type EvidenceSourceKey = EdrVendorKey | typeof CONFIRMED_SOURCE;
+
+/**
+ * Whose evidence the outcome rules count: every EDR and, only while the
+ * release lets a person confirm a proposal, the confirmation. With confirming
+ * off this is the vendor list itself, so every clause built from it is byte
+ * for byte what it was. Every rule that asks "did anything see or stop this"
+ * reads this list; lists that are about the vendors themselves (settings,
+ * the regulator export, vendor statistics) keep `EDR_VENDOR_KEYS`.
+ */
+export function evidenceSourceKeys(): readonly EvidenceSourceKey[] {
+  return confirmationAvailable() ? [...EDR_VENDOR_KEYS, CONFIRMED_SOURCE] : EDR_VENDOR_KEYS;
+}
+
 /** The result-doc field an enrichment pass writes, e.g. `f0rtika.crowdstrike_prevented`. */
-export function edrFlagField(key: EdrVendorKey, kind: EdrFlagKind): `f0rtika.${EdrVendorKey}_${EdrFlagKind}` {
+export function edrFlagField<K extends EvidenceSourceKey>(key: K, kind: EdrFlagKind): `f0rtika.${K}_${EdrFlagKind}` {
   return `f0rtika.${key}_${kind}`;
 }
 
 const ALL_FLAG_KINDS: readonly EdrFlagKind[] = ['detected', 'stage_detected', 'prevented', 'prevention_action', 'stage_prevented'];
 
-/** `_source` includes for the vendor flags, vendor by vendor (all four kinds by default). */
+/** A source's flag kinds: a confirmation has no prevention action. */
+const kindsOf = (source: EvidenceSourceKey, kinds: readonly EdrFlagKind[]): readonly EdrFlagKind[] =>
+  (source === CONFIRMED_SOURCE ? kinds.filter((k) => k !== 'prevention_action') : kinds);
+
+/** `_source` includes for the evidence flags, source by source (every kind by default). */
 export function edrFlagSourceFields(kinds: readonly EdrFlagKind[] = ALL_FLAG_KINDS): string[] {
-  return EDR_VENDOR_KEYS.flatMap((v) => kinds.map((k) => edrFlagField(v, k)));
+  return evidenceSourceKeys().flatMap((v) => kindsOf(v, kinds).map((k) => edrFlagField(v, k)));
 }
 
-/** One `<key>_detected: true` term per vendor: the "an EDR saw it" half of the combined score. */
+/** One `<key>_detected: true` term per source: the "an EDR saw it" half of the combined score. */
 export function edrDetectedTerms(): Array<{ term: Record<string, true> }> {
-  return EDR_VENDOR_KEYS.map((v) => ({ term: { [edrFlagField(v, 'detected')]: true } }));
+  return evidenceSourceKeys().map((v) => ({ term: { [edrFlagField(v, 'detected')]: true } }));
 }
 
 /**
@@ -115,7 +145,7 @@ export function edrDetectedTerms(): Array<{ term: Record<string, true> }> {
 export function edrOwnDetectedClause(): QueryDslQueryContainer {
   return {
     bool: {
-      should: EDR_VENDOR_KEYS.flatMap((v) => [
+      should: evidenceSourceKeys().flatMap((v) => [
         { term: { [edrFlagField(v, 'stage_detected')]: true } },
         {
           bool: {
@@ -137,14 +167,14 @@ export function edrOwnDetectionFields(): string[] {
 /** `edrOwnDetectedClause` evaluated in code, over fields read with `flag` (e.g. top_metrics values). */
 export function hasOwnEdrDetection(flag: (field: string) => boolean): boolean {
   const bundleControl = flag('f0rtika.is_bundle_control');
-  return EDR_VENDOR_KEYS.some((v) =>
+  return evidenceSourceKeys().some((v) =>
     flag(edrFlagField(v, 'stage_detected'))
     || (!bundleControl && flag(edrFlagField(v, 'detected'))));
 }
 
-/** One `<key>_prevented: true` term per vendor: an EDR stopped it itself (see classifyPairOutcome). */
+/** One `<key>_prevented: true` term per source: an EDR stopped it itself (see classifyPairOutcome). */
 export function edrPreventedTerms(): Array<{ term: Record<string, true> }> {
-  return EDR_VENDOR_KEYS.map((v) => ({ term: { [edrFlagField(v, 'prevented')]: true } }));
+  return evidenceSourceKeys().map((v) => ({ term: { [edrFlagField(v, 'prevented')]: true } }));
 }
 
 /**
@@ -153,11 +183,11 @@ export function edrPreventedTerms(): Array<{ term: Record<string, true> }> {
  * existed, so readers can fall back to the older rule.
  */
 export type EdrResultFlags =
-  { [K in EdrVendorKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
+  { [K in EvidenceSourceKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
   & { [K in EdrVendorKey as `${K}_prevention_action`]?: string };
 
-/** Bundle-group rollups of the vendor flags (API field names, e.g. `crowdstrikePrevented`). */
-export type EdrGroupRollup = { [K in EdrVendorKey as `${K}Detected` | `${K}Prevented`]?: boolean };
+/** Bundle-group rollups of the evidence flags (API field names, e.g. `crowdstrikePrevented`). */
+export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean };
 
 /** Compile-time type equality, for lists that can't import the registry (see vendor-assertions.ts). */
 export type Equal<A, B> =

@@ -5,6 +5,8 @@ import type { Client, estypes } from '@elastic/elasticsearch';
 import { SettingsService } from './settings.js';
 import { createEsClient } from './client.js';
 import { EDR_VENDOR_KEYS } from '../outcomes/vendors.js';
+import { confirmationAvailable } from '../readings/config.js';
+import { CONFIRMED_FIELD_MAPPINGS } from '../readings/confirmedFields.js';
 import { createAchillesIndex } from '../shared/esIndexCreate.js';
 
 export interface IndexInfo {
@@ -127,6 +129,10 @@ export const RESULTS_INDEX_MAPPING = {
           // <key>_prevention_action and <key>_stage_prevented (the action
           // came from an alert naming THIS stage; absent on older docs).
           ...edrFlagMappings(),
+          // A person's confirmation of what a run reading proposed
+          // (readings/confirmedFields.ts). Part of the mapping only while the
+          // release lets a person confirm one.
+          ...confirmedFieldMappings(),
           // What the alerts looked like when a Defender stage that did not run
           // to completion found only alerts holding nothing of its run
           // (edr/alert-enrichment.service.ts). Written once; `seen_at` and
@@ -313,6 +319,10 @@ export async function listResultsIndices(pattern: string): Promise<IndexInfo[]> 
     }
     throw err;
   }
+}
+
+function confirmedFieldMappings(): Record<string, { type: 'boolean' | 'long' }> {
+  return confirmationAvailable() ? CONFIRMED_FIELD_MAPPINGS : {};
 }
 
 function edrFlagMappings(): Record<string, { type: 'boolean' | 'keyword' }> {

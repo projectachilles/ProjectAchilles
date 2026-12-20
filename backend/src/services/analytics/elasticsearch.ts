@@ -36,8 +36,10 @@ import {
   edrOwnDetectionFields,
   edrPreventedTerms,
   hasOwnEdrDetection,
+  CONFIRMED_SOURCE,
 } from '../outcomes/vendors.js';
 import type { EdrResultFlags } from '../outcomes/vendors.js';
+import { confirmationAvailable } from '../readings/config.js';
 import type {
   ExecutionActivityResponse,
   ExecutionsActivityResponse,
@@ -4797,6 +4799,12 @@ function vendorFlagsOf(source: unknown): EdrResultFlags {
     // Absent (not false) on docs enriched before it existed: readers fall back.
     const stagePrevented = getField(source, edrFlagField(v, 'stage_prevented'));
     if (typeof stagePrevented === 'boolean') out[`${v}_stage_prevented`] = stagePrevented;
+  }
+  // A person's confirmation, only where there is one and only while the release counts one.
+  if (confirmationAvailable()) {
+    for (const kind of ['detected', 'stage_detected', 'prevented', 'stage_prevented'] as const) {
+      if (getField(source, edrFlagField(CONFIRMED_SOURCE, kind)) === true) out[`${CONFIRMED_SOURCE}_${kind}`] = true;
+    }
   }
   return out as EdrResultFlags;
 }
