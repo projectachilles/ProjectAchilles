@@ -179,6 +179,38 @@ export function confirmedChange(source: Record<string, unknown>): ConfirmedChang
   return classifyWith(source, { sources: EDR_VENDOR_KEYS, setAside: true }) === outcome ? null : outcome;
 }
 
+/** A scored result under one weighing: a conclusive exit code, or an error-coded stage a stage alert stopped (EDR_PREVENTED_ERROR_STAGE in code). */
+function scoredWith(source: Record<string, unknown>, w: Weighing): boolean {
+  const code = exitCodeOf(source);
+  if (code === undefined) return false;
+  if (CONCLUSIVE_EXIT_CODES.includes(code)) return true;
+  return code !== 0 && stagePrevented(source, w);
+}
+
+/**
+ * Whether a result is a scored one: by the rules as they count today, and on
+ * the EDRs' own evidence alone (no confirmation counted, nothing set aside).
+ * The two differ only through a person's confirmation: a stage confirmed as
+ * stopped is scored by the rules alone, and it brings the EDRs' run-wide flags
+ * into the scored results with it, so a comparison of flags finds no
+ * difference; an EDR-stopped stage whose prevention was set aside is scored by
+ * the EDRs alone. For a mark, never for an outcome; equal while confirming is off.
+ */
+export function scoredBy(source: Record<string, unknown>): { rules: boolean; edrsAlone: boolean } {
+  return {
+    rules: scoredWith(source, { sources: evidenceSourceKeys(), setAside: true }),
+    edrsAlone: scoredWith(source, { sources: EDR_VENDOR_KEYS, setAside: false }),
+  };
+}
+
+/** The fields `scoredBy` reads beside the exit code, the stage detection flags and the set-aside. */
+export function scoringEvidenceFields(): string[] {
+  return [
+    ...evidenceSourceKeys().map((v) => edrFlagField(v, 'stage_prevented')),
+    ...EDR_VENDOR_KEYS.map((v) => edrFlagField(v, 'prevention_action')),
+  ];
+}
+
 function classifyWith(source: Record<string, unknown>, w: Weighing): StageOutcome {
   const code = exitCodeOf(source);
   const isBundle = getSourceField(source, 'f0rtika.is_bundle_control') === true;
@@ -283,6 +315,25 @@ const ERROR_CODED: Clause = {
 export const EDR_PREVENTED_ERROR_STAGE: Clause = {
   bool: { filter: [ERROR_CODED, STAGE_PREVENTION_SIGNAL] },
 };
+
+/**
+ * The results the EDRs' own evidence alone would score: a conclusive code, or
+ * an error-coded stage an EDR's stage alert stopped, with no confirmation
+ * counted and nothing set aside. `scoredWith` over the vendors, in ES. Only
+ * for a mark (what the EDRs alone report is asked over these results), never
+ * for an outcome.
+ */
+export function scoredByVendorsAloneClause(): Clause {
+  return {
+    bool: {
+      should: [
+        { terms: { 'event.ERROR': CONCLUSIVE_EXIT_CODES } },
+        { bool: { filter: [ERROR_CODED, { bool: { should: EDR_VENDOR_KEYS.map(stagePreventionClause), minimum_should_match: 1 } }] } },
+      ],
+      minimum_should_match: 1,
+    },
+  };
+}
 
 /** ownDetected() in ES: the stage flag, or a standalone test's test-level flag. */
 const OWN_DETECTED: Clause = edrOwnDetectedClause() as Clause;

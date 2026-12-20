@@ -72,7 +72,7 @@ function EndpointMatrix({ test, runs, tz, sampled }: { test: ReportTest; runs: R
             <tr key={r.hostname}>
               <td className="rp-mono rp-id">{r.hostname}</td>
               {wide ? (
-                <td><GlyphRow stages={r.stages.filter((x) => x.outcome !== 'skipped')} max={MATRIX_GLYPHS_MAX} /></td>
+                <td><GlyphRow stages={r.stages.filter((x) => x.outcome !== 'skipped')} max={MATRIX_GLYPHS_MAX} testStages={test.stages} /></td>
               ) : (
                 test.stages.map((s) => {
                   const rs = r.stages.find((x) => x.controlId === s.controlId) ?? (test.stages.length === 1 ? r.stages[0] : undefined);

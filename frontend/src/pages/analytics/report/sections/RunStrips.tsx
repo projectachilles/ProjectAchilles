@@ -54,7 +54,7 @@ function RunBlock({ run, tests, tz, edrVendors }: { run: ReportRun; tests: Repor
       }`,
     },
   ].sort(byTimeUndatedLast);
-  const confirmed = confirmedStagesText(run.stages);
+  const confirmed = confirmedStagesText(run.stages, testOf(tests, run)?.stages);
 
   return (
     <div className="rp-run rp-avoid">

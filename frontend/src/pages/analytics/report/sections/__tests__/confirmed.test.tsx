@@ -59,6 +59,15 @@ describe('the stages a confirmation decided, in words', () => {
     expect(confirmedStagesText(makeRun().stages)).toBeNull();
   });
 
+  it('numbers a stage as the test does, when the run holds fewer stages than the test', () => {
+    // A filtered report: only the test's third stage was fetched for this run, so it is the run's first.
+    const fetched = [{ controlId: 'LB-003', order: 1, confirmed: 'prevented' }];
+    const testStages = [{ controlId: 'LB-001', order: 1 }, { controlId: 'LB-002', order: 2 }, { controlId: 'LB-003', order: 3 }];
+    expect(confirmedStagesText(fetched, testStages)).toBe(`S3 ${CONFIRMED_MARK}`);
+    // A stage the test does not list keeps the run's own number.
+    expect(confirmedStagesText(fetched, [{ controlId: 'LB-001', order: 1 }])).toBe(`S1 ${CONFIRMED_MARK}`);
+  });
+
   it('uses the words alone for a test of one result', () => {
     expect(confirmedStagesText([{ controlId: null, order: 1, confirmed: 'detected' }])).toBe(CONFIRMED_MARK);
   });
@@ -113,11 +122,14 @@ describe('the report with a person\'s confirmation in it', () => {
     expect(text).toContain('2 runs in this period read as they do');
     expect(text).toContain('which is not changed');
     expect(text).toContain('Totals and rates in this report include confirmed stages without marking them.');
+    // The marks cover the runs the report lists; the count covers every result in scope.
+    expect(text).toContain('Where the execution log, the run timelines and each test\'s latest results list a run');
+    expect(text).toContain('also the runs and stages this report does not list');
   });
 
   it('explains it without a count when only a marked stage says one is there', () => {
     render(<Method head={head} confirmed={null} />);
-    expect(screen.getByTestId('rp-method-confirmed').textContent).not.toMatch(/in this period/);
+    expect(screen.getByTestId('rp-method-confirmed').textContent).not.toMatch(/in this period|The count is/);
   });
 
   it('the document hands the Method page what the report holds', () => {

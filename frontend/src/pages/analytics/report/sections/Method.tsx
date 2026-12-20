@@ -74,7 +74,8 @@ export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, conf
             control (Prevented), alerted on (Detected), or with an EDR's action or alert set aside (so the stage reads lower than the EDR's own
             record, which is not changed).
             {confirmed && ` ${confirmedCountText(confirmed)}.`}
-            {` The execution log, the run timelines and each test's latest results name every stage whose outcome rests on a confirmation (“${CONFIRMED_MARK}”).`}
+            {` Where the execution log, the run timelines and each test's latest results list a run, they name its stages whose outcome rests on a confirmation (“${CONFIRMED_MARK}”).`}
+            {confirmed && ' The count is of every result in scope, also the runs and stages this report does not list.'}
             {' '}A confirmed alert about a multi-stage run as a whole changes the Defense Score and no single stage, so no stage is marked for it.
             Totals and rates in this report include confirmed stages without marking them.
           </p>

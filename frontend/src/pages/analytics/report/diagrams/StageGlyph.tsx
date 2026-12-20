@@ -33,8 +33,10 @@ export function GlyphIcon({ outcome, highImpact, size = 9 }: GlyphDatum & { size
  * whose outcome a person's confirmation decided are named in words (all of the run's, drawn or not):
  * a mark on an 8 px glyph would not survive print.
  */
-export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0 }: {
+export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0, testStages }: {
   stages: GlyphDatum[];
+  /** The test's stages, so a confirmed stage is numbered as the test numbers it. */
+  testStages?: ReadonlyArray<{ controlId: string | null; order: number }>;
   size?: number;
   gap?: number;
   max?: number;
@@ -46,7 +48,7 @@ export function GlyphRow({ stages, size = 8, gap = 3, max = 16, notFetched = 0 }
     stages.length > max ? `+${(stages.length - max).toLocaleString('en-US')}` : '',
     notFetched > 0 ? `(+${notFetched.toLocaleString('en-US')} not fetched)` : '',
   ].filter(Boolean).join(' ');
-  const confirmed = confirmedStagesText(stages);
+  const confirmed = confirmedStagesText(stages, testStages);
   const nameOf = (s: GlyphDatum) => `${OUTCOME_LABEL[s.outcome]}${s.confirmed ? ` (${CONFIRMED_MARK})` : ''}`;
   return (
     <>

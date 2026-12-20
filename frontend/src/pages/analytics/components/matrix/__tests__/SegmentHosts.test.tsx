@@ -60,6 +60,20 @@ describe('SegmentHosts', () => {
     expect(rows[0]).toHaveTextContent('2 days ago');
   });
 
+  it('says in words which results a person\'s confirmation decided, and nothing on the others', async () => {
+    const confirmed = host(5);
+    confirmed.cells[0].confirmed = true;
+    getHosts.mockResolvedValue(answer([confirmed, host(1, 9)], 2));
+    setup();
+
+    const rows = await screen.findAllByRole('button', { name: /HOST-/ });
+
+    expect(rows[0]).toHaveAccessibleName('HOST-5: unprotected (confirmed by a person), 2 days ago');
+    expect(rows[0]).toHaveTextContent('confirmed by a person');
+    expect(rows[1]).not.toHaveTextContent('confirmed by a person');
+    expect(screen.getAllByTestId('segment-confirmed')).toHaveLength(1);
+  });
+
   it('opens the pair of a clicked host', async () => {
     const user = userEvent.setup();
     const { onOpenPair } = setup();

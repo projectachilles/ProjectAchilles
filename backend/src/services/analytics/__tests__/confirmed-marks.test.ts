@@ -49,6 +49,8 @@ const EDR_STOPPED = {
   ...SEEN, 'f0rtika.crowdstrike_stage_detected': true, 'f0rtika.crowdstrike_prevented': true,
   'f0rtika.crowdstrike_prevention_action': 'process_killed', 'f0rtika.crowdstrike_stage_prevented': true,
 };
+/** An EDR alert that named the run and carried an action, attributed to no stage: the run-wide flags only. */
+const WIDE_ACTION = { ...SEEN, 'f0rtika.crowdstrike_prevented': true, 'f0rtika.crowdstrike_prevention_action': 'process_killed' };
 const NOT_PREVENTED = { 'f0rtika.confirmed_not_prevented': true };
 const NOT_DETECTED = { ...NOT_PREVENTED, 'f0rtika.confirmed_not_detected': true };
 
@@ -105,6 +107,20 @@ describe('the count of overrides in effect on a period\'s results', () => {
     expect(await svc.getOverridesInEffect({ ...WINDOW, hostnames: 'h9' })).toBeNull();
   });
 
+  it('on the latest basis is held to the score\'s own period, and not to its outcome filters', async () => {
+    const old = { ...plain('h1', 101, { ...ALERTED, ...override(1) }), 'routing.event_time': '2022-06-01T00:00:00Z' };
+    useIndex([old, ...chain('h2', 999, STOPPED, override(2))]);
+    const svc = createService();
+    const allTime = { from: '2000-01-01T00:00:00Z', to: '2025-01-31T00:00:00Z' };
+    // "All time": the latest-basis score reads the last 365 days, so the override of 2022 is not in what it shows.
+    expect(await svc.getOverridesInEffect({ ...allTime, basis: 'latest' })).toEqual({ overrides: 1, setAside: 0 });
+    expect(await svc.getOverridesInEffect(allTime)).toEqual({ overrides: 2, setAside: 0 });
+    // That score filters each pair by outcome after its latest result is picked: the confirmed chain is in a
+    // score filtered to protected results, and a search over results by exit code would leave it out.
+    expect(await svc.getOverridesInEffect({ ...WINDOW, basis: 'latest', result: 'protected' })).toEqual({ overrides: 1, setAside: 0 });
+    expect(await svc.getOverridesInEffect({ ...WINDOW, basis: 'latest', hostnames: 'h9' })).toBeNull();
+  });
+
   it('is nothing at all where no override is in effect', async () => {
     useIndex([...chain('h1', 999, EDR_STOPPED, SEEN), plain('h2', 101)]);
     expect(await createService().getOverridesInEffect(WINDOW)).toBeNull();
@@ -144,8 +160,25 @@ describe('the mark on a pair whose outcome rests on a confirmation', () => {
     expect(await chainPair(chain('h1', 101, {}, { ...ALERTED, ...SEEN }))).toBe(false);
   });
 
+  it('a confirmed stage that carries the EDR\'s run-wide flags is still what the outcome rests on', async () => {
+    // The ordinary shape of "the alert had an action, the rules did not give it to the stage, a person did":
+    // without the confirmation stage 3 is an unscored error and the chain reads Detected.
+    expect(await chainPair(chain('h1', 999, { ...STOPPED, ...WIDE_ACTION }, SEEN))).toBe(true);
+    expect(await chainPair(chain('h1', 999, WIDE_ACTION, SEEN))).toBe(false);
+    // Per stage, the pair exists only through the confirmation, stage alert or not.
+    expect(await stagePair(chain('h1', 999, { ...STOPPED, ...WIDE_ACTION }, SEEN))).toBe(true);
+    expect(await stagePair(chain('h1', 999, {
+      ...STOPPED, ...WIDE_ACTION, 'f0rtika.crowdstrike_stage_detected': true, 'f0rtika.crowdstrike_stage_prevented': false,
+    }, SEEN))).toBe(true);
+    // An older document, with no stage prevention flag: the stage alert and its action are the EDR's own.
+    expect(await stagePair(chain('h1', 999, { ...STOPPED, ...WIDE_ACTION, 'f0rtika.crowdstrike_stage_detected': true }, SEEN))).toBe(false);
+  });
+
   it('never marks a chain the test itself saw blocked', async () => {
     expect(await chainPair(chain('h1', 126, {}, { ...ALERTED, ...NOT_DETECTED }))).toBe(false);
+    // Also with an EDR's alert on it and that alert set aside: blocked with or without it.
+    expect(await chainPair(chain('h1', 126, {}, { ...SEEN, ...NOT_DETECTED }))).toBe(false);
+    expect(await chainPair(chain('h1', 126, {}, { ...SEEN, ...NOT_PREVENTED }))).toBe(false);
   });
 
   it('a lowering is marked on a run the EDRs reported on', async () => {
@@ -172,6 +205,12 @@ describe('the mark on a pair whose outcome rests on a confirmation', () => {
     expect(await pairOf([plain('h1', 101, { ...ALERTED, ...SEEN })], ALL_STAGES, '|h1')).toBe(false);
     expect(await pairOf([plain('h1', 101, { ...SEEN, ...NOT_DETECTED })], ALL_STAGES, '|h1')).toBe(true);
     expect(await pairOf([plain('h1', 105, { ...SEEN, ...NOT_DETECTED })], ALL_STAGES, '|h1')).toBe(false);
+    // An error the EDR's alert named with an action, which a person confirmed as stopped: scored through the
+    // confirmation alone, in either scoring mode.
+    for (const mode of [ANY_STAGE, ALL_STAGES]) {
+      expect(await pairOf([plain('h1', 999, { ...STOPPED, ...WIDE_ACTION })], mode, '|h1')).toBe(true);
+      expect(await pairOf([plain('h1', 999, { ...STOPPED, ...EDR_STOPPED })], mode, '|h1')).toBe(false);
+    }
   });
 
   it('is on the coverage matrix cell, and only where true', async () => {
@@ -185,13 +224,45 @@ describe('the mark on a pair whose outcome rests on a confirmation', () => {
     expect('confirmed' in cell('h2')).toBe(false);
   });
 
+  it('a cell left with no verdict by a lowering says so; an ordinary error does not', async () => {
+    const cellsOf = async (docs: Doc[], uuid: string) => {
+      useIndex(docs);
+      const res = await createService().getCoverageMatrix(WINDOW, { rows: 'tests' }) as unknown as
+        { tests: Array<{ testUuid: string; cells: Array<Record<string, unknown>> | null }> };
+      return res.tests.find((t) => t.testUuid === uuid)!.cells!;
+    };
+    // The EDR stopped stage 1 and the rest never ran; its stop set aside, no stage of the run is scored.
+    const stoppedFirst = (all: Record<string, unknown>) =>
+      [stage('h1', 1, 999, { ...EDR_STOPPED, ...all }), stage('h1', 2, 0, all), stage('h1', 3, 0, all)];
+    expect(await cellsOf(stoppedFirst(NOT_PREVENTED), CHAIN)).toEqual([expect.objectContaining({ verdict: 'no_verdict', confirmed: true })]);
+    expect(await cellsOf(stoppedFirst({}), CHAIN)).toEqual([expect.not.objectContaining({ confirmed: true })]);
+    // A run that errored with an alert on it, and one whose alert a person confirmed: no verdict either way.
+    for (const flags of [WIDE_ACTION, { ...WIDE_ACTION, ...ALERTED }, { ...WIDE_ACTION, ...NOT_DETECTED }]) {
+      const [chainCell] = await cellsOf([stage('h1', 1, 999, flags), stage('h1', 2, 0, flags)], CHAIN);
+      expect(chainCell).toEqual(expect.objectContaining({ verdict: 'no_verdict' }));
+      expect('confirmed' in chainCell).toBe(false);
+      const [plainCell] = await cellsOf([plain('h1', 999, flags)], PLAIN);
+      expect(plainCell).toEqual(expect.objectContaining({ verdict: 'no_verdict' }));
+      expect('confirmed' in plainCell).toBe(false);
+    }
+    // A standalone result the EDR stopped, with that stop set aside.
+    expect(await cellsOf([plain('h1', 999, { ...EDR_STOPPED, ...NOT_PREVENTED })], PLAIN)).toEqual([expect.objectContaining({ verdict: 'no_verdict', confirmed: true })]);
+  });
+
   it('with confirming off no run is marked and no request asks what the EDRs alone report', async () => {
     gate.on = false;
     useIndex(chain('h1', 999, STOPPED));
     const svc = createService();
     const pairs = [...await svc.getLatestPairs(ANY_STAGE), ...await svc.getLatestPairs(ALL_STAGES)] as OutcomeRun[];
     expect(pairs.some((p) => 'confirmed' in p)).toBe(false);
-    expect(JSON.stringify(mockSearch.mock.calls)).not.toMatch(/combined_edr|prevented_edr|set_aside_edr|confirmed_override_id/);
+    expect(JSON.stringify(mockSearch.mock.calls)).not.toMatch(/combined_edr|prevented_edr|set_aside_edr|scored_by_rules|lowered_out|confirmed_override_id/);
+    // Nor is a further field read per result (the same search on a server with confirming on does read it).
+    const readsAction = () => JSON.stringify(mockSearch.mock.calls).includes('{"field":"f0rtika.crowdstrike_prevention_action"}');
+    expect(readsAction()).toBe(false);
+    gate.on = true;
+    mockSearch.mockClear();
+    await createService().getLatestPairs(ALL_STAGES);
+    expect(readsAction()).toBe(true);
   });
 });
 

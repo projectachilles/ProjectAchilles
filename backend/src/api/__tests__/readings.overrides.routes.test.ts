@@ -1138,6 +1138,8 @@ describe('the off switch, below the route', () => {
       confirmedChange: ['services/reports/reportParsers.ts', 'services/reports/stageOutcome.ts'],
       restsOnConfirmation: ['services/analytics/elasticsearch.ts', 'services/analytics/outcomeBreakdown.ts'],
       setAsideOnVendorEvidenceClause: ['services/analytics/elasticsearch.ts', 'services/outcomes/vendors.ts'],
+      scoredByVendorsAloneClause: ['services/analytics/elasticsearch.ts', 'services/reports/stageOutcome.ts'],
+      scoringEvidenceFields: ['services/analytics/elasticsearch.ts', 'services/reports/stageOutcome.ts'],
       overridesInEffectAggs: ['services/analytics/elasticsearch.ts', 'services/readings/confirmedFields.ts', 'services/reports/reportQueries.ts'],
       overridesInEffectOf: ['services/analytics/elasticsearch.ts', 'services/readings/confirmedFields.ts', 'services/reports/reportParsers.ts'],
       getOverridesInEffect: ['api/analytics.routes.ts', 'services/analytics/elasticsearch.ts'],

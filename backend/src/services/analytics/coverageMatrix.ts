@@ -252,7 +252,8 @@ function cellOf(slot: Slot, history: Map<string, MatrixRun[]>): ModelCell {
     };
   }
   const ran = newest(slot.others.filter((e) => e.state === 'noVerdict'));
-  if (ran) return { verdict: 'no_verdict', atMs: ran.run.ts };
+  // No verdict because a person set aside the EDR's stop of its one scored stage: said on the cell too.
+  if (ran) return { verdict: 'no_verdict', atMs: ran.run.ts, ...(ran.run.confirmed ? { confirmed: true as const } : {}) };
   return { verdict: 'risk_accepted', atMs: newest(slot.others)!.run.ts };
 }
 

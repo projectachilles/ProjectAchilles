@@ -25,15 +25,18 @@ const STAGE_NAME_MAX = 34;
 
 /**
  * The line under a run's stages that names the ones a person's confirmation decided: "S3 confirmed by a
- * person", or the words alone for a test of one result. Stages are numbered as on the kill-chain
- * chevrons and the alert labels (`S<order>`). Null when the run has none.
+ * person", or the words alone for a test of one result. Null when the run has none. A stage is numbered
+ * as the test's kill-chain chevrons and per-stage columns number it (`testStages`, by control id): a
+ * run's own order counts only the stages the report fetched for that run, which a filtered report can
+ * make fewer than the test's.
  */
-export function confirmedStagesText(stages: ConfirmableStage[]): string | null {
+export function confirmedStagesText(stages: ConfirmableStage[], testStages?: ReadonlyArray<{ controlId: string | null; order: number }>): string | null {
   const marked = stages.filter((s) => s.confirmed);
   if (marked.length === 0) return null;
   const staged = marked.filter((s) => s.controlId != null && s.order !== undefined);
   if (staged.length === 0) return CONFIRMED_MARK;
-  const shown = staged.slice(0, CONFIRMED_STAGES_SHOWN).map((s) => `S${s.order}`).join(', ');
+  const orderOf = (s: ConfirmableStage) => testStages?.find((t) => t.controlId === s.controlId)?.order ?? s.order;
+  const shown = staged.slice(0, CONFIRMED_STAGES_SHOWN).map((s) => `S${orderOf(s)}`).join(', ');
   const more = staged.length - CONFIRMED_STAGES_SHOWN;
   return `${shown}${more > 0 ? ` +${more} more` : ''} ${CONFIRMED_MARK}`;
 }

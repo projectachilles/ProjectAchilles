@@ -1,7 +1,7 @@
 import type { ExecutionReport, ReportRun } from '@/services/api/reports';
 import { conclusive, defended } from '../lib/outcomes';
 import { fmtCount, fmtDate, fmtLatency, fmtTime, plural, truncate } from '../lib/format';
-import { agentKillText, countStages, firstAlert, runVersionLine, vendorName } from '../lib/runs';
+import { agentKillText, countStages, firstAlert, runVersionLine, testOf, vendorName } from '../lib/runs';
 import { GlyphRow, OutcomeLegend } from '../diagrams/StageGlyph';
 import { Sheet, type SheetHead } from './Sheet';
 import { AlertsIncompleteNote } from './scope';
@@ -64,7 +64,7 @@ export function ExecutionLog({ report, head }: { report: ExecutionReport; head: 
                 <td>
                   {r.agentTerminated
                     ? <>—<p className="rp-caption">{agentKillText(r)}</p></>
-                    : <GlyphRow stages={r.stages.filter((s) => s.outcome !== 'skipped')} notFetched={r.moreStages} />}
+                    : <GlyphRow stages={r.stages.filter((s) => s.outcome !== 'skipped')} notFetched={r.moreStages} testStages={testOf(report.tests, r)?.stages} />}
                 </td>
                 <td className="rp-num">{r.agentTerminated ? '—' : `${defended(c)}/${conclusive(c)}`}</td>
                 {edr && <td className="rp-num-wrap">{firstAlertText(r)}</td>}
