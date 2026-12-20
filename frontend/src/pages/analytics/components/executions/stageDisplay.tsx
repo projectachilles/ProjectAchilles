@@ -3,7 +3,7 @@ import type { EnrichedTestExecution } from '@/services/api/analytics';
 import { attackTechniqueUrl, techniqueName } from '@/lib/attackTechnique';
 import { cn } from '@/lib/utils';
 import type { MarkTone } from '@/components/shared/marks/markTone';
-import { ExecResultLabel } from './shared';
+import { ExecResultLabel, confirmedSuffix } from './shared';
 import { stageKind, type StageKind } from './stageVerdict';
 
 /**
@@ -42,7 +42,7 @@ export function stageSquareMarks(controls: EnrichedTestExecution[]): Array<{ ton
     .sort((a, b) => a.n - b.n)
     .map(({ exec }) => {
       const kind = stageKind(exec);
-      return { tone: STAGE_MARK_TONE[kind], label: STAGE_TONES[kind].label.toLowerCase() };
+      return { tone: STAGE_MARK_TONE[kind], label: `${STAGE_TONES[kind].label.toLowerCase()}${confirmedSuffix(exec)}` };
     });
 }
 

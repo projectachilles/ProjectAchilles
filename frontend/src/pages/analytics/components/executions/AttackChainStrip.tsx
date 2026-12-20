@@ -1,5 +1,6 @@
 import type { EnrichedTestExecution } from '@/services/api/analytics';
 import { cn } from '@/lib/utils';
+import { ConfirmedMark, confirmedSuffix } from './shared';
 import { stageNumber, stageTechnique, stageTone } from './stageDisplay';
 
 interface AttackChainStripProps {
@@ -31,7 +32,7 @@ export function AttackChainStrip({ stages, selectedIndex, onSelect }: AttackChai
               <button
                 type="button"
                 onClick={() => onSelect(index)}
-                aria-label={`Stage ${n}, ${exec.test_name}: ${tone.label}`}
+                aria-label={`Stage ${n}, ${exec.test_name}: ${tone.label}${confirmedSuffix(exec)}`}
                 aria-current={selected ? 'step' : undefined}
                 className={cn(
                   'flex min-h-11 w-full flex-col items-center gap-0.5 rounded-md px-0 pb-2.5 pt-1 text-center transition-colors hover:bg-raised focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
@@ -57,6 +58,7 @@ export function AttackChainStrip({ stages, selectedIndex, onSelect }: AttackChai
                 {technique && <span className="mt-2 font-mono text-xs text-foreground">{technique.id}</span>}
                 <span className="line-clamp-2 px-1.5 text-xs leading-snug text-muted">{exec.test_name}</span>
                 <span className={cn('mt-1 text-xs font-medium', tone.text)}>{tone.label}</span>
+                {confirmedSuffix(exec) && <ConfirmedMark />}
               </button>
             </li>
           );

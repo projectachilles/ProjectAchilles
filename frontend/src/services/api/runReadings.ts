@@ -143,6 +143,56 @@ export interface ProposalDetail extends Omit<ProposalSummary, 'review'> {
   cause_established: boolean;
   evidence: ProposalEvidenceItem[];
   review: { judgment: ProposalJudgment; note: string | null; by: string; at: string } | null;
+  /** Present only on a server whose release lets a person confirm a proposal. */
+  confirm?: ConfirmHint;
+}
+
+/**
+ * Whether the server would take a confirmation of this proposal, from what its
+ * database says. A hint for the page: the confirm request itself decides, on
+ * the run as it is at that moment.
+ */
+export type ConfirmHint = { ok: true; from: RuleState; to: RuleState } | { ok: false; why: string };
+
+/** Where a confirmed override stands on the run's results. */
+export type OverrideEffect = 'in_effect' | 'pending' | 'stale' | 'removing' | 'removed' | 'none';
+
+export interface OverrideSummary {
+  id: number;
+  task_id: string;
+  test: string;
+  host: string;
+  kind: ProposalKind | string;
+  /** The stage the override is about; 0 for the run as a whole. */
+  stage: number;
+  from: RuleState;
+  to: RuleState;
+  reason: string;
+  confirmed: { by: string; at: string };
+  revoked: { by: string; at: string; reason: string } | null;
+  effect: OverrideEffect;
+}
+
+/** What the person who confirmed was shown, kept with the override. */
+export interface OverrideSnapshot {
+  read_at: string;
+  model: string;
+  rule_reason: string;
+  stages: Array<{ number: number; exit_code: number; report: string }>;
+  proposal: { kind: string; stage: number; weaker_to: string; reason: string };
+  explanation: string;
+  evidence: Array<Omit<ProposalEvidenceItem, 'cited'>>;
+}
+
+export interface OverrideDetail extends OverrideSummary {
+  /** Null when the stored copy cannot be read back. */
+  snapshot: OverrideSnapshot | null;
+}
+
+export interface OverrideListQuery {
+  state: 'active' | 'revoked' | 'all';
+  limit: number;
+  offset: number;
 }
 
 export interface ProposalCounts {
@@ -156,6 +206,10 @@ export interface ProposalsSummary {
   /** The install shows proposals to reviewers. */
   review: boolean;
   counts: ProposalCounts | null;
+  /** The server's release lets a person confirm a proposal. */
+  confirming: boolean;
+  /** Confirmed overrides on record for the organization, revoked ones included. */
+  overrides: number;
 }
 
 export interface ProposalListQuery {
@@ -212,7 +266,12 @@ export const runReadingsApi = {
   /** Whether the install shows proposals, and how many wait. Throws when it cannot be read. */
   async getProposalsSummary(): Promise<ProposalsSummary> {
     const response = await apiClient.get('/integrations/run-readings/proposals/summary');
-    return { review: response.data.review === true, counts: response.data.counts ?? null };
+    return {
+      review: response.data.review === true,
+      counts: response.data.counts ?? null,
+      confirming: response.data.confirming === true,
+      overrides: typeof response.data.overrides === 'number' ? response.data.overrides : 0,
+    };
   },
 
   async listProposals(query: ProposalListQuery): Promise<{ proposals: ProposalSummary[]; total: number }> {
@@ -222,12 +281,38 @@ export const runReadingsApi = {
 
   async getProposal(readingId: number): Promise<ProposalDetail> {
     const response = await apiClient.get(`/integrations/run-readings/proposals/${readingId}`);
-    return response.data.data;
+    const hint = response.data.confirm;
+    return hint ? { ...response.data.data, confirm: hint } : response.data.data;
   },
 
   /** Record whether the proposal is right. It changes no verdict. */
   async reviewProposal(readingId: number, judgment: ProposalJudgment, note?: string): Promise<ProposalDetail> {
     const response = await apiClient.post(`/integrations/run-readings/proposals/${readingId}/review`, { judgment, note: note || undefined });
+    return response.data.data;
+  },
+
+  /**
+   * Confirm what the reading proposes, with a written reason. Unlike a
+   * judgment, this changes what the run reads as, and the score counts it.
+   */
+  async confirmProposal(readingId: number, reason: string): Promise<OverrideDetail> {
+    const response = await apiClient.post(`/integrations/run-readings/proposals/${readingId}/confirm`, { reason });
+    return response.data.data;
+  },
+
+  async listOverrides(query: OverrideListQuery): Promise<{ overrides: OverrideSummary[]; total: number }> {
+    const response = await apiClient.get('/integrations/run-readings/overrides', { params: query });
+    return { overrides: response.data.data ?? [], total: response.data.total ?? 0 };
+  },
+
+  async getOverride(id: number): Promise<OverrideDetail> {
+    const response = await apiClient.get(`/integrations/run-readings/overrides/${id}`);
+    return response.data.data;
+  },
+
+  /** Take a confirmed override out of effect, with a written reason. The record stays. */
+  async revokeOverride(id: number, reason: string): Promise<OverrideDetail> {
+    const response = await apiClient.post(`/integrations/run-readings/overrides/${id}/revoke`, { reason });
     return response.data.data;
   },
 };

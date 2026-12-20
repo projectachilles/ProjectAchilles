@@ -885,6 +885,113 @@ describe('who may do what', () => {
   });
 });
 
+describe('what the console is told before it offers anything', () => {
+  const revoke = (id: number) => request(app).post(`${O}/${id}/revoke`).send({ reason: 'The alert was about another process.' });
+
+  it('says in the summary that confirming is available, and how many overrides are on record, each only when it says something', async () => {
+    await reviewOn();
+    const { reading } = run();
+    // Nothing on record: the answer has no key about overrides.
+    expect(Object.keys((await request(app).get(`${P}/summary`)).body).sort()).toEqual(['confirming', 'counts', 'review']);
+    expect((await request(app).get(`${P}/summary`)).body.confirming).toBe(true);
+
+    const id = (await confirm(reading)).body.data.id as number;
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+    // A revoked override is still on record, and still counted: it must stay findable.
+    expect((await revoke(id)).status).toBe(200);
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+
+    // With confirming and the review both off, the answer is the old one plus the count.
+    gate.on = false;
+    await request(app).post(BASE).send({ review: false });
+    expect((await request(app).get(`${P}/summary`)).body).toEqual({ review: false, counts: null, overrides: 1 });
+  });
+
+  it('counts the caller organization\'s overrides only', async () => {
+    await reviewOn();
+    const { reading } = run();
+    expect((await confirm(reading)).status).toBe(201);
+    who.org = 'org-002';
+    expect((await request(app).get(`${P}/summary`)).body).not.toHaveProperty('overrides');
+  });
+
+  it('says beside a proposal whether it can be confirmed, and why not', async () => {
+    await reviewOn();
+    const hint = async (reading: number) => (await request(app).get(`${P}/${reading}`)).body.confirm;
+
+    const { reading } = run({ task_id: 'task-a' });
+    expect(await hint(reading)).toEqual({ ok: true, from: 'detected', to: 'prevented' });
+
+    const weaker = run({ task_id: 'task-b', checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
+    expect(await hint(weaker.reading)).toEqual({ ok: false, why: NOT_HONOURED });
+
+    const dropped = run({ task_id: 'task-c', checked: DROPPED });
+    expect((await hint(dropped.reading)).ok).toBe(false);
+
+    const older = run({ task_id: 'task-d' });
+    run({ task_id: 'task-d', checked: NONE, answer: JSON.stringify(proposal({ kind: 'none', stage: 0, evidence: [] })) });
+    expect(await hint(older.reading)).toEqual({ ok: false, why: MOVED_ON });
+
+    expect((await confirm(reading)).status).toBe(201);
+    expect(await hint(reading)).toEqual({ ok: false, why: 'This run already has a confirmed override. Revoke it first.' });
+  });
+
+  it('gives every refusal the route gives from the database alone, in the route\'s words', async () => {
+    await reviewOn();
+    const hint = async (reading: number) => (await request(app).get(`${P}/${reading}`)).body.confirm;
+    const same = async (reading: number, why: string) => {
+      expect(await hint(reading)).toEqual({ ok: false, why });
+      expect((await confirm(reading)).body.error).toBe(why);
+    };
+
+    // The run's result changed after the reading (a late result, another exit code).
+    const changed = run({ task_id: 'task-a' }, { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }] } });
+    await same(changed.reading, CHANGED);
+
+    // The task is gone (a reading has no foreign key to it).
+    await same(store({ task_id: 'task-gone' }), 'The run this proposal is about no longer exists');
+
+    // A run that failed with no result, read as a whole: there is no document for a confirmation to change.
+    const failedPack = { ...PACK, run: { ...PACK.run, status: 'failed' }, rule: { state: 'none', reason: 'The run failed with no result.' }, stages: [], exit_code: null };
+    const noResult = run({
+      task_id: 'task-b', rule_state: 'none', pack: JSON.stringify(failedPack),
+      answer: JSON.stringify({ ...proposal({ kind: 'stopped_by_control', stage: 0, evidence: ['E4'] }), stages: [] }),
+      checked: JSON.stringify({ status: 'accepted', kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented', evidence: ['E4'] }),
+    }, null);
+    testDb.prepare("UPDATE tasks SET status = 'failed', result = NULL WHERE id = 'task-b'").run();
+    await same(noResult.reading, NO_DOCUMENT);
+    expect(overrides()).toEqual([]);
+  });
+
+  it('leaves the analytics store to the route: the hint does not read it', async () => {
+    await reviewOn();
+    const { reading, task } = run();
+    // The run's documents are gone from the store; the database still says the run is as the reading found it.
+    for (const id of [...es.docs.keys()]) if (id.startsWith(`${task}::`)) es.docs.delete(id);
+    expect((await request(app).get(`${P}/${reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'prevented' });
+    expect((await confirm(reading)).body.error).toBe(NO_DOCUMENT);
+  });
+
+  it('counts every organization\'s overrides for a caller with none, and refuses that caller under isolation', async () => {
+    await reviewOn();
+    const { reading } = run();
+    expect((await confirm(reading)).status).toBe(201);
+    who.org = undefined;
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+    process.env.REQUIRE_ORG_ISOLATION = 'true';
+    expect((await request(app).get(`${P}/summary`)).status).toBe(403);
+  });
+
+  it('says nothing about confirming while it is off', async () => {
+    await reviewOn();
+    const { reading } = run();
+    gate.on = false;
+    const res = await request(app).get(`${P}/${reading}`);
+    expect(Object.keys(res.body).sort()).toEqual(['data', 'success']);
+    expect((await request(app).get(`${P}/summary`)).body).toEqual({ review: true, counts: expect.any(Object) });
+  });
+});
+
 describe('the off switch, below the route', () => {
   it('refuses the write itself while confirming is off', () => {
     gate.on = false;

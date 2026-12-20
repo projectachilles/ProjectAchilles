@@ -85,12 +85,33 @@ export function edrVendorName(key: string): string {
 }
 
 /**
- * The per-vendor enrichment flags on a result row. `<key>_stage_prevented` is
- * absent (not false) on rows enriched before it existed.
+ * A person's confirmation of what a run's reading proposed, as the outcome
+ * rules read it: one more source of evidence beside the EDRs, with the same
+ * flags (`confirmed_detected`, `confirmed_stage_detected`, `confirmed_prevented`,
+ * `confirmed_stage_prevented`). Mirrors `CONFIRMED_SOURCE` in the backend's
+ * outcomes/vendors.ts. It is never a vendor: it has no display name and no
+ * prevention action, and nothing that lists the EDRs themselves lists it.
+ * A server sends the flags only where a result has one, and only while its
+ * release lets a person confirm a proposal.
+ */
+export const CONFIRMED_SOURCE = 'confirmed';
+
+export type EvidenceSourceKey = EdrVendorKey | typeof CONFIRMED_SOURCE;
+
+/** Everything the outcome rules count as "something saw or stopped this": the EDRs, then a person's confirmation. */
+export const EVIDENCE_SOURCE_KEYS: readonly EvidenceSourceKey[] = [...EDR_VENDOR_KEYS, CONFIRMED_SOURCE];
+
+/** How a label says that an outcome rests on a person's confirmation and not on the rules alone. */
+export const CONFIRMED_MARK = 'confirmed by a person';
+
+/**
+ * The per-source flags on a result row. `<key>_stage_prevented` is absent
+ * (not false) on rows enriched before it existed. Only a vendor has a
+ * prevention action.
  */
 export type EdrResultFlags =
-  { [K in EdrVendorKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
+  { [K in EvidenceSourceKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
   & { [K in EdrVendorKey as `${K}_prevention_action`]?: string };
 
-/** Bundle-group rollups of the vendor flags (e.g. `crowdstrikePrevented`). */
-export type EdrGroupRollup = { [K in EdrVendorKey as `${K}Detected` | `${K}Prevented`]?: boolean };
+/** Bundle-group rollups of the flags (e.g. `crowdstrikePrevented`, `confirmedPrevented`). */
+export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean };

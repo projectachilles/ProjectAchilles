@@ -5,7 +5,10 @@ import type {
   EnrichedTestExecution,
   ExecutionGroup,
 } from '@/services/api/analytics';
-import { EDR_VENDOR_KEYS, PREVENTION_ACTION_PRECEDENCE, type EdrGroupRollup, type EdrVendorKey } from '@/lib/edrVendors';
+import {
+  CONFIRMED_MARK, CONFIRMED_SOURCE, EDR_VENDOR_KEYS, EVIDENCE_SOURCE_KEYS, PREVENTION_ACTION_PRECEDENCE,
+  type EdrGroupRollup, type EvidenceSourceKey,
+} from '@/lib/edrVendors';
 import {
   formatPreventionAction,
   isConfirmedPrevention,
@@ -209,25 +212,28 @@ export type ExecutionOutcome = 'skipped' | 'protected' | 'prevented' | 'detected
  * golden table.
  */
 /** This stage's own detection flag (stage-level only, never the bundle-level `*_detected` fallback). */
-function stageOnlyDetected(exec: EnrichedTestExecution): boolean {
-  return EDR_VENDOR_KEYS.some((k) => Boolean(exec[`${k}_stage_detected`]));
+function stageOnlyDetected(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[]): boolean {
+  return sources.some((k) => Boolean(exec[`${k}_stage_detected`]));
 }
 
 /**
- * Vendor `k`'s own alert on THIS stage carried a confirmed prevention action.
+ * Source `k`'s own evidence on THIS stage says it was stopped. For a vendor,
+ * its own alert on the stage carried a confirmed prevention action:
  * `<k>_stage_prevented` decides when present; rows enriched before it existed
  * fall back to stage detection + a confirmed action (which can't tell a stage
- * alert's action from a bundle-wide one).
+ * alert's action from a bundle-wide one). A person's confirmation has no
+ * action: `confirmed_stage_prevented` says it outright, and nothing else does.
  */
-export function stageOwnPrevented(exec: EnrichedTestExecution, k: EdrVendorKey): boolean {
+export function stageOwnPrevented(exec: EnrichedTestExecution, k: EvidenceSourceKey): boolean {
+  if (k === CONFIRMED_SOURCE) return exec.confirmed_stage_prevented === true;
   const own = exec[`${k}_stage_prevented`];
   if (own !== undefined && own !== null) return own === true;
   return Boolean(exec[`${k}_stage_detected`]) && isConfirmedPrevention(exec[`${k}_prevention_action`]);
 }
 
-/** Some vendor's own alert on this stage carried a confirmed prevention action. */
-function stageOnlyPrevented(exec: EnrichedTestExecution): boolean {
-  return EDR_VENDOR_KEYS.some((k) => stageOwnPrevented(exec, k));
+/** Some source's own evidence on this stage says it was stopped. */
+function stageOnlyPrevented(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[]): boolean {
+  return sources.some((k) => stageOwnPrevented(exec, k));
 }
 
 /** Display text per outcome, as ExecResultLabel shows it (without the prevention action). */
@@ -241,6 +247,27 @@ export const EXECUTION_OUTCOME_LABEL: Record<ExecutionOutcome, string> = {
 };
 
 export function classifyExecution(exec: EnrichedTestExecution): ExecutionOutcome {
+  return classifyBy(exec, EVIDENCE_SOURCE_KEYS);
+}
+
+/**
+ * Set when the outcome rests on a person's confirmation: the EDRs' own
+ * evidence alone would give another outcome. Every label of such a result
+ * says so (`CONFIRMED_MARK`), as the backend's verdict text does.
+ */
+export function confirmedOutcome(exec: EnrichedTestExecution): 'prevented' | 'detected' | null {
+  const outcome = classifyExecution(exec);
+  if (outcome !== 'prevented' && outcome !== 'detected') return null;
+  return classifyBy(exec, EDR_VENDOR_KEYS) === outcome ? null : outcome;
+}
+
+/** ` (confirmed by a person)` after an outcome that rests on a confirmation, for a label that is plain text; else empty. */
+export function confirmedSuffix(exec: EnrichedTestExecution): string {
+  return confirmedOutcome(exec) === null ? '' : ` (${CONFIRMED_MARK})`;
+}
+
+/** The stage outcome rule over the evidence sources given. */
+function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[]): ExecutionOutcome {
   if (isSkippedStage(exec)) return 'skipped';
   const result = getResultFromErrorCode(exec.error_code);
   if (result === 'protected') return 'protected';
@@ -252,19 +279,23 @@ export function classifyExecution(exec: EnrichedTestExecution): ExecutionOutcome
     // completion) never upgrades. No evidence ⇒ inconclusive, unchanged.
     const code = exec.error_code;
     if (code !== undefined && code !== null && code !== 0) {
-      if (stageOnlyPrevented(exec)) return 'prevented';
-      if (stageOnlyDetected(exec)) return 'detected';
+      if (stageOnlyPrevented(exec, sources)) return 'prevented';
+      if (stageOnlyDetected(exec, sources)) return 'detected';
     }
     return 'inconclusive';
   }
   // Per-stage flag, falling back to the bundle-level flag for older documents.
   // On a standalone test the test-level flag names that test alone, so it is
   // its own alert either way (hasOwnEdrDetection, as the Defense Score reads it).
-  const detected = (k: EdrVendorKey) =>
-    Boolean(exec[`${k}_stage_detected`] ?? exec[`${k}_detected`])
+  // A confirmation has no older documents: its flags are on a row only where
+  // they are true, so a missing stage flag is "not this stage", never a reason
+  // to read the run-wide one (which would mark every stage of a run whose
+  // alert a person confirmed).
+  const detected = (k: EvidenceSourceKey) =>
+    Boolean(k === CONFIRMED_SOURCE ? exec.confirmed_stage_detected : exec[`${k}_stage_detected`] ?? exec[`${k}_detected`])
     || (!exec.is_bundle_control && Boolean(exec[`${k}_detected`]));
   // Exit 101 means the stage ran to completion: nothing stopped it, so it is never Prevented.
-  if (EDR_VENDOR_KEYS.some(detected)) return 'detected';
+  if (sources.some(detected)) return 'detected';
   return 'unprotected';
 }
 
@@ -279,9 +310,15 @@ export function classifyExecution(exec: EnrichedTestExecution): ExecutionOutcome
  * own flag carries a vendor-confirmed action (quarantine / process killed /
  * blocked); 'kill_failed' never counts as Prevented.
  */
+/** Beside an outcome that rests on a person's confirmation, in every size of label: the rules alone do not say it. */
+export function ConfirmedMark() {
+  return <span data-testid="confirmed-mark" className="text-[10px] font-normal text-faint">{CONFIRMED_MARK}</span>;
+}
+
 export function ExecResultLabel({ exec, compact }: { exec: EnrichedTestExecution; compact?: boolean }) {
   const iconClass = compact ? 'w-3.5 h-3.5' : 'w-4 h-4';
   const textClass = compact ? 'text-xs font-medium' : 'text-sm font-medium';
+  const byPerson = confirmedOutcome(exec) !== null;
 
   switch (classifyExecution(exec)) {
     case 'skipped':
@@ -309,8 +346,9 @@ export function ExecResultLabel({ exec, compact }: { exec: EnrichedTestExecution
         <span className="inline-flex items-center gap-1.5 text-accent">
           <ShieldCheck className={iconClass} />
           <span className={textClass}>
-            {compact || !action ? 'Prevented' : `Prevented (${action})`}
+            {compact || !action || byPerson ? 'Prevented' : `Prevented (${action})`}
           </span>
+          {byPerson && <ConfirmedMark />}
         </span>
       );
     }
@@ -319,6 +357,7 @@ export function ExecResultLabel({ exec, compact }: { exec: EnrichedTestExecution
         <span className="inline-flex items-center gap-1.5 text-warning">
           <ShieldAlert className={iconClass} />
           <span className={textClass}>Detected</span>
+          {byPerson && <ConfirmedMark />}
         </span>
       );
     case 'unprotected':
@@ -352,8 +391,11 @@ export function BundleResultLabel({ group, compact }: { group: BundleGroup; comp
   const iconClass = compact ? 'w-3.5 h-3.5' : 'w-4 h-4';
   const textClass = compact ? 'text-xs font-medium' : 'text-sm font-medium';
   const isProtected = group.protectedCount > 0;
-  const isPrevented = !isProtected && EDR_VENDOR_KEYS.some((k) => group[`${k}Prevented`]);
-  const isDetected = !isProtected && !isPrevented && EDR_VENDOR_KEYS.some((k) => group[`${k}Detected`]);
+  const isPrevented = !isProtected && EVIDENCE_SOURCE_KEYS.some((k) => group[`${k}Prevented`]);
+  const isDetected = !isProtected && !isPrevented && EVIDENCE_SOURCE_KEYS.some((k) => group[`${k}Detected`]);
+  // The run's label rests on a person's confirmation when no EDR's own evidence gives it the same.
+  const byPerson = (isPrevented && !EDR_VENDOR_KEYS.some((k) => group[`${k}Prevented`]))
+    || (isDetected && !EDR_VENDOR_KEYS.some((k) => group[`${k}Detected`]));
 
   if (group.category === 'cyber-hygiene') {
     const assessed = group.controls.filter((control) => !isSkippedStage(control));
@@ -422,6 +464,7 @@ export function BundleResultLabel({ group, compact }: { group: BundleGroup; comp
     <span className={`inline-flex items-center gap-1.5 ${cls}`}>
       <Icon className={iconClass} />
       <span className={textClass}>{label}</span>
+      {byPerson && <ConfirmedMark />}
     </span>
   );
 }
@@ -461,9 +504,10 @@ export function getCellValue(exec: EnrichedTestExecution, key: string): string |
     case 'bundle_name': return exec.is_bundle_control ? exec.bundle_name : '';
     case 'hostname': return exec.hostname;
     // The table's own label (ExecResultLabel), not just the exit code.
+    // A file leaves the console: an outcome that rests on a person's confirmation says so in the cell itself.
     case 'result': return exec.category === 'cyber-hygiene' && exec.skipped === true && isSkippedStage(exec)
       ? 'Not assessed'
-      : EXECUTION_OUTCOME_LABEL[classifyExecution(exec)];
+      : `${EXECUTION_OUTCOME_LABEL[classifyExecution(exec)]}${confirmedSuffix(exec)}`;
     case 'category': return exec.category;
     case 'subcategory': return exec.subcategory;
     case 'threat_actor': return exec.threat_actor;
@@ -499,7 +543,7 @@ export const SORT_FIELDS: Array<{ field: string; label: string }> = [
 /** A server group's per-vendor `<key>Detected` / `<key>Prevented` rollups. */
 function groupRollup(group: ExecutionGroup): EdrGroupRollup {
   const out: EdrGroupRollup = {};
-  for (const k of EDR_VENDOR_KEYS) {
+  for (const k of EVIDENCE_SOURCE_KEYS) {
     out[`${k}Detected`] = group[`${k}Detected`];
     out[`${k}Prevented`] = group[`${k}Prevented`];
   }
