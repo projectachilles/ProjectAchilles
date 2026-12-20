@@ -25,6 +25,8 @@ import { getTestDirectory, getTestMetadata } from '../agent/test-catalog.service
 import { currentFingerprintMap } from '../browser/currentFingerprints.js';
 import { AppError } from '../../middleware/error.middleware.js';
 import { getRunStartTimes } from './taskTiming.js';
+import { runExplanations } from '../readings/view.js';
+import type { RunExplanation } from '../readings/view.js';
 import { readDefenseGuidance } from './guidanceExcerpt.js';
 import { correlateRuns, VENDOR_ADAPTERS, type CorrelationRun, type VendorAdapter } from './alertCorrelation.js';
 import { EDR_VENDOR_KEYS, edrVendor } from '../outcomes/vendors.js';
@@ -41,7 +43,7 @@ import type { AnalyticsSettings, DefenseScoreResponse, ExtendedAnalyticsQueryPar
 import type { TestMetadata } from '../../types/test.js';
 import type { CurrentTestVersion } from '../../types/testVersion.js';
 import type {
-  AcceptedRiskRow, ExecutionReport, ReportAlert, ReportDefenseScore, ReportEnrichment, ReportMeta, ReportRun, ReportRunStage,
+  AcceptedRiskRow, ExecutionReport, ReportAlert, ReportDefenseScore, ReportEnrichment, ReportMeta, ReportRun, ReportRunReading, ReportRunStage,
   ReportTest, ReportTimelineLane,
 } from '../../types/reports.js';
 
@@ -73,6 +75,12 @@ export interface ExecutionReportParams extends FilterParams {
   includeAcceptedRisks: boolean;
   /** Org that scopes risk-acceptance reads — the caller's Clerk org (getUserOrgId), never the ES agent-org filter. */
   acceptanceOrg?: string;
+  /**
+   * Print each listed run's reading (a model's explanation) with its timeline. Only on request, and only
+   * for a caller who may see a run's reading in the console. `readingsOrg` is that caller's organization.
+   */
+  includeReadings?: boolean;
+  readingsOrg?: string;
 }
 
 export interface ExecutionReportDeps {
@@ -82,6 +90,8 @@ export interface ExecutionReportDeps {
   getTestMetadata: (uuid: string) => TestMetadata | null;
   readGuidance: (testKey: string) => string | null;
   getRunStartTimes: (taskIds: string[]) => Promise<Map<string, string>>;
+  /** The explanation of each run that has a reading (readings/view.ts), for the caller's organization. */
+  getRunExplanations: (taskIds: string[], org?: string) => Map<string, RunExplanation>;
   getAcceptances: (testNames: string[], org?: string) => Promise<Record<string, RiskAcceptance[]>>;
   /** Current version of every synced test (uuid -> fingerprint and library commit), for the runs' version states;
    *  undefined when the library can't be read within `limitMs` (currentFingerprintMap bounds it). */
@@ -97,7 +107,7 @@ export interface ExecutionReportDeps {
 const consoleIdentity = new ConsoleIdentityService();
 
 /** Fixed order for meta.unavailable, whatever order the steps finished in. */
-const ENRICHMENT_ORDER: readonly ReportEnrichment[] = ['defenseScore', 'stageCoverage', 'alerts', 'startTimes', 'acceptedRisks'];
+const ENRICHMENT_ORDER: readonly ReportEnrichment[] = ['defenseScore', 'stageCoverage', 'alerts', 'startTimes', 'acceptedRisks', 'readings'];
 
 /** What `correlate()` hands back: warnings are returned, not pushed, so a step abandoned at the deadline cannot add any late. */
 interface Correlation {
@@ -257,6 +267,27 @@ function payloadRuns(runs: ReportRun[]): ReportRun[] {
   return runs.map((run) => ({ ...run, stages: run.stages.map(slim) }));
 }
 
+/**
+ * A run's reading as the report prints it. Built up from the explanation's fields, like the view it comes
+ * from: a field added there later is not printed until someone adds it here.
+ */
+function toRunReading(e: RunExplanation): ReportRunReading {
+  return {
+    text: e.text,
+    causeEstablished: e.cause_established,
+    unsupported: e.unsupported,
+    cited: e.cited.map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      title: c.title,
+      ...(c.in_run !== undefined ? { inRun: c.in_run } : {}),
+      ...(c.own_mitigation ? { ownMitigation: true as const } : {}),
+    })),
+    model: e.model,
+    readAt: e.read_at,
+  };
+}
+
 /** Credit each correlated alert to every stage its evidence binaries name, once per stage. */
 function countStageAlerts(tests: ReportTest[], runs: ReportRun[]): void {
   const byKey = new Map(tests.map((t) => [t.testKey, t]));
@@ -320,6 +351,7 @@ export class ExecutionReportService {
       getTestMetadata: deps.getTestMetadata ?? getTestMetadata,
       readGuidance: deps.readGuidance ?? defaultReadGuidance,
       getRunStartTimes: deps.getRunStartTimes ?? getRunStartTimes,
+      getRunExplanations: deps.getRunExplanations ?? runExplanations,
       getAcceptances: deps.getAcceptances
         ?? ((names, org) => new RiskAcceptanceService(realClient()).getAcceptancesForControls(names, org)),
       getCurrentFingerprints: deps.getCurrentFingerprints ?? currentFingerprintMap,
@@ -424,7 +456,10 @@ export class ExecutionReportService {
     const taskIds = runs.flatMap((r) => (r.taskId ? [r.taskId] : []));
     const stageNames = [...new Set(allTests.flatMap((t) => t.stages.map((s) => s.name)))];
 
-    const [defense, stageCoverage, correlation, startTimes, acceptances] = await Promise.all([
+    // Readings are printed on the per-run pages, which only a report of few runs has.
+    const readingsListed = scope.runs <= RUN_STRIP_MAX_RUNS;
+    if (params.includeReadings) meta.readings = readingsListed ? 'included' : 'not_listed';
+    const [defense, stageCoverage, correlation, startTimes, acceptances, explanations] = await Promise.all([
       optional('Defense Score', 'defenseScore', () => this.deps.es.getDefenseScore({ ...filterParams, scoringMode: 'any-stage' })),
       // The dashboard card's numbers for these filters: the latest run of each chain in the window.
       optional('Stage coverage', 'stageCoverage', () => this.deps.es.getStageCoverage(filterParams)),
@@ -435,6 +470,9 @@ export class ExecutionReportService {
       params.includeAcceptedRisks
         ? optional('Accepted risks', 'acceptedRisks', () => this.deps.getAcceptances(stageNames, params.acceptanceOrg))
         : Promise.resolve(null),
+      params.includeReadings && readingsListed && taskIds.length > 0
+        ? optional('Run readings', 'readings', async () => this.deps.getRunExplanations(taskIds, params.readingsOrg))
+        : Promise.resolve(null),
     ]);
 
     if (correlation) warnings.push(...correlation.warnings);
@@ -444,6 +482,8 @@ export class ExecutionReportService {
       // The start the run's docs record wins; else the agent database's, for the run strip only
       // (correlation, already done, made no run window from it).
       run.startedAt ??= run.taskId ? startTimes?.get(run.taskId) ?? null : null;
+      const explanation = run.taskId ? explanations?.get(run.taskId) : undefined;
+      if (explanation) run.reading = toRunReading(explanation);
     }
     // "Never searched" must not read as "no alerts": with EDR configured and no run checked, the section is unavailable.
     if (meta.edrVendors.length > 0 && runs.length > 0 && !runs.some((r) => r.alertsChecked)) unavailable.add('alerts');

@@ -186,6 +186,43 @@ describe('buildFindings', () => {
     expect(g.newlyUnprotected.items[0].previousState).toBe('protected');
   });
 
+  describe('an earlier result that a person\'s confirmation decided', () => {
+    const confirmed = (state: ConclusiveState, at?: string): PreviousResult => ({ ...prev(state, at), confirmed: true });
+
+    it('is counted on a newly unprotected test, among the hosts that had the state shown', () => {
+      const a = pair({ testUuid: 'm', hostname: 'A' });
+      const b = pair({ testUuid: 'm', hostname: 'B' });
+      const c = pair({ testUuid: 'm', hostname: 'C' });
+      // Two hosts were Prevented, one of them by a confirmation; the Detected host's confirmation is not of the state shown.
+      const f = run([a, b, c], [[a, confirmed('prevented')], [b, prev('prevented')], [c, confirmed('detected')]]);
+      expect(f.newlyUnprotected.items[0]).toMatchObject({ previousState: 'prevented', previousHostCount: 2, previousConfirmed: 1 });
+      const all = run([a, b], [[a, confirmed('prevented')], [b, confirmed('prevented')]]);
+      expect(all.newlyUnprotected.items[0]).toMatchObject({ previousHostCount: 2, previousConfirmed: 2 });
+    });
+
+    it('is counted on a still unprotected and on a fixed test, once per host', () => {
+      const a = pair({ testUuid: 's', hostname: 'A' });
+      const a2 = pair({ testUuid: 's', hostname: 'A', chainId: 'again' });
+      const b = pair({ testUuid: 's', hostname: 'B' });
+      const still = run([a, a2, b], [[a, confirmed('unprotected')], [b, prev('unprotected')]]);
+      expect(still.stillUnprotected.items[0]).toMatchObject({ hostCount: 2, previousConfirmed: 1 });
+      const x = pair({ testUuid: 'f', hostname: 'X', state: 'prevented' });
+      const y = pair({ testUuid: 'f', hostname: 'Y', state: 'prevented' });
+      const fixed = run([x, y], [[x, confirmed('unprotected')], [y, confirmed('unprotected')]]);
+      expect(fixed.fixed.items[0]).toMatchObject({ hostCount: 2, previousConfirmed: 2 });
+    });
+
+    it('leaves no field on any item when no earlier result was confirmed: the email is then what it was', () => {
+      const n = pair({ testUuid: 'n', hostname: 'N' });
+      const s = pair({ testUuid: 's', hostname: 'S' });
+      const x = pair({ testUuid: 'f', hostname: 'X', state: 'prevented' });
+      const f = run([n, s, x], [[n, prev('prevented')], [s, prev('unprotected')], [x, prev('unprotected')]]);
+      for (const item of [f.newlyUnprotected.items[0], f.stillUnprotected.items[0], f.fixed.items[0]]) {
+        expect('previousConfirmed' in item).toBe(false);
+      }
+    });
+  });
+
   it('takes the earliest since across hosts and marks it bounded when any host was', () => {
     const a = pair({ testUuid: 's', hostname: 'A' });
     const b = pair({ testUuid: 's', hostname: 'B' });

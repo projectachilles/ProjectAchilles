@@ -117,6 +117,21 @@ const STAGE_COVERAGE = {
   noneCaught: { count: 1, bundleNames: ['Chain B'] },
 };
 
+/** A run's reading as readings/view.ts gives it. */
+const EXPLANATION = {
+  state: 'read' as const,
+  text: 'Stage 3 lost its connection while Defender raised an alert on WS-014 [E4].',
+  cause_established: false,
+  unsupported: true,
+  cited: [
+    { id: 'E4', kind: 'alert', title: 'Defender alert on WS-014', in_run: true, own_mitigation: true as const },
+    { id: 'E2', kind: 'stage', title: 'Stage 3: Exfiltration' },
+    { id: 'E6', kind: 'alert', title: 'Defender alert on WS-014, a day later', in_run: false },
+  ],
+  model: 'claude-opus-5-5',
+  read_at: '2026-10-12T13:10:00.000Z',
+};
+
 function makeDeps(over: Record<string, unknown> = {}): any {
   return {
     client: {
@@ -140,6 +155,7 @@ function makeDeps(over: Record<string, unknown> = {}): any {
     readGuidance: vi.fn(() => '| [T1567.002](x) — Exfiltration to Cloud Storage | Exfiltration | [M1021](y) Restrict Web-Based Content |'),
     getRunStartTimes: vi.fn(async () => new Map([[TASK, '2026-10-12T12:41:06.000Z']])),
     getAcceptances: vi.fn(async () => ({})),
+    getRunExplanations: vi.fn(() => new Map([[TASK, EXPLANATION]])),
     getCurrentFingerprints: vi.fn(async (): Promise<Map<string, string> | undefined> => undefined),
     budgetMs: 5_000,
     vendorBudgetMs: 5_000,
@@ -484,6 +500,73 @@ describe('ExecutionReportService.generate', () => {
     expect(report.meta.unavailable).toEqual(['acceptedRisks']);
     expect(report.meta.warnings).toEqual(['Accepted risks unavailable']);
     expect(report.findings[0].acceptedRisk).toBe(false);
+  });
+
+  describe('run readings', () => {
+    it('are not read, and leave no trace in the report, unless asked for', async () => {
+      const deps = makeDeps();
+      const report = await new ExecutionReportService(settings, deps).generate(params(), NOW);
+      expect(deps.getRunExplanations).not.toHaveBeenCalled();
+      expect('readings' in report.meta).toBe(false);
+      expect(report.runs.every((r: object) => !('reading' in r))).toBe(true);
+      expect(JSON.stringify(report)).not.toContain('reading');
+    });
+
+    it('print each listed run\'s explanation with the facts decided in code, for the caller\'s organization', async () => {
+      const deps = makeDeps();
+      const report = await new ExecutionReportService(settings, deps)
+        .generate(params({ includeReadings: true, readingsOrg: 'org_clerk' }), NOW);
+      expect(deps.getRunExplanations).toHaveBeenCalledWith([TASK], 'org_clerk');
+      expect(report.meta.readings).toBe('included');
+      expect(report.runs[0].reading).toEqual({
+        text: EXPLANATION.text,
+        causeEstablished: false,
+        unsupported: true,
+        cited: [
+          { id: 'E4', kind: 'alert', title: 'Defender alert on WS-014', inRun: true, ownMitigation: true },
+          { id: 'E2', kind: 'stage', title: 'Stage 3: Exfiltration' },
+          // An alert outside the run stays outside it.
+          { id: 'E6', kind: 'alert', title: 'Defender alert on WS-014, a day later', inRun: false },
+        ],
+        model: 'claude-opus-5-5',
+        readAt: '2026-10-12T13:10:00.000Z',
+      });
+      expect(report.meta.unavailable).toEqual([]);
+    });
+
+    it('carry nothing the explanation does not: a field added to the view later is not printed', async () => {
+      const deps = makeDeps({ getRunExplanations: vi.fn(() => new Map([[TASK, { ...EXPLANATION, proposal: { kind: 'stopped_by_control' }, checked: 'x', names: { 'HOST-1': 'WS-014' } }]])) });
+      const report = await new ExecutionReportService(settings, deps).generate(params({ includeReadings: true }), NOW);
+      expect(Object.keys(report.runs[0].reading!).sort()).toEqual(['causeEstablished', 'cited', 'model', 'readAt', 'text', 'unsupported']);
+      expect(JSON.stringify(report.runs[0].reading)).not.toMatch(/proposal|stopped_by_control|checked|HOST-1/);
+    });
+
+    it('leave a run without a reading as it was', async () => {
+      const deps = makeDeps({ getRunExplanations: vi.fn(() => new Map()) });
+      const report = await new ExecutionReportService(settings, deps).generate(params({ includeReadings: true }), NOW);
+      expect(report.meta.readings).toBe('included');
+      expect('reading' in report.runs[0]).toBe(false);
+    });
+
+    it('say so when they could not be read, and the report is still built', async () => {
+      const deps = makeDeps({ getRunExplanations: vi.fn(() => { throw new Error('db locked'); }) });
+      const report = await new ExecutionReportService(settings, deps).generate(params({ includeReadings: true }), NOW);
+      expect(report.meta.readings).toBe('included');
+      expect(report.meta.unavailable).toEqual(['readings']);
+      expect(report.meta.warnings).toEqual(['Run readings unavailable']);
+      expect('reading' in report.runs[0]).toBe(false);
+      expect(report.runs[0].alerts).toHaveLength(1);
+    });
+
+    it('are not read for a report with too many runs for the per-run pages, and the report says so', async () => {
+      const deps = makeDeps();
+      deps.client.search.mockImplementation(routeSearch(scopeResponse({ runs: 1504 })));
+      const report = await new ExecutionReportService(settings, deps).generate(params({ includeReadings: true }), NOW);
+      expect(deps.getRunExplanations).not.toHaveBeenCalled();
+      expect(report.meta.readings).toBe('not_listed');
+      expect(report.meta.unavailable).toEqual([]);
+      expect(report.runs.every((r: object) => !('reading' in r))).toBe(true);
+    });
   });
 
   it('flags truncation and skips run start times above the strip threshold', async () => {

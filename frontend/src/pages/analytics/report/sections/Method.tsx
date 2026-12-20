@@ -39,12 +39,14 @@ function versionsText({ basis, generatedAt, tz }: { basis: RunVersionsBasis; gen
  * generation time, which the version states compare as of.
  * `confirmed` is set when a person's confirmation is in the report: the count of overrides in effect
  * on the results in scope (null when only marked stages say so). Absent, the page says nothing about it.
+ * `readings` is true when the report was asked for run readings and prints its run timelines.
  */
-export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, confirmed }: {
+export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, confirmed, readings = false }: {
   head: SheetHead;
   edrVendors?: ExecutionReport['meta']['edrVendors'];
   versions?: { basis: RunVersionsBasis; generatedAt: string; tz: string };
   confirmed?: ConfirmedCount | null;
+  readings?: boolean;
 }) {
   const edr = edrVendors.length > 0;
   return (
@@ -78,6 +80,16 @@ export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, conf
             {confirmed && ' The count is of every result in scope, also the runs and stages this report does not list.'}
             {' '}A confirmed alert about a multi-stage run as a whole changes the Defense Score and no single stage, so no stage is marked for it.
             Totals and rates in this report include confirmed stages without marking them.
+          </p>
+        )}
+        {readings && (
+          <p data-testid="rp-method-readings">
+            <b>Run readings.</b> Where a run timeline carries a reading, it is a model's explanation of that run's evidence: the test's output,
+            its stage results and the EDR alerts on the endpoint around the run. It is written after the run and stands beside the verdict, which
+            the rules above alone decide: a reading changes no outcome, rate or score in this report. A reading's text is the model's and can
+            be wrong. After each alert a reading cites, the report says whether the console found the alert inside the run and whether the action
+            on it was Achilles' own; where the console's own check of the evidence does not support what a reading concludes, the report says so.
+            A run without a reading has none yet, or was not one a reading is made for.
           </p>
         )}
         <p>

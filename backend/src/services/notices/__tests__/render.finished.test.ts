@@ -103,6 +103,39 @@ describe('buildFinishedEmail with findings', () => {
     expect(html).toContain('No advice could be read for this technique.');
   });
 
+  describe('an earlier result that a person\'s confirmation decided', () => {
+    it('is said after the previous state of a newly unprotected test, on every host or on some', () => {
+      const f = fixture();
+      f.newlyUnprotected.items[0].previousConfirmed = 1;
+      expect(buildFinishedEmail(data({ findings: f })).html)
+        .toContain('Was <strong style="color:#15803d;">Protected</strong> on Dec 7 (confirmed by a person). All 6 stages ran, none was stopped.');
+      f.newlyUnprotected.items[0] = { ...f.newlyUnprotected.items[0], hostCount: 3, previousHostCount: 2, previousConfirmed: 1 };
+      expect(buildFinishedEmail(data({ findings: f })).html)
+        .toContain('on Dec 7 on 2 of 3 hosts (on 1 of 2 hosts confirmed by a person).');
+      // The other card has none, and says nothing.
+      expect(buildFinishedEmail(data({ findings: f })).html).toMatch(/Was <strong[^>]*>Detected<\/strong> on Dec 7\.</);
+    });
+
+    it('is said under a still unprotected and a fixed row', () => {
+      const f = fixture();
+      f.stillUnprotected.items[0].previousConfirmed = 4;
+      f.stillUnprotected.items[1] = { ...f.stillUnprotected.items[1], since: null, previousConfirmed: 1 };
+      f.fixed.items[0].previousConfirmed = 2;
+      const { html } = buildFinishedEmail(data({ findings: f }));
+      expect(html).toContain('26 days</span><br><span style="color:#71717a;font-size:12px;">previous result confirmed by a person</span>');
+      // A row with no date still says it.
+      const lab = html.slice(html.indexOf('LAB-02'), html.indexOf('First result (1)'));
+      expect(lab).toContain('<td align="right"');
+      expect(lab).toMatch(/>previous result confirmed by a person<\/span>/);
+      expect(lab).not.toContain('since');
+      expect(html).toContain('Microsoft Defender</span><br><span style="color:#71717a;font-size:12px;">previous result on 2 of 3 hosts confirmed by a person</span>');
+    });
+
+    it('is not mentioned in an email with none', () => {
+      expect(buildFinishedEmail(data()).html).not.toContain('confirmed by a person');
+    });
+  });
+
   it('draws Still unprotected with "since Nov 12" and "26 days", and "since at least" when bounded', () => {
     const { html } = buildFinishedEmail(data());
     expect(html).toContain('Still unprotected (5)');

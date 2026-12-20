@@ -109,6 +109,30 @@ export function explanationOf(row: ReadingRow): Extract<RunReadingView, { state:
   };
 }
 
+/** The model's explanation of one run, as the console shows it. */
+export type RunExplanation = Extract<RunReadingView, { state: 'read' }>;
+
+/**
+ * The explanation of each of these runs that has one, for the execution
+ * report: the same view the card shows (`explanationOf`, the newest reading
+ * that holds an explanation), and nothing a card does not show. `orgId` is
+ * the caller's organization: a reading of another organization's run is
+ * nothing to show, as on the task's own route; a caller with none sees all.
+ */
+export function runExplanations(taskIds: readonly string[], orgId: string | undefined): Map<string, RunExplanation> {
+  const out = new Map<string, RunExplanation>();
+  for (const taskId of new Set(taskIds)) {
+    for (const row of latestReadingsWithStatus(taskId, 'read', MAX_READINGS_PER_RUN)) {
+      if (orgId && row.org_id !== orgId) continue;
+      const explanation = explanationOf(row);
+      if (!explanation) continue;
+      out.set(taskId, explanation);
+      break;
+    }
+  }
+  return out;
+}
+
 /** A look this far ahead, or this overdue, still counts as a reading on its way. */
 const SOON_MS = 35 * 60_000;
 const OVERDUE_MS = 30 * 60_000;

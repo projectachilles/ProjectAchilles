@@ -3,7 +3,7 @@
 import type { ExecutionReport, OutcomeCounts, ReportAlert, ReportRun, ReportRunStage, ReportStage, ReportTest } from '@/services/api/reports';
 import { agentKillNote, killVendorLabel } from '../../components/executions/stageVerdict';
 import { timeOf, truncate } from './format';
-import { emptyCounts } from './outcomes';
+import { RUN_STRIP_MAX_RUNS, emptyCounts } from './outcomes';
 import { CONFIRMED_MARK, findEdrVendor, type ConfirmedCount } from '@/lib/edrVendors';
 import { VERSION_STATE_LABEL } from '../../components/executions/versionLabels';
 import { isConfirmedPrevention } from '../../utils/prevention';
@@ -188,4 +188,24 @@ export function alertActionText(tests: ReportTest[], run: ReportRun, alert: Repo
 /** The note for a run the EDR killed the agent in (same copy as the console's run detail); null otherwise. */
 export function agentKillText(run: ReportRun): string | null {
   return run.agentTerminated ? agentKillNote({ vendor: killVendorLabel(run.agentTerminated.vendors) }) : null;
+}
+
+/** Whether the report prints the per-run pages (Appendix B): few runs, and every one of them listed. */
+export function showsRunStrips(report: Pick<ExecutionReport, 'totals' | 'runs'>): boolean {
+  return report.totals.runs > 0 && report.totals.runs <= RUN_STRIP_MAX_RUNS && report.runs.length === report.totals.runs;
+}
+
+/**
+ * What became of a request for run readings, for the report page's toolbar (never printed): null when
+ * none was asked for. Readings are printed on the per-run pages only.
+ */
+export function readingsStatus(report: Pick<ExecutionReport, 'meta' | 'totals' | 'runs'>): string | null {
+  if (!report.meta.readings || report.totals.runs === 0) return null;
+  if (report.meta.readings === 'not_listed' || !showsRunStrips(report)) {
+    return `Run readings are printed with the run timelines (Appendix B), which a report of more than ${RUN_STRIP_MAX_RUNS} runs does not have. Narrow the filters to print them.`;
+  }
+  if (report.meta.unavailable.includes('readings')) return 'Run readings could not be read; the report is printed without them.';
+  const withOne = report.runs.filter((r) => r.reading).length;
+  if (withOne === 0) return 'No run in this report has a reading.';
+  return `${withOne} of ${report.runs.length} ${report.runs.length === 1 ? 'run has' : 'runs have'} a reading, printed with the run timelines (Appendix B).`;
 }

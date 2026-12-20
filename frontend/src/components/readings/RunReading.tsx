@@ -3,9 +3,9 @@ import type { ReactNode } from 'react';
 import type { RunReading as Reading, RunReadingCitedItem } from '@/services/api/runReadings';
 import { cn } from '@/lib/utils';
 import { useRunReading } from './useRunReading';
+import { CAUSE_NOT_ESTABLISHED_NOTE, READING_NOTE, UNSUPPORTED_NOTE, alertFacts } from './readingWords';
 
-/** Says what the card is and is not, wherever it is shown. */
-export const READING_NOTE = "A model's explanation of the run's evidence. It does not change the verdict or the score.";
+export { READING_NOTE, UNSUPPORTED_NOTE, alertFacts };
 
 const CITATION = /[[(]\s*E\d{1,4}(?:\s*[,;]\s*E\d{1,4})*\s*[\])]/gi;
 
@@ -31,17 +31,6 @@ export function withCitations(text: string, cited: RunReadingCitedItem[]): React
   }
   if (at < text.length) out.push(<Fragment key={`t${at}`}>{text.slice(at)}</Fragment>);
   return out;
-}
-
-/** Shown when the reading concludes something the console's own check of the evidence did not support. */
-export const UNSUPPORTED_NOTE = "The console's own check of the evidence does not support a conclusion of this reading. Go by the verdict.";
-
-/** What the console decided about a cited alert from its times and its action: the reading's text cannot change it. */
-export function alertFacts(item: RunReadingCitedItem): string | null {
-  if (item.kind !== 'alert') return null;
-  const facts = [item.in_run ? 'inside the run' : 'outside the run'];
-  if (item.own_mitigation) facts.push("Achilles' own action");
-  return facts.join(', ');
 }
 
 /** `Dec 19, 10:32 AM` in the viewer's zone; the stored text when it is not a time. */
@@ -71,7 +60,7 @@ function ReadingBody({ reading }: { reading: Extract<Reading, { state: 'read' }>
         <p data-testid="reading-unsupported" className="mt-1.5 text-[11px] text-warning">{UNSUPPORTED_NOTE}</p>
       )}
       {!reading.cause_established && (
-        <p className="mt-1.5 text-[11px] text-warning">The model could not tell from the evidence why the run did not complete.</p>
+        <p className="mt-1.5 text-[11px] text-warning">{CAUSE_NOT_ESTABLISHED_NOTE}</p>
       )}
       {reading.cited.length > 0 && (
         <ul aria-label="Evidence cited" className="mt-1.5 space-y-0.5 text-[11px] text-faint">

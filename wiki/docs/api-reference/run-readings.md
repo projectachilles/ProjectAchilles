@@ -260,6 +260,36 @@ Notes:
 - A cyber-hygiene bundle and a run that finished before readings were switched on have no reading (`data: null`).
 - A run is read about 15 minutes after it finishes and can be read again, up to 5 times, while its evidence changes in the 72 hours after it. The answer is not cached.
 
+### In the execution report \{#in-the-execution-report}
+
+```
+GET /api/reports/executions?readings=true
+```
+
+The execution report's payload carries readings only when asked. With `readings=true`, and for a caller who also has `endpoints:tasks:read`, each run in `runs` that has a reading gets a `reading` object, and `meta.readings` says what became of the request:
+
+| `meta.readings` | Meaning |
+|-----------------|---------|
+| absent | Readings were not asked for, or the caller may not see them. No run has a `reading`. |
+| `included` | The listed runs carry the readings they have. A run without one has none. |
+| `not_listed` | The report has more than 25 runs, so it has no per-run pages and no reading was read. |
+
+```json
+{
+  "text": "Stage 1 ran to completion [E3]. Stage 2 opened its tunnel and was cut off before it finished [E5, E7].",
+  "causeEstablished": true,
+  "unsupported": false,
+  "cited": [
+    { "id": "E5", "kind": "stage", "title": "Stage 2 (T1572): tunnel to the relay" },
+    { "id": "E7", "kind": "alert", "title": "EDR alert: Connection to a custom network indicator blocked", "inRun": true }
+  ],
+  "model": "claude-opus-5-5",
+  "readAt": "2026-12-19T14:02:11.000Z"
+}
+```
+
+The fields are those of a `read` reading above, in the report's spelling (`causeEstablished`, `cited[].inRun`, `cited[].ownMitigation`, `readAt`). It is the same reading the run's own route returns: the newest that holds an explanation, for the caller's organization, and never a proposed verdict. When the readings could not be read, `meta.unavailable` lists `readings` and the report is still served. Any other value of `readings` is the same as leaving it out.
+
 ## Proposals \{#proposals}
 
 Base path: `/api/integrations/run-readings/proposals`

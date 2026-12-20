@@ -34,7 +34,7 @@ export interface ReportWindow {
 }
 
 /** Optional report sections that depend on a fallible lookup outside the required queries. */
-export type ReportEnrichment = 'defenseScore' | 'stageCoverage' | 'alerts' | 'startTimes' | 'acceptedRisks';
+export type ReportEnrichment = 'defenseScore' | 'stageCoverage' | 'alerts' | 'startTimes' | 'acceptedRisks' | 'readings';
 
 export interface ReportMeta {
   reportId: string;
@@ -58,6 +58,12 @@ export interface ReportMeta {
    * still listed and unchecked runs are marked via `ReportRun.alertsChecked`. Empty when
    * everything succeeded or was not applicable.
    */
+  /**
+   * Set when the report was asked for run readings: `included` when the listed runs carry the ones they
+   * have, `not_listed` when the report has too many runs for the per-run pages the readings are printed on.
+   * Absent otherwise (every report nobody asked readings for).
+   */
+  readings?: 'included' | 'not_listed';
   unavailable: ReportEnrichment[];
   /** Set when part of the data in scope could not be read (partial shard failure); the cover shows a banner. */
   partial: { failedShards: number; totalShards: number } | null;
@@ -250,6 +256,24 @@ export interface ReportRun {
   agentTerminated?: { vendors: EdrVendorKey[]; alertIds: string[] };
   /** Compared with the test library synced on the console when the report was generated. */
   version: ReportRunVersion;
+  /** A model's explanation of the run, when the report was asked for run readings and the run has one. */
+  reading?: ReportRunReading;
+}
+
+/**
+ * A model's explanation of one run's evidence, as the console's reading card shows it: the text, and the
+ * facts decided in code that go with it. Never the reading's proposal: what a reading proposes counts only
+ * once a person confirms it, and then the run's stages say so.
+ */
+export interface ReportRunReading {
+  text: string;
+  causeEstablished: boolean;
+  /** The reading concludes something the console's own check of the evidence did not support. */
+  unsupported: boolean;
+  /** The evidence items the text cites (`E3`): for an alert, whether it is inside the run and whether its action was Achilles' own. */
+  cited: Array<{ id: string; kind: string; title: string; inRun?: boolean; ownMitigation?: true }>;
+  model: string;
+  readAt: string;
 }
 
 export interface AcceptedRiskRow {

@@ -115,6 +115,35 @@ describe('GET /api/reports/executions', () => {
     expect(mockGenerate).toHaveBeenCalledWith(expect.objectContaining({ includeAcceptedRisks: false }));
   });
 
+  describe('run readings', () => {
+    it('are left out unless the request asks for them', async () => {
+      await request(app()).get('/api/reports/executions');
+      await request(app()).get('/api/reports/executions?readings=false');
+      await request(app()).get('/api/reports/executions?readings=1');
+      for (const call of mockGenerate.mock.calls) expect(call[0]).toMatchObject({ includeReadings: false });
+      expect(mockGenerate).toHaveBeenCalledTimes(3);
+    });
+
+    it('are included on request for a caller who may read a run\'s reading, from the caller\'s own organization', async () => {
+      await request(app()).get('/api/reports/executions?readings=true');
+      expect(mockHasPermission).toHaveBeenCalledWith(expect.anything(), 'endpoints:tasks:read');
+      expect(mockGenerate).toHaveBeenCalledWith(expect.objectContaining({ includeReadings: true, readingsOrg: 'org-jwt' }));
+    });
+
+    it('are left out for a caller without the task permission, and the report is still served', async () => {
+      mockHasPermission.mockImplementation((_req: unknown, permission: string) => permission !== 'endpoints:tasks:read');
+      const res = await request(app()).get('/api/reports/executions?readings=true');
+      expect(res.status).toBe(200);
+      expect(mockGenerate).toHaveBeenCalledWith(expect.objectContaining({ includeReadings: false, includeAcceptedRisks: true }));
+    });
+
+    it('never take the organization from the request: an explicit org narrows the results, not whose readings are read', async () => {
+      mockGetUserOrgId.mockReturnValue(undefined);
+      await request(app()).get('/api/reports/executions?readings=true&org=org-x');
+      expect(mockGenerate).toHaveBeenCalledWith(expect.objectContaining({ org: 'org-x', includeReadings: true, readingsOrg: undefined }));
+    });
+  });
+
   it('400s when Elasticsearch is not configured', async () => {
     mockGetSettings.mockReturnValue({ configured: false });
     const res = await request(app()).get('/api/reports/executions');
