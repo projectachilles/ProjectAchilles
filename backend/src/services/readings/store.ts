@@ -1,6 +1,6 @@
 // Run readings in SQLite: every reading made, the runs still being watched,
-// what the last pass reported, and what reviewers made of the proposals. All
-// SQL on the four tables is here.
+// what the last pass reported, what reviewers made of the proposals, and the
+// proposals a person confirmed. All SQL on the five tables is here.
 //
 // Times in these tables are ISO strings written by this module and compared as
 // text. `tasks.completed_at` is SQLite's own `YYYY-MM-DD HH:MM:SS` (UTC), so
@@ -10,6 +10,7 @@ import { getDatabase } from '../agent/database.js';
 import { parseTaskRow } from '../agent/tasks.service.js';
 import type { TaskRow } from '../agent/tasks.service.js';
 import type { Task } from '../../types/agent.js';
+import { confirmationAvailable } from './config.js';
 import type { Usage } from './provider.js';
 import type { RuleState } from './types.js';
 
@@ -422,6 +423,25 @@ export function isLatestRead(readingId: number, taskId: string): boolean {
   return latest.id === readingId;
 }
 
+/**
+ * Whether anything was asked about this run on other evidence after this
+ * reading: a later reading, a later request that was refused or failed on
+ * another identity, or a request waiting in a batch. Stricter than
+ * `isLatestRead`, for a confirmation: a refusal on newer evidence leaves this
+ * reading the newest one made, and still says the evidence has changed.
+ */
+export function evidenceMovedOn(row: Pick<ReadingRow, 'id' | 'task_id' | 'identity'>): boolean {
+  const db = getDatabase();
+  const later = db.prepare(
+    "SELECT 1 FROM run_readings WHERE task_id = ? AND id > ? AND (status = 'read' OR identity != ?) LIMIT 1",
+  ).get(row.task_id, row.id, row.identity);
+  if (later) return true;
+  const waiting = db.prepare(
+    'SELECT 1 FROM run_reading_queue WHERE task_id = ? AND pending_identity IS NOT NULL AND pending_identity != ?',
+  ).get(row.task_id, row.identity);
+  return waiting !== undefined;
+}
+
 export function reviewOf(readingId: number): ReviewRow | null {
   return (getDatabase().prepare('SELECT * FROM run_proposal_reviews WHERE reading_id = ?').get(readingId) as ReviewRow | undefined) ?? null;
 }
@@ -520,6 +540,8 @@ export interface OverrideRow {
 export type NewOverride = Omit<OverrideRow, 'id' | 'revoked_by' | 'revoked_by_name' | 'revoked_at' | 'revoke_reason'>;
 
 export function insertOverride(o: NewOverride): number {
+  // Said here as well as in the route: no caller writes a row while the release has confirming off.
+  if (!confirmationAvailable()) throw new Error('Confirming a proposal is not available in this release');
   const info = getDatabase().prepare(`
     INSERT INTO run_verdict_overrides (task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
       snapshot, confirmed_by, confirmed_by_name, confirmed_at)

@@ -578,6 +578,9 @@ export function initializeTables(database: Database.Database): void {
   // `run_proposal_reviews` holds what a reviewer made of a reading's proposal
   // (one row per reading; it keeps what the proposal was, so the count outlives
   // the reading, which is deleted after 90 days). A review changes no verdict.
+  // `run_verdict_overrides` is the record of a proposal a person confirmed
+  // (one in effect per run; rows are never deleted; confirming is off in the
+  // code, see `confirmationAvailable`).
   // Nothing here is read by the verdict rules or the score.
   database.exec(`
     CREATE TABLE IF NOT EXISTS run_readings (

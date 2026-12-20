@@ -9,7 +9,10 @@
 // Whether confirming is possible in this release is `confirmationAvailable()`
 // (config.ts), and it is off.
 
+import type { Task } from '../../types/agent.js';
+import { controlsOf } from '../outcomes/verdict.js';
 import { parseAnswer } from './answer.js';
+import { stageReport } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
 import type { CheckedProposal } from './proposalCheck.js';
 import { json, record, ruleState, text } from './review.js';
@@ -50,18 +53,40 @@ export interface OverrideDetail extends OverrideSummary {
   snapshot: OverrideSnapshot | null;
 }
 
-/** The pack of a stored reading, when it has the shape `checkProposal` reads. */
+const STAGE_REPORTS: readonly StageReport[] = ['ran', 'blocked', 'did_not_complete', 'skipped'];
+
+/**
+ * The pack of a stored reading, when it has every field the check and the
+ * comparison with the run read, and its stages say of themselves what their
+ * exit codes say: a stage stored as `did_not_complete` with exit 101 is a
+ * damaged row, not a stage that can have been stopped.
+ */
 function packOf(row: ReadingRow): EvidencePack | null {
   const pack = record(json(row.pack));
   if (pack.format !== 1 || !Array.isArray(pack.stages) || !Array.isArray(pack.items)) return null;
   if (!ruleState(record(pack.rule).state)) return null;
-  const whole = (v: unknown): boolean => v !== null && typeof v === 'object' && !Array.isArray(v);
-  if (!pack.stages.every(whole) || !pack.items.every((i) => whole(i) && typeof (i as { id?: unknown }).id === 'string')) return null;
-  return pack as unknown as EvidencePack;
+  if (typeof record(pack.run).status !== 'string') return null;
+  if (pack.exit_code !== null && typeof pack.exit_code !== 'number') return null;
+  const stagesOk = pack.stages.every((raw, i) => {
+    const s = record(raw);
+    return s.number === i + 1
+      && typeof s.exit_code === 'number'
+      && STAGE_REPORTS.includes(s.report as StageReport)
+      && s.report === stageReport(s.exit_code, s.report === 'skipped');
+  });
+  const itemsOk = pack.items.every((raw) => {
+    const item = record(raw);
+    return typeof item.id === 'string' && typeof item.kind === 'string';
+  });
+  return stagesOk && itemsOk ? (pack as unknown as EvidencePack) : null;
 }
 
+const sameList = (a: readonly string[], b: unknown): boolean =>
+  Array.isArray(b) && a.length === b.length && a.every((id, i) => id === b[i]);
+
 const same = (a: AcceptedProposal, stored: Record<string, unknown>): boolean =>
-  stored.status === 'accepted' && stored.kind === a.kind && stored.stage === a.stage && stored.from === a.from && stored.to === a.to;
+  stored.status === 'accepted' && stored.kind === a.kind && stored.stage === a.stage && stored.from === a.from && stored.to === a.to
+  && sameList(a.evidence, stored.evidence);
 
 /**
  * Whether a stored proposal can be confirmed, and as what. The check is run
@@ -70,7 +95,7 @@ const same = (a: AcceptedProposal, stored: Record<string, unknown>): boolean =>
  * let through is not confirmed under a newer one, and a stored result that was
  * changed by hand is not trusted.
  */
-export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProposal } | { ok: false; why: string } {
+export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProposal; pack: EvidencePack } | { ok: false; why: string } {
   const NOT_PASSED = 'Only a proposal that passed the console\'s check can be confirmed';
   if (row.status !== 'read' || !row.answer) return { ok: false, why: NOT_PASSED };
   const stored = record(json(row.checked));
@@ -87,23 +112,74 @@ export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProp
   if (now.status !== 'accepted' || !same(now, stored)) {
     return { ok: false, why: 'The console\'s check no longer passes this proposal as it was stored' };
   }
-  return { ok: true, proposal: now };
+  return { ok: true, proposal: now, pack };
 }
 
-/** What stays with the override of what the person was shown: the cited items only, not the whole pack. */
-export function snapshotOf(detail: ProposalDetail): OverrideSnapshot {
+const RESULT_CHANGED = 'The run\'s result no longer matches what the reading was given';
+
+/**
+ * Whether the run, as it is in the database now, is still the run the reading
+ * was given, for a proposal of any kind: a result can arrive after a reading
+ * (a watchdog-failed task whose agent reports late), and a proposal made on
+ * "no result" must not be confirmed over one that says the attack ran.
+ * Returns the stage's own id in the run's result, which is what the override
+ * is about (the pack's id went through the stand-ins).
+ */
+export function runStillMatches(
+  task: Task | null,
+  row: Pick<ReadingRow, 'org_id'>,
+  pack: EvidencePack,
+  proposal: AcceptedProposal,
+): { ok: true; controlId: string | null } | { ok: false; why: string } {
+  if (!task || task.type !== 'execute_test') return { ok: false, why: 'The run this proposal is about no longer exists' };
+  if ((task.org_id ?? null) !== (row.org_id ?? null)) return { ok: false, why: 'The run this proposal is about no longer exists' };
+  if (task.status !== 'completed' && task.status !== 'failed') return { ok: false, why: RESULT_CHANGED };
+  const category = task.payload?.metadata?.category ?? task.result?.bundle_results?.bundle_category ?? null;
+  if (category === 'cyber-hygiene') return { ok: false, why: 'A cyber-hygiene result has no verdict to change' };
+
+  if (task.status !== pack.run.status) return { ok: false, why: RESULT_CHANGED };
+  const exitCode = typeof task.result?.exit_code === 'number' ? task.result.exit_code : null;
+  if (exitCode !== pack.exit_code) return { ok: false, why: RESULT_CHANGED };
+  // The pack has stages only for a completed run, as the builder made it.
+  const controls = task.status === 'completed' ? controlsOf(task.result?.bundle_results?.controls) ?? [] : [];
+  if (controls.length !== pack.stages.length) return { ok: false, why: RESULT_CHANGED };
+  const stagesMatch = controls.every((c, i) =>
+    c.exit_code === pack.stages[i].exit_code && stageReport(c.exit_code, c.skipped === true) === pack.stages[i].report);
+  if (!stagesMatch) return { ok: false, why: RESULT_CHANGED };
+
+  // Said again here, on the run's own result: what ran to the end was not stopped.
+  if (proposal.kind === 'stopped_by_control') {
+    const code = proposal.stage > 0 ? controls[proposal.stage - 1]?.exit_code : exitCode;
+    if (code === 101 || (proposal.stage > 0 && code === undefined)) return { ok: false, why: RESULT_CHANGED };
+  }
+  return { ok: true, controlId: proposal.stage > 0 ? controls[proposal.stage - 1].control_id : null };
+}
+
+// An override is never deleted, so what it keeps is bounded: the pack builder
+// already cuts its texts, and these hold whatever a stored row may contain.
+const SNAPSHOT_TEXT = 8_000;
+const SNAPSHOT_LINE = 2_000;
+const SNAPSHOT_ITEMS = 40;
+const cut = (s: string, max: number): string => (s.length > max ? `${s.slice(0, max)} […]` : s);
+
+/**
+ * What stays with the override of what the person was shown: the items the
+ * accepted proposal cites, not the whole pack. The stage and the cited ids are
+ * the check's, as on the row, never the model's own numbers.
+ */
+export function snapshotOf(detail: ProposalDetail, proposal: AcceptedProposal): OverrideSnapshot {
+  const cited = new Set(proposal.evidence);
   return {
     read_at: detail.read_at,
     model: detail.model,
-    rule_reason: detail.rule_reason,
+    rule_reason: cut(detail.rule_reason, SNAPSHOT_LINE),
     stages: detail.stages,
-    proposal: { kind: detail.proposal.kind, stage: detail.proposal.stage, weaker_to: detail.proposal.weaker_to, reason: detail.proposal.reason },
-    explanation: detail.explanation,
-    evidence: detail.evidence.filter((item) => item.cited).map(({ cited: _cited, ...item }) => item),
+    proposal: { kind: proposal.kind, stage: proposal.stage, weaker_to: detail.proposal.weaker_to, reason: cut(detail.proposal.reason, SNAPSHOT_LINE) },
+    explanation: cut(detail.explanation, SNAPSHOT_TEXT),
+    evidence: detail.evidence.filter((item) => cited.has(item.id)).slice(0, SNAPSHOT_ITEMS)
+      .map(({ cited: _cited, ...item }) => ({ ...item, title: cut(item.title, SNAPSHOT_LINE), text: cut(item.text, SNAPSHOT_TEXT) })),
   };
 }
-
-const STAGE_REPORTS: readonly StageReport[] = ['ran', 'blocked', 'did_not_complete', 'skipped'];
 
 /** The stored snapshot, read back field by field; null when it cannot be read. */
 function readSnapshot(stored: string): OverrideSnapshot | null {

@@ -25,7 +25,9 @@ export const ProposalJudgmentSchema = z.object({
 });
 
 /** Why a person confirms a proposal, or revokes a confirmed one: written, and long enough to say something. */
-const REASON = z.string().trim().min(10, 'Give a reason of at least 10 characters').max(1000);
+const REASON = z.string().trim().max(1000)
+  // Counted on what a person can read: control and invisible format characters say nothing.
+  .refine((s) => s.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().length >= 10, 'Give a reason of at least 10 characters');
 export const ProposalConfirmSchema = z.object({ reason: REASON });
 export const OverrideRevokeSchema = z.object({ reason: REASON });
 
