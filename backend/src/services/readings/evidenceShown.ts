@@ -15,8 +15,8 @@ import { EDR_VENDOR_KEYS, edrFlagField } from '../outcomes/vendors.js';
 import { getSourceField } from '../reports/stageOutcome.js';
 
 /** A reading made before the list was kept, or without the EDR's side of the run. */
-export const NO_EVIDENCE_LIST = 'This reading does not record what the EDRs had reported on the run when it was made, so it cannot take protection away. Wait for the run\'s next reading.';
-export const EVIDENCE_SINCE_READING = 'An EDR has reported evidence on this run that was not there when the reading was made. Wait for the run\'s next reading.';
+export const NO_EVIDENCE_LIST = 'This reading does not record what the EDRs had reported on the run when it was made, so it cannot take protection away. Only a later reading of the run can, and one is made only when the run\'s evidence changes while it is still being read.';
+export const EVIDENCE_SINCE_READING = 'An EDR has reported evidence on this run that was not there when the reading was made, so this reading cannot take protection away. Only a later reading of the run can, and one is made only while the run is still being read.';
 
 const FLAGS = ['detected', 'stage_detected', 'prevented', 'stage_prevented'] as const;
 

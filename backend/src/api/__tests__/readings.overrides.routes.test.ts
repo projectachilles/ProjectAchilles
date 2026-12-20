@@ -360,12 +360,12 @@ describe('confirming a proposal', () => {
     es.put(`${task}::S2`, 999, { ...es.fields(`${task}::S2`), crowdstrike_detected: true, crowdstrike_stage_detected: true });
     expect((await request(app).get(`${P}/${reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'unprotected' });
     const res = await confirm(reading, 'The alert is from the run of the day before.');
-    expect([res.status, res.body.error]).toEqual([409, 'An EDR has reported evidence on this run that was not there when the reading was made. Wait for the run\'s next reading.']);
+    expect([res.status, res.body.error]).toEqual([409, 'An EDR has reported evidence on this run that was not there when the reading was made, so this reading cannot take protection away. Only a later reading of the run can, and one is made only while the run is still being read.']);
     expect(overrides()).toEqual([]);
     expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([{}, {}]);
 
     // A reading that kept no list (made before it was kept, or without the EDR's side of the run) cannot take protection away.
-    const NO_LIST = 'This reading does not record what the EDRs had reported on the run when it was made, so it cannot take protection away. Wait for the run\'s next reading.';
+    const NO_LIST = 'This reading does not record what the EDRs had reported on the run when it was made, so it cannot take protection away. Only a later reading of the run can, and one is made only when the run\'s evidence changes while it is still being read.';
     const old = run({ ...lowering, evidence: null });
     expect((await request(app).get(`${P}/${old.reading}`)).body.confirm).toEqual({ ok: false, why: NO_LIST });
     const refused = await confirm(old.reading, 'The alert is from the run of the day before.');

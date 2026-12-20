@@ -9,6 +9,7 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 }));
 
 const { runReadingsPass, lastPass, nextCheckIso, readingIdentity } = await import('../pass.js');
+const { MAX_STAGE_ITEMS } = await import('../evidencePack.js');
 const { latestReading, readingsOf, sqliteSecond } = await import('../store.js');
 const { FIRST_READING_DELAY_MS, READING_WINDOW_MS } = await import('../config.js');
 type RunReadingsSettings = import('../config.js').RunReadingsSettings;
@@ -218,6 +219,30 @@ describe('the readings pass, which runs it reads', () => {
     docsStatus = 'not_configured';
     expect(await pass()).toMatchObject({ read: 1 });
     expect(latestReading(other)!.evidence).toBeNull();
+  });
+
+  it('keeps no list for a run with more stages than the pack shows: a flag on a stage nobody saw is not "shown"', async () => {
+    const stages = (n: number) => Array.from({ length: n }, (_, i) => ({ control_id: `S${i + 1}`, exit_code: i === 0 ? 999 : 0, skipped: i !== 0 }));
+    const staged = (task: string, n: number) => {
+      finishedRun(task, FIRST_READING_DELAY_MS + MIN);
+      const result = JSON.parse((testDb.prepare('SELECT result FROM tasks WHERE id = ?').get(task) as { result: string }).result);
+      result.bundle_results = { bundle_id: '5d0e6a41-7c1b-4e0f-9a52-3b1c8d2f6e10', bundle_name: 'Chain', controls: stages(n) };
+      testDb.prepare('UPDATE tasks SET result = ? WHERE id = ?').run(JSON.stringify(result), task);
+      for (let i = 1; i <= n; i += 1) resultDocs.set(`${task}::S${i}`, { f0rtika: i === n ? { defender_detected: true } : {} });
+    };
+    // A run the pack shows whole keeps its list. (The fake store answers with every document it holds, so one run at a time.)
+    const within = '33333333-3333-4333-8333-333333333333';
+    staged(within, MAX_STAGE_ITEMS);
+    expect(await pass()).toMatchObject({ read: 1 });
+    expect(JSON.parse(latestReading(within)!.evidence!)[`${within}::S${MAX_STAGE_ITEMS}`]).toEqual(['defender_detected']);
+
+    resultDocs = new Map();
+    staged(id, MAX_STAGE_ITEMS + 1);
+    expect(await pass()).toMatchObject({ read: 1 });
+    // The pack names every stage, and gives an evidence item with its EDR flags to the first 24 only.
+    const items = (JSON.parse(latestReading(id)!.pack).items as Array<{ kind: string }>).filter((i) => i.kind === 'stage');
+    expect(items).toHaveLength(MAX_STAGE_ITEMS);
+    expect(latestReading(id)!.evidence).toBeNull();
   });
 
   it('leaves a run that finished under 15 minutes ago for a later pass', async () => {

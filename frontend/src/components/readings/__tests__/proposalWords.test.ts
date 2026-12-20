@@ -89,7 +89,7 @@ describe('the words about confirming', () => {
     }
     // It says what is not noticed, and how late a new kind of evidence can be: no more than the server does.
     expect(SET_ASIDE_COVERS).toMatch(/A further alert of a kind already reported is not noticed\.$/);
-    expect(SET_ASIDE_COVERS).toMatch(/within 30 minutes at first and 6 hours later on/);
+    expect(SET_ASIDE_COVERS).toMatch(/about every half hour in the 4 days after the confirmation, every 6 hours after that/);
     expect(effectText('stale', true)).toBe('Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed');
   });
 

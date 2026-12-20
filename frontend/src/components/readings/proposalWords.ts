@@ -78,7 +78,7 @@ export function confirmText(from: RuleState, to: RuleState): string {
 /** What a lowering covers, and what it does not notice. Nothing here may be more than the server does. */
 export const SET_ASIDE_COVERS = 'The EDR\'s own records are not changed. It covers what the EDRs had reported when the reading was made: '
   + 'when one of them later reports something of a new kind on this run (a first alert from another EDR, a first action, an alert naming another stage), '
-  + 'the override stops being in effect at the next check, within 30 minutes at first and 6 hours later on. '
+  + 'the override stops being in effect at the next check: about every half hour in the 4 days after the confirmation, every 6 hours after that. '
   + 'A further alert of a kind already reported is not noticed.';
 
 /**

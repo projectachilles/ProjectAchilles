@@ -430,9 +430,11 @@ async function verify(store: Store, row: OverrideRow, result: ReconcileResult): 
   if (evidenceGrew(row, docs, located)) {
     // The set-aside fields hide the new evidence too, so they come off here and now: the sweep pages through every
     // override on the documents and stops at the first clearing that fails, which could leave these on for passes.
+    // The clearing comes first: when it fails the override is still to be looked at, and the next pass does this again.
+    const cleared = await clearById(store.client, store.pattern, row.id);
     if (markStale(row, GROWN) === 'stale') {
       result.stale += 1;
-      result.swept += await clearById(store.client, store.pattern, row.id);
+      result.swept += cleared;
     }
     return;
   }

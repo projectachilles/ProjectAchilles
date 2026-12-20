@@ -22,7 +22,7 @@ import type { EvidenceSources } from './collector.js';
 import { FIRST_READING_DELAY_MS, MAX_READINGS_PER_RUN, READING_RETENTION_DAYS, READING_WINDOW_MS } from './config.js';
 import type { RunReadingsSettings } from './config.js';
 import { evidenceShown } from './evidenceShown.js';
-import { buildEvidencePack, weighedHash } from './evidencePack.js';
+import { MAX_STAGE_ITEMS, buildEvidencePack, weighedHash } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
 import { providerFor } from './provider.js';
 import type { ProviderFactory, ProviderOutcome, ReadingProvider } from './provider.js';
@@ -32,7 +32,7 @@ import {
   loadRunTask, markSubmitted, pendingBatchIds, postpone, pruneReadings, runsOfBatch, scheduleNextCheck, setMeta,
 } from './store.js';
 import type { PendingSend, QueueRow } from './store.js';
-import type { EvidencePack, RuleState } from './types.js';
+import type { EvidencePack, ReadingInput, RuleState } from './types.js';
 
 export const PASS_INTERVAL_MS = 5 * 60_000;
 /** Runs looked at in one pass: each look is two Elasticsearch requests. With LOOK_BUDGET_MS, what a pass can take in. */
@@ -92,6 +92,18 @@ export function nextCheckIso(row: Pick<QueueRow, 'finished_at' | 'checks'>, nowM
   const end = Date.parse(row.finished_at) + READING_WINDOW_MS;
   const delay = Math.min(FIRST_RECHECK_MS * 2 ** Math.min(row.checks, 10), MAX_RECHECK_MS);
   return new Date(Math.min(nowMs + delay, Math.max(end, nowMs + 60_000))).toISOString();
+}
+
+/**
+ * What the EDRs had reported on the documents the pack was built from, kept
+ * with the reading. None when the EDR's side could not be read, and none for
+ * a run with more stages than the pack gives an item to: flags on a stage
+ * nobody was shown must not count as shown.
+ */
+function shownWith(input: ReadingInput): string | null {
+  if (input.edrStatus !== 'ok') return null;
+  if (Object.keys(input.edrDocs).length > MAX_STAGE_ITEMS) return null;
+  return evidenceShown(input.edrDocs);
 }
 
 const windowClosed = (row: Pick<QueueRow, 'finished_at'>, nowMs: number) => nowMs >= Date.parse(row.finished_at) + READING_WINDOW_MS;
@@ -332,7 +344,7 @@ async function onePass(deps: PassDeps): Promise<PassResult> {
       budget -= 1;
       toSend.push({
         row, identity, pack: JSON.stringify(built.pack), names: JSON.stringify(built.names),
-        evidence: collected.ok && collected.input.edrStatus === 'ok' ? evidenceShown(collected.input.edrDocs) : null,
+        evidence: collected.ok ? shownWith(collected.input) : null,
         ruleState: built.pack.rule.state, model: settings.model,
         batch: settings.batch && BATCH_ID_PATTERN.test(row.task_id),
       });

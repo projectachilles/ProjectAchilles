@@ -907,6 +907,24 @@ describe('a lowering on its documents', () => {
     expect(es.fields('t1::S1')).toMatchObject({ defender_detected: true, defender_stage_detected: true });
   });
 
+  it('keeps a lowering to be looked at while its fields cannot be taken off', async () => {
+    file();
+    const id = lowered('detected');
+    await writer.applyProjection(id);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    es.put('t1::S1', 101, { ...es.fields('t1::S1'), confirmed_not_prevented: true, confirmed_override_id: id, defender_stage_detected: true });
+    // The store takes no writes: stale now, the override would be in no queue, with its fields still hiding the new evidence.
+    es.state.failBulk = true;
+    const soon = later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000);
+    expect(await writer.reconcileOverrideProjections(soon)).toMatchObject({ stale: 0 });
+    expect(stateOf(id)).toBe('applied');
+    expect(es.confirmed('t1::S1')).toMatchObject({ confirmed_not_prevented: true });
+    es.state.failBulk = false;
+    // The next pass does it again, however soon it comes.
+    expect(await writer.reconcileOverrideProjections(new Date(soon.getTime() + 5 * 60 * 1000))).toMatchObject({ stale: 1 });
+    expect([stateOf(id), es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual(['stale', {}, {}]);
+  });
+
   it('a changed prevention action is new evidence too', async () => {
     file();
     const id = lowered('detected');
