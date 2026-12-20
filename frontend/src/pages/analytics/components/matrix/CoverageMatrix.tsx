@@ -112,7 +112,12 @@ export function CoverageMatrix({ params, reloadToken, openPair, onOpenPair, rend
 
   return (
     <Card className="p-4" aria-busy={loading}>
-      <MatrixSummary hostCount={data.hostCount} testCount={data.testCount} windowLabel={data.windowLabel} />
+      <MatrixSummary
+        hostCount={data.hostCount}
+        testCount={data.testCount}
+        windowLabel={data.windowLabel}
+        confirmed={form !== 'bar' && data.tests.some((t) => t.cells?.some((c) => c.confirmed) ?? false)}
+      />
 
       {failure && <div className="mb-3">{failure}</div>}
       {outcomeFiltered && <p className="mb-3 text-[12px] text-faint">Outcome filters apply to the List view only.</p>}

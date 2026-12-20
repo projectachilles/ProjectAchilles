@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Card } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { POSTURE_HELP, postureCaption, scoreTone } from '@/lib/posture';
+import { CONFIRMED_MARK, confirmedCountShort, confirmedCountText, type ConfirmedCount } from '@/lib/edrVendors';
 
 interface HeroMetricsCardProps {
   defenseScore: number | null;
@@ -20,6 +21,8 @@ interface HeroMetricsCardProps {
   /** Combined score against the unfiltered (pre-risk-acceptance) base — the "Actual" row. */
   rawScore?: number | null;
   riskAcceptedCount?: number;
+  /** Confirmed overrides in effect on the window's results. The row is drawn only when there is one. */
+  confirmed?: ConfirmedCount;
   /** Active window label, e.g. "90d" or "last 365d". */
   windowLabel?: string;
   /** Test x endpoint pairs behind the score (latest-result basis). Switches the footer to PAIRS. */
@@ -55,9 +58,9 @@ function formatCount(n: number | null | undefined): string {
   return n.toLocaleString();
 }
 
-function LedgerRow({ label, value, valueClass, last }: { label: string; value: string; valueClass?: string; last?: boolean }) {
+function LedgerRow({ label, value, valueClass, last, title, testId }: { label: string; value: string; valueClass?: string; last?: boolean; title?: string; testId?: string }) {
   return (
-    <div className={`flex items-center justify-between py-[7px] ${last ? '' : 'border-b border-raised'}`}>
+    <div title={title} data-testid={testId} className={`flex items-center justify-between py-[7px] ${last ? '' : 'border-b border-raised'}`}>
       <span className="text-xs text-muted">{label}</span>
       <span className={`font-mono text-xs ${valueClass ?? 'text-foreground'}`}>{value}</span>
     </div>
@@ -79,6 +82,7 @@ function HeroMetricsCard({
   realScore,
   rawScore,
   riskAcceptedCount,
+  confirmed,
   windowLabel,
   pairCount,
   tileScore,
@@ -168,6 +172,15 @@ function HeroMetricsCard({
             value={riskAcceptedCount != null && riskAcceptedCount > 0 ? `${riskAcceptedCount} excluded` : 'none'}
             valueClass={riskAcceptedCount != null && riskAcceptedCount > 0 ? undefined : 'text-faint'}
           />
+          {/* A person's confirmation can be in the score: say how many are in effect on these results. */}
+          {confirmed && confirmed.overrides > 0 && (
+            <LedgerRow
+              label={CONFIRMED_MARK.replace(/^c/, 'C')}
+              value={confirmedCountShort(confirmed)}
+              title={`${confirmedCountText(confirmed)}. Analytics → Proposals lists them.`}
+              testId="score-confirmed"
+            />
+          )}
           <LedgerRow
             label="Inconclusive"
             value={inconclusivePct != null && inconclusivePct > 0 ? `${inconclusivePct.toFixed(1)}%` : '—'}

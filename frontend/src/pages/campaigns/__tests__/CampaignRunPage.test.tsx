@@ -200,6 +200,51 @@ describe('CampaignRunPage', () => {
     expect(within(foot).getByText('75%')).toBeInTheDocument();
   });
 
+  it('signs a cell a person confirmed, in its text and its name, and spells the sign out', async () => {
+    const m = matrix(['prevented', 'detected', 'prevented']);
+    m.cells.t1.a0 = { ...cell('prevented', 'A control stopped stage 2, confirmed by a person from the run\'s reading, not by the rules.'), confirmed: 'prevented' };
+    m.cells.t1.a1 = { ...cell('detected', 'Defender raised an alert; its prevention was set aside by a person.'), confirmed: 'not_prevented' };
+    api.getRun.mockResolvedValue(m);
+    const { container } = setup();
+    const table = await screen.findByRole('table');
+    const cells = [...container.querySelectorAll('td[data-state]')].map((td) => td.textContent);
+    expect(cells).toEqual(['Prevented †', 'Detected †', 'Prevented']);
+    expect(within(table).getByRole('button', { name: 'Prevented (confirmed by a person): Test One on host0' })).toBeInTheDocument();
+    expect(within(table).getByRole('button', { name: 'Detected (confirmed by a person): Test One on host1' })).toBeInTheDocument();
+    expect(within(table).getByRole('button', { name: 'Prevented: Test One on host2' })).toBeInTheDocument();
+    // On the page and on paper: the line is not hidden in print.
+    const legend = screen.getByTestId('confirmed-legend');
+    expect(legend).toHaveTextContent('† confirmed by a person from the run\'s reading, not by the rules alone.');
+    expect(legend.className).not.toMatch(/print:hidden/);
+
+    await userEvent.click(within(table).getByRole('button', { name: /Test One on host0/ }));
+    expect(screen.getByTestId('cell-detail-confirmed')).toHaveTextContent('confirmed by a person');
+  });
+
+  it('prints the sign in every printed block', async () => {
+    // More columns than one printed block holds: the printed tables are plain text, drawn apart from the screen's.
+    const m = matrix(['prevented']);
+    m.tests = Array.from({ length: 30 }, (_, i) => ({ uuid: `t${i}`, name: `Test ${i}` }));
+    m.agents = Array.from({ length: 40 }, (_, i) => ({ id: `a${i}`, hostname: `host${i}`, os: 'windows' }));
+    m.cells = Object.fromEntries(m.tests.map((t) => [t.uuid, Object.fromEntries(m.agents.map((a) => [a.id, cell('prevented')]))]));
+    // One in the first printed block of columns, one in the last.
+    m.cells.t0.a3 = { ...cell('prevented'), confirmed: 'prevented' };
+    m.cells.t29.a7 = { ...cell('prevented'), confirmed: 'prevented' };
+    api.getRun.mockResolvedValue(m);
+    setup();
+    const printed = within(await screen.findByTestId('print-blocks'));
+    expect(printed.getAllByText('Prevented †')).toHaveLength(2);
+    expect(printed.queryByRole('button')).toBeNull();
+  });
+
+  it('has no sign and no line where no cell is confirmed', async () => {
+    api.getRun.mockResolvedValue(matrix(['prevented', 'detected']));
+    const { container } = setup();
+    await screen.findByRole('table');
+    expect(container.textContent).not.toContain('†');
+    expect(screen.queryByTestId('confirmed-legend')).toBeNull();
+  });
+
   it('cell title carries the reason and each stage', async () => {
     const m = matrix(['prevented']);
     m.cells.t1.a0 = cell('prevented', 'Defender prevented it (process killed) during stage 1 (T1105).', [

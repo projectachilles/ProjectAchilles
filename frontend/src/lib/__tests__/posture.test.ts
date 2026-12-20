@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isLowSample, seriesDelta, postureCaption, pickCurrentScore, pickCurrentErrorRate, scoreTone, postureWindowLabel } from '../posture';
+import { isLowSample, seriesDelta, postureCaption, pickCurrentScore, pickCurrentErrorRate, scoreTone, postureWindowLabel, withConfirmedNote, POSTURE_HELP } from '../posture';
 
 describe('posture', () => {
   it('isLowSample', () => {
@@ -13,6 +13,17 @@ describe('posture', () => {
     expect(seriesDelta([{ score: null }, { score: null }])).toBeNull();
     expect(seriesDelta([])).toBeNull();
   });
+  it('withConfirmedNote', () => {
+    const caption = postureCaption(8678, 2.14, '90d');
+    // Nothing confirmed: the tile reads as it always did.
+    expect(withConfirmedNote(caption, POSTURE_HELP, undefined)).toEqual({ caption, help: POSTURE_HELP });
+    expect(withConfirmedNote(caption, POSTURE_HELP, { overrides: 0, setAside: 0 })).toEqual({ caption, help: POSTURE_HELP });
+    expect(withConfirmedNote(caption, POSTURE_HELP, { overrides: 2, setAside: 1 })).toEqual({
+      caption: '8,678 pairs · +2.1 pts over 90d · 2 confirmed by a person',
+      help: `${POSTURE_HELP}\n2 runs in this period read as they do because a person confirmed a reading's proposal (1 lowered the result). Analytics → Proposals lists them.`,
+    });
+  });
+
   it('postureCaption', () => {
     expect(postureCaption(8678, 2.14, '90d')).toBe('8,678 pairs · +2.1 pts over 90d');
     expect(postureCaption(8678, -1, '30d')).toBe('8,678 pairs · −1.0 pts over 30d');

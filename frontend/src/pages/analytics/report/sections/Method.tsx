@@ -2,7 +2,7 @@ import type { ExecutionReport, StageOutcome } from '@/services/api/reports';
 import { OUTCOME_LABEL } from '../lib/outcomes';
 import { GlyphIcon } from '../diagrams/StageGlyph';
 import { Sheet, type SheetHead } from './Sheet';
-import { EDR_VENDOR_KEYS, findEdrVendor } from '@/lib/edrVendors';
+import { CONFIRMED_MARK, EDR_VENDOR_KEYS, confirmedCountText, findEdrVendor, type ConfirmedCount } from '@/lib/edrVendors';
 import { fmtDateTime, tzName } from '../lib/format';
 import type { RunVersionsBasis } from '../lib/runs';
 import { VERSION_STATE_LABEL } from '../../components/executions/versionLabels';
@@ -37,11 +37,14 @@ function versionsText({ basis, generatedAt, tz }: { basis: RunVersionsBasis; gen
  * `edrVendors` is meta.edrVendors: the sources and alert-window text name only configured vendors, and are omitted when there are none.
  * `versions` is set when the runs carry test versions: which sentence they need (runVersionsBasis) and the report's
  * generation time, which the version states compare as of.
+ * `confirmed` is set when a person's confirmation is in the report: the count of overrides in effect
+ * on the results in scope (null when only marked stages say so). Absent, the page says nothing about it.
  */
-export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions }: {
+export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, confirmed }: {
   head: SheetHead;
   edrVendors?: ExecutionReport['meta']['edrVendors'];
   versions?: { basis: RunVersionsBasis; generatedAt: string; tz: string };
+  confirmed?: ConfirmedCount | null;
 }) {
   const edr = edrVendors.length > 0;
   return (
@@ -64,6 +67,18 @@ export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions }: {
           {edr && ` EDR alerts come from ${edrVendors.map((v) => findEdrVendor(v)?.productName ?? v).join(' and ')}, matched to a run by test binary, endpoint and a window from 5 minutes before to 30 minutes after the run completed.`}
         </p>
         {versions && <p><b>Test versions.</b> {versionsText(versions)}</p>}
+        {confirmed !== undefined && (
+          <p data-testid="rp-method-confirmed">
+            <b>Confirmed by a person.</b> A model reads each run beside the rules and can propose a different result; a proposal counts only once a
+            person has confirmed it in the console, with a written reason. A confirmed stage is counted like any other of its outcome: stopped by a
+            control (Prevented), alerted on (Detected), or with an EDR's action or alert set aside (so the stage reads lower than the EDR's own
+            record, which is not changed).
+            {confirmed && ` ${confirmedCountText(confirmed)}.`}
+            {` The execution log, the run timelines and each test's latest results name every stage whose outcome rests on a confirmation (“${CONFIRMED_MARK}”).`}
+            {' '}A confirmed alert about a multi-stage run as a whole changes the Defense Score and no single stage, so no stage is marked for it.
+            Totals and rates in this report include confirmed stages without marking them.
+          </p>
+        )}
         <p>
           <b>Limits.</b> Stages within a run are not timed individually; every stage carries the run's completion time.
           {edr && ' Alerts raised more than 5 minutes before a long run completed can fall outside the window, as in the console.'}

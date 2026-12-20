@@ -52,6 +52,8 @@ export interface MatrixCell {
   stages_text: string;
   /** The test version the cell's task ran. Absent on cells with no task, and from servers without versions. */
   version?: CellVersion;
+  /** The cell reads as it does because a person confirmed a reading's proposal. Absent otherwise. */
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 
 export interface CellVersion {

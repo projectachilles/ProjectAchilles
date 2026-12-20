@@ -130,6 +130,8 @@ html:has(.report-print) body {
    the cell's, and with 16 glyphs already 173 px wide that pushed the Execution log past the A4 content box.
    Unbreakable, so the "+M" stays whole; it is narrower than the 16-glyph row it hangs from. */
 .report-print .rp-more { display: block; margin-top: 1px; font: 8pt/1.25 var(--rp-mono); color: var(--rp-ink-2); white-space: nowrap; }
+/* "S3 confirmed by a person", under the glyphs it is about. It wraps, so it never sets the cell's width. */
+.report-print .rp-confirmed { display: block; margin-top: 1px; font: 8pt/1.25 var(--rp-sans); color: var(--rp-ink-2); }
 
 /* ── SVG diagrams ── */
 .report-print .rp-figure { margin: 0; }

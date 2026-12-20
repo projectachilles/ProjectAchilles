@@ -5,6 +5,7 @@
  */
 import type { BarSegment } from '@/components/shared/marks/VerdictBar';
 import type { MarkTone } from '@/components/shared/marks/markTone';
+import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import type {
   ExtendedFilterParams,
   MatrixCell,
@@ -122,7 +123,9 @@ function ratioText(r: MatrixRatio): string {
  */
 export function markLabel(subject: string, cell: MatrixCell | undefined, now: number): string {
   if (!cell) return `${subject}: never run`;
-  const what = cell.ratio ? ratioText(cell.ratio) : cell.verdict ? VERDICT_META[cell.verdict].label : 'no result';
+  const state = cell.ratio ? ratioText(cell.ratio) : cell.verdict ? VERDICT_META[cell.verdict].label : 'no result';
+  // The server says when a person's confirmation is why the result reads as it does; the mark only repeats it.
+  const what = cell.confirmed ? `${state} (${CONFIRMED_MARK})` : state;
   const when = agoText(cell.at, now);
   const earlier = cell.earlier?.length ? `; earlier: ${cell.earlier.map((v) => VERDICT_META[v].label).join(', ')}` : '';
   return `${subject}: ${what}${when ? `, ${when}` : ''}${earlier}`;

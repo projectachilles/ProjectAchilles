@@ -1,5 +1,5 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
-import type { EdrGroupRollup, EdrResultFlags } from '@/lib/edrVendors';
+import type { ConfirmedCount, EdrGroupRollup, EdrResultFlags } from '@/lib/edrVendors';
 
 export interface AnalyticsSettings {
   configured: boolean;
@@ -35,6 +35,8 @@ export interface DefenseScore {
   riskAcceptedCount?: number;
   /** basis=latest with withNoConclusive: pairs with results but no conclusive one yet. */
   noConclusiveCount?: number;
+  /** Confirmed overrides in effect on the results of the period and filters asked for. Absent when none is. */
+  confirmed?: ConfirmedCount;
 }
 
 export interface TrendDataPoint {
@@ -547,6 +549,8 @@ export interface MatrixCell {
   at: string;
   /** Earlier conclusive verdicts of the pair, one per day, newest first, at most 6. */
   earlier?: MatrixVerdict[];
+  /** The result shown reads as it does because a person confirmed a reading's proposal. Absent otherwise. */
+  confirmed?: true;
 }
 
 export interface MatrixCounts {

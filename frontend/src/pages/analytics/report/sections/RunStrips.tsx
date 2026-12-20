@@ -1,7 +1,7 @@
 import type { ExecutionReport, ReportRun, ReportTest } from '@/services/api/reports';
 import { conclusive, defended } from '../lib/outcomes';
 import { fmtDate, fmtDuration, fmtLatency, fmtTime, timeOf } from '../lib/format';
-import { agentKillText, alertActionText, alertStageText, countStages, testOf, vendorName } from '../lib/runs';
+import { agentKillText, alertActionText, alertStageText, confirmedStagesText, countStages, testOf, vendorName } from '../lib/runs';
 import { RunStrip } from '../diagrams/RunStrip';
 import { OutcomeLegend } from '../diagrams/StageGlyph';
 import { Sheet, type SheetHead } from './Sheet';
@@ -54,6 +54,7 @@ function RunBlock({ run, tests, tz, edrVendors }: { run: ReportRun; tests: Repor
       }`,
     },
   ].sort(byTimeUndatedLast);
+  const confirmed = confirmedStagesText(run.stages);
 
   return (
     <div className="rp-run rp-avoid">
@@ -63,6 +64,7 @@ function RunBlock({ run, tests, tz, edrVendors }: { run: ReportRun; tests: Repor
       </h3>
       <RunStrip run={run} edrVendors={edrVendors} test={testOf(tests, run)} />
       {run.agentTerminated && <p className="rp-caption">{agentKillText(run)}</p>}
+      {confirmed && <p className="rp-caption" data-testid="rp-confirmed-stages">{confirmed}</p>}
       <ol className="rp-events">
         {events.map((e, i) => (
           <li key={i}><span className="rp-mono rp-muted">{e.t === null ? '—' : fmtTime(new Date(e.t).toISOString(), tz, true)}</span><span>{e.text}</span></li>

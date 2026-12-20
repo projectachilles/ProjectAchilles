@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { AddressWriterProvider, useAddressWriter } from '@/hooks/useAddressWriter';
 import { LayoutDashboard, Table, Filter, ChevronUp, ChevronDown, RefreshCw, Settings, ShieldOff, MessageSquareText } from 'lucide-react';
 import { joinFilterList } from '@/lib/filterList';
+import type { ConfirmedCount } from '@/lib/edrVendors';
 import { CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { pillClass } from '@/components/shared/ui/pillStyles';
@@ -92,6 +93,8 @@ interface DefenseScoreData {
   realScore?: number | null;
   rawScore?: number | null;
   riskAcceptedCount?: number;
+  /** Confirmed overrides in effect on the window's results; absent when none is. */
+  confirmed?: ConfirmedCount;
   /** Test x endpoint pairs behind the tile score (basis=latest). */
   pairCount?: number;
   /** Pairs with results but no conclusive one yet (basis=latest). */
@@ -575,6 +578,7 @@ function AnalyticsDashboard() {
         realScore: score.realScore,
         rawScore: score.rawScore,
         riskAcceptedCount: score.riskAcceptedCount,
+        confirmed: score.confirmed,
         pairCount: score.pairCount,
         noConclusiveCount: score.noConclusiveCount,
       });
@@ -1167,6 +1171,7 @@ function AnalyticsDashboard() {
                   realScore={defenseScore?.realScore ?? null}
                   rawScore={defenseScore?.rawScore ?? null}
                   riskAcceptedCount={defenseScore?.riskAcceptedCount}
+                  confirmed={defenseScore?.confirmed}
                   windowLabel={windowLabel}
                   loading={loadingDashboard}
                 />

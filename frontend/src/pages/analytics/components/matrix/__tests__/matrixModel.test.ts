@@ -148,6 +148,12 @@ describe('cellLabel', () => {
     expect(cellLabel(host, cell({ verdict: 'unprotected' }), NOW)).toBe('HOST-01: unprotected, 3 days ago');
   });
 
+  it('says when a person\'s confirmation is why the result reads as it does', () => {
+    expect(cellLabel(host, cell({ verdict: 'protected', confirmed: true }), NOW)).toBe('HOST-01: protected (confirmed by a person), 3 days ago');
+    expect(cellLabel(host, cell({ verdict: 'unprotected', confirmed: true, earlier: ['protected'] }), NOW))
+      .toBe('HOST-01: unprotected (confirmed by a person), 3 days ago; earlier: protected');
+  });
+
   it('adds the earlier results in words', () => {
     expect(cellLabel(host, cell({ verdict: 'protected', earlier: ['unprotected', 'detected'] }), NOW)).toBe(
       'HOST-01: protected, 3 days ago; earlier: unprotected, detected',

@@ -7,6 +7,7 @@ import { OutcomeBar } from '../diagrams/OutcomeBar';
 import { firstAlertMinutes, median } from '../diagrams/LatencyDotPlot';
 import { Sheet, type SheetHead } from './Sheet';
 import { AlertsIncompleteNote, PartialBanner, defenseScoreText } from './scope';
+import { confirmedCountText } from '@/lib/edrVendors';
 import { StageCoverageBlock } from './StageCoverageBlock';
 
 const HOSTS_SHOWN = 12;
@@ -58,6 +59,9 @@ export function ExecutiveSummary({ report, head }: { report: ExecutionReport; he
           </div>
         )}
       </div>
+      {totals.confirmed && totals.confirmed.overrides > 0 && (
+        <p className="rp-caption" data-testid="rp-confirmed-count">{confirmedCountText(totals.confirmed)}. See Method.</p>
+      )}
       <AlertsIncompleteNote report={report} />
       <div className="rp-avoid">
         <h3 className="rp-h3">Outcome of every stage <small>{plural(totals.stageResults, 'stage result')}</small></h3>
