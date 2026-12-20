@@ -116,6 +116,7 @@ export interface ProposalSummary {
   kind: ProposalKind | string;
   /** The stage the proposal is about; 0 for the run as a whole. */
   stage: number;
+  weaker_to: string;
   check: ProposalCheck;
   toward_more_protection: boolean;
   review: { judgment: ProposalJudgment; by: string; at: string } | null;

@@ -53,6 +53,15 @@ describe('useProposalsSummary', () => {
     expect(result.current.shown).toBe(false);
   });
 
+  it('keeps the tab and its counts when a later request fails', async () => {
+    const { result } = renderHook(() => useProposalsSummary());
+    await waitFor(() => expect(result.current.shown).toBe(true));
+    getProposalsSummary.mockRejectedValue(new Error('down'));
+    act(() => result.current.reload());
+    await waitFor(() => expect(getProposalsSummary).toHaveBeenCalledTimes(2));
+    expect(result.current).toMatchObject({ shown: true, counts: COUNTS });
+  });
+
   it('reads the counts again when asked', async () => {
     const { result } = renderHook(() => useProposalsSummary());
     await waitFor(() => expect(result.current.shown).toBe(true));

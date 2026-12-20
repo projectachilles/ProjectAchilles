@@ -36,7 +36,7 @@ import { providerFor } from '../services/readings/provider.js';
 import { checkView, proposalDetail, proposalSummary, proposingAnswer, towardMore } from '../services/readings/review.js';
 import { JUDGE_VERSION, RUBRIC } from '../services/readings/rubric.js';
 import {
-  countsSince, inTransaction, isLatestRead, listProposals, newestFinishedRun, proposalCounts, readingById, saveReview,
+  countsSince, inWriteTransaction, isLatestRead, listProposals, newestFinishedRun, proposalCounts, readingById, saveReview,
 } from '../services/readings/store.js';
 import type { ProposalFilter, ReadingRow } from '../services/readings/store.js';
 
@@ -236,7 +236,8 @@ router.post(
       name = null;
     }
 
-    inTransaction(() => {
+    // The write lock first: the look and the write must see the same readings.
+    inWriteTransaction(() => {
       // Looked at inside the write: the pass may have stored a later reading of the run meanwhile.
       if (!isLatestRead(row.id, row.task_id)) {
         throw new AppError('This run has a later reading, made on newer evidence. Judge that one.', 409);

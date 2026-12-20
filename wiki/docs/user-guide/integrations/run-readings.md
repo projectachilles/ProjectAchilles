@@ -207,7 +207,7 @@ Proposals are shown in one place, and only when you switch it on: tick **Show pr
 
 ### The list
 
-The tab lists each run's **latest** reading, when it proposes a change. A run that was read again on newer evidence is listed with its newest reading only; if that one proposes nothing, the run leaves the list.
+The tab lists each run's **latest** reading, when it proposes a change. A run that was read again on newer evidence is listed with its newest reading only; if that one proposes nothing, the run leaves the list. A later request that failed or was refused is not a reading and replaces nothing.
 
 | Column | What it shows |
 |--------|---------------|
@@ -234,15 +234,16 @@ The check reads structure: exit codes, times and which items are cited. It canno
 
 ### Recording a judgment
 
-Choose **The proposal is right** or **The proposal is wrong**, with an optional note saying what decided it. The judgment is stored with your name and the time, and the proposal moves from *Waiting* to *Judged*. A second judgment on the same proposal replaces the first.
+Choose **The proposal is right** or **The proposal is wrong**, with an optional note saying what decided it. The judgment is stored with your name and the time, and the proposal moves from *Waiting* to *Judged*. A second judgment on the same proposal replaces the first, whoever made it: the earlier note and name are not kept.
 
 Above the list the tab counts what waits and what was judged, and counts apart the proposals that **passed the check toward more protection** (a run that would read better than the rules say). Those are the ones where a wrong proposal matters most, so that count is the one to watch before trusting proposals with anything.
 
 Things to know:
 
 - **A judgment changes no verdict and no score.** It is a record of what a person made of the proposal.
-- Recording one needs a signed-in session. An API key or a CLI token can read the queue but cannot judge.
+- Recording one needs a signed-in session. An API key or a CLI token can read the queue but cannot judge, and neither can a break-glass session. A `read`-scope API key can read the queue, with the evidence.
 - A reading the run has a later one for can no longer be judged: judge the later one.
+- The counts of judged proposals are all time. They can be higher than the *Judged* list, which shows only readings that are still their run's latest and not yet deleted.
 - Administrators and operators can read the queue and judge. Analysts and explorers do not see the tab.
 - Switching the review off hides the tab and keeps every judgment.
 

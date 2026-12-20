@@ -15,7 +15,9 @@ export interface ProposalsSummaryState {
 /**
  * Whether there is a Proposals tab for this user, and what waits in it. No
  * request on a server without readings or for a user who may not read
- * proposals; a request that fails reads as no tab.
+ * proposals. A first request that fails reads as no tab; a later one that
+ * fails keeps the last answer, so a reviewer is not thrown out of the tab
+ * by one lost request after a judgment.
  */
 export function useProposalsSummary(): ProposalsSummaryState {
   const { runReadings: served } = useCapabilities();
@@ -29,7 +31,7 @@ export function useProposalsSummary(): ProposalsSummaryState {
     let current = true;
     runReadingsApi.getProposalsSummary().then(
       (summary) => { if (current) setAnswer(summary); },
-      () => { if (current) setAnswer(null); },
+      () => { /* the last answer stands; with none yet there is no tab */ },
     );
     return () => { current = false; };
   }, [wanted, tick]);

@@ -1,7 +1,7 @@
 ---
 sidebar_position: 12
 title: "Run Readings Endpoints"
-description: "REST API endpoints for run readings: settings, key test, status, the preview of what is sent, and a run's reading."
+description: "REST API endpoints for run readings: settings, key test, status, the preview of what is sent, a run's reading, and the review queue for what readings propose."
 ---
 
 # Run Readings Endpoints
@@ -266,8 +266,9 @@ Base path: `/api/integrations/run-readings/proposals`
 
 What readings propose, for the people who judge whether each proposal is right. See [Reviewing proposals](../user-guide/integrations/run-readings#reviewing-proposals).
 
-- Reading needs `analytics:proposals:read`; recording a judgment needs `analytics:proposals:write` **and a signed-in user's session**. An API key, a CLI token and a break-glass session get `403 This action requires a signed-in user session` on the judgment route.
-- Every route is limited to the caller's organization. Another organization's reading is a `404`.
+- Reading needs `analytics:proposals:read`; recording a judgment needs `analytics:proposals:write` **and a signed-in user's session**. On the judgment route a caller without the permission gets `403 Insufficient permissions`, and an API key, a CLI token or a break-glass session that holds it gets `403 This action requires a signed-in user session`.
+- A `read`-scope API key holds `analytics:proposals:read`, so it can read the queue, the evidence included.
+- Every route is limited to the caller's organization. Another organization's reading is a `404`. A caller with no organization sees the install's (`403` on every route with `REQUIRE_ORG_ISOLATION=true`).
 - While the install does not show proposals (`review: false`), the list, the detail and the judgment route answer `409 Proposals are not shown on this install`. The summary answers either way.
 - **A judgment changes no verdict, result or score.**
 
@@ -292,7 +293,7 @@ GET /api/integrations/run-readings/proposals/summary
 |-------|---------|
 | `review` | The install shows proposals. When `false`, `counts` is `null`. |
 | `counts.waiting` | Proposals nobody has judged, by what the console's check made of them. |
-| `counts.reviewed` | Judgments recorded, all time. They outlive the readings. |
+| `counts.reviewed` | Judgments recorded, all time. They outlive the readings, so this can be more than the list shows with `state=reviewed`: a judged reading that the run has since replaced, or that was deleted after 90 days, is counted here and no longer listed. |
 | `counts.toward_more` | Of the judged, the proposals that passed the check toward more protection. |
 
 ### List
@@ -306,9 +307,9 @@ GET /api/integrations/run-readings/proposals?state=waiting&check=all&limit=25&of
 | `state` | `waiting`, `reviewed`, `all` | `waiting` |
 | `check` | `accepted`, `dropped`, `all` | `all` |
 | `limit` | 1 to 100 | 25 |
-| `offset` | 0 or more | 0 |
+| `offset` | 0 to 100000 | 0 |
 
-Listed is each run's latest reading, when it proposes a change, newest first.
+Listed is each run's latest reading, when it proposes a change, newest first. "Latest" counts readings that were made: a later request that failed or was refused replaces nothing.
 
 ```json
 {
@@ -327,6 +328,7 @@ Listed is each run's latest reading, when it proposes a change, newest first.
       "rule_state": "detected",
       "kind": "stopped_by_control",
       "stage": 2,
+      "weaker_to": "not_applicable",
       "check": { "status": "accepted", "from": "detected", "to": "prevented" },
       "toward_more_protection": true,
       "review": null
@@ -340,9 +342,10 @@ Listed is each run's latest reading, when it proposes a change, newest first.
 | `rule_state` | The verdict by rule the reading was given: `protected`, `prevented`, `detected`, `unprotected` or `none`. |
 | `kind` | `stopped_by_control`, `alert_detected` or `weaker`. |
 | `stage` | The stage the proposal is about; `0` for the run as a whole. |
+| `weaker_to` | For a `weaker` proposal, what the run should read as: `detected`, `unprotected` or `no_verdict`. `not_applicable` for the other kinds. |
 | `check` | `{ "status": "accepted", "from", "to" }`, `{ "status": "dropped", "reason" }` (the reasons are listed in the [guide](../user-guide/integrations/run-readings#the-check)) or `{ "status": "unknown" }`. |
 | `toward_more_protection` | The proposal passed the check and would make the run read more protected. |
-| `review` | `null`, or `{ "judgment": "right" \| "wrong", "by", "at" }`. |
+| `review` | `null`, or `{ "judgment": "right" \| "wrong", "by", "at" }`. `by` is the reviewer's name, empty when it could not be looked up; never a user id. |
 
 ### One proposal
 
@@ -354,7 +357,7 @@ GET /api/integrations/run-readings/proposals/:id
 
 | Field | Meaning |
 |-------|---------|
-| `latest` | `false` when the run has a later reading. Such a reading cannot be judged. |
+| `latest` | `false` when a later reading of the run was made (a failed or refused request is not one). Such a reading cannot be judged. |
 | `run` | `status`, `started_at`, `ended_at`. |
 | `rule_reason` | The rules' reason for the verdict. |
 | `stages` | Each stage's `number`, `exit_code` and `report` (`ran`, `blocked`, `did_not_complete`, `skipped`). |
@@ -380,12 +383,12 @@ POST /api/integrations/run-readings/proposals/:id/review
 | `judgment` | `right` or `wrong`. |
 | `note` | Optional, up to 1,000 characters. |
 
-The answer is the proposal as above, with `review` filled in. A second judgment on the same reading replaces the first.
+The answer is the proposal as above, with `review` filled in. A second judgment on the same reading replaces the first, its note and its reviewer included.
 
 | Status | When |
 |--------|------|
 | `400` | The body fails validation. |
-| `403` | No `analytics:proposals:write`, or the caller is not a signed-in user's session. |
+| `403` | No `analytics:proposals:write`, the caller is not a signed-in user's session, or a caller with no organization under `REQUIRE_ORG_ISOLATION=true`. |
 | `404` | No such proposal for the caller's organization, or its stored check cannot be read. |
 | `409` | The install does not show proposals, or the run has a later reading (`This run has a later reading, made on newer evidence. Judge that one.`). |
 

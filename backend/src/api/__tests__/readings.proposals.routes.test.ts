@@ -184,12 +184,12 @@ describe('GET /proposals', () => {
     expect(res.body.data).toEqual([
       {
         reading_id: dropped, task_id: 'task-b', test: 'Encrypted tunnel C2', host: 'WS-014', read_at: '2026-12-19T10:02:00.000Z',
-        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2,
+        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2, weaker_to: 'not_applicable',
         check: { status: 'dropped', reason: 'no_record_in_window' }, toward_more_protection: false, review: null,
       },
       {
         reading_id: first, task_id: 'task-a', test: 'Encrypted tunnel C2', host: 'WS-014', read_at: '2026-12-19T10:01:00.000Z',
-        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2,
+        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2, weaker_to: 'not_applicable',
         check: { status: 'accepted', from: 'detected', to: 'prevented' }, toward_more_protection: true, review: null,
       },
     ]);
@@ -284,7 +284,7 @@ describe('GET /proposals/:id', () => {
       success: true,
       data: {
         reading_id: id, task_id: 'task-1', test: 'Encrypted tunnel C2', host: 'WS-014', read_at: '2026-12-19T10:01:00.000Z',
-        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2,
+        model: 'claude-opus-5-5', rule_state: 'detected', kind: 'stopped_by_control', stage: 2, weaker_to: 'not_applicable',
         check: { status: 'accepted', from: 'detected', to: 'prevented' }, toward_more_protection: true,
         latest: true,
         run: { status: 'completed', started_at: '2026-12-19T09:00:00.000Z', ended_at: '2026-12-19T09:04:00.000Z' },
@@ -443,6 +443,25 @@ describe('POST /proposals/:id/review', () => {
     const id = store();
     const res = await request(app).post(`${P}/${id}/review`).send({ judgment: 'right' });
     expect(res.status).toBe(200);
-    expect(res.body.data.review.by).toBe('user_ana');
+    // The user id is kept in the row and shown to nobody.
+    expect(res.body.data.review.by).toBe('');
+    expect(testDb.prepare('SELECT reviewed_by, reviewed_by_name FROM run_proposal_reviews').get()).toEqual({ reviewed_by: 'user_ana', reviewed_by_name: null });
+    expect((await request(app).get(`${P}?state=reviewed`)).body.data[0].review.by).toBe('');
+  });
+
+  it('takes the write lock before it looks for a later reading', async () => {
+    const id = store();
+    const seen: string[] = [];
+    const real = testDb.transaction.bind(testDb);
+    const spy = vi.spyOn(testDb, 'transaction').mockImplementation(((fn: () => unknown) => {
+      const tx = real(fn);
+      return Object.assign(() => { seen.push('deferred'); return tx(); }, { immediate: () => { seen.push('immediate'); return tx.immediate(); } });
+    }) as never);
+    try {
+      expect((await request(app).post(`${P}/${id}/review`).send({ judgment: 'right' })).status).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(seen).toEqual(['immediate']);
   });
 });

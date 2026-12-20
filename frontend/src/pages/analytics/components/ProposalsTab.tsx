@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { runReadingsApi } from '@/services/api/runReadings';
 import type { ProposalCounts, ProposalDetail, ProposalJudgment, ProposalListQuery, ProposalSummary } from '@/services/api/runReadings';
 import { useHasPermission } from '@/hooks/useAppRole';
+import { useCurrentUser } from '@/lib/auth';
 import { alertFacts, withCitations } from '@/components/readings/RunReading';
 import { PROPOSALS_NOTE, VERDICT_WORD, checkText, countsText, proposalText } from '@/components/readings/proposalWords';
 import { cn } from '@/lib/utils';
@@ -68,7 +69,6 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
       (detail) => {
         if (!current) return;
         setLoaded({ id: readingId, detail });
-        setNote(detail.review?.note ?? '');
         setFailed(null);
         setError(null);
       },
@@ -186,7 +186,7 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
             <div className="border-t border-border pt-3">
               {detail.review && (
                 <p data-testid="proposal-judgment" className="mb-2 text-xs text-foreground">
-                  Judged {JUDGMENT_WORD[detail.review.judgment].toLowerCase()} by {detail.review.by} · {at(detail.review.at)}
+                  Judged {JUDGMENT_WORD[detail.review.judgment].toLowerCase()} by {detail.review.by || 'a reviewer'} · {at(detail.review.at)}
                   {detail.review.note ? `: ${detail.review.note}` : ''}
                 </p>
               )}
@@ -225,7 +225,9 @@ function Detail({ readingId, canJudge, onJudged, onClose }: {
                     </button>
                     {saving && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
                   </div>
-                  <p className="text-[11px] text-faint">Your judgment is recorded with your name. It does not change the verdict or the score.</p>
+                  <p className="text-[11px] text-faint">
+                    Your judgment is recorded with your name{detail.review ? ' and replaces the one above, note included' : ''}. It does not change the verdict or the score.
+                  </p>
                 </div>
               ) : null}
               {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
@@ -247,7 +249,10 @@ export default function ProposalsTab({ counts, onChanged }: {
   /** A judgment was recorded: the counts are out of date. */
   onChanged: () => void;
 }) {
-  const canJudge = useHasPermission('analytics:proposals:write');
+  const mayJudge = useHasPermission('analytics:proposals:write');
+  const { sessionKind } = useCurrentUser();
+  // The server takes a judgment from a signed-in user only; a break-glass session is not one.
+  const canJudge = mayJudge && sessionKind !== 'break_glass';
   const [state, setState] = useState<StateFilter>('waiting');
   const [check, setCheck] = useState<CheckFilter>('all');
   const [page, setPage] = useState(1);
@@ -262,6 +267,11 @@ export default function ProposalsTab({ counts, onChanged }: {
     runReadingsApi.listProposals({ state, check, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }).then(
       (result) => {
         if (!current) return;
+        // The page emptied (its last proposal was judged): show the last page that has any.
+        if (result.proposals.length === 0 && page > 1) {
+          setPage(Math.max(1, Math.ceil(result.total / PAGE_SIZE)));
+          return;
+        }
         setAnswer({ key, ...result });
         setFailedKey(null);
       },
@@ -337,7 +347,7 @@ export default function ProposalsTab({ counts, onChanged }: {
                         </td>
                         <td className="py-2.5 pr-3 text-foreground">{p.host}</td>
                         <td className="py-2.5 pr-3 text-muted-foreground">{VERDICT_WORD[p.rule_state]}</td>
-                        <td className="py-2.5 pr-3 text-foreground">{proposalText(p.kind, p.stage)}</td>
+                        <td className="py-2.5 pr-3 text-foreground">{proposalText(p.kind, p.stage, p.weaker_to)}</td>
                         <td className={cn('py-2.5 pr-3 text-xs', p.check.status === 'accepted' ? 'text-muted-foreground' : 'text-warning')}>{checkText(p.check)}</td>
                         <td className="whitespace-nowrap py-2.5 pr-3 text-xs text-muted-foreground">{at(p.read_at)}</td>
                         <td className="py-2.5 text-xs">
@@ -382,6 +392,8 @@ export default function ProposalsTab({ counts, onChanged }: {
 
       {selected !== null && (
         <Detail
+          // One instance per proposal: an answer or an error of the one before never lands on this one.
+          key={selected}
           readingId={selected}
           canJudge={canJudge}
           onClose={() => setSelected(null)}

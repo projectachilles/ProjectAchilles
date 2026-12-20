@@ -106,6 +106,15 @@ export function inTransaction<T>(work: () => T): T {
   return getDatabase().transaction(work)();
 }
 
+/**
+ * The same, taking the write lock first. For work that reads and then writes
+ * on what it read: in a plain transaction another process's commit between the
+ * two ends the write with SQLITE_BUSY_SNAPSHOT.
+ */
+export function inWriteTransaction<T>(work: () => T): T {
+  return getDatabase().transaction(work).immediate();
+}
+
 /** Readings and refusals the run already has: what the cap per run counts. A failed request is not one. */
 export function answeredCount(taskId: string): number {
   return (getDatabase().prepare("SELECT COUNT(*) AS n FROM run_readings WHERE task_id = ? AND status != 'failed'").get(taskId) as { n: number }).n;

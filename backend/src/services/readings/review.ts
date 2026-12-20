@@ -43,6 +43,8 @@ export interface ProposalSummary {
   kind: string;
   /** The stage the proposal is about; 0 for the run as a whole. */
   stage: number;
+  /** What a `weaker` proposal says the run should read as. */
+  weaker_to: string;
   check: ProposalCheckView;
   /** Passed the check, and toward more protection than the rules gave. */
   toward_more_protection: boolean;
@@ -114,7 +116,8 @@ export function towardMore(checked: string | null): boolean {
 }
 
 function reviewSummary(r: Pick<ReviewRow, 'judgment' | 'reviewed_by' | 'reviewed_by_name' | 'reviewed_at'>): Pick<ProposalReviewView, 'judgment' | 'by' | 'at'> {
-  return { judgment: r.judgment, by: r.reviewed_by_name || r.reviewed_by, at: r.reviewed_at };
+  // The name, never the user id: an id is no use to a reader and is not theirs to see.
+  return { judgment: r.judgment, by: r.reviewed_by_name || '', at: r.reviewed_at };
 }
 
 export function proposalSummary(row: ProposalListRow): ProposalSummary {
@@ -129,6 +132,7 @@ export function proposalSummary(row: ProposalListRow): ProposalSummary {
     rule_state: row.rule_state,
     kind: text(row.kind),
     stage: typeof row.stage === 'number' ? row.stage : 0,
+    weaker_to: text(row.weaker_to),
     check: checkView(row.checked),
     toward_more_protection: towardMore(row.checked),
     review: row.judgment && row.reviewed_at
@@ -185,6 +189,7 @@ export function proposalDetail(row: ReadingRow): ProposalDetail | null {
     rule_state: row.rule_state,
     kind: answer.proposal.kind,
     stage: answer.proposal.stage,
+    weaker_to: answer.proposal.weaker_to,
     check: checkView(row.checked),
     toward_more_protection: towardMore(row.checked),
     latest: isLatestRead(row.id, row.task_id),
