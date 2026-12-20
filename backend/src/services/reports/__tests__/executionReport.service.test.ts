@@ -567,6 +567,17 @@ describe('ExecutionReportService.generate', () => {
       expect(report.meta.unavailable).toEqual([]);
       expect(report.runs.every((r: object) => !('reading' in r))).toBe(true);
     });
+
+    it('are not read when the list does not hold every run in scope, as the per-run pages are then not printed', async () => {
+      // The count and the list come from two searches: here they disagree (2 in scope, 1 listed).
+      const deps = makeDeps();
+      deps.client.search.mockImplementation(routeSearch(scopeResponse({ runs: 2 })));
+      const report = await new ExecutionReportService(settings, deps).generate(params({ includeReadings: true }), NOW);
+      expect(report.runs).toHaveLength(1);
+      expect(deps.getRunExplanations).not.toHaveBeenCalled();
+      expect(report.meta.readings).toBe('not_listed');
+      expect(report.runs.every((r: object) => !('reading' in r))).toBe(true);
+    });
   });
 
   it('flags truncation and skips run start times above the strip threshold', async () => {

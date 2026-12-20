@@ -270,9 +270,9 @@ The execution report's payload carries readings only when asked. With `readings=
 
 | `meta.readings` | Meaning |
 |-----------------|---------|
-| absent | Readings were not asked for, or the caller may not see them. No run has a `reading`. |
+| absent | Readings were not asked for, the caller may not see them, or the report has no runs. No run has a `reading`. |
 | `included` | The listed runs carry the readings they have. A run without one has none. |
-| `not_listed` | The report has more than 25 runs, so it has no per-run pages and no reading was read. |
+| `not_listed` | The report has no per-run pages, so no reading was read: it has more than 25 runs, or its list does not hold every run in scope. |
 
 ```json
 {
@@ -288,7 +288,7 @@ The execution report's payload carries readings only when asked. With `readings=
 }
 ```
 
-The fields are those of a `read` reading above, in the report's spelling (`causeEstablished`, `cited[].inRun`, `cited[].ownMitigation`, `readAt`). It is the same reading the run's own route returns: the newest that holds an explanation, for the caller's organization, and never a proposed verdict. When the readings could not be read, `meta.unavailable` lists `readings` and the report is still served. Any other value of `readings` is the same as leaving it out.
+The fields are those of a `read` reading above, in the report's spelling (`causeEstablished`, `cited[].inRun`, `cited[].ownMitigation`, `readAt`). It is the same reading the run's own route returns: the newest that holds an explanation, for the caller's organization, and never a proposed verdict. A run whose task was deleted has none, as on that route. When the readings could not be read, `meta.unavailable` lists `readings` and the report is still served. Any other single value of `readings` is the same as leaving it out; a repeated `readings` parameter is a `400`, like every repeated parameter of this route.
 
 ## Proposals \{#proposals}
 

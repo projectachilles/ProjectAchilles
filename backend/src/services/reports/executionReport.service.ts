@@ -456,8 +456,9 @@ export class ExecutionReportService {
     const taskIds = runs.flatMap((r) => (r.taskId ? [r.taskId] : []));
     const stageNames = [...new Set(allTests.flatMap((t) => t.stages.map((s) => s.name)))];
 
-    // Readings are printed on the per-run pages, which only a report of few runs has.
-    const readingsListed = scope.runs <= RUN_STRIP_MAX_RUNS;
+    // Readings are printed on the per-run pages, which a report has when it has few runs and lists every
+    // one of them (the page's own rule, `showsRunStrips`): the count and the list come from two searches.
+    const readingsListed = scope.runs <= RUN_STRIP_MAX_RUNS && runs.length === scope.runs;
     if (params.includeReadings) meta.readings = readingsListed ? 'included' : 'not_listed';
     const [defense, stageCoverage, correlation, startTimes, acceptances, explanations] = await Promise.all([
       optional('Defense Score', 'defenseScore', () => this.deps.es.getDefenseScore({ ...filterParams, scoringMode: 'any-stage' })),

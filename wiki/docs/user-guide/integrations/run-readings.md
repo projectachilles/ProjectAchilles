@@ -141,8 +141,8 @@ Things to know:
 
 - **The box starts unticked every time**, and the choice is not remembered. A reading is a model's text about your hosts and alerts, and a report is a document that leaves the console, so it is a decision for each report.
 - **Readings are printed with the run timelines only**, which a report has when its scope is 25 runs or fewer. With more runs, the toolbar says so; narrow the filters to print them.
-- The toolbar says how many of the report's runs have a reading. A run has none when it finished before readings were switched on, when it is a cyber-hygiene bundle, or when its reading has not been made yet.
-- The box is shown to people who can see the Reading card (see [Who can see it](#who-can-see-it)), on a server with run readings.
+- The toolbar says how many of the report's runs have a reading. A run has none when it finished before readings were switched on, when it is a cyber-hygiene bundle, when its reading has not been made yet, or when its task was deleted from the Tasks page.
+- The box is shown to people who can see the Reading card (see [Who can see it](#who-can-see-it)). It is there whether or not readings are switched on; with readings off and none stored, the toolbar says that no run has one.
 - A proposed verdict is never printed.
 
 ### Other states

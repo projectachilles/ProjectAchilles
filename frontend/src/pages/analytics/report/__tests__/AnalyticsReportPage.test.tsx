@@ -92,6 +92,17 @@ describe('run readings in the report', () => {
     expect('readings' in getReportMock.mock.lastCall![0]).toBe(false);
   });
 
+  it('a tick the server does not answer is said, not left as a ticked box with nothing printed', async () => {
+    // A server older than the option, or one that reads the role as lower than the console does.
+    getReportMock.mockImplementation(() => Promise.resolve(makeReport({ runs: [makeRun()] })));
+    renderAt('/analytics/report?date=30d');
+    await screen.findByRole('heading', { name: 'Executive summary' });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Run readings' }));
+    expect(await screen.findByTestId('rp-readings-status')).toHaveTextContent('This server did not include run readings in the report.');
+    expect(screen.queryByTestId('rp-run-reading')).toBeNull();
+    expect(screen.queryByTestId('rp-method-readings')).toBeNull();
+  });
+
   it('are not offered on a server without readings, or to someone who may not see a run\'s reading', async () => {
     getReportMock.mockImplementation(answer);
     readingsEnv.served = false;

@@ -14,7 +14,7 @@ The execution report turns whatever the **All Executions** tab currently shows i
 2. Open **Export → Report (PDF)**. The report opens in a new tab with the same filters in its address, so you can bookmark it and regenerate it later. A preset such as **Last 30 days** re-resolves when you regenerate; use a custom date range to pin the window. **Back to analytics** returns to the same filters.
 3. Choose **Paper** (A4 or Letter) and **Marking** (TLP level, or None), then select **Print / Save as PDF** and choose *Save as PDF* in the browser's print dialog. The report starts with A4 and TLP:AMBER and remembers your choice in this browser.
 
-When [run readings](../integrations/run-readings) are in use, the toolbar also has a **Run readings** box. Tick it to print each run's reading, a model's explanation of the run's evidence, under its timeline in Appendix B. It starts unticked every time, and it changes no number in the report. See [In the execution report](../integrations/run-readings#in-the-execution-report).
+For people who can see a run's [reading](../integrations/run-readings), the toolbar also has a **Run readings** box (also on an install where readings were never switched on: no run has one there, and the toolbar says so). Tick it to print each run's reading, a model's explanation of the run's evidence, under its timeline in Appendix B. It starts unticked every time, and it changes no number in the report. See [In the execution report](../integrations/run-readings#in-the-execution-report).
 
 The report builds first, so **Print / Save as PDF** is enabled only once it is ready. If the build fails, the page shows the error with a **Retry** button.
 

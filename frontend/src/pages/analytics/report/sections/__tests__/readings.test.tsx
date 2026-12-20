@@ -95,7 +95,6 @@ describe('a report nobody asked readings for', () => {
     expect(screen.queryByTestId('rp-readings-note')).toBeNull();
     expect(screen.queryByTestId('rp-method-readings')).toBeNull();
     expect(document.body.textContent).not.toMatch(/reading/i);
-    expect(readingsStatus(report)).toBeNull();
   });
 });
 
@@ -140,9 +139,19 @@ describe('what became of the request (the toolbar\'s line, never printed)', () =
     const big = { ...many, totals: { ...many.totals, runs: 400 } };
     expect(showsRunStrips(big)).toBe(false);
     expect(readingsStatus(big)).toMatch(/a report of more than 25 runs does not have\. Narrow the filters to print them\.$/);
-    // The server listed them, but the report does not print every run: same answer.
+    // Few runs, but the list does not hold every one of them (the count and the list are two searches):
+    // no per-run pages either, and the line does not blame the number of runs.
     const included = withReadings();
-    expect(readingsStatus({ ...included, totals: { ...included.totals, runs: 3 } })).toMatch(/Narrow the filters/);
+    const short = { ...included, totals: { ...included.totals, runs: 3 } };
+    expect(showsRunStrips(short)).toBe(false);
+    expect(readingsStatus(short)).toMatch(/this report does not have: it does not list every run\. Build the report again/);
+    expect(readingsStatus({ ...short, meta: { ...short.meta, readings: 'not_listed' as const } })).toBe(readingsStatus(short));
+  });
+
+  it('says so when the server was asked and did not answer the request', () => {
+    const asked = withReadings(null);
+    const { readings: _dropped, ...meta } = asked.meta;
+    expect(readingsStatus({ ...asked, meta })).toBe('This server did not include run readings in the report.');
   });
 
   it('is nothing for an empty report', () => {

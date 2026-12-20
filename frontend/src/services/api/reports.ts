@@ -146,13 +146,13 @@ export interface ReportMeta {
    * still listed and unchecked runs are marked via `ReportRun.alertsChecked`. Empty when
    * everything succeeded or was not applicable.
    */
+  unavailable: ReportEnrichment[];
   /**
    * Set when the report was asked for run readings: `included` when the listed runs carry the ones they
    * have, `not_listed` when the report has too many runs for the per-run pages the readings are printed on.
-   * Absent otherwise.
+   * Absent when nobody asked, and for a report with no runs.
    */
   readings?: 'included' | 'not_listed';
-  unavailable: ReportEnrichment[];
   /** Set when part of the data in scope could not be read (partial shard failure); the cover shows a banner. */
   partial: { failedShards: number; totalShards: number } | null;
   /** EDR vendors configured for this report; empty means EDR content is omitted silently (matching the console). */

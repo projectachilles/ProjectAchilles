@@ -196,13 +196,20 @@ export function showsRunStrips(report: Pick<ExecutionReport, 'totals' | 'runs'>)
 }
 
 /**
- * What became of a request for run readings, for the report page's toolbar (never printed): null when
- * none was asked for. Readings are printed on the per-run pages only.
+ * What became of a request for run readings, for the report page's toolbar (never printed). The page
+ * calls it only for a report it asked readings for; null for a report with no runs. Readings are printed
+ * on the per-run pages only.
  */
 export function readingsStatus(report: Pick<ExecutionReport, 'meta' | 'totals' | 'runs'>): string | null {
-  if (!report.meta.readings || report.totals.runs === 0) return null;
-  if (report.meta.readings === 'not_listed' || !showsRunStrips(report)) {
+  if (report.totals.runs === 0) return null;
+  // Asked for and not answered: a server older than the option, or one that reads this account's role
+  // as lower than the console does. Saying nothing would leave a ticked box and no reading.
+  if (!report.meta.readings) return 'This server did not include run readings in the report.';
+  if (report.totals.runs > RUN_STRIP_MAX_RUNS) {
     return `Run readings are printed with the run timelines (Appendix B), which a report of more than ${RUN_STRIP_MAX_RUNS} runs does not have. Narrow the filters to print them.`;
+  }
+  if (report.meta.readings === 'not_listed' || !showsRunStrips(report)) {
+    return 'Run readings are printed with the run timelines (Appendix B), which this report does not have: it does not list every run. Build the report again to print them.';
   }
   if (report.meta.unavailable.includes('readings')) return 'Run readings could not be read; the report is printed without them.';
   const withOne = report.runs.filter((r) => r.reading).length;
