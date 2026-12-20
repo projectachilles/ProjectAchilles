@@ -12,7 +12,7 @@
 import type { Task } from '../../types/agent.js';
 import { controlsOf } from '../outcomes/verdict.js';
 import { parseAnswer } from './answer.js';
-import { HONOURED_KINDS } from './confirmedFields.js';
+import { HONOURED_KINDS, setAsideOf } from './confirmedFields.js';
 import { stageReport } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
 import type { CheckedProposal } from './proposalCheck.js';
@@ -124,7 +124,12 @@ export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProp
   }
   // A confirmation nothing would read is not taken: the verdict rules honour these kinds and no other.
   if (!HONOURED_KINDS.includes(now.kind)) {
-    return { ok: false, why: 'A proposal that takes protection away cannot be confirmed in this release' };
+    return { ok: false, why: 'No rule reads a confirmed proposal of this kind, so it cannot be confirmed' };
+  }
+  // A lowering sets an EDR's evidence aside. One that questions the test's own result has nothing to set aside.
+  if (now.kind === 'weaker') {
+    const aside = setAsideOf(now.from, now.to);
+    if (!aside.ok) return { ok: false, why: aside.why };
   }
   return { ok: true, proposal: now, pack };
 }

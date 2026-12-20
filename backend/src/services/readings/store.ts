@@ -603,15 +603,24 @@ export function deferProjection(id: number, atIso: string): void {
 /**
  * Overrides due a look at their documents: written or cleared before
  * `beforeIso` and not looked at since, and written ones last looked at before
- * `againBeforeIso`. The one not looked at for longest first.
+ * `againBeforeIso`. A written lowering (`weaker`) confirmed since
+ * `lowering.confirmedSinceIso` is due sooner, when last looked at before
+ * `lowering.againBeforeIso`: it sets evidence aside, and an EDR can still add
+ * evidence to a run for days. The one not looked at for longest first.
  */
-export function overridesToVerify(beforeIso: string, againBeforeIso: string, limit: number): OverrideRow[] {
+export function overridesToVerify(
+  beforeIso: string,
+  againBeforeIso: string,
+  limit: number,
+  lowering: { againBeforeIso: string; confirmedSinceIso: string },
+): OverrideRow[] {
   return getDatabase().prepare(`
     SELECT * FROM run_verdict_overrides
     WHERE (projection_state IN ('applied', 'removed') AND projection_verified_at IS NULL AND projection_at <= ?)
        OR (projection_state = 'applied' AND projection_verified_at IS NOT NULL AND projection_verified_at <= ?)
+       OR (projection_state = 'applied' AND kind = 'weaker' AND projection_verified_at IS NOT NULL AND projection_verified_at <= ? AND confirmed_at >= ?)
     ORDER BY COALESCE(projection_verified_at, projection_at) ASC, id ASC LIMIT ?
-  `).all(beforeIso, againBeforeIso, limit) as OverrideRow[];
+  `).all(beforeIso, againBeforeIso, lowering.againBeforeIso, lowering.confirmedSinceIso, limit) as OverrideRow[];
 }
 
 /**

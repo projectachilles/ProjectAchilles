@@ -12,7 +12,7 @@
 // Its twin is frontend/src/pages/analytics/components/executions/__tests__/classifyExecution.test.ts.
 
 import type { OutcomeCounts, StageOutcome } from '../../types/reports.js';
-import { CONFIRMED_SOURCE, edrFlagField, edrOwnDetectedClause, evidenceSourceKeys, hasOwnEdrDetection } from '../outcomes/vendors.js';
+import { CONFIRMED_SOURCE, edrFlagField, edrOwnDetectedClause, evidenceSourceKeys, hasOwnEdrDetection, setAside, unlessSetAside } from '../outcomes/vendors.js';
 import type { EdrGroupRollup, EvidenceSourceKey } from '../outcomes/vendors.js';
 
 export const STAGE_OUTCOMES: readonly StageOutcome[] = [
@@ -55,8 +55,18 @@ function confirmedAction(source: Record<string, unknown>, field: string): boolea
   return CONFIRMED_PREVENTION_ACTIONS.includes(String(getSourceField(source, `f0rtika.${field}`) ?? ''));
 }
 
+/**
+ * A person set this kind of evidence aside on the document (run readings, a
+ * confirmed proposal that takes protection away): the rules then count no
+ * source's evidence of that kind on it. Never true while confirming is off.
+ */
+export function evidenceSetAside(source: Record<string, unknown>, what: 'detection' | 'prevention'): boolean {
+  return setAside((field) => getSourceField(source, field) === true, what);
+}
+
 /** This stage's own EDR detection flag is set (stage-level, never bundle-level `*_detected`). */
 function stageDetected(source: Record<string, unknown>): boolean {
+  if (evidenceSetAside(source, 'detection')) return false;
   return evidenceSourceKeys().some((v) => flag(source, `${v}_stage_detected`));
 }
 
@@ -76,6 +86,7 @@ function ownDetected(source: Record<string, unknown>): boolean {
  * action, which can't tell a stage alert's action from a bundle-wide one.
  */
 function vendorStagePrevented(source: Record<string, unknown>, v: EvidenceSourceKey): boolean {
+  if (evidenceSetAside(source, 'prevention')) return false;
   if (v === CONFIRMED_SOURCE) return flag(source, `${v}_stage_prevented`);
   const own = getSourceField(source, `f0rtika.${v}_stage_prevented`);
   if (own !== undefined && own !== null) return own === true;
@@ -109,9 +120,12 @@ export function stagePreventedBy(source: Record<string, unknown>, vendor: Eviden
 export function rollupEdrFlags(memberSources: Array<Record<string, unknown>>): EdrGroupRollup {
   const rollup: EdrGroupRollup = {};
   for (const v of evidenceSourceKeys()) {
-    rollup[`${v}Detected`] = memberSources.some((src) => flag(src, `${v}_detected`));
+    rollup[`${v}Detected`] = memberSources.some((src) => !evidenceSetAside(src, 'detection') && flag(src, `${v}_detected`));
     rollup[`${v}Prevented`] = memberSources.some((src) => stagePreventedBy(src, v));
   }
+  // Evidence a person set aside, so the run's label can say what its rollups rest on. Only where there is any.
+  if (memberSources.some((src) => evidenceSetAside(src, 'detection'))) rollup.confirmedNotDetected = true;
+  if (memberSources.some((src) => evidenceSetAside(src, 'prevention'))) rollup.confirmedNotPrevented = true;
   return rollup;
 }
 
@@ -187,20 +201,20 @@ export const stagePreventionClause = (v: EvidenceSourceKey): Clause => (v === CO
 });
 
 
-const STAGE_DETECTED: Clause = {
+const STAGE_DETECTED: Clause = unlessSetAside({
   bool: {
     should: evidenceSourceKeys().map((v) => term(edrFlagField(v, 'stage_detected'), true)),
     minimum_should_match: 1,
   },
-};
+}, 'detection') as Clause;
 
 /** Stage-level prevention only (never the bundle-level `*_prevented` flags). */
-const STAGE_PREVENTION_SIGNAL: Clause = {
+const STAGE_PREVENTION_SIGNAL: Clause = unlessSetAside({
   bool: {
     should: evidenceSourceKeys().map(stagePreventionClause),
     minimum_should_match: 1,
   },
-};
+}, 'prevention') as Clause;
 
 /** An error / non-conclusive exit code that is present and not 0 (so a stage that
  * ran, exited 0, or has no code never upgrades) — mirrors classifyStage's gate. */

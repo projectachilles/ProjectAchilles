@@ -8,7 +8,7 @@
 import { fetchEdrDocs } from '../outcomes/edr.js';
 import type { EdrStatus } from '../outcomes/edr.js';
 import { controlsOf, resultDocIds } from '../outcomes/verdict.js';
-import type { VerdictState } from '../outcomes/verdict.js';
+import type { Verdict, VerdictState } from '../outcomes/verdict.js';
 import { judgeTask } from '../notices/finishedFindings.js';
 import { getSourceField } from '../reports/stageOutcome.js';
 import type { Task } from '../../types/agent.js';
@@ -32,7 +32,7 @@ export interface TaskVerdictView {
   run_key: string | null;
   hostname: string | null;
   /** Set when the verdict rests on a person's confirmation of the run's reading, and not on the rules alone. */
-  confirmed?: 'prevented' | 'detected';
+  confirmed?: Verdict['confirmed'];
 }
 
 /**

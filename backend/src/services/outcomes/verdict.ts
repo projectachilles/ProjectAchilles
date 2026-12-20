@@ -6,13 +6,13 @@
 // Error. Per-stage outcomes use the report's classifyStage, which is pinned to
 // the console's rule by a shared golden table.
 
-import { CONFIRMED_PREVENTION_ACTIONS, classifyStage, getSourceField, stagePreventedBy } from '../reports/stageOutcome.js';
+import { CONFIRMED_PREVENTION_ACTIONS, classifyStage, evidenceSetAside, getSourceField, stagePreventedBy } from '../reports/stageOutcome.js';
 import { classifyOutcome } from '../notices/render.js';
 import type { StageOutcome } from '../../types/reports.js';
 import type { TaskResult } from '../../types/agent.js';
 import type { EdrDocs } from './edr.js';
 import type { EdrTermination, EdrVendorKey } from '../edr/agent-kill-evidence.js';
-import { CONFIRMED_SOURCE, EDR_VENDORS, evidenceSourceKeys } from './vendors.js';
+import { CONFIRMED_SOURCE, EDR_VENDORS, evidenceSourceKeys, setAsideFields } from './vendors.js';
 import type { EvidenceSourceKey } from './vendors.js';
 
 export type VerdictState = 'protected' | 'prevented' | 'detected' | 'unprotected' | 'error';
@@ -56,9 +56,12 @@ export interface Verdict {
   /**
    * Set when the state rests on a person's confirmation of what the run's
    * reading proposed, and on no EDR's own evidence of that strength. Absent
-   * otherwise, so a verdict the rules reach alone is unchanged.
+   * otherwise, so a verdict the rules reach alone is unchanged. The last two
+   * are a lowering: the person set an EDR's prevention (`not_prevented`) or
+   * all of the EDRs' evidence (`not_detected`) aside, and the EDRs' own
+   * evidence alone would give a higher state.
    */
-  confirmed?: 'prevented' | 'detected';
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 
 const PROTECTED_CODES = [105, 126, 127];
@@ -155,21 +158,28 @@ function signalSources(): Array<{ key: EvidenceSourceKey; name: string }> {
   }));
 }
 
-/** Evidence signals across the cell's docs, in stage order, one per source. */
-function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: boolean) {
+/**
+ * Evidence signals across the cell's docs, in stage order, one per source.
+ * `setAside: false` reads the sources' flags as they are, without what a
+ * person set aside: the verdict uses it only to say that a lowering changed it.
+ */
+function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: boolean, setAside = true) {
   const prevented: Signal[] = [];
   const detected: Signal[] = [];
   for (const v of signalSources()) {
     const confirmed = v.key === CONFIRMED_SOURCE;
     docs.forEach((src, i) => {
       if (!src) return;
+      const notDetected = setAside && evidenceSetAside(src, 'detection');
+      const notPrevented = setAside && evidenceSetAside(src, 'prevention');
       const action = confirmed ? null : String(getSourceField(src, `f0rtika.${v.key}_prevention_action`) ?? '') || null;
-      const alerted = flag(src, `${v.key}_detected`) || flag(src, `${v.key}_stage_detected`);
+      const alerted = !notDetected && (flag(src, `${v.key}_detected`) || flag(src, `${v.key}_stage_detected`));
+      const stopped = Number(getSourceField(src, 'event.ERROR')) !== 101
+        && (flag(src, `${v.key}_prevented`) || (alerted && !!action && CONFIRMED_PREVENTION_ACTIONS.includes(action)));
       // A stage that exited 101 ran to completion, so an action recorded on it is never prevention.
       const prev = isBundle
-        ? stagePreventedBy(src, v.key)
-        : Number(getSourceField(src, 'event.ERROR')) !== 101
-          && (flag(src, `${v.key}_prevented`) || (alerted && !!action && CONFIRMED_PREVENTION_ACTIONS.includes(action)));
+        ? (setAside ? stagePreventedBy(src, v.key) : stagePreventedBy(withoutSetAside(src), v.key))
+        : !notPrevented && stopped;
       const stage = isBundle ? i + 1 : null;
       if (prev && !prevented.some((s) => s.vendor === v.name)) prevented.push({ vendor: v.name, action, stage, confirmed });
       if (alerted && !detected.some((s) => s.vendor === v.name)) detected.push({ vendor: v.name, action: null, stage, confirmed });
@@ -177,6 +187,25 @@ function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: 
   }
   return { prevented, detected };
 }
+
+/** A document's source without the set-aside fields, in nested or flattened form: the sources' flags as they are. */
+function withoutSetAside(src: Record<string, unknown>): Record<string, unknown> {
+  const fields = setAsideFields();
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(src)) {
+    if (fields.includes(key)) continue;
+    out[key] = key === 'f0rtika' && value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([k]) => !fields.includes(`f0rtika.${k}`)))
+      : value;
+  }
+  return out;
+}
+
+/** What a lowering says, after the lead of the verdict the rules give without the evidence set aside. */
+const LOWERED_TEXT = {
+  not_prevented: 'An EDR recorded an action on this run; a person confirmed from the run\'s reading that it did not stop the test, and it is not counted.',
+  not_detected: 'EDR alerts were matched to this run; a person confirmed from the run\'s reading that they are not evidence of it, and they are not counted.',
+} as const;
 
 const joinNames = (names: string[]) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 const actionText = (a: string | null) => (a && ACTION_TEXT[a]) || null;
@@ -213,6 +242,13 @@ export function cellVerdict(input: VerdictInput): Verdict {
     outcome: docs[i] ? classifyStage(docs[i]!) : fallbackOutcome(isBundle ? c.exit_code : exitCode, !!c.skipped, isBundle),
   }));
   const signals = edrSignals(docs, isBundle);
+  // A lowering: evidence a person set aside, when the sources' flags as they are would give more than what is left.
+  const present = docs.filter((d): d is Record<string, unknown> => !!d);
+  const asideKind = present.some((d) => evidenceSetAside(d, 'detection')) ? 'not_detected' as const
+    : present.some((d) => evidenceSetAside(d, 'prevention')) ? 'not_prevented' as const : null;
+  const asIs = asideKind ? edrSignals(docs, isBundle, false) : signals;
+  const changed = (asIs.prevented.length > 0) !== (signals.prevented.length > 0) || (asIs.detected.length > 0) !== (signals.detected.length > 0);
+  const lowered = asideKind !== null && changed ? asideKind : null;
   // An EDR's own evidence names the verdict when there is any; a person's confirmation only where there is none.
   const edrPrevented = signals.prevented.filter((s) => !s.confirmed);
   const edrDetected = signals.detected.filter((s) => !s.confirmed);
@@ -269,7 +305,7 @@ export function cellVerdict(input: VerdictInput): Verdict {
     } else {
       lead = `Ran without being blocked (exit ${exitCode}).`;
     }
-    return finish(state, join(lead, ...tail, edrNote));
+    return finish(state, join(lead, ...tail, lowered ? '' : edrNote));
   } else {
     state = 'error';
     lead = isBundle || exitCode === null ? '' : join(`Exit ${exitCode}: ${exitMeaning(exitCode)}.`, input.error ?? lastLine(input.stderrTail));
@@ -277,17 +313,21 @@ export function cellVerdict(input: VerdictInput): Verdict {
   return finish(state, join(lead, ...tail));
 
   function finish(s: VerdictState, reason: string): Verdict {
+    // A stage the test itself saw blocked outranks everything: no evidence, and no setting aside, decided that verdict.
+    const low = lowered && s !== 'protected' ? lowered : null;
     const edrText = edr.status === 'unavailable'
       ? 'unavailable'
       : [
           ...edrPrevented.map((p) => `${p.vendor}: prevented${actionText(p.action) ? ` (${actionText(p.action)})` : ''}`),
           ...edrDetected.filter((d) => !edrPrevented.some((p) => p.vendor === d.vendor)).map((d) => `${d.vendor}: alert raised`),
           ...(confirmed ? [`confirmed by a person: ${confirmed === 'prevented' ? 'stopped by a control' : 'alert raised'}`] : []),
+          ...(low ? [`confirmed by a person: ${low === 'not_prevented' ? 'an EDR\'s action did not stop it' : 'the EDR alerts are not evidence of this run'}`] : []),
         ].join('; ') || null;
+    const said = reason || (exitCode === null ? 'No result.' : `Exit ${exitCode}.`);
     return {
-      ...(confirmed && s === confirmed ? { confirmed } : {}),
+      ...(confirmed && s === confirmed ? { confirmed } : low ? { confirmed: low } : {}),
       state: s,
-      reason: reason || (exitCode === null ? 'No result.' : `Exit ${exitCode}.`),
+      reason: low ? `${said} ${LOWERED_TEXT[low]}` : said,
       edr: edrText,
       stages: isBundle ? stages : [],
       stagesText: isBundle ? stages.map((st, i) => `${i + 1}:${st.outcome === 'skipped' ? 'skip' : st.exit_code}`).join(' ') : '',

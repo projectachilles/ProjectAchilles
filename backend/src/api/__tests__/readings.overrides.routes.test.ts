@@ -136,7 +136,20 @@ const NOT_AS_STORED = 'The console\'s check no longer passes this proposal as it
 const RESULT = { exit_code: 101, bundle_results: { bundle_id: 'test-uuid-001', controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 999 }] } };
 /** What makes the rules read the run as Detected, as the pack says: an EDR alert that names the run. */
 const ALERTED = { is_bundle_control: true, category: 'intel-driven', defender_detected: true };
-const NOT_HONOURED = 'A proposal that takes protection away cannot be confirmed in this release';
+const NOT_ITS_OWN_RESULT = 'A confirmation can set an EDR\'s evidence aside, never what the test itself reported: this run reads as it does by its own exit codes';
+// A run the test itself saw blocked at stage 1, and a reading that says the block was not a control's.
+const BLOCKED_RESULT = { exit_code: 126, bundle_results: { bundle_id: 'test-uuid-001', controls: [{ control_id: 'S1', exit_code: 126 }, { control_id: 'S2', exit_code: 0, skipped: true }] } };
+const BLOCKED_PACK = {
+  ...PACK,
+  rule: { state: 'protected', reason: 'Blocked at stage 1.' },
+  stages: [{ number: 1, control_id: 'S1', exit_code: 126, report: 'blocked' }, { number: 2, control_id: 'S2', exit_code: 0, report: 'skipped' }],
+  exit_code: 126,
+};
+const BLOCKED = {
+  pack: JSON.stringify(BLOCKED_PACK), rule_state: 'protected' as const,
+  answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'no_verdict', evidence: ['E3'] })),
+  checked: JSON.stringify({ status: 'accepted', kind: 'weaker', stage: 0, from: 'protected', to: 'none', evidence: ['E3'] }),
+};
 const NO_DOCUMENT = 'The run has no result in the analytics store, so there is nothing for a confirmation to change';
 
 // A single-binary test that ran to the end, an alert on the host inside the run, and a reading that says the alert was about it.
@@ -303,13 +316,55 @@ describe('confirming a proposal', () => {
     expect(es.confirmed(task)).toEqual({ confirmed_detected: true, confirmed_override_id: 1 });
   });
 
-  it('refuses a proposal that takes protection away: no rule reads one yet', async () => {
+  it('confirms a proposal that takes protection away: the EDR\'s evidence is set aside, not removed', async () => {
     await reviewOn();
     const { reading, task } = run({ checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
+    const res = await confirm(reading, 'The alert is from the run of the day before.');
+    expect(res.status).toBe(201);
+    expect(overrides()).toHaveLength(1);
+    expect(overrides()[0]).toMatchObject({ task_id: task, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'unprotected', projection_state: 'applied' });
+    // What the person was shown is kept with each document: the override covers that evidence and no later one.
+    expect(JSON.parse(String(overrides()[0].projection_docs))).toEqual([
+      { id: `${task}::S1`, controlId: 'S1', exitCode: 101, evidence: ['defender_detected'] },
+      { id: `${task}::S2`, controlId: 'S2', exitCode: 999, evidence: ['defender_detected'] },
+    ]);
+    const aside = { confirmed_not_prevented: true, confirmed_not_detected: true, confirmed_override_id: 1 };
+    expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([aside, aside]);
+    expect(es.fields(`${task}::S2`)).toMatchObject({ defender_detected: true });
+    // The run's verdict follows, and says whose judgment it is.
+    const { judgeTask } = await import('../../services/notices/finishedFindings.js');
+    const { fetchEdrDocs } = await import('../../services/outcomes/edr.js');
+    const verdict = judgeTask({ id: task, status: 'completed', category: 'intel-driven', result: RESULT as never }, await fetchEdrDocs([`${task}::S1`, `${task}::S2`]));
+    expect(verdict).toMatchObject({ state: 'unprotected', verdict: { confirmed: 'not_detected' } });
+
+    // Revoked, the fields come off and the EDR's alert counts again.
+    const revoked = await request(app).post(`${O}/1/revoke`).send({ reason: 'The alert was about this run after all.' });
+    expect(revoked.status).toBe(200);
+    expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([{}, {}]);
+    expect(judgeTask({ id: task, status: 'completed', category: 'intel-driven', result: RESULT as never }, await fetchEdrDocs([`${task}::S1`, `${task}::S2`])).state).toBe('detected');
+  });
+
+  it('refuses a lowering the exit codes do not give once the evidence is set aside', async () => {
+    await reviewOn();
+    // The reading proposes "no verdict", but stage 1 ran to the end: with the alert set aside the run is Unprotected.
+    const { reading, task } = run({
+      checked: JSON.stringify({ status: 'accepted', kind: 'weaker', stage: 0, from: 'detected', to: 'none', evidence: ['E3'] }),
+      answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'no_verdict', evidence: ['E3'] })),
+    });
     const res = await confirm(reading);
-    expect([res.status, res.body.error]).toEqual([409, NOT_HONOURED]);
+    expect([res.status, res.body.error]).toEqual([409, 'Confirming this proposal would make the run read as "unprotected", not as "none" as it proposes']);
     expect(overrides()).toEqual([]);
-    expect(es.confirmed(`${task}::S2`)).toEqual({});
+    expect(es.confirmed(`${task}::S1`)).toEqual({});
+  });
+
+  it('refuses a lowering of a run the test itself saw blocked', async () => {
+    await reviewOn();
+    const { reading, task } = run(BLOCKED, BLOCKED_RESULT, { is_bundle_control: true, category: 'intel-driven' });
+    const res = await confirm(reading);
+    expect([res.status, res.body.error]).toEqual([409, NOT_ITS_OWN_RESULT]);
+    expect(overrides()).toEqual([]);
+    expect(es.confirmed(`${task}::S1`)).toEqual({});
+    expect((await request(app).get(`${P}/${reading}`)).body.confirm).toEqual({ ok: false, why: NOT_ITS_OWN_RESULT });
   });
 
   it('needs a written reason', async () => {
@@ -923,7 +978,9 @@ describe('what the console is told before it offers anything', () => {
     expect(await hint(reading)).toEqual({ ok: true, from: 'detected', to: 'prevented' });
 
     const weaker = run({ task_id: 'task-b', checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
-    expect(await hint(weaker.reading)).toEqual({ ok: false, why: NOT_HONOURED });
+    expect(await hint(weaker.reading)).toEqual({ ok: true, from: 'detected', to: 'unprotected' });
+    const blocked = run({ task_id: 'task-b2', ...BLOCKED }, BLOCKED_RESULT, { is_bundle_control: true, category: 'intel-driven' });
+    expect(await hint(blocked.reading)).toEqual({ ok: false, why: NOT_ITS_OWN_RESULT });
 
     const dropped = run({ task_id: 'task-c', checked: DROPPED });
     expect((await hint(dropped.reading)).ok).toBe(false);
@@ -1035,9 +1092,15 @@ describe('the off switch, below the route', () => {
       // The documents' fields into the rules: through the evidence source list, nowhere by name.
       evidenceSourceKeys: ['services/outcomes/vendors.ts', 'services/outcomes/verdict.ts', 'services/readings/confirmedFields.ts', 'services/reports/stageOutcome.ts'],
       CONFIRMED_SOURCE: ['services/analytics/elasticsearch.ts', 'services/outcomes/vendors.ts', 'services/outcomes/verdict.ts', 'services/reports/stageOutcome.ts'],
-      // The field names themselves are spelled in one module.
+      // Evidence a person set aside: the rule helpers leave it out, through these and nowhere by name.
+      setAsideFields: ['services/analytics/elasticsearch.ts', 'services/outcomes/edr.ts', 'services/outcomes/vendors.ts', 'services/outcomes/verdict.ts'],
+      unlessSetAside: ['services/outcomes/vendors.ts', 'services/reports/stageOutcome.ts'],
+      evidenceSetAside: ['services/outcomes/verdict.ts', 'services/reports/stageOutcome.ts'],
+      // The field names themselves are spelled in one module; the two a lowering writes also where the rules define them.
       confirmed_stage_prevented: ['services/readings/confirmedFields.ts'],
       confirmed_override_id: ['services/readings/confirmedFields.ts'],
+      confirmed_not_prevented: ['services/outcomes/vendors.ts', 'services/readings/confirmedFields.ts'],
+      confirmed_not_detected: ['services/outcomes/vendors.ts', 'services/readings/confirmedFields.ts'],
     };
     for (const [name, expected] of Object.entries(lists)) expect([name, naming(name)]).toEqual([name, [...expected].sort()]);
   });
