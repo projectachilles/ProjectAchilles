@@ -1899,6 +1899,7 @@ export class IntegrationsSettingsService {
       daily_limit: process.env.RUN_READINGS_DAILY_LIMIT
         ? validDailyLimit(process.env.RUN_READINGS_DAILY_LIMIT)
         : RUN_READINGS_DEFAULT_DAILY_LIMIT,
+      review: process.env.RUN_READINGS_REVIEW === 'true',
     };
   }
 
@@ -1926,7 +1927,7 @@ export class IntegrationsSettingsService {
    * without a key, and switching them on records when, so that runs that
    * finished before are not sent.
    */
-  saveRunReadingsSettings(update: Partial<Pick<RunReadingsSettings, 'enabled' | 'model' | 'api_key' | 'batch' | 'daily_limit'>>): void {
+  saveRunReadingsSettings(update: Partial<Pick<RunReadingsSettings, 'enabled' | 'model' | 'api_key' | 'batch' | 'daily_limit' | 'review'>>): void {
     this.ensureSettingsDir();
     const existing = this.getRawFileSettingsForWrite();
     const current = this.getFileSettings()?.run_readings;
@@ -1946,6 +1947,7 @@ export class IntegrationsSettingsService {
       batch: update.batch ?? current?.batch ?? true,
       daily_limit: validDailyLimit(update.daily_limit ?? current?.daily_limit ?? RUN_READINGS_DEFAULT_DAILY_LIMIT),
       enabled_at: enabled ? (current?.enabled && current.enabled_at ? current.enabled_at : new Date().toISOString()) : undefined,
+      review: update.review ?? current?.review ?? false,
     };
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), { mode: 0o600 });
   }
@@ -1965,6 +1967,7 @@ export class IntegrationsSettingsService {
       daily_limit: settings?.daily_limit ?? RUN_READINGS_DEFAULT_DAILY_LIMIT,
       enabled_at: settings?.enabled_at ?? null,
       saved_section: !!this.getRawFileSettings()?.run_readings,
+      review: !!settings?.configured && settings.review === true,
     };
   }
 

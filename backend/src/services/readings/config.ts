@@ -33,6 +33,11 @@ export interface RunReadingsSettings {
   daily_limit: number;
   /** When readings were last switched on: runs that finished before are not read. */
   enabled_at?: string;
+  /**
+   * Show what readings propose to reviewers (the Proposals tab), who record
+   * whether each is right. Off by default. A judgment changes no verdict.
+   */
+  review?: boolean;
 }
 
 export interface RunReadingsSettingsMasked {
@@ -47,6 +52,8 @@ export interface RunReadingsSettingsMasked {
   enabled_at: string | null;
   /** A key saved on the card is on file. With `env_configured` it is not in use, and would be again once the variables are removed. */
   saved_section: boolean;
+  /** Proposals are shown to reviewers. Needs `configured`; does not need `enabled` (stored readings stay reviewable). */
+  review: boolean;
 }
 
 /** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */

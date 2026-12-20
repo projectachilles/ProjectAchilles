@@ -575,6 +575,9 @@ export function initializeTables(database: Database.Database): void {
   // outlives a deleted task. `run_readings` keeps every reading made (a run is
   // read again when its evidence changes), `run_reading_queue` one row per run
   // still being watched, `run_reading_meta` what the last pass reported.
+  // `run_proposal_reviews` holds what a reviewer made of a reading's proposal
+  // (one row per reading; it keeps what the proposal was, so the count outlives
+  // the reading, which is deleted after 90 days). A review changes no verdict.
   // Nothing here is read by the verdict rules or the score.
   database.exec(`
     CREATE TABLE IF NOT EXISTS run_readings (
@@ -626,6 +629,24 @@ export function initializeTables(database: Database.Database): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS run_proposal_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      reading_id INTEGER NOT NULL UNIQUE,
+      task_id TEXT NOT NULL,
+      org_id TEXT,
+      judgment TEXT NOT NULL,
+      note TEXT,
+      proposal_kind TEXT NOT NULL,
+      check_status TEXT NOT NULL,
+      check_from TEXT,
+      check_to TEXT,
+      toward_more INTEGER NOT NULL DEFAULT 0,
+      reviewed_by TEXT NOT NULL,
+      reviewed_by_name TEXT,
+      reviewed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_run_proposal_reviews_task ON run_proposal_reviews(task_id);
   `);
 
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.

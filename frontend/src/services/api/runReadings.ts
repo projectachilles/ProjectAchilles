@@ -13,6 +13,8 @@ export interface RunReadingsSettings {
   enabled_at: string | null;
   /** A key saved on the card is on file; with env_configured it is not in use. */
   saved_section: boolean;
+  /** Proposals are shown to reviewers (Analytics → Proposals). */
+  review: boolean;
 }
 
 export interface SaveRunReadingsRequest {
@@ -21,6 +23,7 @@ export interface SaveRunReadingsRequest {
   api_key?: string;
   batch?: boolean;
   daily_limit?: number;
+  review?: boolean;
 }
 
 export type RunReadingsTestResult = { success: true; model: string } | { success: false; error: string };
@@ -85,8 +88,82 @@ export const RUN_READINGS_DEFAULT_MODEL = 'claude-opus-5-5';
 
 const NOT_CONFIGURED: RunReadingsSettings = {
   configured: false, env_configured: false, enabled: false, provider: 'anthropic', model: RUN_READINGS_DEFAULT_MODEL,
-  api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false,
+  api_key_set: false, batch: true, daily_limit: 300, enabled_at: null, saved_section: false, review: false,
 };
+
+// ---------------------------------------------------------------------------
+// Proposals: what a reading proposes, for the people who judge whether it is right.
+// ---------------------------------------------------------------------------
+
+export type RuleState = 'protected' | 'prevented' | 'detected' | 'unprotected' | 'none';
+export type ProposalKind = 'stopped_by_control' | 'alert_detected' | 'weaker';
+export type ProposalJudgment = 'right' | 'wrong';
+
+/** What the console's own check made of a proposal. */
+export type ProposalCheck =
+  | { status: 'accepted'; from: RuleState; to: RuleState }
+  | { status: 'dropped'; reason: string }
+  | { status: 'unknown' };
+
+export interface ProposalSummary {
+  reading_id: number;
+  task_id: string;
+  test: string;
+  host: string;
+  read_at: string;
+  model: string;
+  rule_state: RuleState;
+  kind: ProposalKind | string;
+  /** The stage the proposal is about; 0 for the run as a whole. */
+  stage: number;
+  weaker_to: string;
+  check: ProposalCheck;
+  toward_more_protection: boolean;
+  review: { judgment: ProposalJudgment; by: string; at: string } | null;
+}
+
+export interface ProposalEvidenceItem {
+  id: string;
+  kind: RunReadingCitedItem['kind'];
+  title: string;
+  text: string;
+  cited: boolean;
+  in_run?: boolean;
+  own_mitigation?: true;
+}
+
+export interface ProposalDetail extends Omit<ProposalSummary, 'review'> {
+  /** False when the run has a later reading: this one cannot be judged. */
+  latest: boolean;
+  run: { status: string; started_at: string | null; ended_at: string | null };
+  rule_reason: string;
+  stages: Array<{ number: number; exit_code: number; report: string }>;
+  proposal: { kind: string; stage: number; weaker_to: string; reason: string; evidence: string[] };
+  explanation: string;
+  cause_established: boolean;
+  evidence: ProposalEvidenceItem[];
+  review: { judgment: ProposalJudgment; note: string | null; by: string; at: string } | null;
+}
+
+export interface ProposalCounts {
+  waiting: { accepted: number; dropped: number };
+  reviewed: { right: number; wrong: number };
+  /** Of the judged, the proposals that passed the check toward more protection. */
+  toward_more: { right: number; wrong: number };
+}
+
+export interface ProposalsSummary {
+  /** The install shows proposals to reviewers. */
+  review: boolean;
+  counts: ProposalCounts | null;
+}
+
+export interface ProposalListQuery {
+  state: 'waiting' | 'reviewed' | 'all';
+  check: 'accepted' | 'dropped' | 'all';
+  limit: number;
+  offset: number;
+}
 
 export const runReadingsApi = {
   /**
@@ -130,5 +207,27 @@ export const runReadingsApi = {
   async getPreview(): Promise<RunReadingsPreview> {
     const response = await apiClient.get('/integrations/run-readings/preview');
     return response.data;
+  },
+
+  /** Whether the install shows proposals, and how many wait. Throws when it cannot be read. */
+  async getProposalsSummary(): Promise<ProposalsSummary> {
+    const response = await apiClient.get('/integrations/run-readings/proposals/summary');
+    return { review: response.data.review === true, counts: response.data.counts ?? null };
+  },
+
+  async listProposals(query: ProposalListQuery): Promise<{ proposals: ProposalSummary[]; total: number }> {
+    const response = await apiClient.get('/integrations/run-readings/proposals', { params: query });
+    return { proposals: response.data.data ?? [], total: response.data.total ?? 0 };
+  },
+
+  async getProposal(readingId: number): Promise<ProposalDetail> {
+    const response = await apiClient.get(`/integrations/run-readings/proposals/${readingId}`);
+    return response.data.data;
+  },
+
+  /** Record whether the proposal is right. It changes no verdict. */
+  async reviewProposal(readingId: number, judgment: ProposalJudgment, note?: string): Promise<ProposalDetail> {
+    const response = await apiClient.post(`/integrations/run-readings/proposals/${readingId}/review`, { judgment, note: note || undefined });
+    return response.data.data;
   },
 };

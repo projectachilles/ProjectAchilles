@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AddressWriterProvider, useAddressWriter } from '@/hooks/useAddressWriter';
-import { LayoutDashboard, Table, Filter, ChevronUp, ChevronDown, RefreshCw, Settings, ShieldOff } from 'lucide-react';
+import { LayoutDashboard, Table, Filter, ChevronUp, ChevronDown, RefreshCw, Settings, ShieldOff, MessageSquareText } from 'lucide-react';
 import { joinFilterList } from '@/lib/filterList';
 import { CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { PageHeader } from '@/components/layout/PageHeader';
@@ -28,6 +28,8 @@ import { ExecutionsActivity } from './components/ExecutionsActivity';
 import { useActivityBucket } from './components/executions/useActivityBucket';
 import { Toast } from '@/components/shared/ui/Alert';
 import RiskAcceptancesTab from './components/RiskAcceptancesTab';
+import ProposalsTab from './components/ProposalsTab';
+import { useProposalsSummary } from '@/components/readings/useProposalsSummary';
 import DefenderTab from './components/DefenderTab';
 import CrowdStrikeTab from './components/CrowdStrikeTab';
 import SentinelOneTab from './components/SentinelOneTab';
@@ -80,7 +82,7 @@ const EXPORT_MAX_DOCS = 10_000;
 /** In the address, the bucket selected on the activity strip. It belongs to the date range: a new range drops it. */
 const RANGE_BOUND_PARAMS = ['bucketFrom', 'bucketTo'] as const;
 
-type TabType = 'dashboard' | 'executions' | 'risk-acceptances' | 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos';
+type TabType = 'dashboard' | 'executions' | 'risk-acceptances' | 'proposals' | 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos';
 
 interface DefenseScoreData {
   overall: number | null;
@@ -138,6 +140,8 @@ function AnalyticsDashboard() {
   const { configured: sentineloneConfigured } = useSentinelOneConfig();
   // Sophos integration status (same hidden-until-configured pattern)
   const { configured: sophosConfigured } = useSophosConfig();
+  // What run readings propose, for reviewers: a tab only when the install shows proposals.
+  const proposals = useProposalsSummary();
   const { scoringMode } = useScoringMode();
 
   // UI State
@@ -148,7 +152,7 @@ function AnalyticsDashboard() {
     crowdstrike: crowdstrikeConfigured,
     sentinelone: sentineloneConfigured,
     sophos: sophosConfigured,
-  });
+  }, proposals.shown);
   const [activeTab, setActiveTab] = useState<TabType>(
     tabFromUrl && validTabs.includes(tabFromUrl) ? tabFromUrl : 'dashboard'
   );
@@ -171,6 +175,7 @@ function AnalyticsDashboard() {
 
   // Risk acceptances tab badge count
   const [activeRiskCount, setActiveRiskCount] = useState(0);
+  const proposalsWaiting = proposals.counts ? proposals.counts.waiting.accepted + proposals.counts.waiting.dropped : 0;
 
   // Sync tab state with URL changes
   useEffect(() => {
@@ -179,7 +184,7 @@ function AnalyticsDashboard() {
     if (resolved !== activeTab) {
       setActiveTab(resolved);
     }
-  }, [searchParams, defenderConfigured, crowdstrikeConfigured, sentineloneConfigured, sophosConfigured]);
+  }, [searchParams, defenderConfigured, crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, proposals.shown]);
 
   // Handle tab change with URL sync
   const handleTabChange = useCallback((tab: TabType) => {
@@ -1015,6 +1020,7 @@ function AnalyticsDashboard() {
             { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard, badge: null },
             { id: 'executions' as const, label: 'All Executions', icon: Table, badge: executionsData?.pagination ? executionsData.pagination.totalDocuments.toLocaleString() : null },
             { id: 'risk-acceptances' as const, label: 'Risk Acceptances', icon: ShieldOff, badge: activeRiskCount > 0 ? String(activeRiskCount) : null },
+            ...(proposals.shown ? [{ id: 'proposals' as const, label: 'Proposals', icon: MessageSquareText, badge: proposalsWaiting > 0 ? String(proposalsWaiting) : null }] : []),
             ...(defenderConfigured ? [{ id: 'defender' as const, label: 'Defender', icon: DefenderLogo, badge: null }] : []),
             ...(crowdstrikeConfigured ? [{ id: 'crowdstrike' as const, label: 'CrowdStrike', icon: CrowdStrikeLogo, badge: null }] : []),
             ...(sentineloneConfigured ? [{ id: 'sentinelone' as const, label: 'SentinelOne', icon: SentinelOneLogo, badge: null }] : []),
@@ -1070,6 +1076,9 @@ function AnalyticsDashboard() {
         ) : activeTab === 'risk-acceptances' ? (
           /* Risk Acceptances Tab */
           <RiskAcceptancesTab onActiveCountChange={setActiveRiskCount} />
+        ) : activeTab === 'proposals' ? (
+          /* What run readings propose, for reviewers */
+          <ProposalsTab counts={proposals.counts} onChanged={proposals.reload} />
         ) : activeTab === 'dashboard' ? (
           /* Dashboard Tab */
           <div className="flex flex-col gap-4">

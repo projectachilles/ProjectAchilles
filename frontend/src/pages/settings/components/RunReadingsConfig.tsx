@@ -37,6 +37,7 @@ export function RunReadingsConfig({ onStatusChange }: RunReadingsConfigProps) {
   const [apiKey, setApiKey] = useState('');
   const [batch, setBatch] = useState(true);
   const [dailyLimit, setDailyLimit] = useState('300');
+  const [review, setReview] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -62,6 +63,7 @@ export function RunReadingsConfig({ onStatusChange }: RunReadingsConfigProps) {
     setModel(s.model);
     setBatch(s.batch);
     setDailyLimit(String(s.daily_limit));
+    setReview(s.review);
     onStatusChange?.(s.enabled && s.configured);
     if (s.configured) loadStatus();
     else setStatus(null);
@@ -97,7 +99,7 @@ export function RunReadingsConfig({ onStatusChange }: RunReadingsConfigProps) {
     setSuccessMessage(null);
     try {
       const { settings } = await runReadingsApi.saveSettings({
-        enabled, model: model.trim(), api_key: apiKey || undefined, batch, daily_limit: limit,
+        enabled, model: model.trim(), api_key: apiKey || undefined, batch, daily_limit: limit, review,
       });
       setApiKey('');
       show(settings);
@@ -196,6 +198,24 @@ export function RunReadingsConfig({ onStatusChange }: RunReadingsConfigProps) {
           {hasKey
             ? 'Off by default. Only runs that finish after you switch this on are read, each at most 5 times. Cyber-hygiene bundles are never read.'
             : 'Enter an API key first.'}
+        </p>
+      </div>
+
+      <div>
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={review}
+            disabled={envConfigured || !hasKey}
+            onChange={(e) => setReview(e.target.checked)}
+            className="rounded border-border"
+          />
+          Show proposals to reviewers
+        </label>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Off by default. A reading can propose that a run deserves another verdict than the rules gave. With this
+          on, administrators and operators see those proposals, with the evidence the model was sent, under
+          Analytics → Proposals, and record whether each is right. A judgment changes no verdict and no score.
         </p>
       </div>
 

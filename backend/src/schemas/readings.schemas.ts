@@ -15,6 +15,21 @@ export const RunReadingsSettingsSchema = z.object({
   api_key: ApiKey.optional(),
   batch: z.boolean().optional(),
   daily_limit: z.number().int().min(1).max(RUN_READINGS_MAX_DAILY_LIMIT).optional(),
+  review: z.boolean().optional(),
+});
+
+/** A reviewer's judgment of what a reading proposes. It changes no verdict. */
+export const ProposalJudgmentSchema = z.object({
+  judgment: z.enum(['right', 'wrong']),
+  note: z.string().trim().max(1000).optional(),
+});
+
+/** The proposals list: what waits for a judgment by default, a page at a time. */
+export const ProposalListQuerySchema = z.object({
+  state: z.enum(['waiting', 'reviewed', 'all']).default('waiting'),
+  check: z.enum(['accepted', 'dropped', 'all']).default('all'),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
 });
 
 export const RunReadingsTestSchema = z.object({
