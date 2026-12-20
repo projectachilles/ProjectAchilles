@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { runReadingsApi } from '@/services/api/runReadings';
 import type { OverrideDetail, OverrideListQuery, OverrideSummary } from '@/services/api/runReadings';
 import { alertFacts } from '@/components/readings/RunReading';
-import { EFFECT_TEXT, OVERRIDES_NOTE, REASON_MAX, REASON_MIN, VERDICT_WORD, proposalText } from '@/components/readings/proposalWords';
+import { REASON_MAX, REASON_MIN, VERDICT_WORD, effectText, overridesNote, proposalText, revokeNote } from '@/components/readings/proposalWords';
 import { ReasonForm, Segmented, at, errorText } from '@/components/readings/proposalUi';
 import { cn } from '@/lib/utils';
 
@@ -17,16 +17,24 @@ const STATE_LABEL: Record<StateFilter, string> = { active: 'Not revoked', revoke
 const change = (o: Pick<OverrideSummary, 'from' | 'to'>): string => `${VERDICT_WORD[o.from]} to ${VERDICT_WORD[o.to]}`;
 
 /** An override that is on record and not changing the run's verdict is told apart from one that is. */
-const standingClass = (o: Pick<OverrideSummary, 'effect'>): string =>
-  o.effect === 'in_effect' ? 'text-foreground' : o.effect === 'stale' || o.effect === 'pending' || o.effect === 'removing' ? 'text-warning' : 'text-muted-foreground';
+const standingClass = (o: Pick<OverrideSummary, 'effect'>, confirming: boolean): string =>
+  o.effect === 'in_effect' && confirming ? 'text-foreground'
+    : confirming && (o.effect === 'stale' || o.effect === 'pending' || o.effect === 'removing') ? 'text-warning' : 'text-muted-foreground';
 
-function Detail({ id, canRevoke, onRevoked, onClose }: {
-  id: number; canRevoke: boolean; onRevoked: () => void; onClose: () => void;
+function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
+  id: number; canRevoke: boolean; confirming: boolean;
+  onRevoked: () => void;
+  /** The server refused the revocation: what the list shows may be what was wrong. */
+  onRefused: () => void;
+  onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<OverrideDetail | null>(null);
   const [failed, setFailed] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const [revokedHere, setRevokedHere] = useState(false);
+  const revokedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let current = true;
@@ -35,22 +43,31 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
         if (!current) return;
         setLoaded(detail);
         setFailed(null);
-        setError(null);
       },
+      // A later read that fails leaves what is shown; only a first one has nothing to show.
       () => { if (current) setFailed(id); },
     );
     // An answer for an override that is no longer the one shown is dropped.
     return () => { current = false; };
-  }, [id]);
+  }, [id, tick]);
+
+  // The form that held the focus is gone: the record of the revocation takes it.
+  useEffect(() => {
+    if (revokedHere) revokedRef.current?.focus();
+  }, [revokedHere]);
 
   const revoke = async (reason: string) => {
     setSaving(true);
     setError(null);
     try {
       setLoaded(await runReadingsApi.revokeOverride(id, reason));
+      setRevokedHere(true);
       onRevoked();
     } catch (err) {
       setError(errorText(err, 'The override could not be revoked'));
+      // Another person may have revoked it first: the override and the list are read again.
+      setTick((t) => t + 1);
+      onRefused();
     } finally {
       setSaving(false);
     }
@@ -67,7 +84,7 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
         </div>
       </CardHeader>
       <CardContent>
-        {failed === id ? (
+        {failed === id && !detail ? (
           <p role="status" className="text-sm text-muted-foreground">The override could not be loaded.</p>
         ) : !detail ? (
           <div className="flex items-center justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
@@ -81,7 +98,7 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
               </div>
               <div>
                 <dt className="text-[10px] uppercase tracking-wider text-faint">Standing</dt>
-                <dd data-testid="override-standing" className={standingClass(detail)}>{EFFECT_TEXT[detail.effect]}</dd>
+                <dd data-testid="override-standing" className={standingClass(detail, confirming)}>{effectText(detail.effect, confirming)}</dd>
               </div>
             </dl>
 
@@ -91,7 +108,7 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
             </div>
 
             {detail.revoked && (
-              <div data-testid="override-revoked">
+              <div ref={revokedRef} tabIndex={-1} role="status" data-testid="override-revoked" className="focus-visible:outline-none">
                 <p className="text-[10px] uppercase tracking-wider text-faint">Revoked by {detail.revoked.by || 'a person'} · {at(detail.revoked.at)}</p>
                 <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-foreground">{detail.revoked.reason}</p>
               </div>
@@ -151,9 +168,7 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
                   busy={saving}
                   onSubmit={revoke}
                 />
-                <p className="mt-2 text-[11px] text-faint">
-                  Revoking takes the override out of effect: the run reads as the rules give it again, and the score follows. The record stays, with your name and your reason.
-                </p>
+                <p className="mt-2 text-[11px] text-faint">{revokeNote(confirming)}</p>
               </div>
             )}
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -171,9 +186,11 @@ function Detail({ id, canRevoke, onRevoked, onClose }: {
  * the install still shows proposals or lets anyone confirm: an override that
  * exists stays findable and revocable.
  */
-export function OverridesCard({ canRevoke, reloadKey, onChanged }: {
+export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
   /** A signed-in user with the permission to confirm; a break-glass session is not one. */
   canRevoke: boolean;
+  /** The server's release lets a person confirm a proposal, and so reads overrides: else they are a record only. */
+  confirming: boolean;
   /** Changes when something outside the card confirmed a proposal: the list is read again. */
   reloadKey: number;
   /** An override was revoked: the page's counts are out of date. */
@@ -206,6 +223,8 @@ export function OverridesCard({ canRevoke, reloadKey, onChanged }: {
   }, [key, state, page, tick, reloadKey]);
 
   const loading = answer?.key !== key && failedKey !== key;
+  // A later read that fails (after a revocation) leaves the list as it was; only a first one has nothing to show.
+  const unreadable = failedKey === key && answer?.key !== key;
   const overrides = answer?.key === key ? answer.overrides : [];
   const total = answer?.key === key ? answer.total : 0;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -224,10 +243,10 @@ export function OverridesCard({ canRevoke, reloadKey, onChanged }: {
               onChange={(next) => { setState(next); setPage(1); setSelected(null); }}
             />
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">{OVERRIDES_NOTE}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{overridesNote(confirming)}</p>
         </CardHeader>
         <CardContent>
-          {failedKey === key ? (
+          {unreadable ? (
             <p role="status" className="py-8 text-center text-sm text-muted-foreground">The overrides could not be loaded.</p>
           ) : loading ? (
             <div className="flex items-center justify-center py-12"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
@@ -264,7 +283,7 @@ export function OverridesCard({ canRevoke, reloadKey, onChanged }: {
                         <td className="py-2.5 pr-3 font-mono text-xs text-muted">{o.host}</td>
                         <td className="py-2.5 pr-3 text-xs text-foreground">{change(o)}</td>
                         <td className="py-2.5 pr-3 text-xs text-muted-foreground">{o.confirmed.by || 'a person'} · {at(o.confirmed.at)}</td>
-                        <td className={cn('py-2.5 text-xs', standingClass(o))}>{EFFECT_TEXT[o.effect]}</td>
+                        <td className={cn('py-2.5 text-xs', standingClass(o, confirming))}>{effectText(o.effect, confirming)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -290,7 +309,9 @@ export function OverridesCard({ canRevoke, reloadKey, onChanged }: {
           key={selected}
           id={selected}
           canRevoke={canRevoke}
+          confirming={confirming}
           onRevoked={() => { setTick((t) => t + 1); onChanged(); }}
+          onRefused={() => setTick((t) => t + 1)}
           onClose={() => setSelected(null)}
         />
       )}

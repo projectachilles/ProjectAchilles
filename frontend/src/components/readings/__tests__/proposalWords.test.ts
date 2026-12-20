@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { DROP_REASON, PROPOSALS_NOTE, checkText, countsText, proposalText } from '../proposalWords';
+import {
+  DROP_REASON, OVERRIDES_NOTE, OVERRIDES_NOTE_OFF, PROPOSALS_NOTE, PROPOSALS_NOTE_CONFIRMING, checkText, confirmText, countsText, effectText,
+  overridesNote, proposalText, proposalsNote, revokeNote,
+} from '../proposalWords';
 
 describe('proposalText', () => {
   it('says what the reading proposes, for a stage or the whole run', () => {
@@ -53,5 +56,35 @@ describe('countsText', () => {
 describe('the note', () => {
   it('says a judgment changes no verdict and no score', () => {
     expect(PROPOSALS_NOTE).toMatch(/Nothing here changes a verdict or the score/);
+  });
+});
+
+// What the page says before a button that changes a verdict must be no more than the server does.
+describe('the words about confirming', () => {
+  it('say a judgment changes nothing and a confirmation does, on a server that lets a person confirm', () => {
+    expect(proposalsNote(false)).toBe(PROPOSALS_NOTE);
+    expect(proposalsNote(true)).toBe(PROPOSALS_NOTE_CONFIRMING);
+    expect(PROPOSALS_NOTE_CONFIRMING).not.toMatch(/Nothing here changes/);
+    expect(PROPOSALS_NOTE_CONFIRMING).toMatch(/A judgment records what you made of the proposal and changes nothing/);
+    expect(PROPOSALS_NOTE_CONFIRMING).toMatch(/Confirming a proposal is a separate step/);
+  });
+
+  it('promise no place where a confirmed result is not yet marked, and no score change that may not come', () => {
+    const text = confirmText('detected', 'prevented');
+    expect(text).toBe('Confirming changes this run\'s verdict from Detected to Prevented, and the Defense Score can change with it. It is recorded with your name and your reason, and can be revoked.');
+    expect(text).not.toMatch(/shown as confirmed|in campaigns|in Analytics/);
+  });
+
+  it('call no override counted on a server whose release reads none', () => {
+    expect(overridesNote(true)).toBe(OVERRIDES_NOTE);
+    expect(overridesNote(false)).toBe(OVERRIDES_NOTE_OFF);
+    expect(OVERRIDES_NOTE_OFF).toMatch(/none of them changes a verdict or the score/);
+    expect(effectText('in_effect', true)).toBe('In effect');
+    expect(effectText('in_effect', false)).toBe('On record, not counted in this release');
+    expect(effectText('pending', false)).toBe('On record, not counted in this release');
+    // What is true whatever the release reads stays as it is.
+    for (const effect of ['stale', 'removing', 'removed', 'none'] as const) expect(effectText(effect, false)).toBe(effectText(effect, true));
+    expect(revokeNote(true)).toMatch(/the run reads as the rules give it again/);
+    expect(revokeNote(false)).not.toMatch(/score|reads as/);
   });
 });

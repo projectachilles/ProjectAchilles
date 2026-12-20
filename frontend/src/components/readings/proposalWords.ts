@@ -49,18 +49,37 @@ export function checkText(check: ProposalCheck): string {
   return 'The result of the check could not be read';
 }
 
-/** Says what a confirmed override is, wherever one is shown or offered. */
-export const OVERRIDES_NOTE =
-  'A confirmed override changes what a run reads as, and the score counts it. Each was confirmed by a person from a run\'s reading, with a written reason, and can be revoked.';
+/**
+ * Says what the Proposals list is on a server that lets a person confirm: a
+ * judgment still changes nothing, and the one action that does is named.
+ */
+export const PROPOSALS_NOTE_CONFIRMING =
+  'A reading can propose that a run deserves another verdict than the rules gave. A judgment records what you made of the proposal and changes nothing. Confirming a proposal is a separate step, with a written reason: it changes the run\'s verdict, and the score can change with it.';
 
-/** What a confirmation does, said before the button. */
+export const proposalsNote = (confirming: boolean): string => (confirming ? PROPOSALS_NOTE_CONFIRMING : PROPOSALS_NOTE);
+
+/** Says what a confirmed override is, wherever one is listed. */
+export const OVERRIDES_NOTE =
+  'A confirmed override changes a run\'s verdict, and the score can change with it. Each was confirmed by a person from a run\'s reading, with a written reason, and can be revoked.';
+
+/** The same list on a server whose release does not read overrides: they are a record, and count for nothing. */
+export const OVERRIDES_NOTE_OFF =
+  'These overrides are on record. This release does not let a person confirm a proposal and its rules read no override, so none of them changes a verdict or the score. Each can still be revoked.';
+
+export const overridesNote = (confirming: boolean): string => (confirming ? OVERRIDES_NOTE : OVERRIDES_NOTE_OFF);
+
+/** What a confirmation does, said before the button. Nothing it says may be more than the server does. */
 export function confirmText(from: RuleState, to: RuleState): string {
-  return `Confirming changes what this run reads as: ${VERDICT_WORD[from]} becomes ${VERDICT_WORD[to]}, in Analytics, in campaigns and in the Defense Score. `
-    + 'It is recorded with your name and your reason, is shown as confirmed by a person, and can be revoked.';
+  return `Confirming changes this run's verdict from ${VERDICT_WORD[from]} to ${VERDICT_WORD[to]}, and the Defense Score can change with it. `
+    + 'It is recorded with your name and your reason, and can be revoked.';
 }
 
-/** Where an override stands on the run's results. */
-export const EFFECT_TEXT: Record<OverrideEffect, string> = {
+/** What a revocation does, said before the button. */
+export const revokeNote = (confirming: boolean): string => (confirming
+  ? 'Revoking takes the override out of effect: the run reads as the rules give it again, and the score can change with it. The record stays, with your name and your reason.'
+  : 'Revoking marks the override as revoked and takes its fields off the run\'s results. The record stays, with your name and your reason.');
+
+const EFFECT_TEXT: Record<OverrideEffect, string> = {
   in_effect: 'In effect',
   pending: 'Confirmed, not yet written on the run\'s results',
   stale: 'Not in effect: the run\'s result changed after it was confirmed',
@@ -68,6 +87,16 @@ export const EFFECT_TEXT: Record<OverrideEffect, string> = {
   removed: 'Revoked',
   none: 'On record only',
 };
+
+/**
+ * Where an override stands on the run's results. On a server whose release
+ * reads no override, one that is written on the results is still counted by
+ * nothing, and is not called in effect.
+ */
+export function effectText(effect: OverrideEffect, confirming: boolean): string {
+  if (!confirming && (effect === 'in_effect' || effect === 'pending')) return 'On record, not counted in this release';
+  return EFFECT_TEXT[effect];
+}
 
 /** The shortest reason the server takes for a confirmation or a revocation. */
 export const REASON_MIN = 10;

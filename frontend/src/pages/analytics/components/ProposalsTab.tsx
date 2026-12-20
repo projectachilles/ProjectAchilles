@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { runReadingsApi } from '@/services/api/runReadings';
@@ -7,7 +7,7 @@ import { useHasPermission } from '@/hooks/useAppRole';
 import { useCurrentUser } from '@/lib/auth';
 import { alertFacts, withCitations } from '@/components/readings/RunReading';
 import {
-  EFFECT_TEXT, PROPOSALS_NOTE, REASON_MAX, REASON_MIN, VERDICT_WORD, checkText, confirmText, countsText, proposalText,
+  REASON_MAX, REASON_MIN, VERDICT_WORD, checkText, confirmText, countsText, effectText, proposalText, proposalsNote,
 } from '@/components/readings/proposalWords';
 import { OverridesCard } from '@/components/readings/Overrides';
 import { ReasonForm, Segmented, at, errorText } from '@/components/readings/proposalUi';
@@ -22,8 +22,11 @@ const STATE_LABEL: Record<StateFilter, string> = { waiting: 'Waiting', reviewed:
 const CHECK_LABEL: Record<CheckFilter, string> = { all: 'Any check result', accepted: 'Passed the check', dropped: 'Did not pass' };
 const JUDGMENT_WORD: Record<ProposalJudgment, string> = { right: 'Right', wrong: 'Wrong' };
 
-function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClose }: {
-  readingId: number; canJudge: boolean; canConfirm: boolean; onJudged: () => void; onConfirmed: () => void; onClose: () => void;
+function Detail({ readingId, canJudge, canConfirm, overridesKey, onJudged, onConfirmed, onClose }: {
+  readingId: number; canJudge: boolean; canConfirm: boolean;
+  /** Changes when an override was revoked elsewhere on the page: what this proposal says about confirming is out of date. */
+  overridesKey: number;
+  onJudged: () => void; onConfirmed: () => void; onClose: () => void;
 }) {
   const [loaded, setLoaded] = useState<{ id: number; detail: ProposalDetail } | null>(null);
   const [failed, setFailed] = useState<number | null>(null);
@@ -32,23 +35,37 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
-  const [confirmed, setConfirmed] = useState<{ id: number; override: OverrideDetail } | null>(null);
+  // The confirmation made here, and the state of the page's overrides when it was made: a revocation since makes it history.
+  const [confirmed, setConfirmed] = useState<{ id: number; override: OverrideDetail; overridesKey: number } | null>(null);
   const [tick, setTick] = useState(0);
+  const confirmedRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let current = true;
     runReadingsApi.getProposal(readingId).then(
       (detail) => {
         if (!current) return;
-        setLoaded({ id: readingId, detail });
+        // A later read (after a confirmation, a refusal or a revocation) brings only what it was made for: whether
+        // the proposal can be confirmed, and whether it is still the run's latest. A judgment saved while it was on
+        // its way is newer than its answer, and stays.
+        setLoaded((was) => (was?.id === readingId
+          ? { id: readingId, detail: { ...was.detail, confirm: detail.confirm, latest: detail.latest } }
+          : { id: readingId, detail }));
         setFailed(null);
-        setError(null);
       },
+      // A later read that fails leaves what is shown; only a first one has nothing to show.
       () => { if (current) setFailed(readingId); },
     );
     // An answer for a proposal that is no longer the one shown is dropped.
     return () => { current = false; };
-  }, [readingId, tick]);
+  }, [readingId, tick, overridesKey]);
+
+  const done = confirmed?.id === readingId && confirmed.overridesKey === overridesKey ? confirmed.override : null;
+  const doneId = done?.id ?? null;
+  // The form that held the focus is gone: the result takes it, so a keyboard or a screen reader lands on what happened.
+  useEffect(() => {
+    if (doneId !== null) confirmedRef.current?.focus();
+  }, [doneId]);
 
   const judge = async (judgment: ProposalJudgment) => {
     setSaving(true);
@@ -70,13 +87,15 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
     setConfirmError(null);
     try {
       const override = await runReadingsApi.confirmProposal(readingId, reason);
-      setConfirmed({ id: readingId, override });
+      setConfirmed({ id: readingId, override, overridesKey });
       // The proposal is read again: it can no longer be confirmed, and says why.
       setTick((t) => t + 1);
       onConfirmed();
     } catch (err) {
       // The server's refusal is the fact: the run changed, another person confirmed first, the store is down.
       setConfirmError(errorText(err, 'The proposal could not be confirmed'));
+      // What the page knew about confirming this proposal may be what was wrong: read it again.
+      setTick((t) => t + 1);
     } finally {
       setConfirming(false);
     }
@@ -94,7 +113,7 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
         </div>
       </CardHeader>
       <CardContent>
-        {failed === readingId ? (
+        {failed === readingId && !detail ? (
           <p role="status" className="text-sm text-muted-foreground">The proposal could not be loaded.</p>
         ) : !detail ? (
           <div className="flex items-center justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
@@ -199,7 +218,7 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={saving || confirming}
                       onClick={() => judge('right')}
                       className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-raised disabled:opacity-50"
                     >
@@ -207,7 +226,7 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
                     </button>
                     <button
                       type="button"
-                      disabled={saving}
+                      disabled={saving || confirming}
                       onClick={() => judge('wrong')}
                       className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-raised disabled:opacity-50"
                     >
@@ -223,10 +242,16 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
               {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
             </div>
 
-            {confirmed?.id === readingId ? (
-              <div data-testid="proposal-confirmed" role="status" className="border-t border-border pt-3 text-xs text-foreground">
+            {done ? (
+              <div
+                ref={confirmedRef}
+                tabIndex={-1}
+                data-testid="proposal-confirmed"
+                role="status"
+                className="border-t border-border pt-3 text-xs text-foreground focus-visible:outline-none"
+              >
                 <p>
-                  Confirmed: the run reads as {VERDICT_WORD[confirmed.override.to]}, where the rules alone gave {VERDICT_WORD[confirmed.override.from]}. {EFFECT_TEXT[confirmed.override.effect]}.
+                  Confirmed: the run reads as {VERDICT_WORD[done.to]}, where the rules alone gave {VERDICT_WORD[done.from]}. {effectText(done.effect, true)}.
                 </p>
                 <p className="mt-1 text-faint">It is listed under Confirmed overrides, where it can be revoked.</p>
               </div>
@@ -240,12 +265,13 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
                     <p className="text-xs text-warning">{confirmText(detail.confirm.from, detail.confirm.to)}</p>
                     <ReasonForm
                       id="proposal-confirm-reason"
-                      label="Why the proposal is right"
+                      label="Why you confirm it"
                       placeholder="What you checked, for whoever reads this verdict later"
                       action={`Confirm: the run reads as ${VERDICT_WORD[detail.confirm.to]}`}
                       min={REASON_MIN}
                       max={REASON_MAX}
                       busy={confirming}
+                      blocked={saving}
                       onSubmit={confirm}
                     />
                   </div>
@@ -270,41 +296,51 @@ function Detail({ readingId, canJudge, canConfirm, onJudged, onConfirmed, onClos
  * confirm. A judgment changes nothing; a confirmation changes what the run
  * reads as, and each place that offers one says so.
  */
-export default function ProposalsTab({ counts, onChanged, review = true, confirming = false, overrides = 0 }: {
+export default function ProposalsTab({ counts, onChanged, review, confirming, overrides }: {
   counts: ProposalCounts | null;
   /** A judgment, a confirmation or a revocation was recorded: the counts are out of date. */
   onChanged: () => void;
+  // The three facts about the server are required: a page that forgot one would ask for a list the server refuses,
+  // or say an override counts where nothing reads it.
   /** The install shows proposals to reviewers. */
-  review?: boolean;
+  review: boolean;
   /** The server's release lets a person confirm a proposal. */
-  confirming?: boolean;
+  confirming: boolean;
   /** Confirmed overrides on record, revoked ones included. */
-  overrides?: number;
+  overrides: number;
 }) {
   const mayConfirm = useHasPermission('analytics:proposals:confirm');
   const { sessionKind } = useCurrentUser();
   // The server takes a confirmation or a revocation from a signed-in user only; a break-glass session is not one.
   const canConfirm = mayConfirm && sessionKind !== 'break_glass';
   const [confirmedHere, setConfirmedHere] = useState(0);
+  const [revokedHere, setRevokedHere] = useState(0);
   return (
     <div className="flex flex-col gap-4">
       {review && (
         <ProposalsList
           counts={counts}
           onChanged={onChanged}
+          confirming={confirming}
           canConfirm={canConfirm}
+          overridesKey={revokedHere}
           onConfirmed={() => { setConfirmedHere((n) => n + 1); onChanged(); }}
         />
       )}
       {(confirming || overrides > 0 || confirmedHere > 0) && (
-        <OverridesCard canRevoke={canConfirm} reloadKey={confirmedHere} onChanged={onChanged} />
+        <OverridesCard
+          canRevoke={canConfirm}
+          confirming={confirming}
+          reloadKey={confirmedHere}
+          onChanged={() => { setRevokedHere((n) => n + 1); onChanged(); }}
+        />
       )}
     </div>
   );
 }
 
-function ProposalsList({ counts, onChanged, canConfirm, onConfirmed }: {
-  counts: ProposalCounts | null; onChanged: () => void; canConfirm: boolean; onConfirmed: () => void;
+function ProposalsList({ counts, onChanged, confirming, canConfirm, overridesKey, onConfirmed }: {
+  counts: ProposalCounts | null; onChanged: () => void; confirming: boolean; canConfirm: boolean; overridesKey: number; onConfirmed: () => void;
 }) {
   const mayJudge = useHasPermission('analytics:proposals:write');
   const { sessionKind } = useCurrentUser();
@@ -358,7 +394,7 @@ function ProposalsList({ counts, onChanged, canConfirm, onConfirmed }: {
               <Segmented label="Check result" value={check} options={['all', 'accepted', 'dropped'] as const} labels={CHECK_LABEL} onChange={filter(setCheck)} />
             </div>
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">{PROPOSALS_NOTE}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{proposalsNote(confirming)}</p>
           {counts && (
             <ul data-testid="proposal-counts" className="mt-1 space-y-0.5 text-xs text-muted-foreground">
               {countsText(counts).map((line) => <li key={line}>{line}</li>)}
@@ -454,6 +490,7 @@ function ProposalsList({ counts, onChanged, canConfirm, onConfirmed }: {
           readingId={selected}
           canJudge={canJudge}
           canConfirm={canConfirm}
+          overridesKey={overridesKey}
           onConfirmed={onConfirmed}
           onClose={() => setSelected(null)}
           onJudged={() => {

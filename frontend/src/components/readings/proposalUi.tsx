@@ -45,8 +45,10 @@ export function Segmented<T extends string>({ label, value, options, labels, onC
  * The button stays off until the reason is long enough for the server, which
  * counts it again and decides.
  */
-export function ReasonForm({ id, label, placeholder, action, min, max, busy, onSubmit }: {
+export function ReasonForm({ id, label, placeholder, action, min, max, busy, blocked = false, onSubmit }: {
   id: string; label: string; placeholder: string; action: string; min: number; max: number; busy: boolean;
+  /** Another request of the same page is in flight: nothing is sent until it answers. */
+  blocked?: boolean;
   onSubmit: (reason: string) => void;
 }) {
   const [reason, setReason] = useState('');
@@ -57,7 +59,7 @@ export function ReasonForm({ id, label, placeholder, action, min, max, busy, onS
       className="space-y-2"
       onSubmit={(e) => {
         e.preventDefault();
-        if (enough && !busy) onSubmit(written);
+        if (enough && !busy && !blocked) onSubmit(written);
       }}
     >
       <label className="block text-xs text-muted-foreground" htmlFor={id}>{label}</label>
@@ -74,7 +76,7 @@ export function ReasonForm({ id, label, placeholder, action, min, max, busy, onS
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="submit"
-          disabled={busy || !enough}
+          disabled={busy || blocked || !enough}
           className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-raised disabled:opacity-50"
         >
           {action}

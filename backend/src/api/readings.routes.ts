@@ -46,7 +46,7 @@ import { categoryOf, collectReadingInput } from '../services/readings/collector.
 import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER, confirmationAvailable } from '../services/readings/config.js';
 import type { RunReadingsSettings } from '../services/readings/config.js';
 import { buildEvidencePack } from '../services/readings/evidencePack.js';
-import { applyProjection, clearProjection, liveCheck, readLiveRun } from '../services/readings/overrideProjection.js';
+import { NO_DOCUMENT, applyProjection, clearProjection, liveCheck, readLiveRun } from '../services/readings/overrideProjection.js';
 import { confirmable, overrideDetail, overrideSummary, runStillMatches, snapshotOf } from '../services/readings/overrides.js';
 import { lastPass } from '../services/readings/pass.js';
 import { providerFor } from '../services/readings/provider.js';
@@ -234,15 +234,24 @@ const MOVED_ON = 'This run was looked at again on newer evidence after this read
 const ALREADY_OVERRIDDEN = 'This run already has a confirmed override. Revoke it first.';
 
 /**
- * Whether the console should offer to confirm this proposal, from what the
- * database alone says. It is a hint for the page: the confirm route decides,
- * on the run's result and its documents as they are at that moment.
+ * Whether the console should offer to confirm this proposal: every refusal
+ * the confirm route gives from the database alone, in the route's own words
+ * (an override in effect, the stored check, a later reading, a run that is
+ * gone, has no result or is no longer the run the reading was given). What is
+ * left to the route is the analytics store: the run's result documents, and
+ * what the rules make of them. It is a hint for the page, read outside any
+ * lock: the route decides.
  */
 function confirmHint(row: ReadingRow): { ok: true; from: string; to: string } | { ok: false; why: string } {
   if (activeOverrideOf(row.task_id)) return { ok: false, why: ALREADY_OVERRIDDEN };
   const can = confirmable(row);
   if (!can.ok) return { ok: false, why: can.why };
   if (!isLatestRead(row.id, row.task_id) || evidenceMovedOn(row)) return { ok: false, why: MOVED_ON };
+  const task = loadRunTask(row.task_id);
+  const run = runStillMatches(task, row, can.pack, can.proposal);
+  if (!run.ok) return { ok: false, why: run.why };
+  // A run that failed with no result has no document for a confirmation to change.
+  if (!task?.result) return { ok: false, why: NO_DOCUMENT };
   return { ok: true, from: can.proposal.from, to: can.proposal.to };
 }
 

@@ -936,12 +936,50 @@ describe('what the console is told before it offers anything', () => {
     expect(await hint(reading)).toEqual({ ok: false, why: 'This run already has a confirmed override. Revoke it first.' });
   });
 
-  it('is a hint only: the route still decides on the run as it is', async () => {
+  it('gives every refusal the route gives from the database alone, in the route\'s words', async () => {
     await reviewOn();
-    // The reading's pack and today's check agree, so the hint says yes; the run's result changed since.
-    const changed = run({}, { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }] } });
-    expect((await request(app).get(`${P}/${changed.reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'prevented' });
-    expect((await confirm(changed.reading)).body.error).toBe(CHANGED);
+    const hint = async (reading: number) => (await request(app).get(`${P}/${reading}`)).body.confirm;
+    const same = async (reading: number, why: string) => {
+      expect(await hint(reading)).toEqual({ ok: false, why });
+      expect((await confirm(reading)).body.error).toBe(why);
+    };
+
+    // The run's result changed after the reading (a late result, another exit code).
+    const changed = run({ task_id: 'task-a' }, { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }] } });
+    await same(changed.reading, CHANGED);
+
+    // The task is gone (a reading has no foreign key to it).
+    await same(store({ task_id: 'task-gone' }), 'The run this proposal is about no longer exists');
+
+    // A run that failed with no result, read as a whole: there is no document for a confirmation to change.
+    const failedPack = { ...PACK, run: { ...PACK.run, status: 'failed' }, rule: { state: 'none', reason: 'The run failed with no result.' }, stages: [], exit_code: null };
+    const noResult = run({
+      task_id: 'task-b', rule_state: 'none', pack: JSON.stringify(failedPack),
+      answer: JSON.stringify({ ...proposal({ kind: 'stopped_by_control', stage: 0, evidence: ['E4'] }), stages: [] }),
+      checked: JSON.stringify({ status: 'accepted', kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented', evidence: ['E4'] }),
+    }, null);
+    testDb.prepare("UPDATE tasks SET status = 'failed', result = NULL WHERE id = 'task-b'").run();
+    await same(noResult.reading, NO_DOCUMENT);
+    expect(overrides()).toEqual([]);
+  });
+
+  it('leaves the analytics store to the route: the hint does not read it', async () => {
+    await reviewOn();
+    const { reading, task } = run();
+    // The run's documents are gone from the store; the database still says the run is as the reading found it.
+    for (const id of [...es.docs.keys()]) if (id.startsWith(`${task}::`)) es.docs.delete(id);
+    expect((await request(app).get(`${P}/${reading}`)).body.confirm).toEqual({ ok: true, from: 'detected', to: 'prevented' });
+    expect((await confirm(reading)).body.error).toBe(NO_DOCUMENT);
+  });
+
+  it('counts every organization\'s overrides for a caller with none, and refuses that caller under isolation', async () => {
+    await reviewOn();
+    const { reading } = run();
+    expect((await confirm(reading)).status).toBe(201);
+    who.org = undefined;
+    expect((await request(app).get(`${P}/summary`)).body.overrides).toBe(1);
+    process.env.REQUIRE_ORG_ISOLATION = 'true';
+    expect((await request(app).get(`${P}/summary`)).status).toBe(403);
   });
 
   it('says nothing about confirming while it is off', async () => {

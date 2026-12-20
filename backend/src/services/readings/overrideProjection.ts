@@ -97,7 +97,7 @@ export interface LiveRun {
 }
 
 const UNREADABLE = 'The run\'s results could not be read from the analytics store, so the proposal cannot be confirmed now. Try again later.';
-const NO_DOCUMENT = 'The run has no result in the analytics store, so there is nothing for a confirmation to change';
+export const NO_DOCUMENT = 'The run has no result in the analytics store, so there is nothing for a confirmation to change';
 
 /**
  * The run's result documents, for `liveCheck`. This is the one wait of a
