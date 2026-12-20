@@ -219,7 +219,7 @@ What the provider keeps of a request is governed by the terms of your Claude API
 
 Besides the explanation, a reading can hold a **proposal**: the model's suggestion that the run deserves a different verdict than the rules gave. For example, that a stage the test reported as "did not complete" was in fact stopped by the EDR, with the alert that shows it.
 
-**Nothing acts on a proposal.** The verdict by rule, every result and the Defense Score stay as they are, whatever a reading proposes and whatever a reviewer makes of it. Each proposal is checked by the console when it is stored ([the check](#the-check)), and the result is kept beside it.
+**Nothing acts on a proposal.** The verdict by rule, every result and the Defense Score stay as they are, whatever a reading proposes and whatever a reviewer makes of it. (A later release will let a person confirm a proposal; see [Confirming a proposal](#confirming-a-proposal). It is switched off in this one.) Each proposal is checked by the console when it is stored ([the check](#the-check)), and the result is kept beside it.
 
 Proposals are shown in one place, and only when you switch it on: tick **Show proposals to reviewers** on the Run readings card and save. Administrators and operators then have a **Proposals** tab in Analytics. The tab's badge counts the proposals nobody has judged yet.
 
@@ -329,6 +329,128 @@ The `check:` line is the console's own answer, decided in code from the structur
 The check has limits you should keep in mind when reading. It can tell that an alert is inside the run. It cannot tell whether that alert is *about* the run: that is the model's judgment, and then yours. And a proposal can never make a run read **Protected**.
 
 The report ends with totals: the readings made, refused and failed, the number of proposals and of runs with one, how many pass the check and how many of those are toward more protection (read those first), and the dropped ones by reason. A run read more than once is listed once per reading; an entry marked `(the run has a later reading)` was made on earlier evidence.
+
+## Confirming a proposal \{#confirming-a-proposal}
+
+:::warning[Not available in this release]
+Confirming is built and is switched off in the code of this release. No setting turns it on. The Proposals tab shows no Confirm button, the confirm route answers `409`, and no reading can change a verdict or the score. This section describes what confirming does, so it can be reviewed before it is released.
+:::
+
+A judgment records what you made of a proposal and changes nothing. A **confirmation** is a separate step: a person agrees with a proposal that passed the check, and the run then reads as the proposed verdict. It is the only way a reading can change a verdict. It always takes a person, a signed-in session and a written reason.
+
+### What can be confirmed
+
+Only a proposal that passed [the check](#the-check), and only on the run's latest reading. There are three kinds:
+
+| The reading proposes | Confirming changes the run to | What counts afterwards |
+|----------------------|-------------------------------|------------------------|
+| A security control stopped a stage | **Prevented** | That stage counts as stopped by a control. |
+| An EDR alert is about this run | **Detected** | The run counts as detected. No single stage gets the credit. |
+| The run deserves less than the rules gave | **Detected** (from Prevented), or **Unprotected** or no verdict | The EDR evidence the rules counted is set aside. See [Setting evidence aside](#setting-evidence-aside). |
+
+Some things can never be confirmed:
+
+- **Protected.** Protected comes from the test's own exit code, or from an EDR's block of the test before it ran. No confirmation produces it.
+- **Anything against what the test itself reported.** A stage that ran to completion (exit 101) is never confirmed as stopped. A run that is Protected by its own exit code cannot be lowered, and a lowering never starts from Unprotected or from no verdict.
+
+The console also refuses a confirmation, and says why, when:
+
+- the run has a later reading, or was looked at again on newer evidence;
+- the run's result is no longer the one the reading was made on (for example, the agent reported late);
+- the run already has an override that was not revoked, also one that is no longer in effect. Revoke that one first;
+- the run has no result in the analytics store, or the store cannot be reached;
+- the rules no longer give the run the verdict the proposal starts from, or would not give it the proposed verdict with the confirmation (for example, a lowering "to Unprotected" on a run whose exit codes give no verdict);
+- for a lowering: an EDR has reported something on the run that was not there when the reading was made. See [Setting evidence aside](#setting-evidence-aside).
+
+The page tells you most of these before you write anything: where it cannot offer the confirmation, it says why. The final decision is made when you press the button, on the run as it is at that moment.
+
+### Confirming
+
+1. Open the proposal on the **Proposals** tab.
+2. Read what confirming would change. The page says it before the button, for example: *Confirming changes this run's verdict from Detected to Prevented, and the Defense Score can change with it.*
+3. Write your reason (10 to 1,000 characters) and press the button, which names the result: **Confirm: the run reads as Prevented**.
+
+The confirmation is stored as an **override**, with your name, the time and your reason. It keeps a copy of what you were shown: the evidence items the proposal cites, each stage's exit code, the model's reason and the rule's reason.
+
+Who can confirm:
+
+- Administrators and operators (permission `analytics:proposals:confirm`).
+- Only from a signed-in session. An API key, a CLI token or a break-glass session cannot confirm or revoke.
+
+### What changes, and what does not
+
+Changes:
+
+- **The run's verdict**, wherever a verdict is shown: the Executions list and the run detail in Analytics, the verdict line in the Tasks detail panel, a campaign run's cell, the coverage matrix and the execution report.
+- One exception: an **alert confirmed as about a multi-stage run** changes the run's verdict and the score, and no single stage. The execution report shows stages, so there it appears only in the count.
+- **The Defense Score** and the views built on it can change, because the run now counts as the confirmed verdict.
+
+Does not change:
+
+- **The Tasks page's own words.** They say what the test reported (its exit codes), as before.
+- **The EDR's own records.** No alert is changed in the EDR. The EDR tabs' statistics and the regulator export keep reading what the EDRs reported, so they can differ from the console's verdict for a confirmed run.
+- **The next reading.** A confirmation is never given to the model as evidence.
+
+### How a confirmed result is marked
+
+A verdict that rests on a confirmation says so wherever it is worded:
+
+| Where | What you see |
+|-------|--------------|
+| Executions list, run detail, stage detail | **confirmed by a person** after the outcome. The CSV export's Result cell carries the same words. |
+| Tasks detail panel, campaign cell detail | The verdict line and the reason say a person confirmed it from the run's reading. |
+| Defense Score tile | In Analytics, a row **Confirmed by a person** with the number of runs. On the Dashboard, *· 3 confirmed by a person* in the tile's caption. Hovering either explains it: *3 runs in this period read as they do because a person confirmed a reading's proposal*. |
+| Coverage matrix | A dot in the corner of the cell, explained in the legend. |
+| Campaign run page | A `†` after the state, on screen and in print, with a line under the totals. |
+| Execution report | The stages a confirmation changed are named in words under the run (*S3 confirmed by a person*), and the summary and Method pages carry the count. |
+| Finished email | Where it compares with an earlier result that a confirmation decided, it says *confirmed by a person*. |
+
+Things to know about the marks:
+
+- A mark is shown only where the confirmation makes the difference. A run that an EDR's own evidence already puts in the same state is not marked.
+- Some places carry no mark: the bar the coverage matrix draws in place of cells (above 150 hosts, or when the page is narrow), and the small dots of a cell's earlier results.
+- **Totals, rates and breakdowns include confirmed results without marking each one.** The count on the score tile and in the report is what tells you how many there are. It counts the runs of the period and filters you are looking at. A run that has a later result on the same host is in the period and may not be in a latest-result score.
+
+### Setting evidence aside \{#setting-evidence-aside}
+
+A confirmation that takes protection away adds no evidence and removes none. It **sets aside** the EDR evidence the rules counted on that run:
+
+- **Prevented to Detected**: the action an EDR recorded is set aside. The alert still counts, the action does not.
+- **To Unprotected or no verdict**: the EDR alerts matched to the run are set aside. None of them counts as evidence of the run.
+
+It covers what the EDRs had reported when the reading was made, and nothing later:
+
+- When an EDR later reports something of a new kind on the run (a first alert from another EDR, a first action, an alert naming another stage), the override **stops being in effect** at the next check. Checks run about every half hour in the 4 days after the confirmation, and every 6 hours after that.
+- A further alert of a kind already reported is not noticed.
+- A reading that holds no record of what the EDRs had reported cannot be used to take protection away, and the page says so. That is the case for a reading made before this was recorded and for a run with more than 24 stages.
+- A lowering is also refused when an EDR has reported something on the run since the reading was made.
+- In both cases only a later reading of the run can be confirmed, and one is made only when the run's evidence changes while the run is still being read (72 hours, 5 readings). After that the refusal stays.
+
+**Nothing tells the EDR.** The alerts that are set aside stay matched to the test on the alert side. If auto-resolve closed them as security testing, they stay closed, and one that is still open is closed by the next auto-resolve pass all the same. When you confirm that an alert is not about the run, look at that alert in the EDR yourself.
+
+### Where an override stands
+
+Each override shows one of these:
+
+| Shown | Meaning |
+|-------|---------|
+| **In effect** | Written on the run's results. The verdict and the score read it. |
+| **Confirmed, not yet written on the run's results** | On record. The write failed or has not run yet, and is repeated automatically within minutes. |
+| **Not in effect: the run's result, or the EDR evidence on it, changed after it was confirmed** | The override stays on record and counts for nothing. Revoke it, and confirm a later reading if one proposes the same. |
+| **Revoked, still being taken off the run's results** | Revoked. The removal is repeated automatically. |
+| **Revoked** | Revoked and removed. |
+
+### Revoking
+
+Open the override in the **Confirmed overrides** list on the Proposals tab, write a reason (10 to 1,000 characters), and press **Revoke the override**. The run reads as the rules give it again, and the score can change with it. The record stays, with both names and both reasons. The same run can be confirmed again later.
+
+Revoking needs the same permission and a signed-in session. It works whatever is switched off: the list of overrides stays available when proposals are hidden, so an override can always be found and revoked.
+
+### What is kept
+
+- **Overrides are never deleted.** A reading is deleted after 90 days; the override keeps its own copy of the cited evidence, with real host and user names. Everyone who can read the Proposals tab can read it, and so can a `read`-scope API key, also when proposals are hidden.
+- People are shown by name, or by email address when no name is known. When neither could be looked up, the console says *a person*.
+- **Use one console per analytics store.** A console removes any confirmation on the results that it has no record of. Two consoles writing to the same Elasticsearch would remove each other's.
 
 ## Troubleshooting
 

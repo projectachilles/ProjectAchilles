@@ -14,7 +14,9 @@ All routes require authentication: a signed-in session or an [API key](./program
 Run readings exist only in `backend/` (Docker Compose, the public / on-prem server, Render, Fly.io). `GET /api/capabilities` reports `runReadings: true` there and `runReadings: false` on Vercel, where `backend-serverless/` mounts none of these routes.
 :::
 
-A run's reading is the explanation only. A reading's proposal, the result of the console's check of it and the evidence as it was sent are returned by the [proposals](#proposals) endpoints alone, and only while the install shows proposals to reviewers. No endpoint returns the table of real names.
+A run's reading is the explanation only. A reading's proposal, the result of the console's check of it and the evidence as it was sent are returned by the [proposals](#proposals) endpoints, and only while the install shows proposals to reviewers. No endpoint returns the table of real names.
+
+A person's confirmation of a proposal is a [confirmed override](#confirmed-overrides). An override keeps a copy of the proposal and of the evidence it cites, and its endpoints return that copy whether or not proposals are shown. Confirming is switched off in this release, so no override exists yet.
 
 ## Settings
 
@@ -421,6 +423,133 @@ The answer is the proposal as above, with `review` filled in. A second judgment 
 | `403` | No `analytics:proposals:write`, the caller is not a signed-in user's session, or a caller with no organization under `REQUIRE_ORG_ISOLATION=true`. |
 | `404` | No such proposal for the caller's organization, or its stored check cannot be read. |
 | `409` | The install does not show proposals, or the run has a later reading (`This run has a later reading, made on newer evidence. Judge that one.`). |
+
+## Confirmed overrides \{#confirmed-overrides}
+
+A person's confirmation of a proposal, with a written reason. See [Confirming a proposal](../user-guide/integrations/run-readings#confirming-a-proposal).
+
+:::warning[Confirming is not available in this release]
+`POST /proposals/:id/confirm` answers `409 Confirming a proposal is not available in this release` to every caller who may use it (a caller without the permission or a session gets the `403` first, a missing or short reason the `400`), so no override can be created. The list, detail and revoke routes answer as described: an override that exists must stay findable and revocable whatever is switched off.
+:::
+
+- Reading needs `analytics:proposals:read`. Confirming and revoking need `analytics:proposals:confirm` (administrator and operator) **and a signed-in user's session**: a caller without the permission (a `read`-scope API key, for one) gets `403 Insufficient permissions`, and an API key, a CLI token or a break-glass session that holds it gets `403 This action requires a signed-in user session`.
+- Every route is limited to the caller's organization. Another organization's override is a `404`. A caller with no organization sees the install's (`403` on every route with `REQUIRE_ORG_ISOLATION=true`).
+- The list and the detail answer whether or not the install shows proposals. A `read`-scope API key can therefore read an override's snapshot, real names included.
+
+### What the summary and the detail add
+
+`GET /proposals/summary` adds two keys, each only when it says something:
+
+| Field | Meaning |
+|-------|---------|
+| `confirming` | `true` while this release lets a person confirm. Absent otherwise. |
+| `overrides` | The number of overrides on record for the caller's organization, revoked ones included. Absent when there are none. |
+
+While confirming is available, `GET /proposals/:id` adds `confirm` beside `data`:
+
+```json
+{ "confirm": { "ok": true, "from": "detected", "to": "prevented" } }
+```
+
+or `{ "ok": false, "why": "This run already has a confirmed override. Revoke it first." }`. It is a hint for the page, decided from the console's database alone. The confirm route decides again, on the run and its results at that moment.
+
+### Confirm a proposal
+
+```
+POST /api/integrations/run-readings/proposals/:id/confirm
+```
+
+```json
+{ "reason": "The alert names the stage binary and the indicator is set to block." }
+```
+
+`reason` is at most 1,000 characters, and at least 10 once control and invisible characters are left out. Answers `201` with the override (the shape below).
+
+| Status | When |
+|--------|------|
+| `409` | Confirming is not available in this release. Also: the install does not show proposals (`Proposals are not shown on this install`), the proposal does not pass the check today, the run has a later reading or newer evidence, the run's result changed, the run already has an override that was not revoked, the run has no result in the analytics store or the store cannot be reached, the rules no longer give the verdicts the proposal names, or, for a lowering, the reading holds no record of the EDRs' evidence or an EDR has reported more since. The `error` text says which. |
+| `404` | No such proposal in the caller's organization. |
+| `403` | Missing permission, or not a signed-in session. |
+| `400` | The reason is missing, too short or too long. |
+
+### List
+
+```
+GET /api/integrations/run-readings/overrides?state=active&limit=25&offset=0
+```
+
+| Parameter | Values | Default |
+|-----------|--------|---------|
+| `state` | `active` (not revoked: those no longer in effect included), `revoked`, `all` | `active` |
+| `limit` | 1 to 100 | 25 |
+| `offset` | 0 to 100000 | 0 |
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": 4,
+      "task_id": "6f0c2f0e-7d57-4b61-9a54-0d2f6a8c1e11",
+      "test": "Encrypted tunnel C2",
+      "host": "WS-014",
+      "kind": "stopped_by_control",
+      "stage": 2,
+      "from": "detected",
+      "to": "prevented",
+      "reason": "The alert names the stage binary and the indicator is set to block.",
+      "confirmed": { "by": "Ana Ruiz", "at": "2026-12-20T14:02:11.000Z" },
+      "revoked": null,
+      "effect": "in_effect"
+    }
+  ],
+  "total": 1,
+  "limit": 25,
+  "offset": 0
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `kind` | `stopped_by_control`, `alert_detected` or `weaker` (a lowering). |
+| `stage` | The stage the override is about; `0` for the run as a whole. |
+| `from`, `to` | The verdict by rule when the reading was made, and the confirmed one. |
+| `confirmed.by`, `revoked.by` | The person's name, else their email address; an empty string when neither could be looked up. Never a user id. |
+| `revoked` | `null`, or `{ "by", "at", "reason" }`. |
+| `effect` | `in_effect` (written on the run's results), `pending` (confirmed, not written yet), `stale` (the run's result or the EDR evidence on it changed: on record only), `removing` (revoked, not taken off yet), `removed`, `none`. It is as of the last write or check, so it can lag by up to 6 hours. |
+
+### One override
+
+```
+GET /api/integrations/run-readings/overrides/:id
+```
+
+The list's fields plus `snapshot`: what the person was shown when they confirmed (`read_at`, `model`, `rule_reason`, `stages` with exit codes, the `proposal` with the model's reason, the `explanation`, and the cited `evidence` items with real names). `snapshot` is `null` when the stored copy cannot be read. It is bounded: at most 40 cited items, the explanation and each item's text cut at 8,000 characters, the two reasons and each item's title at 2,000.
+
+### Revoke
+
+```
+POST /api/integrations/run-readings/overrides/:id/revoke
+```
+
+```json
+{ "reason": "The indicator was in audit mode on that host." }
+```
+
+Answers `200` with the override. `409 This override was already revoked` for a second revocation: the first one stands. The run can be confirmed again afterwards. Revoking is never refused because confirming or the review is switched off.
+
+### Fields on other endpoints
+
+A confirmation in effect is written on the run's result documents, and other endpoints say so. **All of these are absent while confirming is not available.** While it is available they are absent on a result no confirmation decides, except the two run-level fields noted in the table.
+
+| Endpoint | Field | Meaning |
+|----------|-------|---------|
+| `GET /api/analytics/defense-score` | `confirmed: { overrides, setAside }` | Overrides in effect on the results of the period and filters; `setAside` counts the lowerings among them. A count of the period, not of the score: on `basis=latest` a run with a later result of its pair is counted here and is not in the score. Above about 3,000 it is an estimate. |
+| `GET /api/reports/executions` | `totals.confirmed` (same shape), `runs[].stages[].confirmed` | The count, and per stage `prevented`, `detected`, `not_prevented` or `not_detected` where the confirmation changes that stage's outcome. An alert confirmed as about a multi-stage run changes no stage and is in the count only. |
+| `GET /api/analytics/coverage-matrix` | `confirmed: true` on a cell | The cell's state rests on a confirmation. On a `no_verdict` cell it means a person set an EDR's stop aside. |
+| `GET /api/campaigns/runs/:runId` | `confirmed` on a cell | `prevented`, `detected`, `not_prevented` or `not_detected`. |
+| `GET /api/agent/admin/tasks/:id/verdict` | `confirmed` | The same four values, when the verdict rests on a confirmation. |
+| `GET /api/analytics/executions/paginated` | `confirmed_detected`, `confirmed_stage_detected`, `confirmed_prevented`, `confirmed_stage_prevented`, `confirmed_not_prevented`, `confirmed_not_detected` on a row; `confirmedDetected`, `confirmedPrevented`, `confirmedNotDetected`, `confirmedNotPrevented` on a run | The row fields are present only where true, and so are `confirmedNotDetected` and `confirmedNotPrevented`. `confirmedDetected` and `confirmedPrevented` are on every run, `true` or `false`, like the EDRs' own `<vendor>Detected` and `<vendor>Prevented`. |
 
 ## Environment variables
 
