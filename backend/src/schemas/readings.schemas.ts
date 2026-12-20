@@ -24,6 +24,20 @@ export const ProposalJudgmentSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
+/** Why a person confirms a proposal, or revokes a confirmed one: written, and long enough to say something. */
+const REASON = z.string().trim().max(1000)
+  // Counted on what a person can read: control and invisible format characters say nothing.
+  .refine((s) => s.replace(/[\p{Cc}\p{Cf}]/gu, '').trim().length >= 10, 'Give a reason of at least 10 characters');
+export const ProposalConfirmSchema = z.object({ reason: REASON });
+export const OverrideRevokeSchema = z.object({ reason: REASON });
+
+/** The confirmed overrides: those in effect by default. */
+export const OverrideListQuerySchema = z.object({
+  state: z.enum(['active', 'revoked', 'all']).default('active'),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  offset: z.coerce.number().int().min(0).max(100_000).default(0),
+});
+
 /** The proposals list: what waits for a judgment by default, a page at a time. */
 export const ProposalListQuerySchema = z.object({
   state: z.enum(['waiting', 'reviewed', 'all']).default('waiting'),

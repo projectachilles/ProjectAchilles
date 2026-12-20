@@ -45,13 +45,14 @@ export type Permission =
   | 'analytics:risk:write'
   | 'analytics:proposals:read'
   | 'analytics:proposals:write'
+  | 'analytics:proposals:confirm'
   | 'settings:users:manage';
 
 const ALL_PERMISSIONS: readonly Permission[] = [
   'tests:library:read', 'tests:builds:read', 'tests:builds:create', 'tests:builds:delete', 'tests:sync:execute',
   'analytics:dashboards:read', 'analytics:settings:read', 'analytics:settings:write', 'analytics:index:create',
   'analytics:risk:read', 'analytics:risk:write',
-  'analytics:proposals:read', 'analytics:proposals:write',
+  'analytics:proposals:read', 'analytics:proposals:write', 'analytics:proposals:confirm',
   'endpoints:agents:read', 'endpoints:agents:write', 'endpoints:agents:delete',
   'endpoints:tokens:create', 'endpoints:tokens:delete',
   'endpoints:tasks:read', 'endpoints:tasks:create', 'endpoints:tasks:cancel', 'endpoints:tasks:delete', 'endpoints:tasks:notes', 'endpoints:tasks:command',
@@ -67,7 +68,7 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
   operator: [
     'tests:library:read', 'tests:builds:read', 'tests:builds:create', 'tests:sync:execute',
     'analytics:dashboards:read', 'analytics:settings:read', 'analytics:risk:read', 'analytics:risk:write',
-    'analytics:proposals:read', 'analytics:proposals:write',
+    'analytics:proposals:read', 'analytics:proposals:write', 'analytics:proposals:confirm',
     'endpoints:agents:read', 'endpoints:agents:write',
     'endpoints:tokens:create',
     'endpoints:tasks:read', 'endpoints:tasks:create', 'endpoints:tasks:cancel', 'endpoints:tasks:notes',
