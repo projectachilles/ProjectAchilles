@@ -64,8 +64,18 @@ describe('a person\'s confirmation on an execution row', () => {
     expect(confirmedKeys(await rowOf({ 'f0rtika.confirmed_detected': null, 'f0rtika.confirmed_prevented': false }))).toEqual([]);
   });
 
+  it('says what a person set aside, and keeps the EDR\'s flags as the EDR wrote them', async () => {
+    gate.on = true;
+    const EDR = { 'f0rtika.defender_detected': true, 'f0rtika.defender_stage_detected': true, 'f0rtika.defender_stage_prevented': true, 'f0rtika.defender_prevention_action': 'blocked' };
+    const row = await rowOf({ ...EDR, 'f0rtika.confirmed_not_prevented': true, 'f0rtika.confirmed_not_detected': true, 'f0rtika.confirmed_override_id': 9 });
+    expect(row).toMatchObject({ defender_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked', confirmed_not_prevented: true, confirmed_not_detected: true });
+    expect(confirmedKeys(await rowOf({ ...EDR, 'f0rtika.confirmed_not_prevented': true }))).toEqual(['confirmed_not_prevented']);
+    expect(confirmedKeys(await rowOf({ ...EDR, 'f0rtika.confirmed_not_prevented': false, 'f0rtika.confirmed_not_detected': null }))).toEqual([]);
+  });
+
   it('is not read at all while confirming is off', async () => {
     gate.on = false;
     expect(confirmedKeys(await rowOf(STOPPED))).toEqual([]);
+    expect(confirmedKeys(await rowOf({ 'f0rtika.confirmed_not_prevented': true, 'f0rtika.confirmed_not_detected': true }))).toEqual([]);
   });
 });

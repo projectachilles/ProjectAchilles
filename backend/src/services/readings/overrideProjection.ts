@@ -29,6 +29,7 @@ import { SettingsService } from '../analytics/settings.js';
 import { getSharedEsClient } from '../analytics/sharedClient.js';
 import { judgeTask } from '../notices/finishedFindings.js';
 import { fetchEdrDocs } from '../outcomes/edr.js';
+import { EVIDENCE_FIELDS, EVIDENCE_SINCE_READING, NO_EVIDENCE_LIST, evidenceOn, notShown, parseEvidenceShown } from './evidenceShown.js';
 import { getSourceField } from '../reports/stageOutcome.js';
 import { confirmationAvailable } from './config.js';
 import {
@@ -47,6 +48,13 @@ const TIMEOUT_MS = 10_000;
 export const VERIFY_AFTER_MS = 10 * 60 * 1000;
 /** How long after a look a written override's documents are looked at again. */
 export const VERIFY_AGAIN_MS = 6 * 60 * 60 * 1000;
+/**
+ * A lowering is looked at again this often for its first days: it sets the
+ * evidence the person was shown aside, and the enrichment passes go on adding
+ * evidence to a run for 72 hours.
+ */
+export const VERIFY_LOWERING_AGAIN_MS = 30 * 60 * 1000;
+export const VERIFY_LOWERING_FOR_MS = 4 * 24 * 60 * 60 * 1000;
 const PASS_LIMIT = 50;
 /** Distinct override ids the sweep reads in one page, and pages in one pass: it goes on from there on the next. */
 const SWEEP_IDS = 1000;
@@ -55,21 +63,43 @@ const SWEEP_PAGES = 5;
 const ruleState = (state: string): RuleState =>
   (state === 'protected' || state === 'prevented' || state === 'detected' || state === 'unprotected' ? state : 'none');
 
+/**
+ * A document an override was confirmed on. For a lowering it also keeps what
+ * the EDRs had reported on the document then (`evidenceOn`): that evidence is
+ * what the person set aside, and no other.
+ */
+export interface ConfirmedDoc extends RunDoc { evidence?: string[] }
+
 /** The run's documents the override was confirmed on, as stored on its row. */
-export function storedDocs(row: Pick<OverrideRow, 'projection_docs'>): RunDoc[] | null {
+export function storedDocs(row: Pick<OverrideRow, 'projection_docs'>): ConfirmedDoc[] | null {
   try {
     const parsed: unknown = JSON.parse(row.projection_docs ?? 'null');
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    const docs: RunDoc[] = [];
+    const docs: ConfirmedDoc[] = [];
     for (const d of parsed as Array<Record<string, unknown>>) {
       if (!d || typeof d.id !== 'string' || !(d.controlId === null || typeof d.controlId === 'string')) return null;
       if (!(d.exitCode === null || typeof d.exitCode === 'number')) return null;
-      docs.push({ id: d.id, controlId: d.controlId, exitCode: d.exitCode });
+      if (!(d.evidence === undefined || (Array.isArray(d.evidence) && d.evidence.every((e) => typeof e === 'string')))) return null;
+      docs.push({ id: d.id, controlId: d.controlId, exitCode: d.exitCode, ...(d.evidence ? { evidence: d.evidence as string[] } : {}) });
     }
     return docs;
   } catch {
     return null;
   }
+}
+
+const GROWN = 'an EDR reported evidence on the run that was not there when the reading was made';
+
+/**
+ * Whether a lowering no longer covers its run: a document now carries evidence
+ * the person was not shown, or the row does not say what they were shown.
+ * Less evidence than then is no change (a result ingested again loses its
+ * flags until the next enrichment pass puts them back). Never true for an
+ * override that adds evidence.
+ */
+function evidenceGrew(row: Pick<OverrideRow, 'kind'>, docs: readonly ConfirmedDoc[], located: ReadonlyMap<string, Located>): boolean {
+  if (row.kind !== 'weaker') return false;
+  return docs.some((d) => !d.evidence || (located.get(d.id)?.evidence ?? []).some((e) => !d.evidence!.includes(e)));
 }
 
 const sorted = (docs: readonly RunDoc[]): RunDoc[] => [...docs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -131,7 +161,9 @@ export function liveCheck(
   proposal: { kind: string; stage: number; from: RuleState; to: RuleState },
   controlId: string | null,
   run: LiveRun,
-): { ok: true; docs: RunDoc[] } | { ok: false; why: string } {
+  /** The reading's own list of what the EDRs had reported (`run_readings.evidence`). A lowering needs it. */
+  shownEvidence: string | null = null,
+): { ok: true; docs: ConfirmedDoc[] } | { ok: false; why: string } {
   if (!task.result) return { ok: false, why: NO_DOCUMENT };
   const expected = resultDocsOf(task.id, task.payload?.test_uuid, task.result);
   const bare = new Map<string, Record<string, unknown>>();
@@ -147,7 +179,7 @@ export function liveCheck(
   if (before !== proposal.from) {
     return { ok: false, why: `The run reads as "${before}" now, not as "${proposal.from}" as when the reading was made. Look at its latest reading.` };
   }
-  const plan = projectOverride({ id: 0, kind: proposal.kind, stage: proposal.stage, control_id: controlId }, expected);
+  const plan = projectOverride({ id: 0, kind: proposal.kind, stage: proposal.stage, control_id: controlId, from_state: proposal.from, to_state: proposal.to }, expected);
   if (!plan.ok) return { ok: false, why: `This proposal cannot be confirmed: ${plan.why}` };
   const projected = new Map<string, Record<string, unknown>>();
   for (const [id, source] of bare) projected.set(id, withConfirmation(source, plan.writes.get(id) ?? CLEARED));
@@ -155,7 +187,12 @@ export function liveCheck(
   if (after !== proposal.to) {
     return { ok: false, why: `Confirming this proposal would make the run read as "${after}", not as "${proposal.to}" as it proposes` };
   }
-  return { ok: true, docs: expected };
+  if (proposal.kind !== 'weaker') return { ok: true, docs: expected };
+  // A lowering covers the evidence the reading was made on, and no other: what the person was shown.
+  const shown = parseEvidenceShown(shownEvidence);
+  if (!shown) return { ok: false, why: NO_EVIDENCE_LIST };
+  if (expected.some((d) => notShown(shown, d.id, run.sources.get(d.id) ?? {}).length > 0)) return { ok: false, why: EVIDENCE_SINCE_READING };
+  return { ok: true, docs: expected.map((d) => ({ ...d, evidence: shown.get(d.id) ?? [] })) };
 }
 
 // ─── Writing and clearing ─────────────────────────────────────────
@@ -192,9 +229,9 @@ interface Seen { seqNo: number; primaryTerm: number }
 const seenOf = (hit: { _seq_no?: number; _primary_term?: number }): Seen | undefined =>
   (typeof hit._seq_no === 'number' && typeof hit._primary_term === 'number' ? { seqNo: hit._seq_no, primaryTerm: hit._primary_term } : undefined);
 
-interface Located { index: string; exitCode: number | null; overrideId: number | null }
+interface Located { index: string; exitCode: number | null; overrideId: number | null; evidence: string[] }
 
-/** Where each document is, with its exit code and the override it carries. */
+/** Where each document is, with its exit code, the override it carries and what the EDRs report on it. */
 async function locate(client: Client, pattern: string, ids: string[]): Promise<Map<string, Located>> {
   const found = new Map<string, Located>();
   const res = await client.search(
@@ -202,7 +239,7 @@ async function locate(client: Client, pattern: string, ids: string[]): Promise<M
       index: pattern,
       size: ids.length,
       query: { ids: { values: ids } },
-      _source: ['event.ERROR', ID_FIELD],
+      _source: ['event.ERROR', ID_FIELD, ...EVIDENCE_FIELDS],
       ignore_unavailable: true,
       allow_no_indices: true,
     },
@@ -213,7 +250,7 @@ async function locate(client: Client, pattern: string, ids: string[]): Promise<M
     if (!hit._id || !hit._index) continue;
     const source = (hit._source ?? {}) as Record<string, unknown>;
     const carried = getSourceField(source, ID_FIELD);
-    found.set(hit._id, { index: hit._index, exitCode: exitOf(source), overrideId: typeof carried === 'number' ? carried : null });
+    found.set(hit._id, { index: hit._index, exitCode: exitOf(source), overrideId: typeof carried === 'number' ? carried : null, evidence: evidenceOn(source) });
   }
   return found;
 }
@@ -304,6 +341,7 @@ export async function applyProjection(id: number): Promise<ProjectionState | nul
   const located = await locate(store.client, store.pattern, docs.map((d) => d.id));
   const unchanged = docs.every((d) => located.get(d.id)?.exitCode === d.exitCode && located.has(d.id));
   if (!unchanged) return markStale(row, 'the run\'s result is no longer the one it was confirmed on');
+  if (evidenceGrew(row, docs, located)) return markStale(row, GROWN);
 
   await writeFields(store.client, docs.map((d) => ({ id: d.id, index: located.get(d.id)!.index, values: plan.writes.get(d.id) ?? CLEARED })));
   if (setProjectionState(row.id, 'applied', ['pending'], nowIso())) return 'applied';
@@ -389,6 +427,17 @@ async function verify(store: Store, row: OverrideRow, result: ReconcileResult): 
   }
   const docs = storedDocs(row) ?? [];
   const located = await locate(store.client, store.pattern, docs.map((d) => d.id));
+  if (evidenceGrew(row, docs, located)) {
+    // The set-aside fields hide the new evidence too, so they come off here and now: the sweep pages through every
+    // override on the documents and stops at the first clearing that fails, which could leave these on for passes.
+    // The clearing comes first: when it fails the override is still to be looked at, and the next pass does this again.
+    const cleared = await clearById(store.client, store.pattern, row.id);
+    if (markStale(row, GROWN) === 'stale') {
+      result.stale += 1;
+      result.swept += cleared;
+    }
+    return;
+  }
   const whole = docs.length > 0 && docs.every((d) => located.get(d.id)?.overrideId === row.id && located.get(d.id)?.exitCode === d.exitCode);
   if (whole) {
     markProjectionVerified(row, nowIso());
@@ -506,8 +555,9 @@ export async function reconcileOverrideProjections(now: Date = new Date()): Prom
     const available = confirmationAvailable();
     const due = [...overridesToProject('removing', PASS_LIMIT), ...(available ? overridesToProject('pending', PASS_LIMIT) : [])];
     if (due.length === 0 && !available) return result;
+    const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
     const toVerify = available
-      ? overridesToVerify(new Date(now.getTime() - VERIFY_AFTER_MS).toISOString(), new Date(now.getTime() - VERIFY_AGAIN_MS).toISOString(), PASS_LIMIT)
+      ? overridesToVerify(ago(VERIFY_AFTER_MS), ago(VERIFY_AGAIN_MS), PASS_LIMIT, { againBeforeIso: ago(VERIFY_LOWERING_AGAIN_MS), confirmedSinceIso: ago(VERIFY_LOWERING_FOR_MS) })
       : [];
     const store = es();
     if (!store) return result;

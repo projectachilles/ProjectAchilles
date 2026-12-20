@@ -6,7 +6,7 @@
 import type { Client } from '@elastic/elasticsearch';
 import { getSharedEsClient } from '../analytics/sharedClient.js';
 import { SettingsService } from '../analytics/settings.js';
-import { edrFlagSourceFields } from './vendors.js';
+import { edrFlagSourceFields, setAsideFields } from './vendors.js';
 
 export type EdrStatus = 'ok' | 'unavailable' | 'not_configured';
 
@@ -28,6 +28,8 @@ export const SOURCE_FIELDS = [
   'f0rtika.launch_block.vendors',
   // Every vendor flag, `_stage_prevented` included (stagePreventedBy reads it).
   ...edrFlagSourceFields(),
+  // Evidence a person set aside (none while confirming is off).
+  ...setAsideFields(),
 ];
 
 function clientFor(settings: ReturnType<SettingsService['getSettings']>): Client {

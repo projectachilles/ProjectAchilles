@@ -71,7 +71,28 @@ export const overridesNote = (confirming: boolean): string => (confirming ? OVER
 /** What a confirmation does, said before the button. Nothing it says may be more than the server does. */
 export function confirmText(from: RuleState, to: RuleState): string {
   return `Confirming changes this run's verdict from ${VERDICT_WORD[from]} to ${VERDICT_WORD[to]}, and the Defense Score can change with it. `
+    + setAsideText(from, to)
     + 'It is recorded with your name and your reason, and can be revoked.';
+}
+
+/** What a lowering covers, and what it does not notice. Nothing here may be more than the server does. */
+export const SET_ASIDE_COVERS = 'The EDR\'s own records are not changed. It covers what the EDRs had reported when the reading was made: '
+  + 'when one of them later reports something of a new kind on this run (a first alert from another EDR, a first action, an alert naming another stage), '
+  + 'the override stops being in effect at the next check: about every half hour in the 4 days after the confirmation, every 6 hours after that. '
+  + 'A further alert of a kind already reported is not noticed.';
+
+/**
+ * What a confirmation that takes protection away does, beyond the verdict: it
+ * adds nothing, it sets an EDR's evidence aside, and only the evidence that is
+ * there now. Empty for a confirmation that adds evidence.
+ */
+function setAsideText(from: RuleState, to: RuleState): string {
+  // Detected is reached from below (an alert confirmed) and from above (an action set aside).
+  if (to === 'prevented' || to === 'protected' || (to === 'detected' && from !== 'prevented')) return '';
+  const what = to === 'detected'
+    ? 'It sets the action an EDR recorded on this run aside: the alert still counts, the action does not.'
+    : 'It sets the EDR alerts matched to this run aside: none of them counts as evidence of it.';
+  return `${what} ${SET_ASIDE_COVERS} `;
 }
 
 /** What a revocation does, said before the button. */
@@ -82,7 +103,7 @@ export const revokeNote = (confirming: boolean): string => (confirming
 const EFFECT_TEXT: Record<OverrideEffect, string> = {
   in_effect: 'In effect',
   pending: 'Confirmed, not yet written on the run\'s results',
-  stale: 'Not in effect: the run\'s result changed after it was confirmed',
+  stale: 'Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed',
   removing: 'Revoked, still being taken off the run\'s results',
   removed: 'Revoked',
   none: 'On record only',

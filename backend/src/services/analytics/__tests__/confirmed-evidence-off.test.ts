@@ -104,6 +104,46 @@ describe('a person\'s confirmation in scoring (confirming not released)', () => 
     }
   });
 
+  it('sets nothing aside either: an EDR\'s evidence counts whatever a set-aside field says', async () => {
+    const EDR_STOPPED = {
+      'f0rtika.crowdstrike_detected': true, 'f0rtika.crowdstrike_stage_detected': true, 'f0rtika.crowdstrike_prevented': true,
+      'f0rtika.crowdstrike_prevention_action': 'process_killed', 'f0rtika.crowdstrike_stage_prevented': true,
+    };
+    const ASIDE = { 'f0rtika.confirmed_not_prevented': true, 'f0rtika.confirmed_not_detected': true };
+    const facts = async (flags: Record<string, unknown>) => {
+      const svc = createService();
+      useIndex([stage(T0, 1, 101, flags === EDR_STOPPED ? {} : ASIDE), stage(T0, 2, 101, flags === EDR_STOPPED ? {} : ASIDE), stage(T0, 3, 999, flags)]);
+      return [
+        (await svc.getDefenseScoreLatest(ANY_STAGE)).score,
+        (await svc.getDefenseScoreLatest(ALL_STAGES)).pairCount,
+        await svc.getOutcomeBreakdown(ANY_STAGE),
+        (await svc.getChainDepth(ANY_STAGE)).buckets[2],
+      ];
+    };
+    expect(await facts({ ...EDR_STOPPED, ...ASIDE })).toEqual(await facts(EDR_STOPPED));
+    expect((await facts({ ...EDR_STOPPED, ...ASIDE }))[2]).toMatchObject({ prevented: 1, detected: 0, silent: 0 });
+
+    const vendors = await import('../../outcomes/vendors.js');
+    expect(vendors.setAsideFields()).toEqual([]);
+    expect(vendors.setAsideFields('detection')).toEqual([]);
+    const clause = { term: { 'f0rtika.defender_detected': true } };
+    expect(vendors.unlessSetAside(clause, 'detection')).toBe(clause);
+    expect(vendors.edrDetectedTerms()).toEqual(vendors.EDR_VENDOR_KEYS.map((v) => ({ term: { [`f0rtika.${v}_detected`]: true } })));
+    expect(vendors.edrPreventedTerms()).toEqual(vendors.EDR_VENDOR_KEYS.map((v) => ({ term: { [`f0rtika.${v}_prevented`]: true } })));
+    expect(vendors.edrPreventionFields()).toEqual(vendors.edrFlagSourceFields(['prevented']));
+    const doc = { 'f0rtika.defender_detected': true, 'f0rtika.defender_prevented': true, ...ASIDE } as Record<string, unknown>;
+    expect([vendors.hasOwnEdrDetection((f) => doc[f] === true), vendors.hasEdrPrevention((f) => doc[f] === true)]).toEqual([true, true]);
+    const { classifyStage, rollupEdrFlags } = await import('../../reports/stageOutcome.js');
+    const nested = { event: { ERROR: 999 }, f0rtika: { is_bundle_control: true, defender_stage_detected: true, defender_stage_prevented: true, confirmed_not_prevented: true, confirmed_not_detected: true } };
+    expect(classifyStage(nested)).toBe('prevented');
+    expect(Object.keys(rollupEdrFlags([nested])).filter((k) => k.startsWith('confirmed'))).toEqual([]);
+    const { cellVerdict } = await import('../../outcomes/verdict.js');
+    const verdict = cellVerdict({ taskId: 't', exitCode: 999, error: null, stderrTail: null, category: 'intel-driven', controls: null, edr: { status: 'ok', docs: new Map([['t', { event: { ERROR: 999 }, f0rtika: { defender_detected: true, defender_prevented: true, confirmed_not_prevented: true, confirmed_not_detected: true } }]]) } });
+    expect(verdict.state).toBe('prevented');
+    expect(verdict.confirmed).toBeUndefined();
+    expect(verdict.reason).not.toContain('person');
+  });
+
   it('has no mapping for them and reads none of them back', async () => {
     const { RESULTS_INDEX_MAPPING } = await import('../index-management.service.js');
     expect(Object.keys(RESULTS_INDEX_MAPPING.mappings.properties.f0rtika.properties).filter((k) => k.startsWith('confirmed'))).toEqual([]);

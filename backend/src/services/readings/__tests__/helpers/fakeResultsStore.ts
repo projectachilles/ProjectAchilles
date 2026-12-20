@@ -61,6 +61,8 @@ export function createFakeResultsStore() {
     configured: true,
     /** Set to make the next searches or writes fail, as an unreachable cluster does. */
     failSearch: false,
+    /** Set to make the sweep's listing of the overrides on documents fail, and nothing else. */
+    failListing: false,
     failBulk: false,
     /** Set to answer searches as a cluster with a shard missing does: 200, and only part of the documents. */
     shardDown: null as null | ((id: string) => boolean),
@@ -86,6 +88,7 @@ export function createFakeResultsStore() {
     async search(req: Record<string, any>) {
       state.searches += 1;
       if (state.failSearch) throw new Error('connect ECONNREFUSED');
+      if (state.failListing && req.aggs) throw new Error('search_phase_execution_exception');
       if (state.noIndex) return { timed_out: false, _shards: { total: 0, successful: 0, failed: 0 }, hits: { hits: [] } };
       const down = state.shardDown;
       const matched = [...docs].filter(([id, d]) => !down?.(id) && matches(id, d.source, req.query ?? {}));

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { AnalyticsSettings, AnalyticsQueryParams, ExtendedAnalyticsQueryParams } from '../../../types/analytics.js';
+import type { OutcomeRun } from '../outcomeBreakdown.js';
 
 // A person's confirmation of what a run reading proposed, written on the run's
 // result documents as `f0rtika.confirmed_*`, is counted where an EDR's own
@@ -162,6 +163,78 @@ describe('a person\'s confirmation in scoring (confirming released)', () => {
       useIndex(alerted(T0));
       const res = await createService().getDefenseScoreLatest(ALL_STAGES);
       expect([res.pairCount, res.score]).toEqual([3, 0]);
+    });
+  });
+
+  // A confirmed proposal that takes protection away. The EDR's flags stay on the documents as the EDR wrote
+  // them; the set-aside fields, on every document of the run, keep them out of every count.
+  describe('evidence a person set aside', () => {
+    const SEEN = { 'f0rtika.crowdstrike_detected': true };
+    const EDR_STOPPED = {
+      ...SEEN,
+      'f0rtika.crowdstrike_stage_detected': true,
+      'f0rtika.crowdstrike_prevented': true,
+      'f0rtika.crowdstrike_prevention_action': 'process_killed',
+      'f0rtika.crowdstrike_stage_prevented': true,
+    };
+    const NOT_PREVENTED = { 'f0rtika.confirmed_not_prevented': true };
+    const NOT_DETECTED = { ...NOT_PREVENTED, 'f0rtika.confirmed_not_detected': true };
+    /** Stages 1-2 ran (101) and the EDR's alert named the run; the EDR stopped stage 3 (999). */
+    const stopped = (aside: Record<string, unknown> = {}): Doc[] =>
+      [stage(T0, 1, 101, { ...SEEN, ...aside }), stage(T0, 2, 101, { ...SEEN, ...aside }), stage(T0, 3, 999, { ...EDR_STOPPED, ...aside })];
+    const facts = async (docs: Doc[]) => {
+      useIndex(docs);
+      const svc = createService();
+      const any = await svc.getDefenseScoreLatest(ANY_STAGE);
+      const all = await svc.getDefenseScoreLatest(ALL_STAGES);
+      const breakdown = await svc.getOutcomeBreakdown(ANY_STAGE);
+      const executions = await svc.getDefenseScore({ from: ANY_STAGE.from, to: ANY_STAGE.to });
+      const depth = await svc.getChainDepth(ANY_STAGE);
+      const errors = await svc.getErrorRate({ from: ANY_STAGE.from, to: ANY_STAGE.to });
+      return {
+        anyStage: [any.pairCount, any.score],
+        allStages: [all.pairCount, all.score],
+        breakdown: [breakdown.prevented, breakdown.detected, breakdown.silent],
+        executions: [executions.totalExecutions, executions.score, executions.detectedCount],
+        depth: [depth.chains, depth.endToEnd, depth.inconclusive, depth.buckets[2]?.blocked ?? 0],
+        errors: [errors.errorCount, errors.conclusiveCount],
+      };
+    };
+
+    it('the rules alone: the chain is Prevented at stage 3', async () => {
+      expect(await facts(stopped())).toEqual({
+        anyStage: [1, 100], allStages: [3, 33.33], breakdown: [1, 0, 0], executions: [3, 33.33, 1], depth: [1, 0, 0, 1], errors: [0, 3],
+      });
+    });
+
+    it('prevention set aside: the chain is Detected, and stage 3 is an unscored error again', async () => {
+      expect(await facts(stopped(NOT_PREVENTED))).toEqual({
+        anyStage: [1, 100], allStages: [2, 0], breakdown: [0, 1, 0], executions: [2, 0, 0], depth: [0, 0, 1, 0], errors: [1, 2],
+      });
+    });
+
+    it('a standalone result: the latest pair reads the set-aside with the flags it fetches', async () => {
+      // One document is one pair here, read through top_metrics: only the fields the reader names come back.
+      const standalone = (flags: Record<string, unknown>): Doc[] => [{
+        'routing.oid': 'org-a', 'routing.hostname': 'h1', 'routing.event_time': T0, 'f0rtika.category': 'intel-driven',
+        'f0rtika.test_uuid': LOCKBIT, 'f0rtika.test_name': LOCKBIT_NAME, 'f0rtika.techniques': ['T1486'], 'event.ERROR': 101, 'f0rtika.is_protected': false,
+        'f0rtika.crowdstrike_detected': true, 'f0rtika.crowdstrike_prevented': true, ...flags,
+      }];
+      const pair = async (flags: Record<string, unknown>) => {
+        useIndex(standalone(flags));
+        const [p] = await createService().getLatestPairs(ALL_STAGES);
+        return [p.protected, (p as OutcomeRun).edrPrevented];
+      };
+      expect(await pair({})).toEqual([true, true]);
+      expect(await pair(NOT_PREVENTED)).toEqual([true, false]);
+      expect(await pair(NOT_DETECTED)).toEqual([false, false]);
+    });
+
+    it('all evidence set aside: the chain is silent, as if no alert had matched', async () => {
+      expect(await facts(stopped(NOT_DETECTED))).toEqual(await facts(run(T0, 999)));
+      expect(await facts(stopped(NOT_DETECTED))).toEqual({
+        anyStage: [1, 0], allStages: [2, 0], breakdown: [0, 0, 1], executions: [2, 0, 0], depth: [0, 0, 1, 0], errors: [1, 2],
+      });
     });
   });
 });

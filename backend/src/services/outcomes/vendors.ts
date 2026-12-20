@@ -110,6 +110,47 @@ export function evidenceSourceKeys(): readonly EvidenceSourceKey[] {
   return confirmationAvailable() ? [...EDR_VENDOR_KEYS, CONFIRMED_SOURCE] : EDR_VENDOR_KEYS;
 }
 
+/**
+ * Evidence a person set aside (run readings: a confirmed proposal that takes
+ * protection away). The EDRs' own flags stay on the run's result documents as
+ * the EDRs wrote them; these two fields, on every document of the run, tell
+ * the rules not to count them:
+ *
+ *   confirmed_not_prevented   no source's prevention counts: an EDR's recorded
+ *                             action did not stop the test
+ *   confirmed_not_detected    no source's evidence counts at all, detection or
+ *                             prevention: the alerts are not about the run
+ *
+ * They never change what the test itself reported: a result's exit code, and
+ * so a run the test saw blocked, is out of their reach. Read only while the
+ * release lets a person confirm a proposal.
+ */
+export const NOT_PREVENTED_FIELD = 'f0rtika.confirmed_not_prevented';
+export const NOT_DETECTED_FIELD = 'f0rtika.confirmed_not_detected';
+
+export type SetAside = 'detection' | 'prevention';
+
+/** The set-aside fields a reader fetches beside the flags it reads; none while confirming is off. */
+export function setAsideFields(what: SetAside = 'prevention'): string[] {
+  if (!confirmationAvailable()) return [];
+  return what === 'detection' ? [NOT_DETECTED_FIELD] : [NOT_PREVENTED_FIELD, NOT_DETECTED_FIELD];
+}
+
+/** Whether a person set this kind of evidence aside on a document, over fields read with `flag`. */
+export function setAside(flag: (field: string) => boolean, what: SetAside): boolean {
+  return setAsideFields(what).some(flag);
+}
+
+/**
+ * A clause that asks for evidence, held to documents where a person did not
+ * set that evidence aside. With confirming off it is the clause itself.
+ */
+export function unlessSetAside<T extends QueryDslQueryContainer>(clause: T, what: SetAside): T | QueryDslQueryContainer {
+  const fields = setAsideFields(what);
+  if (fields.length === 0) return clause;
+  return { bool: { filter: [clause], must_not: fields.map((f) => ({ term: { [f]: true } })) } };
+}
+
 /** The result-doc field an enrichment pass writes, e.g. `f0rtika.crowdstrike_prevented`. */
 export function edrFlagField<K extends EvidenceSourceKey>(key: K, kind: EdrFlagKind): `f0rtika.${K}_${EdrFlagKind}` {
   return `f0rtika.${key}_${kind}`;
@@ -126,9 +167,14 @@ export function edrFlagSourceFields(kinds: readonly EdrFlagKind[] = ALL_FLAG_KIN
   return evidenceSourceKeys().flatMap((v) => kindsOf(v, kinds).map((k) => edrFlagField(v, k)));
 }
 
-/** One `<key>_detected: true` term per source: the "an EDR saw it" half of the combined score. */
-export function edrDetectedTerms(): Array<{ term: Record<string, true> }> {
-  return evidenceSourceKeys().map((v) => ({ term: { [edrFlagField(v, 'detected')]: true } }));
+/**
+ * One `<key>_detected: true` clause per source: the "an EDR saw it" half of
+ * the combined score. Each is held to documents whose evidence no person set
+ * aside (`unlessSetAside`), so a caller can put them in a `should` or a
+ * `must_not` list as before.
+ */
+export function edrDetectedTerms(): QueryDslQueryContainer[] {
+  return evidenceSourceKeys().map((v) => unlessSetAside({ term: { [edrFlagField(v, 'detected')]: true } }, 'detection'));
 }
 
 /**
@@ -143,7 +189,7 @@ export function edrDetectedTerms(): Array<{ term: Record<string, true> }> {
  * the score. Chain-level verdicts keep `edrDetectedTerms()`.
  */
 export function edrOwnDetectedClause(): QueryDslQueryContainer {
-  return {
+  return unlessSetAside({
     bool: {
       should: evidenceSourceKeys().flatMap((v) => [
         { term: { [edrFlagField(v, 'stage_detected')]: true } },
@@ -156,25 +202,37 @@ export function edrOwnDetectedClause(): QueryDslQueryContainer {
       ]),
       minimum_should_match: 1,
     },
-  };
+  }, 'detection');
 }
 
 /** The `_source` / top_metrics fields `hasOwnEdrDetection` reads. */
 export function edrOwnDetectionFields(): string[] {
-  return ['f0rtika.is_bundle_control', ...edrFlagSourceFields(['detected', 'stage_detected'])];
+  return ['f0rtika.is_bundle_control', ...edrFlagSourceFields(['detected', 'stage_detected']), ...setAsideFields('detection')];
 }
 
 /** `edrOwnDetectedClause` evaluated in code, over fields read with `flag` (e.g. top_metrics values). */
 export function hasOwnEdrDetection(flag: (field: string) => boolean): boolean {
+  if (setAside(flag, 'detection')) return false;
   const bundleControl = flag('f0rtika.is_bundle_control');
   return evidenceSourceKeys().some((v) =>
     flag(edrFlagField(v, 'stage_detected'))
     || (!bundleControl && flag(edrFlagField(v, 'detected'))));
 }
 
-/** One `<key>_prevented: true` term per source: an EDR stopped it itself (see classifyPairOutcome). */
-export function edrPreventedTerms(): Array<{ term: Record<string, true> }> {
-  return evidenceSourceKeys().map((v) => ({ term: { [edrFlagField(v, 'prevented')]: true } }));
+/** One `<key>_prevented: true` clause per source: an EDR stopped it itself (see classifyPairOutcome). Held as `edrDetectedTerms` is. */
+export function edrPreventedTerms(): QueryDslQueryContainer[] {
+  return evidenceSourceKeys().map((v) => unlessSetAside({ term: { [edrFlagField(v, 'prevented')]: true } }, 'prevention'));
+}
+
+/** The `_source` / top_metrics fields `hasEdrPrevention` reads. */
+export function edrPreventionFields(): string[] {
+  return [...edrFlagSourceFields(['prevented']), ...setAsideFields('prevention')];
+}
+
+/** `edrPreventedTerms` evaluated in code, over fields read with `flag`: some source's run-wide prevention counts. */
+export function hasEdrPrevention(flag: (field: string) => boolean): boolean {
+  if (setAside(flag, 'prevention')) return false;
+  return evidenceSourceKeys().some((v) => flag(edrFlagField(v, 'prevented')));
 }
 
 /**
@@ -184,10 +242,18 @@ export function edrPreventedTerms(): Array<{ term: Record<string, true> }> {
  */
 export type EdrResultFlags =
   { [K in EvidenceSourceKey as `${K}_detected` | `${K}_stage_detected` | `${K}_prevented` | `${K}_stage_prevented`]?: boolean }
-  & { [K in EdrVendorKey as `${K}_prevention_action`]?: string };
+  & { [K in EdrVendorKey as `${K}_prevention_action`]?: string }
+  // Evidence a person set aside: sent only where true, and only while the release counts a confirmation.
+  & { confirmed_not_prevented?: true; confirmed_not_detected?: true };
 
-/** Bundle-group rollups of the evidence flags (API field names, e.g. `crowdstrikePrevented`). */
-export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean };
+/**
+ * Bundle-group rollups of the evidence flags (API field names, e.g.
+ * `crowdstrikePrevented`), as the rules count them: a source's rollup is false
+ * where a person set its evidence aside, and `confirmedNotPrevented` /
+ * `confirmedNotDetected` then say so.
+ */
+export type EdrGroupRollup = { [K in EvidenceSourceKey as `${K}Detected` | `${K}Prevented`]?: boolean }
+  & { confirmedNotPrevented?: true; confirmedNotDetected?: true };
 
 /** Compile-time type equality, for lists that can't import the registry (see vendor-assertions.ts). */
 export type Equal<A, B> =

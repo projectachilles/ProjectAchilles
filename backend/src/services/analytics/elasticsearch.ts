@@ -31,11 +31,13 @@ import {
   EDR_VENDOR_KEYS,
   edrDetectedTerms,
   edrFlagField,
-  edrFlagSourceFields,
   edrOwnDetectedClause,
   edrOwnDetectionFields,
   edrPreventedTerms,
+  edrPreventionFields,
+  hasEdrPrevention,
   hasOwnEdrDetection,
+  setAsideFields,
   CONFIRMED_SOURCE,
 } from '../outcomes/vendors.js';
 import type { EdrResultFlags } from '../outcomes/vendors.js';
@@ -1513,7 +1515,7 @@ export class ElasticsearchService {
       'routing.event_time',
       'f0rtika.is_protected',
       ...edrOwnDetectionFields(),
-      ...edrFlagSourceFields(['prevented']),
+      ...edrPreventionFields(),
       'event.ERROR',
       'f0rtika.error_name',
     ].map(field => ({ field }));
@@ -1535,7 +1537,7 @@ export class ElasticsearchService {
         // alert that named a sibling stage (edrOwnDetectedClause).
         protected: isProtected || hasOwnEdrDetection((f) => esBool(m[f])),
         strictProtected: isProtected,
-        edrPrevented: edrFlagSourceFields(['prevented']).some((f) => esBool(m[f])),
+        edrPrevented: hasEdrPrevention((f) => esBool(m[f])),
         errorCodes: codes,
         errorNames: errorNamesFor(codes, typeof m['f0rtika.error_name'] === 'string' ? [m['f0rtika.error_name']] : []),
         hostname,
@@ -4804,6 +4806,10 @@ function vendorFlagsOf(source: unknown): EdrResultFlags {
   if (confirmationAvailable()) {
     for (const kind of ['detected', 'stage_detected', 'prevented', 'stage_prevented'] as const) {
       if (getField(source, edrFlagField(CONFIRMED_SOURCE, kind)) === true) out[`${CONFIRMED_SOURCE}_${kind}`] = true;
+    }
+    // Evidence a person set aside: the EDRs' own flags above stay as the EDRs wrote them.
+    for (const field of setAsideFields()) {
+      if (getField(source, field) === true) out[field.slice('f0rtika.'.length)] = true;
     }
   }
   return out as EdrResultFlags;

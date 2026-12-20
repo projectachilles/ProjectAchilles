@@ -11,6 +11,16 @@
 //   confirmed_detected / confirmed_prevented               the run's (a standalone test's own)
 //   confirmed_override_id                                  which override wrote them, on every document of the run
 //
+// A confirmed proposal that takes protection away writes the other way: it
+// adds no evidence, it sets evidence aside (the meaning is in vendors.ts):
+//
+//   confirmed_not_prevented                                no source's prevention counts on the run
+//   confirmed_not_detected                                 no source's evidence counts on the run at all
+//
+// The EDRs' own flags stay as the EDRs wrote them, and what the test itself
+// reported is never set aside: no field here makes a result that exited 126
+// read as anything else.
+//
 // This module is pure: it decides the fields from the override and the
 // documents' exit codes, and writes nothing. The plan (`projectOverride`) is
 // used only while the release lets a person confirm a proposal; the readings
@@ -18,9 +28,12 @@
 // whatever is switched off.
 
 /** The kinds of confirmed proposal the readers honour. A kind not listed cannot be confirmed. */
-export const HONOURED_KINDS: readonly string[] = ['stopped_by_control', 'alert_detected'];
+export const HONOURED_KINDS: readonly string[] = ['stopped_by_control', 'alert_detected', 'weaker'];
 
-export const CONFIRMED_FLAG_FIELDS = ['confirmed_detected', 'confirmed_stage_detected', 'confirmed_prevented', 'confirmed_stage_prevented'] as const;
+export const CONFIRMED_FLAG_FIELDS = [
+  'confirmed_detected', 'confirmed_stage_detected', 'confirmed_prevented', 'confirmed_stage_prevented',
+  'confirmed_not_prevented', 'confirmed_not_detected',
+] as const;
 export const CONFIRMED_ID_FIELD = 'confirmed_override_id';
 export const CONFIRMED_FIELDS = [...CONFIRMED_FLAG_FIELDS, CONFIRMED_ID_FIELD] as const;
 export type ConfirmedField = (typeof CONFIRMED_FIELDS)[number];
@@ -31,6 +44,8 @@ export const CONFIRMED_FIELD_MAPPINGS: Record<ConfirmedField, { type: 'boolean' 
   confirmed_stage_detected: { type: 'boolean' },
   confirmed_prevented: { type: 'boolean' },
   confirmed_stage_prevented: { type: 'boolean' },
+  confirmed_not_prevented: { type: 'boolean' },
+  confirmed_not_detected: { type: 'boolean' },
   confirmed_override_id: { type: 'long' },
 };
 
@@ -43,6 +58,8 @@ export const CLEARED: ConfirmedValues = {
   confirmed_stage_detected: null,
   confirmed_prevented: null,
   confirmed_stage_prevented: null,
+  confirmed_not_prevented: null,
+  confirmed_not_detected: null,
   confirmed_override_id: null,
 };
 
@@ -53,6 +70,27 @@ export interface ProjectedOverride {
   stage: number;
   /** The stage's control id in the run's result, for a stage override. */
   control_id: string | null;
+  /** The verdict the override starts from and the one it gives. A lowering is written by these. */
+  from_state: string;
+  to_state: string;
+}
+
+/** Why a lowering that questions the test's own result is refused, wherever it is asked. */
+export const NOT_THE_TESTS_OWN_RESULT = 'A confirmation can set an EDR\'s evidence aside, never what the test itself reported: this run reads as it does by its own exit codes';
+
+/**
+ * What a confirmed `weaker` proposal sets aside, by the verdict it gives, or
+ * why it sets nothing aside. To Detected: the prevention only. To Unprotected
+ * or to no verdict: all of the EDRs' evidence, after which the exit codes
+ * alone decide which of the two the run reads as (the confirmation's live
+ * check holds that to what was proposed). From Protected: nothing, because
+ * that verdict is the test's own exit code and not evidence.
+ */
+export function setAsideOf(from: string, to: string): { ok: true; fields: Pick<ConfirmedValues, 'confirmed_not_prevented' | 'confirmed_not_detected'> } | { ok: false; why: string } {
+  if (from !== 'prevented' && from !== 'detected') return { ok: false, why: NOT_THE_TESTS_OWN_RESULT };
+  if (to === 'detected' && from === 'prevented') return { ok: true, fields: { confirmed_not_prevented: true, confirmed_not_detected: null } };
+  if (to === 'unprotected' || to === 'none') return { ok: true, fields: { confirmed_not_prevented: true, confirmed_not_detected: true } };
+  return { ok: false, why: `no reader takes a run from "${from}" to "${to}"` };
 }
 
 /** One result document of the run, as far as the projection reads it. */
@@ -95,6 +133,13 @@ export function projectOverride(
     return { ok: true, writes: new Map(docs.map((d) => [d.id, { ...mark, confirmed_detected: true }])) };
   }
 
+  if (o.kind === 'weaker') {
+    // Evidence set aside: on every document of the run, because the rules read each document by itself.
+    const aside = setAsideOf(o.from_state, o.to_state);
+    if (!aside.ok) return { ok: false, why: aside.why };
+    return { ok: true, writes: new Map(docs.map((d) => [d.id, { ...mark, ...aside.fields }])) };
+  }
+
   // stopped_by_control: the stage's own document, or a standalone test's one document.
   const standalone = docs.length === 1 && docs[0].controlId === null;
   const target = o.stage === 0
@@ -105,7 +150,7 @@ export function projectOverride(
   return {
     ok: true,
     writes: new Map(docs.map((d) => [d.id, d.id === target.id
-      ? { confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true, confirmed_override_id: o.id }
+      ? { ...mark, confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true }
       : mark])),
   };
 }

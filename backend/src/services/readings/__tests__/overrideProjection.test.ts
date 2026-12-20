@@ -41,6 +41,8 @@ vi.mock('../../agent/database.js', async (importOriginal) => ({
 const { createTestDatabase } = await import('../../../__tests__/helpers/db.js');
 const fields = await import('../confirmedFields.js');
 const writer = await import('../overrideProjection.js');
+const shownTexts = await import('../evidenceShown.js');
+const { evidenceShown } = shownTexts;
 const store = await import('../store.js');
 const { ingestResult, resetClient } = await import('../../agent/results.service.js');
 const { collectReadingInput, liveSources } = await import('../collector.js');
@@ -99,8 +101,8 @@ beforeEach(() => {
 });
 
 describe('which fields an override puts on which document', () => {
-  const plan = (kind: string, stage: number, controlId: string | null, docs: RunDoc[]) => {
-    const p = fields.projectOverride({ id: 7, kind, stage, control_id: controlId }, docs);
+  const plan = (kind: string, stage: number, controlId: string | null, docs: RunDoc[], from = 'detected', to = 'prevented') => {
+    const p = fields.projectOverride({ id: 7, kind, stage, control_id: controlId, from_state: from, to_state: to }, docs);
     return p.ok ? Object.fromEntries([...p.writes].map(([id, v]) => [id, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null))])) : p.why;
   };
 
@@ -134,14 +136,45 @@ describe('which fields an override puts on which document', () => {
     expect(plan('stopped_by_control', 2, null, STAGED)).toBe(none);
     expect(plan('stopped_by_control', 0, null, STAGED)).toBe(none);
     expect(plan('alert_detected', 0, null, [])).toBe('the run has no result document');
-    expect(plan('weaker', 0, null, STAGED)).toBe('no reader honours a confirmed "weaker" proposal');
-    expect(fields.HONOURED_KINDS).toEqual(['stopped_by_control', 'alert_detected']);
+    expect(plan('made_up', 0, null, STAGED)).toBe('no reader honours a confirmed "made_up" proposal');
+    expect(fields.HONOURED_KINDS).toEqual(['stopped_by_control', 'alert_detected', 'weaker']);
+  });
+
+  it('a lowering: sets evidence aside on every document of the run, and adds none', () => {
+    const NOT_PREVENTED = { confirmed_not_prevented: true, confirmed_override_id: 7 };
+    const NOT_DETECTED = { confirmed_not_prevented: true, confirmed_not_detected: true, confirmed_override_id: 7 };
+    // An EDR's action did not stop it: the alert still counts.
+    expect(plan('weaker', 0, null, STAGED, 'prevented', 'detected')).toEqual({ 't1::S1': NOT_PREVENTED, 't1::S2': NOT_PREVENTED });
+    // The alerts are not about the run: nothing of the EDRs counts, and the exit codes decide what is left.
+    for (const [from, to] of [['prevented', 'unprotected'], ['detected', 'unprotected'], ['prevented', 'none'], ['detected', 'none']]) {
+      expect(plan('weaker', 0, null, STAGED, from, to)).toEqual({ 't1::S1': NOT_DETECTED, 't1::S2': NOT_DETECTED });
+    }
+    expect(plan('weaker', 0, null, SINGLE, 'prevented', 'none')).toEqual({ t2: NOT_DETECTED });
+    // Named for a stage or for the run, it is the run's evidence that is set aside.
+    expect(plan('weaker', 2, 'S2', STAGED, 'prevented', 'detected')).toEqual({ 't1::S1': NOT_PREVENTED, 't1::S2': NOT_PREVENTED });
+  });
+
+  it('a lowering never questions what the test itself reported', () => {
+    // Protected is the test's own exit code, and Unprotected and no verdict hold no evidence to set aside.
+    for (const from of ['protected', 'unprotected', 'none']) {
+      for (const to of ['detected', 'unprotected', 'none']) expect(plan('weaker', 0, null, STAGED, from, to)).toBe(fields.NOT_THE_TESTS_OWN_RESULT);
+    }
+    expect(fields.NOT_THE_TESTS_OWN_RESULT).toMatch(/never what the test itself reported/);
+    // Not a lowering at all.
+    expect(plan('weaker', 0, null, STAGED, 'detected', 'detected')).toBe('no reader takes a run from "detected" to "detected"');
+    expect(plan('weaker', 0, null, STAGED, 'detected', 'prevented')).toBe('no reader takes a run from "detected" to "prevented"');
+    expect(plan('weaker', 0, null, STAGED, 'prevented', 'protected')).toBe('no reader takes a run from "prevented" to "protected"');
   });
 
   it('names the fields the rules read: the writer and the evidence source list agree', async () => {
     const vendors = await import('../../outcomes/vendors.js');
-    const read = vendors.edrFlagSourceFields().filter((f) => f.startsWith('f0rtika.confirmed_'));
+    const read = [...vendors.edrFlagSourceFields().filter((f) => f.startsWith('f0rtika.confirmed_')), ...vendors.setAsideFields()];
     expect(read).toEqual(fields.CONFIRMED_FLAG_FIELDS.map((f) => `f0rtika.${f}`));
+    // Everything a confirmation writes is under the one prefix that is taken off before a run is read again or judged by the rules alone.
+    expect(Object.keys(fields.CLEARED).every((f) => f.startsWith('confirmed_'))).toBe(true);
+    expect(Object.keys(fields.CLEARED)).toEqual(Object.keys(fields.CONFIRMED_FIELD_MAPPINGS));
+    expect(fields.withoutConfirmation({ f0rtika: { defender_detected: true, confirmed_not_prevented: true, confirmed_not_detected: true, confirmed_override_id: 7 } }))
+      .toEqual({ f0rtika: { defender_detected: true } });
     expect(Object.keys(fields.CONFIRMED_FIELD_MAPPINGS)).toEqual([...fields.CONFIRMED_FLAG_FIELDS, 'confirmed_override_id']);
     const { RESULTS_INDEX_MAPPING } = await import('../../analytics/index-management.service.js');
     expect(RESULTS_INDEX_MAPPING.mappings.properties.f0rtika.properties).toMatchObject(fields.CONFIRMED_FIELD_MAPPINGS);
@@ -159,9 +192,12 @@ describe('which fields an override puts on which document', () => {
 
 describe('the check before a confirmation', () => {
   const STOP = { kind: 'stopped_by_control', stage: 2, from: 'detected', to: 'prevented' } as const;
-  const check = async (t: Task, proposal: Parameters<typeof writer.liveCheck>[2], controlId: string | null) => {
+  /** `shown`: the reading's own list of what the EDRs had reported; by default, what is on the documents now. */
+  const check = async (t: Task, proposal: Parameters<typeof writer.liveCheck>[2], controlId: string | null, shown?: string | null) => {
     const live = await writer.readLiveRun(t);
-    return live.ok ? writer.liveCheck(t, 'intel-driven', proposal, controlId, live.run) : live;
+    if (!live.ok) return live;
+    const list = shown === undefined ? evidenceShown(Object.fromEntries(live.run.sources)) : shown;
+    return writer.liveCheck(t, 'intel-driven', proposal, controlId, live.run, list);
   };
 
   it('passes when the rules alone give the starting verdict and, with the fields, the proposed one', async () => {
@@ -172,6 +208,95 @@ describe('the check before a confirmation', () => {
     es.put('t2', 101, { category: 'intel-driven' });
     expect(await check(singleTask(101), { kind: 'alert_detected', stage: 0, from: 'unprotected', to: 'detected' }, null))
       .toEqual({ ok: true, docs: [{ id: 't2', controlId: null, exitCode: 101 }] });
+  });
+
+  describe('a lowering', () => {
+    const EDR_STOPPED_STAGE = { defender_detected: true, defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' };
+    const stopped = () => {
+      es.put('t1::S1', 101, { is_bundle_control: true, category: 'intel-driven', defender_detected: true });
+      es.put('t1::S2', 999, { is_bundle_control: true, category: 'intel-driven', ...EDR_STOPPED_STAGE });
+    };
+    const weaker = (from: string, to: string) => ({ kind: 'weaker', stage: 0, from, to }) as Parameters<typeof writer.liveCheck>[2];
+
+    it('passes when setting the evidence aside gives the proposed verdict, and keeps what the person was shown', async () => {
+      stopped();
+      const shown = [
+        { ...STAGED[0], evidence: ['defender_detected'] },
+        { ...STAGED[1], evidence: ['defender_detected', 'defender_stage_detected', 'defender_stage_prevented', 'defender_prevention_action=blocked'] },
+      ];
+      expect(await check(stagedTask(), weaker('prevented', 'detected'), null)).toEqual({ ok: true, docs: shown });
+      expect(await check(stagedTask(), weaker('prevented', 'unprotected'), null)).toEqual({ ok: true, docs: shown });
+      // An alert only.
+      fileStaged({ defender_detected: true });
+      expect((await check(stagedTask(), weaker('detected', 'unprotected'), null)).ok).toBe(true);
+      // A standalone test an EDR stopped: with nothing of the EDR counted it has no verdict.
+      es.put('t2', 999, { category: 'intel-driven', defender_detected: true, defender_prevented: true, defender_prevention_action: 'blocked' });
+      expect(await check(singleTask(), weaker('prevented', 'none'), null))
+        .toEqual({ ok: true, docs: [{ ...SINGLE[0], evidence: ['defender_detected', 'defender_prevented', 'defender_prevention_action=blocked'] }] });
+      // A raising override keeps no such list.
+      fileStaged({ defender_detected: true });
+      expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: true, docs: STAGED });
+    });
+
+    it('covers what the reading was made on: refused when the documents carry more, or the reading kept no list', async () => {
+      stopped();
+      const lower = weaker('prevented', 'detected');
+      const atReading = evidenceShown({
+        't1::S1': { f0rtika: { defender_detected: true } },
+        't1::S2': { f0rtika: EDR_STOPPED_STAGE },
+      });
+      expect((await check(stagedTask(), lower, null, atReading)).ok).toBe(true);
+      // A second EDR alerted after the reading: nobody was shown it, and the run still reads Prevented.
+      es.put('t1::S1', 101, { ...es.fields('t1::S1'), crowdstrike_detected: true });
+      expect(await check(stagedTask(), lower, null, atReading)).toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // The same EDR, another action.
+      stopped();
+      es.put('t1::S2', 999, { ...es.fields('t1::S2'), defender_prevention_action: 'quarantined' });
+      expect(await check(stagedTask(), lower, null, atReading)).toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // A document the reading never saw was shown with nothing on it.
+      stopped();
+      expect(await check(stagedTask(), lower, null, evidenceShown({ 't1::S2': { f0rtika: EDR_STOPPED_STAGE } })))
+        .toEqual({ ok: false, why: shownTexts.EVIDENCE_SINCE_READING });
+      // A reading from before the list was kept, made without the EDR's side, or with a damaged list.
+      for (const none of [null, '', 'not json', '[]', '{"t1::S1":"defender_detected"}']) {
+        expect(await check(stagedTask(), lower, null, none)).toEqual({ ok: false, why: shownTexts.NO_EVIDENCE_LIST });
+      }
+      // Less on the documents than at the reading is no new evidence, and the override keeps the reading's list.
+      es.put('t1::S1', 101, { is_bundle_control: true, category: 'intel-driven' });
+      const less = await check(stagedTask(), lower, null, atReading);
+      expect(less).toMatchObject({ ok: true, docs: [{ id: 't1::S1', evidence: ['defender_detected'] }, { id: 't1::S2' }] });
+      // A proposal that adds evidence needs no list.
+      fileStaged({ defender_detected: true });
+      expect((await check(stagedTask(), STOP, 'S2', null)).ok).toBe(true);
+    });
+
+    it('refuses a verdict the exit codes do not give once the evidence is set aside', async () => {
+      stopped();
+      // Stage 1 ran to the end, so with no evidence the run is Unprotected, never "no verdict".
+      expect(await check(stagedTask(), weaker('prevented', 'none'), null))
+        .toEqual({ ok: false, why: 'Confirming this proposal would make the run read as "unprotected", not as "none" as it proposes' });
+      es.put('t2', 999, { category: 'intel-driven', defender_detected: true, defender_prevented: true });
+      expect(await check(singleTask(), weaker('prevented', 'unprotected'), null))
+        .toEqual({ ok: false, why: 'Confirming this proposal would make the run read as "none", not as "unprotected" as it proposes' });
+      // Only an alert: there is no prevention to set aside, and the run stays Detected.
+      fileStaged({ defender_detected: true });
+      expect((await check(stagedTask(), weaker('detected', 'detected'), null) as { why: string }).why).toMatch(/^This proposal cannot be confirmed: no reader takes a run/);
+    });
+
+    it('refuses a run the test itself saw blocked: there is no evidence to set aside', async () => {
+      es.put('t1::S1', 126, { is_bundle_control: true, category: 'intel-driven', is_protected: true });
+      es.put('t1::S2', 999, { is_bundle_control: true, category: 'intel-driven', ...EDR_STOPPED_STAGE });
+      const blocked = task('t1', result({ exit_code: 126, bundle_results: bundle([['S1', 126], ['S2', 999]]) }));
+      expect(await check(blocked, weaker('protected', 'none'), null))
+        .toEqual({ ok: false, why: `This proposal cannot be confirmed: ${fields.NOT_THE_TESTS_OWN_RESULT}` });
+    });
+
+    it('starts from the rules alone: an earlier lowering left on the documents counts for nothing', async () => {
+      stopped();
+      for (const id of ['t1::S1', 't1::S2']) es.put(id, id.endsWith('S1') ? 101 : 999, { ...es.fields(id), confirmed_not_prevented: true, confirmed_not_detected: true, confirmed_override_id: 3 });
+      expect((await check(stagedTask(), weaker('prevented', 'detected'), null)).ok).toBe(true);
+      expect((await check(stagedTask(), weaker('unprotected', 'none'), null) as { why: string }).why).toMatch(/^The run reads as "prevented" now/);
+    });
   });
 
   it('refuses when the run reads otherwise now than when the reading was made', async () => {
@@ -709,5 +834,164 @@ describe('the next reading of a confirmed run', () => {
     expect(read.docs.get('t2')).toEqual({ event: { ERROR: 999 }, f0rtika: { category: 'intel-driven' } });
     const input = await collectReadingInput(singleTask(), { docs: liveSources.docs, alerts: async () => ({ status: 'ok', alerts: [], tenantIds: [] }) });
     expect(JSON.stringify(input)).not.toContain('confirmed_');
+  });
+});
+
+describe('a lowering on its documents', () => {
+  const EDR_STOPPED_STAGE = { defender_detected: true, defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' };
+  const SHOWN = [
+    { ...STAGED[0], evidence: ['defender_detected'] },
+    { ...STAGED[1], evidence: ['defender_detected', 'defender_stage_detected', 'defender_stage_prevented', 'defender_prevention_action=blocked'] },
+  ];
+  const file = (first: Record<string, unknown> = { defender_detected: true }, second: Record<string, unknown> = EDR_STOPPED_STAGE) => {
+    es.put('t1::S1', 101, { is_bundle_control: true, category: 'intel-driven', ...first });
+    es.put('t1::S2', 999, { is_bundle_control: true, category: 'intel-driven', ...second });
+  };
+  /** A confirmed lowering, as the route leaves it. */
+  const lowered = (to: string, docs: unknown[] = SHOWN, confirmedAt = new Date().toISOString()) => store.insertOverride({
+    task_id: 't1', org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'prevented', to_state: to as never,
+    reason: 'The action was Achilles\' own.', test: 'Tunnel', host: 'WS-014', snapshot: '{}', confirmed_by: 'user_ana', confirmed_by_name: 'Ana',
+    confirmed_at: confirmedAt, projection_docs: JSON.stringify(docs),
+  });
+  const NOT_PREVENTED = (id: number) => ({ confirmed_not_prevented: true, confirmed_override_id: id });
+  const later = (ms: number) => new Date(Date.now() + ms);
+
+  it('writes the set-aside fields on every document and leaves the EDR\'s flags as they are', async () => {
+    file();
+    const id = lowered('detected');
+    expect(await writer.applyProjection(id)).toBe('applied');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([NOT_PREVENTED(id), NOT_PREVENTED(id)]);
+    expect(es.fields('t1::S2')).toMatchObject(EDR_STOPPED_STAGE);
+    // Revoked, and the run confirmed again, this time as not about the run at all.
+    revoke(id);
+    await writer.clearProjection(id);
+    const all = lowered('unprotected');
+    expect(await writer.applyProjection(all)).toBe('applied');
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_not_prevented: true, confirmed_not_detected: true, confirmed_override_id: all });
+  });
+
+  it('is not written when an EDR reported more than the person was shown', async () => {
+    // A second EDR's alert arrived between the confirmation and the write.
+    file({ defender_detected: true, crowdstrike_detected: true });
+    const id = lowered('detected');
+    expect(await writer.applyProjection(id)).toBe('stale');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    expect(store.overridesInEffect([id])).toEqual(new Set());
+  });
+
+  it('is not written when its row does not say what the person was shown', async () => {
+    file();
+    const id = lowered('detected', STAGED);
+    expect(await writer.applyProjection(id)).toBe('stale');
+    expect(es.confirmed('t1::S2')).toEqual({});
+  });
+
+  it('goes stale, and comes off at once, when an EDR adds evidence later', async () => {
+    file();
+    const id = lowered('detected');
+    await writer.applyProjection(id);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    expect(stateOf(id)).toBe('applied');
+    // The enrichment pass finds the action on another stage too: evidence nobody was shown.
+    es.put('t1::S1', 101, { ...es.fields('t1::S1'), defender_stage_detected: true });
+    // A lowering is looked at again within the half hour, not after six.
+    const soon = later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000);
+    // The sweep cannot run this pass (it stops at the first failure, and pages through every override):
+    // the fields still come off, because they hide the new evidence with the old.
+    es.state.failListing = true;
+    const pass = await writer.reconcileOverrideProjections(soon);
+    es.state.failListing = false;
+    expect(pass).toMatchObject({ stale: 1, rewritten: 0, swept: 2, failed: 1 });
+    expect(stateOf(id)).toBe('stale');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    expect(es.fields('t1::S1')).toMatchObject({ defender_detected: true, defender_stage_detected: true });
+  });
+
+  it('keeps a lowering to be looked at while its fields cannot be taken off', async () => {
+    file();
+    const id = lowered('detected');
+    await writer.applyProjection(id);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    es.put('t1::S1', 101, { ...es.fields('t1::S1'), confirmed_not_prevented: true, confirmed_override_id: id, defender_stage_detected: true });
+    // The store takes no writes: stale now, the override would be in no queue, with its fields still hiding the new evidence.
+    es.state.failBulk = true;
+    const soon = later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000);
+    expect(await writer.reconcileOverrideProjections(soon)).toMatchObject({ stale: 0 });
+    expect(stateOf(id)).toBe('applied');
+    expect(es.confirmed('t1::S1')).toMatchObject({ confirmed_not_prevented: true });
+    es.state.failBulk = false;
+    // The next pass does it again, however soon it comes.
+    expect(await writer.reconcileOverrideProjections(new Date(soon.getTime() + 5 * 60 * 1000))).toMatchObject({ stale: 1 });
+    expect([stateOf(id), es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual(['stale', {}, {}]);
+  });
+
+  it('a changed prevention action is new evidence too', async () => {
+    file();
+    const id = lowered('detected');
+    await writer.applyProjection(id);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    es.put('t1::S2', 999, { ...es.fields('t1::S2'), defender_prevention_action: 'quarantined' });
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000));
+    expect(stateOf(id)).toBe('stale');
+  });
+
+  it('stays in effect with less evidence than was shown: an ingestion drops the flags until they are found again', async () => {
+    file();
+    const id = lowered('detected');
+    await writer.applyProjection(id);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    es.put('t1::S2', 999, { is_bundle_control: true, category: 'intel-driven', ...NOT_PREVENTED(id) });
+    expect(await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000))).toMatchObject({ stale: 0 });
+    expect(stateOf(id)).toBe('applied');
+    expect(es.confirmed('t1::S2')).toEqual(NOT_PREVENTED(id));
+  });
+
+  it('is looked at often only in its first days, and a raising override never is', async () => {
+    file();
+    const old = lowered('detected', SHOWN, new Date(Date.now() - writer.VERIFY_LOWERING_FOR_MS - 60_000).toISOString());
+    await writer.applyProjection(old);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000));
+    es.put('t1::S1', 101, { ...es.fields('t1::S1'), defender_stage_detected: true });
+    const soon = later(writer.VERIFY_AFTER_MS + writer.VERIFY_LOWERING_AGAIN_MS + 2000);
+    expect(await writer.reconcileOverrideProjections(soon)).toMatchObject({ stale: 0 });
+    expect(stateOf(old)).toBe('applied');
+    // The six-hourly look still finds it.
+    expect(await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + writer.VERIFY_AGAIN_MS + 2000))).toMatchObject({ stale: 1 });
+
+    es.put('t2', 999, { category: 'intel-driven' });
+    const raised = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(raised);
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + writer.VERIFY_AGAIN_MS + 4000));
+    const searches = es.state.searches;
+    es.put('t2', 999, { ...es.fields('t2'), defender_detected: true });
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + writer.VERIFY_AGAIN_MS + writer.VERIFY_LOWERING_AGAIN_MS + 8000));
+    expect(stateOf(raised)).toBe('applied');
+    // Evidence beside a raising override is no reason to drop it either, when its turn comes.
+    await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 2 * writer.VERIFY_AGAIN_MS + 9000));
+    expect(stateOf(raised)).toBe('applied');
+    expect(es.state.searches).toBeGreaterThan(searches);
+  });
+
+  it('is put back with the same result at ingestion, and a reading never sees it', async () => {
+    const t = stagedTask();
+    await ingestResult(t, t.result!);
+    const id = lowered('detected', [{ ...STAGED[0], evidence: [] }, { ...STAGED[1], evidence: [] }]);
+    await writer.applyProjection(id);
+    await ingestResult(t, t.result!);
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([NOT_PREVENTED(id), NOT_PREVENTED(id)]);
+    const read = await liveSources.docs(['t1::S1', 't1::S2']);
+    expect(read.status).toBe('ok');
+    expect(read.docs.size).toBe(2);
+    expect(JSON.stringify([...read.docs.values()])).not.toContain('confirmed_');
+  });
+
+  it('comes off when it is revoked', async () => {
+    file();
+    const id = lowered('unprotected');
+    await writer.applyProjection(id);
+    revoke(id);
+    expect(await writer.clearProjection(id)).toBe('removed');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    expect(es.fields('t1::S2')).toMatchObject(EDR_STOPPED_STAGE);
   });
 });

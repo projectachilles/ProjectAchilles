@@ -599,6 +599,7 @@ export function initializeTables(database: Database.Database): void {
       checked TEXT,
       pack TEXT NOT NULL,
       names TEXT NOT NULL,
+      evidence TEXT,
       input_tokens INTEGER NOT NULL DEFAULT 0,
       output_tokens INTEGER NOT NULL DEFAULT 0,
       cache_read_tokens INTEGER NOT NULL DEFAULT 0,
@@ -621,6 +622,7 @@ export function initializeTables(database: Database.Database): void {
       pending_identity TEXT,
       pending_pack TEXT,
       pending_names TEXT,
+      pending_evidence TEXT,
       pending_rule_state TEXT,
       pending_model TEXT,
       submitted_at TEXT
@@ -686,6 +688,15 @@ export function initializeTables(database: Database.Database): void {
   for (const column of ['projection_state', 'projection_docs', 'projection_at', 'projection_verified_at']) {
     if (!overrideCols.has(column)) addColumn(database, `ALTER TABLE run_verdict_overrides ADD COLUMN ${column} TEXT DEFAULT NULL`);
   }
+
+  // Migration: what the EDRs had reported on a run's result documents when a
+  // reading was made (readings/evidenceShown.ts). A confirmed proposal that
+  // takes protection away covers that list and no more; a reading without it
+  // cannot be confirmed that way.
+  const readingCols = new Set((database.prepare('PRAGMA table_info(run_readings)').all() as Array<{ name: string }>).map((c) => c.name));
+  if (!readingCols.has('evidence')) addColumn(database, 'ALTER TABLE run_readings ADD COLUMN evidence TEXT DEFAULT NULL');
+  const queueCols = new Set((database.prepare('PRAGMA table_info(run_reading_queue)').all() as Array<{ name: string }>).map((c) => c.name));
+  if (!queueCols.has('pending_evidence')) addColumn(database, 'ALTER TABLE run_reading_queue ADD COLUMN pending_evidence TEXT DEFAULT NULL');
 
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.
   // Must run after the CREATE TABLE IF NOT EXISTS api_keys above — on a fresh

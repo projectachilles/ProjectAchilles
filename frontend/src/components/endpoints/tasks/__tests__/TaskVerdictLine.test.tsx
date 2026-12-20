@@ -53,6 +53,18 @@ beforeEach(() => {
 });
 
 describe('what it shows', () => {
+  it('marks a verdict a person lowered by setting an EDR\'s evidence aside', async () => {
+    getTaskVerdict.mockResolvedValue(verdict({
+      state: 'unprotected', confirmed: 'not_detected',
+      reason: 'Ran without being blocked (exit 101). EDR alerts were matched to this run; a person confirmed from the run\'s reading that they are not evidence of it, and they are not counted.',
+    }));
+    show(task({ id: 'task-lowered' }));
+    expect(await screen.findByTestId('task-verdict-confirmed')).toHaveTextContent('confirmed by a person');
+    expect(screen.getByText('Unprotected')).toBeInTheDocument();
+    expect(screen.getByText('Verdict').getAttribute('title')).toContain('A person confirmed this from the run\'s reading');
+    expect(screen.getByText(/they are not evidence of it/)).toBeInTheDocument();
+  });
+
   it('marks a verdict that rests on a person\'s confirmation, and no other', async () => {
     getTaskVerdict.mockResolvedValue(verdict({ state: 'prevented', reason: 'Stopped by a control during stage 2 (S2): confirmed by a person from the run\'s reading, not by the rules.', confirmed: 'prevented' }));
     const first = show(task());

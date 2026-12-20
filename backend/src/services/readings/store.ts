@@ -43,6 +43,8 @@ export interface ReadingRow {
   pack: string;
   /** Stand-in to real name, as JSON. Stays on the install. */
   names: string;
+  /** What the EDRs had reported on each result document when the pack was built (`evidenceShown`); null on a reading made before this was kept, or without the EDR's side. */
+  evidence: string | null;
   input_tokens: number;
   output_tokens: number;
   cache_read_tokens: number;
@@ -66,6 +68,7 @@ export interface QueueRow {
   pending_identity: string | null;
   pending_pack: string | null;
   pending_names: string | null;
+  pending_evidence: string | null;
   pending_rule_state: string | null;
   pending_model: string | null;
   submitted_at: string | null;
@@ -86,6 +89,7 @@ export interface NewReading {
   checked: string | null;
   pack: string;
   names: string;
+  evidence?: string | null;
   usage: Usage;
   batch: boolean;
   created_at: string;
@@ -94,10 +98,10 @@ export interface NewReading {
 export function insertReading(r: NewReading): number {
   const info = getDatabase().prepare(`
     INSERT INTO run_readings (task_id, org_id, identity, judge_version, provider, model, served_by, status, detail,
-      rule_state, answer, checked, pack, names, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, batch, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      rule_state, answer, checked, pack, names, evidence, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, batch, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(r.task_id, r.org_id, r.identity, r.judge_version, r.provider, r.model, r.served_by, r.status, r.detail,
-    r.rule_state, r.answer, r.checked, r.pack, r.names, r.usage.input, r.usage.output, r.usage.cacheRead, r.usage.cacheWrite,
+    r.rule_state, r.answer, r.checked, r.pack, r.names, r.evidence ?? null, r.usage.input, r.usage.output, r.usage.cacheRead, r.usage.cacheWrite,
     r.batch ? 1 : 0, r.created_at);
   return Number(info.lastInsertRowid);
 }
@@ -204,6 +208,7 @@ export interface PendingSend {
   identity: string;
   pack: string;
   names: string;
+  evidence: string | null;
   rule_state: RuleState;
   model: string;
 }
@@ -213,11 +218,11 @@ export function markSubmitted(batchId: string, sends: PendingSend[], nowIso: str
   const db = getDatabase();
   const update = db.prepare(`
     UPDATE run_reading_queue
-    SET batch_id = ?, pending_identity = ?, pending_pack = ?, pending_names = ?, pending_rule_state = ?, pending_model = ?, submitted_at = ?
+    SET batch_id = ?, pending_identity = ?, pending_pack = ?, pending_names = ?, pending_evidence = ?, pending_rule_state = ?, pending_model = ?, submitted_at = ?
     WHERE task_id = ? AND batch_id IS NULL
   `);
   db.transaction(() => {
-    for (const s of sends) update.run(batchId, s.identity, s.pack, s.names, s.rule_state, s.model, nowIso, s.task_id);
+    for (const s of sends) update.run(batchId, s.identity, s.pack, s.names, s.evidence, s.rule_state, s.model, nowIso, s.task_id);
   })();
 }
 
@@ -230,7 +235,7 @@ export function closeAttempt(taskId: string, o: { settledIdentity: string | null
   getDatabase().prepare(`
     UPDATE run_reading_queue
     SET settled_identity = COALESCE(?, settled_identity), failures = ?, next_check_at = ?, checks = checks + 1,
-        batch_id = NULL, pending_identity = NULL, pending_pack = NULL, pending_names = NULL,
+        batch_id = NULL, pending_identity = NULL, pending_pack = NULL, pending_names = NULL, pending_evidence = NULL,
         pending_rule_state = NULL, pending_model = NULL, submitted_at = NULL
     WHERE task_id = ?
   `).run(o.settledIdentity, o.failures, o.nextIso, taskId);
@@ -603,15 +608,24 @@ export function deferProjection(id: number, atIso: string): void {
 /**
  * Overrides due a look at their documents: written or cleared before
  * `beforeIso` and not looked at since, and written ones last looked at before
- * `againBeforeIso`. The one not looked at for longest first.
+ * `againBeforeIso`. A written lowering (`weaker`) confirmed since
+ * `lowering.confirmedSinceIso` is due sooner, when last looked at before
+ * `lowering.againBeforeIso`: it sets evidence aside, and an EDR can still add
+ * evidence to a run for days. The one not looked at for longest first.
  */
-export function overridesToVerify(beforeIso: string, againBeforeIso: string, limit: number): OverrideRow[] {
+export function overridesToVerify(
+  beforeIso: string,
+  againBeforeIso: string,
+  limit: number,
+  lowering: { againBeforeIso: string; confirmedSinceIso: string },
+): OverrideRow[] {
   return getDatabase().prepare(`
     SELECT * FROM run_verdict_overrides
     WHERE (projection_state IN ('applied', 'removed') AND projection_verified_at IS NULL AND projection_at <= ?)
        OR (projection_state = 'applied' AND projection_verified_at IS NOT NULL AND projection_verified_at <= ?)
+       OR (projection_state = 'applied' AND kind = 'weaker' AND projection_verified_at IS NOT NULL AND projection_verified_at <= ? AND confirmed_at >= ?)
     ORDER BY COALESCE(projection_verified_at, projection_at) ASC, id ASC LIMIT ?
-  `).all(beforeIso, againBeforeIso, limit) as OverrideRow[];
+  `).all(beforeIso, againBeforeIso, lowering.againBeforeIso, lowering.confirmedSinceIso, limit) as OverrideRow[];
 }
 
 /**

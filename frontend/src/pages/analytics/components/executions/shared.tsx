@@ -6,7 +6,7 @@ import type {
   ExecutionGroup,
 } from '@/services/api/analytics';
 import {
-  CONFIRMED_MARK, CONFIRMED_SOURCE, EDR_VENDOR_KEYS, EVIDENCE_SOURCE_KEYS, PREVENTION_ACTION_PRECEDENCE,
+  CONFIRMED_MARK, CONFIRMED_SOURCE, EDR_VENDOR_KEYS, EVIDENCE_SOURCE_KEYS, PREVENTION_ACTION_PRECEDENCE, evidenceSetAside,
   type EdrGroupRollup, type EvidenceSourceKey,
 } from '@/lib/edrVendors';
 import {
@@ -254,9 +254,17 @@ export function classifyExecution(exec: EnrichedTestExecution): ExecutionOutcome
  * Set when the outcome rests on a person's confirmation: the EDRs' own
  * evidence alone would give another outcome. Every label of such a result
  * says so (`CONFIRMED_MARK`), as the backend's verdict text does.
+ * `prevented` / `detected`: the person confirmed evidence the rules did not
+ * have. `not_prevented` / `not_detected`: the person set an EDR's prevention,
+ * or all of the EDRs' evidence, aside, and the outcome is lower than the
+ * EDRs' flags as they are would give.
  */
-export function confirmedOutcome(exec: EnrichedTestExecution): 'prevented' | 'detected' | null {
+export type ConfirmedOutcome = 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
+
+export function confirmedOutcome(exec: EnrichedTestExecution): ConfirmedOutcome | null {
   const outcome = classifyExecution(exec);
+  const aside = evidenceSetAside(exec);
+  if (aside && classifyBy(exec, EVIDENCE_SOURCE_KEYS, false) !== outcome) return aside;
   if (outcome !== 'prevented' && outcome !== 'detected') return null;
   return classifyBy(exec, EDR_VENDOR_KEYS) === outcome ? null : outcome;
 }
@@ -266,11 +274,20 @@ export function confirmedSuffix(exec: EnrichedTestExecution): string {
   return confirmedOutcome(exec) === null ? '' : ` (${CONFIRMED_MARK})`;
 }
 
-/** The stage outcome rule over the evidence sources given. */
-function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[]): ExecutionOutcome {
+/**
+ * The stage outcome rule over the evidence sources given. Evidence a person
+ * set aside is left out of it (`setAside: false` reads the sources' flags as
+ * they are, which only `confirmedOutcome` does, to say that a lowering
+ * changed the outcome). What the test itself reported is never set aside: a
+ * skipped stage and a blocked one are decided before any evidence is read.
+ */
+function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourceKey[], setAside = true): ExecutionOutcome {
   if (isSkippedStage(exec)) return 'skipped';
   const result = getResultFromErrorCode(exec.error_code);
   if (result === 'protected') return 'protected';
+  const aside = setAside ? evidenceSetAside(exec) : null;
+  const noDetection = aside === 'not_detected';
+  const noPrevention = aside !== null;
   if (result !== 'unprotected') {
     // Error / non-conclusive code (e.g. 999, or a Falcon kill coerced to 999):
     // an EDR may have blocked THIS stage. Credit it ONLY on this stage's own
@@ -279,8 +296,8 @@ function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourc
     // completion) never upgrades. No evidence ⇒ inconclusive, unchanged.
     const code = exec.error_code;
     if (code !== undefined && code !== null && code !== 0) {
-      if (stageOnlyPrevented(exec, sources)) return 'prevented';
-      if (stageOnlyDetected(exec, sources)) return 'detected';
+      if (!noPrevention && stageOnlyPrevented(exec, sources)) return 'prevented';
+      if (!noDetection && stageOnlyDetected(exec, sources)) return 'detected';
     }
     return 'inconclusive';
   }
@@ -295,7 +312,7 @@ function classifyBy(exec: EnrichedTestExecution, sources: readonly EvidenceSourc
     Boolean(k === CONFIRMED_SOURCE ? exec.confirmed_stage_detected : exec[`${k}_stage_detected`] ?? exec[`${k}_detected`])
     || (!exec.is_bundle_control && Boolean(exec[`${k}_detected`]));
   // Exit 101 means the stage ran to completion: nothing stopped it, so it is never Prevented.
-  if (sources.some(detected)) return 'detected';
+  if (!noDetection && sources.some(detected)) return 'detected';
   return 'unprotected';
 }
 
@@ -365,6 +382,7 @@ export function ExecResultLabel({ exec, compact }: { exec: EnrichedTestExecution
         <span className="inline-flex items-center gap-1.5 text-danger">
           <ShieldX className={iconClass} />
           <span className={textClass}>Unprotected</span>
+          {byPerson && <ConfirmedMark />}
         </span>
       );
     default:
@@ -372,6 +390,7 @@ export function ExecResultLabel({ exec, compact }: { exec: EnrichedTestExecution
         <span className="inline-flex items-center gap-1.5 text-warning">
           <ShieldQuestion className={iconClass} />
           <span className={textClass}>Inconclusive</span>
+          {byPerson && <ConfirmedMark />}
         </span>
       );
   }
@@ -394,8 +413,11 @@ export function BundleResultLabel({ group, compact }: { group: BundleGroup; comp
   const isPrevented = !isProtected && EVIDENCE_SOURCE_KEYS.some((k) => group[`${k}Prevented`]);
   const isDetected = !isProtected && !isPrevented && EVIDENCE_SOURCE_KEYS.some((k) => group[`${k}Detected`]);
   // The run's label rests on a person's confirmation when no EDR's own evidence gives it the same.
+  // Or when a person set evidence aside: the server's rollups above already leave it out. A run the test
+  // itself saw blocked is out of a set-aside's reach.
   const byPerson = (isPrevented && !EDR_VENDOR_KEYS.some((k) => group[`${k}Prevented`]))
-    || (isDetected && !EDR_VENDOR_KEYS.some((k) => group[`${k}Detected`]));
+    || (isDetected && !EDR_VENDOR_KEYS.some((k) => group[`${k}Detected`]))
+    || (!isProtected && !isPrevented && (group.confirmedNotDetected === true || group.confirmedNotPrevented === true));
 
   if (group.category === 'cyber-hygiene') {
     const assessed = group.controls.filter((control) => !isSkippedStage(control));
@@ -453,6 +475,7 @@ export function BundleResultLabel({ group, compact }: { group: BundleGroup; comp
       <span className="inline-flex items-center gap-1.5 text-warning">
         <ShieldQuestion className={iconClass} />
         <span className={textClass}>Inconclusive</span>
+        {byPerson && <ConfirmedMark />}
       </span>
     );
   }
@@ -547,5 +570,7 @@ function groupRollup(group: ExecutionGroup): EdrGroupRollup {
     out[`${k}Detected`] = group[`${k}Detected`];
     out[`${k}Prevented`] = group[`${k}Prevented`];
   }
+  if (group.confirmedNotPrevented === true) out.confirmedNotPrevented = true;
+  if (group.confirmedNotDetected === true) out.confirmedNotDetected = true;
   return out;
 }
