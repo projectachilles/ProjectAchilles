@@ -31,6 +31,8 @@ export interface TaskVerdictView {
   /** This run's key in the Executions list (`expanded=`), when its documents were found. */
   run_key: string | null;
   hostname: string | null;
+  /** Set when the verdict rests on a person's confirmation of the run's reading, and not on the rules alone. */
+  confirmed?: 'prevented' | 'detected';
 }
 
 /**
@@ -86,5 +88,7 @@ export async function getTaskVerdict(task: Task): Promise<TaskVerdictView | null
     in_analytics: edr.docs.size > 0,
     run_key: run?.key ?? null,
     hostname: run?.hostname ?? null,
+    // Only where the verdict rests on a person's confirmation: a task without one answers as it always did.
+    ...(verdict.confirmed ? { confirmed: verdict.confirmed } : {}),
   };
 }

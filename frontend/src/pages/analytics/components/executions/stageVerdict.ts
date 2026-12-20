@@ -1,5 +1,5 @@
 import type { EnrichedTestExecution } from '@/services/api/analytics';
-import { classifyExecution, stageOwnPrevented, type ExecutionOutcome } from './shared';
+import { classifyExecution, confirmedOutcome, stageOwnPrevented, type ExecutionOutcome } from './shared';
 import { EDR_VENDOR_KEYS, PREVENTION_ACTION_PRECEDENCE, edrVendor, edrVendorName, findEdrVendor, type EdrVendorKey } from '@/lib/edrVendors';
 
 export type StageKind = ExecutionOutcome | 'not-run';
@@ -154,6 +154,16 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
         body: 'The stage was blocked or quarantined before it could finish.',
       };
     case 'prevented': {
+      if (confirmedOutcome(exec) === 'prevented') {
+        // No EDR's own evidence says it: never worded as an EDR's report.
+        const alerted = vendorLabel(stageEdr(exec));
+        return {
+          kind,
+          title: 'Stopped by a control: confirmed by a person.',
+          body: 'A person confirmed this from the run\'s reading. The rules alone do not read this stage as stopped.'
+            + (alerted ? ` ${alerted} raised an alert naming this stage's binary.` : ''),
+        };
+      }
       return {
         kind,
         title: 'Ran, then an EDR stopped it.',
@@ -161,6 +171,15 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
       };
     }
     case 'detected': {
+      if (confirmedOutcome(exec) === 'detected') {
+        return {
+          kind,
+          title: exec.error_code === 101
+            ? 'Ran to completion. An alert on the run was raised: confirmed by a person.'
+            : 'An alert on the run was raised: confirmed by a person.',
+          body: 'A person confirmed from the run\'s reading that an alert was raised and did not stop the test. The rules alone found no alert that names it.',
+        };
+      }
       return {
         kind,
         title: 'Ran to completion. An EDR alerted but did not stop it.',

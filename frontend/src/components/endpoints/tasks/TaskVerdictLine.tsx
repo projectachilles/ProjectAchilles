@@ -3,6 +3,7 @@ import { joinFilterList } from '@/lib/filterList';
 import type { AgentTask, TaskVerdict } from '@/types/agent';
 import { isHygieneResult } from '@/utils/testOutcome';
 import { cn } from '@/lib/utils';
+import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import { useTaskVerdict } from './useTaskVerdict';
 
 /** The verdict's words, as Analytics and the campaign matrix say them. A run with none says so. */
@@ -70,6 +71,7 @@ export function TaskVerdictLine({ task }: { task: AgentTask }) {
           <span className={cn('rounded px-1.5 py-0.5 font-mono text-[11px] uppercase', STATE_CLASS[verdict.state])}>
             {STATE_LABEL[verdict.state]}
           </span>
+          {verdict.confirmed && <span data-testid="task-verdict-confirmed" className="text-[10px] text-faint">{CONFIRMED_MARK}</span>}
         </div>
         {link && (
           <Link to={link} className="text-xs text-accent hover:underline">
