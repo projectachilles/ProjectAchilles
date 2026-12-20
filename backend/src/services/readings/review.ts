@@ -79,7 +79,7 @@ export interface ProposalDetail extends Omit<ProposalSummary, 'review'> {
   review: ProposalReviewView | null;
 }
 
-function json(text: string | null): unknown {
+export function json(text: string | null): unknown {
   if (!text) return null;
   try {
     return JSON.parse(text);
@@ -87,11 +87,11 @@ function json(text: string | null): unknown {
     return null;
   }
 }
-const record = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+export const record = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+export const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 const RULE_STATES: readonly RuleState[] = ['protected', 'prevented', 'detected', 'unprotected', 'none'];
-const ruleState = (v: unknown): RuleState | null => (RULE_STATES.includes(v as RuleState) ? (v as RuleState) : null);
+export const ruleState = (v: unknown): RuleState | null => (RULE_STATES.includes(v as RuleState) ? (v as RuleState) : null);
 
 function namesOf(stored: string): Record<string, string> {
   return Object.fromEntries(Object.entries(record(json(stored))).filter(([, v]) => typeof v === 'string')) as Record<string, string>;

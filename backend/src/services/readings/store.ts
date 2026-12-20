@@ -483,3 +483,97 @@ export function setMeta(key: string, value: string): void {
 export function getMeta(key: string): string | null {
   return (getDatabase().prepare('SELECT value FROM run_reading_meta WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
 }
+
+// ---------------------------------------------------------------------------
+// Confirmed overrides: a proposal a person confirmed, with the reason they
+// gave and a copy of what they were shown. The row is the record. It is never
+// deleted, and never written or removed by anything but a person's action.
+// ---------------------------------------------------------------------------
+
+export interface OverrideRow {
+  id: number;
+  task_id: string;
+  org_id: string | null;
+  /** The reading the proposal came from. The reading is deleted after 90 days; the snapshot is what stays. */
+  reading_id: number;
+  kind: string;
+  /** The stage the override is about; 0 for the run as a whole. */
+  stage: number;
+  /** The stage's control id in the run's result, for a stage override. */
+  control_id: string | null;
+  from_state: RuleState;
+  to_state: RuleState;
+  reason: string;
+  test: string;
+  host: string;
+  /** What the person was shown, as JSON, real names put back. */
+  snapshot: string;
+  confirmed_by: string;
+  confirmed_by_name: string | null;
+  confirmed_at: string;
+  revoked_by: string | null;
+  revoked_by_name: string | null;
+  revoked_at: string | null;
+  revoke_reason: string | null;
+}
+
+export type NewOverride = Omit<OverrideRow, 'id' | 'revoked_by' | 'revoked_by_name' | 'revoked_at' | 'revoke_reason'>;
+
+export function insertOverride(o: NewOverride): number {
+  const info = getDatabase().prepare(`
+    INSERT INTO run_verdict_overrides (task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
+      snapshot, confirmed_by, confirmed_by_name, confirmed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(o.task_id, o.org_id, o.reading_id, o.kind, o.stage, o.control_id, o.from_state, o.to_state, o.reason, o.test, o.host,
+    o.snapshot, o.confirmed_by, o.confirmed_by_name, o.confirmed_at);
+  return Number(info.lastInsertRowid);
+}
+
+export function overrideById(id: number): OverrideRow | null {
+  return (getDatabase().prepare('SELECT * FROM run_verdict_overrides WHERE id = ?').get(id) as OverrideRow | undefined) ?? null;
+}
+
+/** The run's override in effect: at most one, held by a unique index. */
+export function activeOverrideOf(taskId: string): OverrideRow | null {
+  return (getDatabase().prepare('SELECT * FROM run_verdict_overrides WHERE task_id = ? AND revoked_at IS NULL').get(taskId) as OverrideRow | undefined) ?? null;
+}
+
+/** Revoke an override that is still in effect. False when it was revoked already: the first revocation stands. */
+export function revokeOverride(id: number, by: { userId: string; name: string | null; atIso: string; reason: string }): boolean {
+  const info = getDatabase().prepare(`
+    UPDATE run_verdict_overrides SET revoked_by = ?, revoked_by_name = ?, revoked_at = ?, revoke_reason = ?
+    WHERE id = ? AND revoked_at IS NULL
+  `).run(by.userId, by.name, by.atIso, by.reason, id);
+  return info.changes === 1;
+}
+
+export interface OverrideFilter {
+  /** The caller's organization; undefined reads every organization's. */
+  org: string | undefined;
+  state: 'active' | 'revoked' | 'all';
+  limit: number;
+  offset: number;
+}
+
+/** Everything of an override but the snapshot, which only one override's own view reads. */
+export type OverrideListRow = Omit<OverrideRow, 'snapshot'>;
+
+export function listOverrides(f: OverrideFilter): { rows: OverrideListRow[]; total: number } {
+  const db = getDatabase();
+  const conditions: string[] = [];
+  const args: string[] = [];
+  if (f.org) {
+    conditions.push('org_id = ?');
+    args.push(f.org);
+  }
+  if (f.state === 'active') conditions.push('revoked_at IS NULL');
+  if (f.state === 'revoked') conditions.push('revoked_at IS NOT NULL');
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const total = (db.prepare(`SELECT COUNT(*) AS n FROM run_verdict_overrides ${where}`).get(...args) as { n: number }).n;
+  const rows = db.prepare(`
+    SELECT id, task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
+      confirmed_by, confirmed_by_name, confirmed_at, revoked_by, revoked_by_name, revoked_at, revoke_reason
+    FROM run_verdict_overrides ${where} ORDER BY id DESC LIMIT ? OFFSET ?
+  `).all(...args, f.limit, f.offset) as OverrideListRow[];
+  return { rows, total };
+}

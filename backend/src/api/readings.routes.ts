@@ -23,22 +23,28 @@ import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { callerOrg } from '../middleware/orgScope.js';
 import { requireUserSession } from '../middleware/userSession.middleware.js';
 import { validate, validateQuery } from '../middleware/validation.js';
-import { ProposalJudgmentSchema, ProposalListQuerySchema, RunReadingsSettingsSchema, RunReadingsTestSchema } from '../schemas/readings.schemas.js';
+import {
+  OverrideListQuerySchema, OverrideRevokeSchema, ProposalConfirmSchema, ProposalJudgmentSchema, ProposalListQuerySchema,
+  RunReadingsSettingsSchema, RunReadingsTestSchema,
+} from '../schemas/readings.schemas.js';
+import { controlsOf } from '../services/outcomes/verdict.js';
 import { getIdentityDirectory } from '../services/identity/directory.js';
 import { IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { userText } from '../services/readings/anthropicProvider.js';
 import { collectReadingInput } from '../services/readings/collector.js';
-import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER } from '../services/readings/config.js';
+import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER, confirmationAvailable } from '../services/readings/config.js';
 import type { RunReadingsSettings } from '../services/readings/config.js';
 import { buildEvidencePack } from '../services/readings/evidencePack.js';
+import { confirmable, overrideDetail, overrideSummary, snapshotOf } from '../services/readings/overrides.js';
 import { lastPass } from '../services/readings/pass.js';
 import { providerFor } from '../services/readings/provider.js';
 import { checkView, proposalDetail, proposalSummary, proposingAnswer, towardMore } from '../services/readings/review.js';
 import { JUDGE_VERSION, RUBRIC } from '../services/readings/rubric.js';
 import {
-  countsSince, inWriteTransaction, isLatestRead, listProposals, newestFinishedRun, proposalCounts, readingById, saveReview,
+  activeOverrideOf, countsSince, insertOverride, inWriteTransaction, isLatestRead, listOverrides, listProposals, loadRunTask,
+  newestFinishedRun, overrideById, proposalCounts, readingById, revokeOverride, saveReview,
 } from '../services/readings/store.js';
-import type { ProposalFilter, ReadingRow } from '../services/readings/store.js';
+import type { OverrideFilter, OverrideRow, ProposalFilter, ReadingRow } from '../services/readings/store.js';
 
 const router = Router();
 router.use(requireClerkAuth());
@@ -206,6 +212,16 @@ router.get('/proposals/:id', requirePermission('analytics:proposals:read'), (req
   res.json({ success: true, data: proposalDetail(proposalRow(req)) });
 });
 
+/** The name shown beside a person's action. A lookup that fails is not a reason to lose the action. */
+async function nameOf(userId: string): Promise<string | null> {
+  try {
+    const user = await getIdentityDirectory().getUser(userId);
+    return user.name || user.email || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * POST /api/integrations/run-readings/proposals/:id/review — record whether
  * the proposal is right. It is a record of what a person made of it and
@@ -227,14 +243,7 @@ router.post(
     if (!answer || check.status === 'unknown') throw new AppError('Proposal not found', 404);
     const { judgment, note } = req.body as { judgment: 'right' | 'wrong'; note?: string };
 
-    // The name shown beside the judgment. A lookup that fails is not a reason to lose the judgment.
-    let name: string | null = null;
-    try {
-      const user = await getIdentityDirectory().getUser(userId);
-      name = user.name || user.email || null;
-    } catch {
-      name = null;
-    }
+    const name = await nameOf(userId);
 
     // The write lock first: the look and the write must see the same readings.
     inWriteTransaction(() => {
@@ -259,6 +268,128 @@ router.post(
       });
     });
     res.json({ success: true, data: proposalDetail(row) });
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Confirmed overrides
+// ---------------------------------------------------------------------------
+
+const CONFIRM_OFF = 'Confirming a proposal is not available in this release';
+
+/**
+ * POST /api/integrations/run-readings/proposals/:id/confirm — a person
+ * confirms what a reading proposes, with a written reason. Refused in this
+ * release (`confirmationAvailable()`), and then only: the run's latest reading,
+ * a proposal the console's check passes today as it did when it was stored, a
+ * run with no override in effect, a signed-in session.
+ */
+router.post(
+  '/proposals/:id/confirm',
+  requirePermission('analytics:proposals:confirm'),
+  requireUserSession(),
+  validate(ProposalConfirmSchema),
+  asyncHandler(async (req, res) => {
+    if (!confirmationAvailable()) throw new AppError(CONFIRM_OFF, 409);
+    const row = proposalRow(req);
+    const userId = getUserId(req.auth);
+    if (!userId) throw new AppError('Authentication required', 401);
+    const detail = proposalDetail(row);
+    const can = confirmable(row);
+    if (!detail) throw new AppError('Proposal not found', 404);
+    if (!can.ok) throw new AppError(can.why, 409);
+    const { proposal } = can;
+
+    // The stage's own id in the run's result: what the override is about, by more than a number.
+    const task = loadRunTask(row.task_id);
+    if (!task || task.type !== 'execute_test') throw new AppError('The run this proposal is about no longer exists', 409);
+    let controlId: string | null = null;
+    if (proposal.stage > 0) {
+      const control = controlsOf(task.result?.bundle_results?.controls)?.[proposal.stage - 1];
+      const packed = detail.stages.find((s) => s.number === proposal.stage);
+      if (!control || !packed || control.exit_code !== packed.exit_code) {
+        throw new AppError('The run\'s result no longer matches what the reading was given', 409);
+      }
+      controlId = control.control_id;
+    }
+
+    const { reason } = req.body as { reason: string };
+    const name = await nameOf(userId);
+    const id = inWriteTransaction(() => {
+      if (!isLatestRead(row.id, row.task_id)) {
+        throw new AppError('This run has a later reading, made on newer evidence. Look at that one.', 409);
+      }
+      if (activeOverrideOf(row.task_id)) throw new AppError('This run already has a confirmed override. Revoke it first.', 409);
+      return insertOverride({
+        task_id: row.task_id,
+        org_id: row.org_id,
+        reading_id: row.id,
+        kind: proposal.kind,
+        stage: proposal.stage,
+        control_id: controlId,
+        from_state: proposal.from,
+        to_state: proposal.to,
+        reason,
+        test: detail.test,
+        host: detail.host,
+        snapshot: JSON.stringify(snapshotOf(detail)),
+        confirmed_by: userId,
+        confirmed_by_name: name,
+        confirmed_at: new Date().toISOString(),
+      });
+    });
+    console.log(`[Run readings] Proposal confirmed for task ${row.task_id}: ${proposal.from} to ${proposal.to} (override ${id}, by ${userId})`);
+    res.status(201).json({ success: true, data: overrideDetail(overrideById(id)!) });
+  }),
+);
+
+/** The override a route was asked for: the caller's organization's. */
+function overrideRow(req: Request): OverrideRow {
+  const org = callerOrg(req);
+  const id = Number(req.params.id);
+  const row = Number.isSafeInteger(id) && id > 0 ? overrideById(id) : null;
+  if (!row || (org && row.org_id !== org)) throw new AppError('Override not found', 404);
+  return row;
+}
+
+/**
+ * GET /api/integrations/run-readings/overrides — the confirmed overrides,
+ * those in effect first by default. Answers whether or not proposals are shown
+ * and whether or not confirming is available: an override that exists has to
+ * be findable, and revocable, whatever was switched off since.
+ */
+router.get('/overrides', requirePermission('analytics:proposals:read'), validateQuery(OverrideListQuerySchema), (req, res) => {
+  const query = req.query as unknown as Pick<OverrideFilter, 'state' | 'limit' | 'offset'>;
+  const { rows, total } = listOverrides({ ...query, org: callerOrg(req) });
+  res.json({ success: true, data: rows.map(overrideSummary), total, limit: query.limit, offset: query.offset });
+});
+
+/** GET /api/integrations/run-readings/overrides/:id — one override with what the person was shown. */
+router.get('/overrides/:id', requirePermission('analytics:proposals:read'), (req, res) => {
+  res.json({ success: true, data: overrideDetail(overrideRow(req)) });
+});
+
+/**
+ * POST /api/integrations/run-readings/overrides/:id/revoke — take a confirmed
+ * override out of effect, with a written reason. The row stays, as history.
+ * Never refused for a switch: revoking must work when confirming does not.
+ */
+router.post(
+  '/overrides/:id/revoke',
+  requirePermission('analytics:proposals:confirm'),
+  requireUserSession(),
+  validate(OverrideRevokeSchema),
+  asyncHandler(async (req, res) => {
+    const row = overrideRow(req);
+    const userId = getUserId(req.auth);
+    if (!userId) throw new AppError('Authentication required', 401);
+    const { reason } = req.body as { reason: string };
+    const name = await nameOf(userId);
+    if (!revokeOverride(row.id, { userId, name, atIso: new Date().toISOString(), reason })) {
+      throw new AppError('This override was already revoked', 409);
+    }
+    console.log(`[Run readings] Override ${row.id} revoked for task ${row.task_id} (by ${userId})`);
+    res.json({ success: true, data: overrideDetail(overrideById(row.id)!) });
   }),
 );
 

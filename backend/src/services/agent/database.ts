@@ -647,6 +647,31 @@ export function initializeTables(database: Database.Database): void {
       reviewed_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_run_proposal_reviews_task ON run_proposal_reviews(task_id);
+
+    CREATE TABLE IF NOT EXISTS run_verdict_overrides (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id TEXT NOT NULL,
+      org_id TEXT,
+      reading_id INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      stage INTEGER NOT NULL DEFAULT 0,
+      control_id TEXT,
+      from_state TEXT NOT NULL,
+      to_state TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      test TEXT NOT NULL DEFAULT '',
+      host TEXT NOT NULL DEFAULT '',
+      snapshot TEXT NOT NULL,
+      confirmed_by TEXT NOT NULL,
+      confirmed_by_name TEXT,
+      confirmed_at TEXT NOT NULL,
+      revoked_by TEXT,
+      revoked_by_name TEXT,
+      revoked_at TEXT,
+      revoke_reason TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_run_verdict_overrides_org ON run_verdict_overrides(org_id, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_run_verdict_overrides_active ON run_verdict_overrides(task_id) WHERE revoked_at IS NULL;
   `);
 
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.

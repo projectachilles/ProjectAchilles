@@ -56,6 +56,17 @@ export interface RunReadingsSettingsMasked {
   review: boolean;
 }
 
+/**
+ * Whether a person can confirm a proposal in this release. Off: a proposal is
+ * read and judged, and nothing more. Confirming one is to change what the run
+ * reads as, so it is switched on here, in the code, and never by a setting an
+ * install could flip. Switching it on needs the maintainer's word.
+ */
+export const CONFIRMATION_RELEASED = false;
+export function confirmationAvailable(): boolean {
+  return CONFIRMATION_RELEASED;
+}
+
 /** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */
 export const MAX_READINGS_PER_RUN = 5;
 
