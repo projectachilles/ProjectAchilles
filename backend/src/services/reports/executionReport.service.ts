@@ -472,6 +472,7 @@ export class ExecutionReportService {
         actors: scope.actors.length,
         outcomes: scope.outcomes,
         highImpactUnprotected: scope.highImpactUnprotected,
+        ...(scope.confirmed && { confirmed: scope.confirmed }),
       },
       defenseScore: toDefenseScore(defense),
       stageCoverage,

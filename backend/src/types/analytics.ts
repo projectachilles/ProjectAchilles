@@ -43,6 +43,12 @@ export interface DefenseScoreResponse {
   riskAcceptedCount?: number;
   /** Which definition produced the numbers. Absent on legacy (executions) responses. */
   basis?: 'latest' | 'executions';
+  /**
+   * Confirmed overrides in effect on the results of the period (run readings: a person confirmed
+   * what a reading proposed, and the score counts it). Absent when there is none. `setAside`: of
+   * those, the ones that set an EDR's evidence aside.
+   */
+  confirmed?: { overrides: number; setAside: number };
   /** basis=latest: number of test × endpoint pairs scored (also in totalExecutions). */
   pairCount?: number;
   /** basis=latest with withNoConclusive=true: pairs with results in the window but no conclusive one (0 under outcome filters). */
@@ -556,6 +562,11 @@ export interface MatrixCell {
   at: string;
   /** Attack cells: the pair's earlier conclusive verdicts, one per day, newest first, at most 6. */
   earlier?: MatrixVerdict[];
+  /**
+   * The result shown reads as it does because a person confirmed what its run's reading proposed:
+   * the EDRs' own evidence alone gives another verdict. Sent only where true. The cell is marked.
+   */
+  confirmed?: true;
 }
 
 /** Cells of a row (or column) by what they show; a ratio cell is counted in none of the verdicts. */

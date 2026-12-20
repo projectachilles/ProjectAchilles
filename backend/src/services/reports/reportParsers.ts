@@ -1,7 +1,9 @@
 // Execution report response parsers (spec §5.2). Pure: turn the raw search
 // responses of reportQueries.ts into payload pieces. No I/O.
 
-import { classifyStage, countsFromFiltersAgg, getSourceField, isHighImpact, STAGE_OUTCOMES } from './stageOutcome.js';
+import { classifyStage, confirmedChange, countsFromFiltersAgg, getSourceField, isHighImpact, STAGE_OUTCOMES } from './stageOutcome.js';
+import { overridesInEffectOf } from '../readings/confirmedFields.js';
+import type { OverridesInEffect } from '../readings/confirmedFields.js';
 import { OTHER_LANE } from './reportQueries.js';
 import { EDR_VENDORS, EDR_VENDOR_KEYS } from '../outcomes/vendors.js';
 import type { EdrVendorKey } from '../outcomes/vendors.js';
@@ -49,6 +51,8 @@ export interface ParsedScope {
   hostsCapped: boolean;
   techniques: ReportTechnique[];
   actors: ReportActor[];
+  /** Confirmed overrides in effect on the results in scope; null when none (always while confirming is off). */
+  confirmed: OverridesInEffect | null;
 }
 
 /**
@@ -106,6 +110,7 @@ export function parseScope(response: Agg): ParsedScope {
       testKeys: buckets(b.tests).map((t) => String(t.key)),
       outcomes: countsFromFiltersAgg(b.outcomes),
     })),
+    confirmed: overridesInEffectOf(a),
   };
 }
 
@@ -245,6 +250,7 @@ export function parseRuns(response: Agg, current?: Map<string, CurrentTestVersio
         techniques: strArray(getSourceField(s, 'f0rtika.techniques')),
         tactics,
         highImpact: isHighImpact(outcome, tactics),
+        confirmed: confirmedChange(s),
       };
     });
     const stages: ReportRunStage[] = sortByStage(raw).map((s, i) => ({
@@ -256,6 +262,8 @@ export function parseRuns(response: Agg, current?: Map<string, CurrentTestVersio
       techniques: s.techniques,
       tactics: s.tactics,
       highImpact: s.highImpact,
+      // Only where a person's confirmation is why the stage reads as it does.
+      ...(s.confirmed && { confirmed: s.confirmed }),
     }));
 
     const testName = (kind === 'bundle' ? str(getSourceField(first, 'f0rtika.bundle_name')) : null)

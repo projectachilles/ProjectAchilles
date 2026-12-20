@@ -33,6 +33,12 @@ export interface MatrixCell {
   task_id: string | null;
   completed_at: string | null;
   reason: string | null;
+  /**
+   * Set when a person's confirmation of the run's reading is why the cell reads as it does (the
+   * verdict's `confirmed`; the reason says it in words). Sent only then. The page marks the cell,
+   * on screen and in print.
+   */
+  confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
   /** payload.metadata.techniques of the latest attempt (for the CSV) */
   techniques: string[];
   /** EDR summary ("Defender: prevented (process killed)"), "unavailable", or null. */
@@ -214,7 +220,10 @@ function cellFor(task: PairTask, notices: Record<string, NoticeSummary>, nowIso:
         controls: parseControls(task.controls),
         edr,
       });
-      return { state: v.state, ...base, reason: v.reason, edr: v.edr, stages: v.stages, stages_text: v.stagesText };
+      return {
+        state: v.state, ...base, reason: v.reason, edr: v.edr, stages: v.stages, stages_text: v.stagesText,
+        ...(v.confirmed ? { confirmed: v.confirmed } : {}),
+      };
     }
     case 'failed': {
       // The EDR killed the agent mid-run (reconciled from its alerts): Protected, stages unknown.

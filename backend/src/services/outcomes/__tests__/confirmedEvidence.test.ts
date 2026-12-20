@@ -12,7 +12,7 @@ vi.mock('../../readings/config.js', async (importOriginal) => ({
   confirmationAvailable: () => true,
 }));
 
-const { OUTCOME_FILTERS, STAGE_OUTCOMES, classifyStage, rollupEdrFlags, stagePreventedBy } = await import('../../reports/stageOutcome.js');
+const { OUTCOME_FILTERS, STAGE_OUTCOMES, classifyStage, confirmedChange, rollupEdrFlags, stagePreventedBy } = await import('../../reports/stageOutcome.js');
 const { cellVerdict } = await import('../verdict.js');
 const vendors = await import('../vendors.js');
 const { matches } = await import('../../analytics/__tests__/helpers/inMemoryEs.js');
@@ -27,33 +27,34 @@ const NOT_DETECTED = { confirmed_not_prevented: true, confirmed_not_detected: tr
 const EDR_STOPPED_STAGE = { defender_detected: true, defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' };
 const EDR_STOPPED = { defender_detected: true, defender_prevented: true, defender_prevention_action: 'blocked' };
 
-interface Case { name: string; exit?: number; bundle?: boolean; flags?: Record<string, unknown>; expected: StageOutcome }
+/** `mark`: what a person's confirmation changed on the result, when it is why the result reads as it does (none otherwise). */
+interface Case { name: string; exit?: number; bundle?: boolean; flags?: Record<string, unknown>; expected: StageOutcome; mark?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected' }
 const CASES: Case[] = [
-  { name: 'a stage that did not complete, confirmed as stopped', exit: 999, bundle: true, flags: STOPPED, expected: 'prevented' },
-  { name: 'a standalone test that did not complete, confirmed as stopped', exit: 999, flags: STOPPED, expected: 'prevented' },
-  { name: 'a run blocked before launch (260), confirmed as stopped', exit: 260, flags: STOPPED, expected: 'prevented' },
+  { name: 'a stage that did not complete, confirmed as stopped', exit: 999, bundle: true, flags: STOPPED, expected: 'prevented', mark: 'prevented' },
+  { name: 'a standalone test that did not complete, confirmed as stopped', exit: 999, flags: STOPPED, expected: 'prevented', mark: 'prevented' },
+  { name: 'a run blocked before launch (260), confirmed as stopped', exit: 260, flags: STOPPED, expected: 'prevented', mark: 'prevented' },
   { name: 'a stage that did not complete, the run\'s alert confirmed (wide flag only)', exit: 999, bundle: true, flags: ALERTED, expected: 'inconclusive' },
-  { name: 'a standalone test that ran, its alert confirmed', exit: 101, flags: ALERTED, expected: 'detected' },
+  { name: 'a standalone test that ran, its alert confirmed', exit: 101, flags: ALERTED, expected: 'detected', mark: 'detected' },
   { name: 'a stage that ran, the run\'s alert confirmed (wide flag only)', exit: 101, bundle: true, flags: ALERTED, expected: 'unprotected' },
-  { name: 'a stage that ran, with every confirmation flag: never Prevented', exit: 101, bundle: true, flags: STOPPED, expected: 'detected' },
-  { name: 'a standalone test that ran, with every confirmation flag: never Prevented', exit: 101, flags: STOPPED, expected: 'detected' },
+  { name: 'a stage that ran, with every confirmation flag: never Prevented', exit: 101, bundle: true, flags: STOPPED, expected: 'detected', mark: 'detected' },
+  { name: 'a standalone test that ran, with every confirmation flag: never Prevented', exit: 101, flags: STOPPED, expected: 'detected', mark: 'detected' },
   { name: 'a stage that did not complete, with the run-wide flags only: the stage itself was not confirmed as stopped', exit: 999, bundle: true, flags: { confirmed_detected: true, confirmed_prevented: true }, expected: 'inconclusive' },
   { name: 'a blocked stage stays Protected', exit: 126, bundle: true, flags: STOPPED, expected: 'protected' },
   { name: 'a skipped stage stays skipped', exit: 0, bundle: true, flags: STOPPED, expected: 'skipped' },
   { name: 'a result with no exit code is never upgraded', flags: STOPPED, expected: 'inconclusive' },
   { name: 'a confirmation flag set to false counts for nothing', exit: 999, bundle: true, flags: { confirmed_stage_detected: false, confirmed_stage_prevented: false }, expected: 'inconclusive' },
-  { name: 'a made-up prevention action on the confirmation counts for nothing', exit: 999, bundle: true, flags: { confirmed_stage_detected: true, confirmed_prevention_action: 'blocked' }, expected: 'detected' },
+  { name: 'a made-up prevention action on the confirmation counts for nothing', exit: 999, bundle: true, flags: { confirmed_stage_detected: true, confirmed_prevention_action: 'blocked' }, expected: 'detected', mark: 'detected' },
   { name: 'an EDR\'s own evidence still counts beside it', exit: 999, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true }, expected: 'prevented' },
   // Lowering: the EDR's flags stay on the document, and the rules leave them out.
-  { name: 'a stage an EDR stopped, its action set aside: the alert still counts', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_PREVENTED }, expected: 'detected' },
-  { name: 'a stage an EDR stopped, all of its evidence set aside', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED }, expected: 'inconclusive' },
-  { name: 'a stage that ran and was alerted on, the alert set aside', exit: 101, bundle: true, flags: { defender_detected: true, defender_stage_detected: true, ...NOT_DETECTED }, expected: 'unprotected' },
+  { name: 'a stage an EDR stopped, its action set aside: the alert still counts', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_PREVENTED }, expected: 'detected', mark: 'not_prevented' },
+  { name: 'a stage an EDR stopped, all of its evidence set aside', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED }, expected: 'inconclusive', mark: 'not_detected' },
+  { name: 'a stage that ran and was alerted on, the alert set aside', exit: 101, bundle: true, flags: { defender_detected: true, defender_stage_detected: true, ...NOT_DETECTED }, expected: 'unprotected', mark: 'not_detected' },
   { name: 'a stage that ran and was alerted on, only prevention set aside: nothing to take away', exit: 101, bundle: true, flags: { defender_detected: true, defender_stage_detected: true, ...NOT_PREVENTED }, expected: 'detected' },
-  { name: 'a standalone test that ran and was alerted on, the alert set aside', exit: 101, flags: { defender_detected: true, ...NOT_DETECTED }, expected: 'unprotected' },
-  { name: 'a stage stopped by an older-form flag pair (stage alert + action), the action set aside', exit: 999, bundle: true, flags: { crowdstrike_stage_detected: true, crowdstrike_prevention_action: 'process_killed', ...NOT_PREVENTED }, expected: 'detected' },
-  { name: 'detection set aside takes the prevention with it, whatever the other field says', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, confirmed_not_detected: true }, expected: 'inconclusive' },
-  { name: 'every EDR is set aside, not one', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, sentinelone_stage_detected: true, sentinelone_stage_prevented: true, ...NOT_DETECTED }, expected: 'inconclusive' },
-  { name: 'a person\'s own confirmation of a stop is set aside like an EDR\'s', exit: 999, bundle: true, flags: { ...STOPPED, ...NOT_PREVENTED }, expected: 'detected' },
+  { name: 'a standalone test that ran and was alerted on, the alert set aside', exit: 101, flags: { defender_detected: true, ...NOT_DETECTED }, expected: 'unprotected', mark: 'not_detected' },
+  { name: 'a stage stopped by an older-form flag pair (stage alert + action), the action set aside', exit: 999, bundle: true, flags: { crowdstrike_stage_detected: true, crowdstrike_prevention_action: 'process_killed', ...NOT_PREVENTED }, expected: 'detected', mark: 'not_prevented' },
+  { name: 'detection set aside takes the prevention with it, whatever the other field says', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, confirmed_not_detected: true }, expected: 'inconclusive', mark: 'not_detected' },
+  { name: 'every EDR is set aside, not one', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, sentinelone_stage_detected: true, sentinelone_stage_prevented: true, ...NOT_DETECTED }, expected: 'inconclusive', mark: 'not_detected' },
+  { name: 'a person\'s own confirmation of a stop is set aside like an EDR\'s', exit: 999, bundle: true, flags: { ...STOPPED, ...NOT_PREVENTED }, expected: 'detected', mark: 'not_prevented' },
   { name: 'a stage the test itself saw blocked is out of reach', exit: 126, bundle: true, flags: { ...NOT_DETECTED }, expected: 'protected' },
   { name: 'a standalone test the test itself saw blocked is out of reach', exit: 105, flags: { ...EDR_STOPPED, ...NOT_DETECTED }, expected: 'protected' },
   { name: 'a set-aside field that is false sets nothing aside', exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, confirmed_not_prevented: false, confirmed_not_detected: false }, expected: 'prevented' },
@@ -77,6 +78,13 @@ describe('the per-stage rule with a person\'s confirmation', () => {
 
   it.each(CASES)('$name: exactly one filter matches, the classified one', (c) => {
     expect(STAGE_OUTCOMES.filter((k) => matches(OUTCOME_FILTERS[k], flat(c)))).toEqual([c.expected]);
+  });
+
+  // The mark every label of such a result carries. The console decides it with its own copy of the rule
+  // (`confirmedOutcome`), over the same table with the same column.
+  it.each(CASES)('$name: says whether a person\'s confirmation is why', (c) => {
+    expect(confirmedChange(nested(c))).toBe(c.mark ?? null);
+    expect(confirmedChange(flat(c))).toBe(c.mark ?? null);
   });
 
   it('the own-detection rule agrees in code and as a clause', () => {

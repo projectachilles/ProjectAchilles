@@ -27,6 +27,8 @@
 // collector takes the fields off every document it reads (`withoutConfirmation`)
 // whatever is switched off.
 
+import { confirmationAvailable } from './config.js';
+
 /** The kinds of confirmed proposal the readers honour. A kind not listed cannot be confirmed. */
 export const HONOURED_KINDS: readonly string[] = ['stopped_by_control', 'alert_detected', 'weaker'];
 
@@ -180,4 +182,50 @@ export function withConfirmation(source: Record<string, unknown>, values: Confir
   const bare = withoutConfirmation(source);
   const set = Object.fromEntries(Object.entries(values).filter(([, v]) => v !== null));
   return { ...bare, f0rtika: { ...(isRecord(bare.f0rtika) ? bare.f0rtika : {}), ...set } };
+}
+
+// ── How many overrides are in effect on the results a search matches ──
+//
+// A count for the places that show a score or a report: they say how many
+// confirmations are in effect on the results of the period, so a reader of the
+// number knows a person's judgment is in it. It is a count of the overrides'
+// ids on the documents, never a rule: nothing reads it to decide an outcome.
+// The Proposals tab lists the same overrides, one by one.
+
+/** `confirmed: { overrides, setAside }` on the answers that carry the count; absent when none is in effect. */
+export interface OverridesInEffect {
+  /** Overrides in effect on the results matched: one per run a person confirmed something on. */
+  overrides: number;
+  /** Of those, the ones that set an EDR's evidence aside (took protection away). */
+  setAside: number;
+}
+
+const OVERRIDES_AGG = 'confirmed_overrides';
+const SET_ASIDE_AGG = 'confirmed_set_aside';
+const idCardinality = () => ({ cardinality: { field: `f0rtika.${CONFIRMED_ID_FIELD}` } });
+
+/**
+ * The aggregations that count them, to put beside a search's own. None while
+ * confirming is off, so every request is then what it was.
+ */
+export function overridesInEffectAggs(): Record<string, unknown> {
+  if (!confirmationAvailable()) return {};
+  return {
+    [OVERRIDES_AGG]: idCardinality(),
+    // A lowering writes this field on every document of its run; a confirmation that adds evidence never does.
+    [SET_ASIDE_AGG]: { filter: { term: { 'f0rtika.confirmed_not_prevented': true } }, aggs: { overrides: idCardinality() } },
+  };
+}
+
+/** The count from a response that asked for `overridesInEffectAggs`; null when none is in effect or none was asked for. */
+export function overridesInEffectOf(aggregations: unknown): OverridesInEffect | null {
+  if (!isRecord(aggregations)) return null;
+  const value = (agg: unknown): number => {
+    const v = isRecord(agg) ? Number(agg.value) : 0;
+    return Number.isFinite(v) && v > 0 ? Math.round(v) : 0;
+  };
+  const overrides = value(aggregations[OVERRIDES_AGG]);
+  if (overrides === 0) return null;
+  const aside = aggregations[SET_ASIDE_AGG];
+  return { overrides, setAside: Math.min(overrides, value(isRecord(aside) ? aside.overrides : undefined)) };
 }

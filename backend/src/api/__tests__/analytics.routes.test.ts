@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 
@@ -22,6 +22,13 @@ vi.mock('../../middleware/clerk.middleware.js', () => ({
   getUserId: (auth: any) => auth?.userId || 'test-user-001',
   getUserOrgId: (auth: any) => auth?.orgId,
   requirePermission: () => (_req: any, _res: any, next: any) => next(),
+}));
+
+// Whether the release lets a person confirm a reading's proposal: off, as shipped, unless a test turns it on.
+const confirming = vi.hoisted(() => ({ on: false }));
+vi.mock('../../services/readings/config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../services/readings/config.js')>()),
+  confirmationAvailable: () => confirming.on,
 }));
 
 // Mock SSRF validation — tests use placeholder hostnames that don't resolve.
@@ -51,6 +58,7 @@ const mockGetDefenseScoreTrendRolling = vi.fn();
 const mockGetDefenseScore = vi.fn();
 const mockGetDefenseScoreTrend = vi.fn();
 const mockGetDefenseScoreLatest = vi.fn();
+const mockGetOverridesInEffect = vi.fn();
 const mockGetDefenseScoreTrendLatest = vi.fn();
 const mockByCategoryLatest = vi.fn();
 const mockByCategory = vi.fn();
@@ -85,6 +93,7 @@ vi.mock('../../services/analytics/elasticsearch.js', () => ({
     getDefenseScore = mockGetDefenseScore;
     getDefenseScoreTrend = mockGetDefenseScoreTrend;
     getDefenseScoreLatest = mockGetDefenseScoreLatest;
+    getOverridesInEffect = mockGetOverridesInEffect;
     getDefenseScoreTrendLatest = mockGetDefenseScoreTrendLatest;
     getDefenseScoreByCategoryWithSubcategoriesLatest = mockByCategoryLatest;
     getDefenseScoreByCategoryWithSubcategories = mockByCategory;
@@ -1024,6 +1033,49 @@ describe('analytics routes', () => {
       expect(res.body.score).toBe(70);
       expect(mockGetDefenseScore).toHaveBeenCalledTimes(1);
       expect(mockGetDefenseScoreLatest).not.toHaveBeenCalled();
+    });
+
+    describe('the overrides in effect beside the score', () => {
+      beforeEach(() => {
+        confirming.on = true;
+        mockGetOverridesInEffect.mockReset();
+      });
+      afterEach(() => { confirming.on = false; });
+
+      it('is not asked for while confirming is off, and the answer is the score alone', async () => {
+        confirming.on = false;
+        mockGetOverridesInEffect.mockResolvedValue({ overrides: 2, setAside: 1 });
+        const res = await request(createApp()).get('/api/analytics/defense-score?from=now-7d');
+        expect(res.body).toEqual(await mockGetDefenseScore.mock.results[0].value);
+        expect(mockGetOverridesInEffect).not.toHaveBeenCalled();
+      });
+
+      it('is added on both bases, for the same period and filters', async () => {
+        mockGetOverridesInEffect.mockResolvedValue({ overrides: 2, setAside: 1 });
+        const executions = await request(createApp()).get('/api/analytics/defense-score?from=now-7d&hostnames=WS-1');
+        expect(executions.body).toMatchObject({ score: 70, confirmed: { overrides: 2, setAside: 1 } });
+        expect(mockGetOverridesInEffect).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-7d', hostnames: 'WS-1' }));
+        const latest = await request(createApp()).get('/api/analytics/defense-score?basis=latest&from=now-30d');
+        expect(latest.body.confirmed).toEqual({ overrides: 2, setAside: 1 });
+        expect(mockGetOverridesInEffect).toHaveBeenLastCalledWith(mockGetDefenseScoreLatest.mock.calls.at(-1)![0]);
+      });
+
+      it('adds nothing where none is in effect', async () => {
+        mockGetOverridesInEffect.mockResolvedValue(null);
+        const res = await request(createApp()).get('/api/analytics/defense-score?from=now-7d');
+        expect(res.status).toBe(200);
+        expect(res.body).not.toHaveProperty('confirmed');
+      });
+
+      it('never costs the score: a count that cannot be read is left out', async () => {
+        mockGetOverridesInEffect.mockRejectedValue(new Error('no living connections'));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const res = await request(createApp()).get('/api/analytics/defense-score?from=now-7d');
+        expect([res.status, res.body.score]).toEqual([200, 70]);
+        expect(res.body).not.toHaveProperty('confirmed');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not count the overrides in effect'));
+        warn.mockRestore();
+      });
     });
 
     it('defaults scoringMode to any-stage, the rule the dashboard uses', async () => {

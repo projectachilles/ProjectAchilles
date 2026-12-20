@@ -1133,6 +1133,14 @@ describe('the off switch, below the route', () => {
       confirmed_override_id: ['services/readings/confirmedFields.ts'],
       confirmed_not_prevented: ['services/outcomes/vendors.ts', 'services/readings/confirmedFields.ts'],
       confirmed_not_detected: ['services/outcomes/vendors.ts', 'services/readings/confirmedFields.ts'],
+      // What says that a person's confirmation is why a result reads as it does, or how many are in effect:
+      // marks and a count beside the numbers. None of these is read to decide an outcome.
+      confirmedChange: ['services/reports/reportParsers.ts', 'services/reports/stageOutcome.ts'],
+      restsOnConfirmation: ['services/analytics/elasticsearch.ts', 'services/analytics/outcomeBreakdown.ts'],
+      setAsideOnVendorEvidenceClause: ['services/analytics/elasticsearch.ts', 'services/outcomes/vendors.ts'],
+      overridesInEffectAggs: ['services/analytics/elasticsearch.ts', 'services/readings/confirmedFields.ts', 'services/reports/reportQueries.ts'],
+      overridesInEffectOf: ['services/analytics/elasticsearch.ts', 'services/readings/confirmedFields.ts', 'services/reports/reportParsers.ts'],
+      getOverridesInEffect: ['api/analytics.routes.ts', 'services/analytics/elasticsearch.ts'],
     };
     for (const [name, expected] of Object.entries(lists)) expect([name, naming(name)]).toEqual([name, [...expected].sort()]);
   });

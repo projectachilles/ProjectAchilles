@@ -5,6 +5,7 @@
 import { RUN_GROUP_KEY_SCRIPT, TEST_KEY_SCRIPT } from '../analytics/elasticsearch.js';
 import { NOT_STAGELESS } from '../analytics/enrichment-eligibility.js';
 import { HIGH_IMPACT_FILTER, OUTCOME_FILTERS } from './stageOutcome.js';
+import { overridesInEffectAggs } from '../readings/confirmedFields.js';
 import type { TimeBucket } from '../../types/reports.js';
 
 /** Newest runs fetched with their stage docs (log, glyphs, EDR correlation). */
@@ -74,6 +75,8 @@ export function scopeRequest(filters: unknown[]): Body {
           tests: { terms: { script: TEST_KEY_SCRIPT, size: 20 } },
         },
       },
+      // How many confirmed overrides are in effect on these results; nothing while confirming is off.
+      ...overridesInEffectAggs(),
     },
   };
 }

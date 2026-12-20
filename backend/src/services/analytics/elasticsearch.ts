@@ -19,7 +19,7 @@ import {
 } from './posture.js';
 import type { OutcomeFilters, PairRun, PostureWindow } from './posture.js';
 import type { OutcomeRun } from './outcomeBreakdown.js';
-import { countPairOutcomes } from './outcomeBreakdown.js';
+import { countPairOutcomes, restsOnConfirmation } from './outcomeBreakdown.js';
 import { summarizeStageCoverage } from './stageCoverage.js';
 import { pairControlId, pairTestUuid } from './pairKeys.js';
 import { buildCoverageModel, hostsView, testsView } from './coverageMatrix.js';
@@ -37,11 +37,18 @@ import {
   edrPreventionFields,
   hasEdrPrevention,
   hasOwnEdrDetection,
+  hasOwnVendorDetection,
+  hasVendorPrevention,
   setAsideFields,
+  setAsideOnVendorEvidenceClause,
+  vendorDetectedTerms,
+  vendorPreventedTerms,
   CONFIRMED_SOURCE,
 } from '../outcomes/vendors.js';
 import type { EdrResultFlags } from '../outcomes/vendors.js';
 import { confirmationAvailable } from '../readings/config.js';
+import { overridesInEffectAggs, overridesInEffectOf } from '../readings/confirmedFields.js';
+import type { OverridesInEffect } from '../readings/confirmedFields.js';
 import type {
   ExecutionActivityResponse,
   ExecutionsActivityResponse,
@@ -1529,21 +1536,25 @@ export class ElasticsearchService {
       const code = m['event.ERROR'] == null ? Number.NaN : Number(m['event.ERROR']);
       const codes = Number.isFinite(code) ? [code] : [];
       const isProtected = esBool(m['f0rtika.is_protected']);
-      return {
+      const flagOf = (f: string): boolean => esBool(m[f]);
+      const run: MatrixRun = {
         pairKey: `${oid ?? ''}|${testUuid}|${hostname}`,
         ts,
         // Each doc is its own pair here (per-stage in all-stages mode), so it
         // needs its own evidence: a bundle stage is never credited for an
         // alert that named a sibling stage (edrOwnDetectedClause).
-        protected: isProtected || hasOwnEdrDetection((f) => esBool(m[f])),
+        protected: isProtected || hasOwnEdrDetection(flagOf),
         strictProtected: isProtected,
-        edrPrevented: hasEdrPrevention((f) => esBool(m[f])),
+        edrPrevented: hasEdrPrevention(flagOf),
         errorCodes: codes,
         errorNames: errorNamesFor(codes, typeof m['f0rtika.error_name'] === 'string' ? [m['f0rtika.error_name']] : []),
         hostname,
         testName: '',
         techniques: [],
       };
+      // The vendors' own flags are among the fields above, so what they alone give needs no further read.
+      if (confirmationAvailable() && restsOnConfirmation(run, { detected: hasOwnVendorDetection(flagOf), prevented: hasVendorPrevention(flagOf) })) run.confirmed = true;
+      return run;
     };
     await this.paginateComposite(
       filters,
@@ -1708,6 +1719,25 @@ export class ElasticsearchService {
         edr_terminated: { filter: { term: { 'f0rtika.edr_terminated': true } } },
         // Stage coverage: a launch block has no stages either.
         edr_launch_blocked: { filter: { term: { 'f0rtika.edr_launch_blocked': true } } },
+        // What the EDRs alone report (`combined` and `prevented` with no confirmation counted and nothing
+        // set aside), to mark a run whose outcome rests on a person's confirmation. Not asked for while
+        // confirming is off, so the request is then what it was.
+        ...(confirmationAvailable() ? {
+          combined_edr: {
+            filter: { bool: { should: [{ term: { 'f0rtika.is_protected': true } }, ...vendorDetectedTerms()], minimum_should_match: 1 } },
+          },
+          prevented_edr: {
+            filter: {
+              bool: {
+                filter: [
+                  { bool: { should: vendorDetectedTerms(), minimum_should_match: 1 } },
+                  { bool: { should: vendorPreventedTerms(), minimum_should_match: 1 } },
+                ],
+              },
+            },
+          },
+          set_aside_edr: { filter: setAsideOnVendorEvidenceClause() },
+        } : {}),
       },
       (b) => {
         const ts = parseEsTime(b.key?.ts);
@@ -1743,6 +1773,12 @@ export class ElasticsearchService {
           blockedCount: (Number(b.strict?.doc_count) || 0) + (Number(b.edr_stopped?.doc_count) || 0),
           detectedCount: Number(b.alerted_stages?.doc_count) || 0,
         };
+        // A lowering can take a stage out of the scored results, and with it the evidence that was set aside:
+        // then the outcomes compare equal, and the set-aside on the run's other stages is what says it.
+        if (b.combined_edr && ((b.set_aside_edr?.doc_count ?? 0) > 0 || restsOnConfirmation(run, {
+          detected: (b.combined_edr.doc_count ?? 0) > 0,
+          prevented: (b.prevented_edr?.doc_count ?? 0) > 0,
+        }))) run.confirmed = true;
         if (opts.latestOnly) {
           const cur = latest.get(run.pairKey);
           if (cur === undefined || run.ts >= cur.run.ts) latest.set(run.pairKey, { run, bundleId });
@@ -2263,6 +2299,24 @@ export class ElasticsearchService {
     const { window, runs } = await this.latestPostureFor(scope, 'score');
     const summary = summarizePairs(latestPairsAsOf(runs, window.toMs, window.freshnessMs));
     return { score: summary.score, pairCount: summary.pairCount, windowLabel: window.label };
+  }
+
+  /**
+   * Confirmed overrides in effect on the results of the period and filters
+   * given (run readings): for the views that show a score, so they can say a
+   * person's judgment is in it. A count beside the score, never part of it.
+   * null when none is in effect; while confirming is off, null without a request.
+   */
+  async getOverridesInEffect(params: Partial<ExtendedAnalyticsQueryParams>): Promise<OverridesInEffect | null> {
+    const aggs = overridesInEffectAggs();
+    if (Object.keys(aggs).length === 0) return null;
+    const response = await this.client.search({
+      index: this.settings.indexPattern,
+      size: 0,
+      query: { bool: { filter: this.buildExtendedFilters(params) } },
+      aggs,
+    } as any);
+    return overridesInEffectOf(response.aggregations);
   }
 
   /** Defense Score, basis=latest. Same snapshot and calculation as the trend's last point. */
