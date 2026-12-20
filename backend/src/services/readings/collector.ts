@@ -17,6 +17,7 @@ import type { EdrDocs } from '../outcomes/edr.js';
 import { controlsOf, resultDocIds } from '../outcomes/verdict.js';
 import { ACHILLES_MITIGATION_FIELDS, isAchillesMitigated } from '../shared/achillesMitigation.js';
 import type { Task } from '../../types/agent.js';
+import { withoutConfirmation } from './confirmedFields.js';
 import type { AlertEvidenceItem, AlertInput, ReadingInput } from './types.js';
 
 const HYGIENE = 'cyber-hygiene';
@@ -176,7 +177,18 @@ async function searchAlerts(hostname: string, fromMs: number, toMs: number): Pro
   }
 }
 
-export const liveSources: EvidenceSources = { docs: (ids) => fetchEdrDocs(ids), alerts: searchAlerts };
+/**
+ * The run's result documents as the rules alone see them. A person's
+ * confirmation on a document (confirmedFields.ts) is taken off before the
+ * pack is built: it was made from a reading, and must not come back as
+ * evidence for the next one or change the rule verdict the pack states.
+ */
+async function ruleOnlyDocs(ids: string[]): Promise<EdrDocs> {
+  const read = await fetchEdrDocs(ids);
+  return { status: read.status, docs: new Map([...read.docs].map(([id, source]) => [id, withoutConfirmation(source)])) };
+}
+
+export const liveSources: EvidenceSources = { docs: ruleOnlyDocs, alerts: searchAlerts };
 
 /**
  * The span of time a run's alerts are looked for in. The server's own times

@@ -66,6 +66,7 @@ import sentinelOneRoutes, { sentinelOneSyncService } from './api/sentinelone.rou
 import sophosAnalyticsRoutes from './api/sophos-analytics.routes.js';
 import sophosRoutes, { sophosSyncService } from './api/sophos.routes.js';
 import readingsRoutes from './api/readings.routes.js';
+import { reconcileOverrideProjections } from './services/readings/overrideProjection.js';
 import { PASS_INTERVAL_MS, runReadingsPass } from './services/readings/pass.js';
 import riskAcceptanceRoutes from './api/risk-acceptance.routes.js';
 import noticesRoutes from './api/notices.routes.js';
@@ -786,7 +787,13 @@ function startBackgroundJobs(httpServer?: http.Server) {
   // --- Run readings: a model's reading of finished attack-test runs ---
   // Off unless switched on in Settings (or RUN_READINGS_ENABLED=true): the pass
   // returns at once then, and loads no provider SDK. It never throws.
-  const readingsInterval = setInterval(() => { void runReadingsPass(); }, PASS_INTERVAL_MS);
+  // Beside it, whether readings are on or off: a confirmed override's standing
+  // on its run's result documents (a failed write finished, a revocation taken
+  // off). With confirming off and no override it asks Elasticsearch nothing.
+  const readingsInterval = setInterval(() => {
+    void runReadingsPass();
+    void reconcileOverrideProjections();
+  }, PASS_INTERVAL_MS);
 
   const shutdown = () => {
     clearInterval(schedulerInterval);

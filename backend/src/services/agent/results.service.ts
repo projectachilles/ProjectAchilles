@@ -13,6 +13,8 @@ import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { enrichBundleWithCentralPosture } from './central-compliance.js';
 import { validTestVersion } from './testVersionPayload.js';
 import { boundedRunStart } from './runStart.js';
+import { isFannedOut, resultDocsOf, sanitizeExitCode } from './resultDocs.js';
+import { confirmedFieldsAtIngestion } from '../readings/overrideProjection.js';
 import type { EdrTermination } from '../edr/agent-kill-evidence.js';
 
 function pad2(n: number): string { return n < 10 ? `0${n}` : `${n}`; }
@@ -60,24 +62,6 @@ function getErrorName(exitCode: number): string {
   return entry ? entry.name : `Unknown (${exitCode})`;
 }
 
-/**
- * Windows exit codes are unsigned 32-bit — NTSTATUS/HRESULT-style codes from
- * an EDR kill (e.g. 0xE0000027 = 3758096423) exceed int32, and indices
- * created before event.ERROR moved to `long` reject them with
- * document_parsing_exception, which silently dropped the stage doc after
- * MAX_INGEST_ATTEMPTS. Coerce out-of-range codes to the unexpected-error
- * sentinel and keep the original value in ERROR_raw.
- */
-const INT32_MIN = -2147483648;
-const INT32_MAX = 2147483647;
-const EXIT_CODE_UNEXPECTED = 999;
-
-function sanitizeExitCode(exitCode: number): { code: number; raw?: string } {
-  if (Number.isInteger(exitCode) && exitCode >= INT32_MIN && exitCode <= INT32_MAX) {
-    return { code: exitCode };
-  }
-  return { code: EXIT_CODE_UNEXPECTED, raw: String(exitCode) };
-}
 
 // Lazy-initialised ES client and per-index ensure cache
 let esClient: Client | null = null;
@@ -226,7 +210,7 @@ export async function ingestResult(task: Task, result: TaskResult): Promise<void
     // otherwise an agent could file controls under another test's name. The
     // agent makes the same check before sending, so a mismatch here is not a
     // normal case; the run is still recorded, as a single document.
-    if (result.bundle_results.bundle_id === task.payload.test_uuid) {
+    if (isFannedOut(task.payload.test_uuid, result)) {
       await ingestBundleControls(client, index, task, result);
       return;
     }
@@ -237,9 +221,11 @@ export async function ingestResult(task: Task, result: TaskResult): Promise<void
 
   // Standard single-document path (unchanged)
   const doc = buildStandardDoc(task, result.completed_at, result.hostname, result.exit_code, result.started_at);
+  // A confirmed override of this run is put back on the result it was confirmed on (nothing while confirming is off).
+  const confirmed = confirmedFieldsAtIngestion(task.id, resultDocsOf(task.id, task.payload.test_uuid, result)).get(task.id);
 
   await ensureTestVersionMapping(client, index, 'test_version' in doc.f0rtika);
-  await client.index({ index, id: task.id, document: doc });
+  await client.index({ index, id: task.id, document: confirmed ? { ...doc, f0rtika: { ...doc.f0rtika, ...confirmed } } : doc });
 }
 
 const EDR_TERMINATED_FIELDS = [
@@ -389,6 +375,8 @@ async function ingestBundleControls(
   }
 
   const versionField = testVersionField(task);
+  // A confirmed override of this run is put back on the result it was confirmed on (nothing while confirming is off).
+  const confirmed = confirmedFieldsAtIngestion(task.id, resultDocsOf(task.id, task.payload.test_uuid, result));
   const operations = bundle.controls.flatMap((control) => {
     const controlExitCode = sanitizeExitCode(control.exit_code);
     return [
@@ -445,6 +433,7 @@ async function ingestBundleControls(
           is_bundle_control: true,
           ...versionField,
           ...(tenantLabel ? { tenant_label: tenantLabel } : {}),
+          ...(confirmed.get(`${task.id}::${control.control_id}`) ?? {}),
         },
       },
     ];

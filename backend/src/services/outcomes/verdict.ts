@@ -12,7 +12,8 @@ import type { StageOutcome } from '../../types/reports.js';
 import type { TaskResult } from '../../types/agent.js';
 import type { EdrDocs } from './edr.js';
 import type { EdrTermination, EdrVendorKey } from '../edr/agent-kill-evidence.js';
-import { EDR_VENDORS } from './vendors.js';
+import { CONFIRMED_SOURCE, EDR_VENDORS, evidenceSourceKeys } from './vendors.js';
+import type { EvidenceSourceKey } from './vendors.js';
 
 export type VerdictState = 'protected' | 'prevented' | 'detected' | 'unprotected' | 'error';
 
@@ -52,6 +53,12 @@ export interface Verdict {
   stages: StageView[];
   /** Compact stage list for the CSV: "1:101 2:999 3:skip" or "47 of 52 controls compliant". */
   stagesText: string;
+  /**
+   * Set when the state rests on a person's confirmation of what the run's
+   * reading proposed, and on no EDR's own evidence of that strength. Absent
+   * otherwise, so a verdict the rules reach alone is unchanged.
+   */
+  confirmed?: 'prevented' | 'detected';
 }
 
 const PROTECTED_CODES = [105, 126, 127];
@@ -135,16 +142,28 @@ function fallbackOutcome(exit: number | null, skipped: boolean, isBundle: boolea
   return exit === 101 ? 'unprotected' : 'inconclusive';
 }
 
-interface Signal { vendor: string; action: string | null; stage: number | null }
+interface Signal { vendor: string; action: string | null; stage: number | null; confirmed: boolean }
 
-/** EDR signals across the cell's docs, in stage order, one per vendor. */
+/** How a person's confirmation is named where an EDR would be: it is not one. */
+const CONFIRMED_NAME = 'a person\'s confirmation';
+
+/** The evidence sources with the name a verdict gives each. */
+function signalSources(): Array<{ key: EvidenceSourceKey; name: string }> {
+  return evidenceSourceKeys().map((key) => ({
+    key,
+    name: key === CONFIRMED_SOURCE ? CONFIRMED_NAME : EDR_VENDORS.find((v) => v.key === key)!.name,
+  }));
+}
+
+/** Evidence signals across the cell's docs, in stage order, one per source. */
 function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: boolean) {
   const prevented: Signal[] = [];
   const detected: Signal[] = [];
-  for (const v of EDR_VENDORS) {
+  for (const v of signalSources()) {
+    const confirmed = v.key === CONFIRMED_SOURCE;
     docs.forEach((src, i) => {
       if (!src) return;
-      const action = String(getSourceField(src, `f0rtika.${v.key}_prevention_action`) ?? '') || null;
+      const action = confirmed ? null : String(getSourceField(src, `f0rtika.${v.key}_prevention_action`) ?? '') || null;
       const alerted = flag(src, `${v.key}_detected`) || flag(src, `${v.key}_stage_detected`);
       // A stage that exited 101 ran to completion, so an action recorded on it is never prevention.
       const prev = isBundle
@@ -152,8 +171,8 @@ function edrSignals(docs: Array<Record<string, unknown> | undefined>, isBundle: 
         : Number(getSourceField(src, 'event.ERROR')) !== 101
           && (flag(src, `${v.key}_prevented`) || (alerted && !!action && CONFIRMED_PREVENTION_ACTIONS.includes(action)));
       const stage = isBundle ? i + 1 : null;
-      if (prev && !prevented.some((s) => s.vendor === v.name)) prevented.push({ vendor: v.name, action, stage });
-      if (alerted && !detected.some((s) => s.vendor === v.name)) detected.push({ vendor: v.name, action: null, stage });
+      if (prev && !prevented.some((s) => s.vendor === v.name)) prevented.push({ vendor: v.name, action, stage, confirmed });
+      if (alerted && !detected.some((s) => s.vendor === v.name)) detected.push({ vendor: v.name, action: null, stage, confirmed });
     });
   }
   return { prevented, detected };
@@ -193,7 +212,13 @@ export function cellVerdict(input: VerdictInput): Verdict {
     exit_code: isBundle ? c.exit_code : exitCode,
     outcome: docs[i] ? classifyStage(docs[i]!) : fallbackOutcome(isBundle ? c.exit_code : exitCode, !!c.skipped, isBundle),
   }));
-  const { prevented, detected } = edrSignals(docs, isBundle);
+  const signals = edrSignals(docs, isBundle);
+  // An EDR's own evidence names the verdict when there is any; a person's confirmation only where there is none.
+  const edrPrevented = signals.prevented.filter((s) => !s.confirmed);
+  const edrDetected = signals.detected.filter((s) => !s.confirmed);
+  const prevented = edrPrevented.length > 0 ? edrPrevented : signals.prevented;
+  const detected = edrDetected.length > 0 ? edrDetected : signals.detected;
+  let confirmed: Verdict['confirmed'];
 
   // Sentences about stages that did not reach a verdict.
   const tail = isBundle
@@ -221,10 +246,20 @@ export function cellVerdict(input: VerdictInput): Verdict {
     state = 'prevented';
     const act = actionText(prevented.find((p) => actionText(p.action))?.action ?? null);
     const at = prevented[0].stage !== null ? ` during stage ${prevented[0].stage} (${list[prevented[0].stage - 1].control_id})` : '';
-    lead = `${joinNames(prevented.map((p) => p.vendor))} prevented it${act ? ` (${act})` : ''}${at}.`;
+    if (prevented[0].confirmed) {
+      confirmed = 'prevented';
+      lead = `Stopped by a control${at}: confirmed by a person from the run's reading, not by the rules.`;
+    } else {
+      lead = `${joinNames(prevented.map((p) => p.vendor))} prevented it${act ? ` (${act})` : ''}${at}.`;
+    }
   } else if (detected.length > 0) {
     state = 'detected';
-    lead = `${joinNames(detected.map((d) => d.vendor))} raised an alert; it did not stop the test.`;
+    if (detected[0].confirmed) {
+      confirmed = 'detected';
+      lead = 'An alert on the run was raised and did not stop the test: confirmed by a person from the run\'s reading, not by the rules.';
+    } else {
+      lead = `${joinNames(detected.map((d) => d.vendor))} raised an alert; it did not stop the test.`;
+    }
   } else if (stages.some((s) => s.outcome === 'unprotected')) {
     state = 'unprotected';
     if (isBundle) {
@@ -245,10 +280,12 @@ export function cellVerdict(input: VerdictInput): Verdict {
     const edrText = edr.status === 'unavailable'
       ? 'unavailable'
       : [
-          ...prevented.map((p) => `${p.vendor}: prevented${actionText(p.action) ? ` (${actionText(p.action)})` : ''}`),
-          ...detected.filter((d) => !prevented.some((p) => p.vendor === d.vendor)).map((d) => `${d.vendor}: alert raised`),
+          ...edrPrevented.map((p) => `${p.vendor}: prevented${actionText(p.action) ? ` (${actionText(p.action)})` : ''}`),
+          ...edrDetected.filter((d) => !edrPrevented.some((p) => p.vendor === d.vendor)).map((d) => `${d.vendor}: alert raised`),
+          ...(confirmed ? [`confirmed by a person: ${confirmed === 'prevented' ? 'stopped by a control' : 'alert raised'}`] : []),
         ].join('; ') || null;
     return {
+      ...(confirmed && s === confirmed ? { confirmed } : {}),
       state: s,
       reason: reason || (exitCode === null ? 'No result.' : `Exit ${exitCode}.`),
       edr: edrText,

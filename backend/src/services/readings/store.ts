@@ -535,20 +535,86 @@ export interface OverrideRow {
   revoked_by_name: string | null;
   revoked_at: string | null;
   revoke_reason: string | null;
+  /** Where the override stands on its run's result documents; null on a row no projection was asked for. */
+  projection_state: ProjectionState | null;
+  /** The run's result documents and exit codes the override was confirmed on, as JSON. */
+  projection_docs: string | null;
+  /** When `projection_state` last changed. */
+  projection_at: string | null;
+  /** When the documents were looked at again after the write; null until then. */
+  projection_verified_at: string | null;
 }
 
-export type NewOverride = Omit<OverrideRow, 'id' | 'revoked_by' | 'revoked_by_name' | 'revoked_at' | 'revoke_reason'>;
+/**
+ * `pending`: confirmed, its fields not yet on the documents. `applied`: on
+ * them. `stale`: the run's result is no longer the one confirmed, so the
+ * override is on record and not in effect. `removing`: revoked, its fields not
+ * yet taken off. `removed`: taken off.
+ */
+export type ProjectionState = 'pending' | 'applied' | 'stale' | 'removing' | 'removed';
+
+export type NewOverride = Omit<OverrideRow,
+  'id' | 'revoked_by' | 'revoked_by_name' | 'revoked_at' | 'revoke_reason' | 'projection_state' | 'projection_at' | 'projection_verified_at'>;
 
 export function insertOverride(o: NewOverride): number {
   // Said here as well as in the route: no caller writes a row while the release has confirming off.
   if (!confirmationAvailable()) throw new Error('Confirming a proposal is not available in this release');
   const info = getDatabase().prepare(`
     INSERT INTO run_verdict_overrides (task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
-      snapshot, confirmed_by, confirmed_by_name, confirmed_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      snapshot, confirmed_by, confirmed_by_name, confirmed_at, projection_state, projection_docs, projection_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
   `).run(o.task_id, o.org_id, o.reading_id, o.kind, o.stage, o.control_id, o.from_state, o.to_state, o.reason, o.test, o.host,
-    o.snapshot, o.confirmed_by, o.confirmed_by_name, o.confirmed_at);
+    o.snapshot, o.confirmed_by, o.confirmed_by_name, o.confirmed_at, o.projection_docs, o.confirmed_at);
   return Number(info.lastInsertRowid);
+}
+
+/**
+ * Record where an override stands on its documents. Only from one of the
+ * states in `from`, so a writer that lost a race changes nothing: an override
+ * revoked meanwhile is never marked applied. A new state has not been looked
+ * back at yet.
+ */
+export function setProjectionState(id: number, to: ProjectionState, from: readonly ProjectionState[], atIso: string): boolean {
+  const info = getDatabase().prepare(`
+    UPDATE run_verdict_overrides SET projection_state = ?, projection_at = ?, projection_verified_at = NULL
+    WHERE id = ? AND projection_state IN (${from.map(() => '?').join(', ')})
+  `).run(to, atIso, id, ...from);
+  return info.changes === 1;
+}
+
+/** Overrides whose documents still have to be written (`pending`) or cleared (`removing`), oldest first. */
+export function overridesToProject(limit: number): OverrideRow[] {
+  return getDatabase().prepare(`
+    SELECT * FROM run_verdict_overrides WHERE projection_state IN ('pending', 'removing') ORDER BY projection_at ASC, id ASC LIMIT ?
+  `).all(limit) as OverrideRow[];
+}
+
+/** Overrides written or cleared before `beforeIso` and not looked back at since. */
+export function overridesToVerify(beforeIso: string, limit: number): OverrideRow[] {
+  return getDatabase().prepare(`
+    SELECT * FROM run_verdict_overrides
+    WHERE projection_state IN ('applied', 'removed') AND projection_verified_at IS NULL AND projection_at <= ?
+    ORDER BY projection_at ASC, id ASC LIMIT ?
+  `).all(beforeIso, limit) as OverrideRow[];
+}
+
+export function markProjectionVerified(id: number, atIso: string): void {
+  getDatabase().prepare('UPDATE run_verdict_overrides SET projection_verified_at = ? WHERE id = ?').run(atIso, id);
+}
+
+/** Of these override ids, the ones in effect: not revoked, and written or about to be. An id that names no row is not one, nor is a stale override. */
+export function overridesInEffect(ids: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  const db = getDatabase();
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    const rows = db.prepare(`
+      SELECT id FROM run_verdict_overrides
+      WHERE revoked_at IS NULL AND projection_state IN ('pending', 'applied') AND id IN (${chunk.map(() => '?').join(', ')})
+    `).all(...chunk) as Array<{ id: number }>;
+    for (const r of rows) out.add(r.id);
+  }
+  return out;
 }
 
 export function overrideById(id: number): OverrideRow | null {
@@ -563,9 +629,10 @@ export function activeOverrideOf(taskId: string): OverrideRow | null {
 /** Revoke an override that is still in effect. False when it was revoked already: the first revocation stands. */
 export function revokeOverride(id: number, by: { userId: string; name: string | null; atIso: string; reason: string }): boolean {
   const info = getDatabase().prepare(`
-    UPDATE run_verdict_overrides SET revoked_by = ?, revoked_by_name = ?, revoked_at = ?, revoke_reason = ?
+    UPDATE run_verdict_overrides SET revoked_by = ?, revoked_by_name = ?, revoked_at = ?, revoke_reason = ?,
+      projection_state = 'removing', projection_at = ?, projection_verified_at = NULL
     WHERE id = ? AND revoked_at IS NULL
-  `).run(by.userId, by.name, by.atIso, by.reason, id);
+  `).run(by.userId, by.name, by.atIso, by.reason, by.atIso, id);
   return info.changes === 1;
 }
 
@@ -577,8 +644,8 @@ export interface OverrideFilter {
   offset: number;
 }
 
-/** Everything of an override but the snapshot, which only one override's own view reads. */
-export type OverrideListRow = Omit<OverrideRow, 'snapshot'>;
+/** Everything of an override but the snapshot and the documents it was confirmed on, which only one override's own work reads. */
+export type OverrideListRow = Omit<OverrideRow, 'snapshot' | 'projection_docs'>;
 
 export function listOverrides(f: OverrideFilter): { rows: OverrideListRow[]; total: number } {
   const db = getDatabase();
@@ -594,7 +661,8 @@ export function listOverrides(f: OverrideFilter): { rows: OverrideListRow[]; tot
   const total = (db.prepare(`SELECT COUNT(*) AS n FROM run_verdict_overrides ${where}`).get(...args) as { n: number }).n;
   const rows = db.prepare(`
     SELECT id, task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
-      confirmed_by, confirmed_by_name, confirmed_at, revoked_by, revoked_by_name, revoked_at, revoke_reason
+      confirmed_by, confirmed_by_name, confirmed_at, revoked_by, revoked_by_name, revoked_at, revoke_reason,
+      projection_state, projection_at, projection_verified_at
     FROM run_verdict_overrides ${where} ORDER BY id DESC LIMIT ? OFFSET ?
   `).all(...args, f.limit, f.offset) as OverrideListRow[];
   return { rows, total };

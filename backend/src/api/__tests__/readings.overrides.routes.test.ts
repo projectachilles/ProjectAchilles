@@ -7,8 +7,9 @@ import * as realOs from 'os';
 import type Database from 'better-sqlite3';
 
 // Confirmed overrides: the real settings service against a temp HOME, the real
-// store, check and view against an in-memory database. Who is asking is
-// replaced, and so is the release's switch, which is off in the real module.
+// store, check and view against an in-memory database, and the real writer
+// against a results store in memory. Who is asking is replaced, and so is the
+// release's switch, which is off in the real module.
 const tmpHome = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), 'readings-overrides-'));
 vi.mock('os', async () => {
   const actual = await vi.importActual<typeof import('os')>('os');
@@ -61,6 +62,17 @@ vi.mock('../../services/identity/directory.js', () => ({
     },
   }),
 }));
+
+// The analytics store: the run's result documents, which a confirmation reads and writes.
+const { createFakeResultsStore } = await import('../../services/readings/__tests__/helpers/fakeResultsStore.js');
+const es = createFakeResultsStore();
+vi.mock('../../services/analytics/settings.js', () => ({
+  SettingsService: class {
+    isConfigured() { return es.state.configured; }
+    getSettings() { return es.settings; }
+  },
+}));
+vi.mock('../../services/analytics/sharedClient.js', () => ({ getSharedEsClient: () => es.client }));
 
 let testDb: Database.Database;
 vi.mock('../../services/agent/database.js', async (importOriginal) => ({
@@ -120,7 +132,20 @@ const MOVED_ON = 'This run was looked at again on newer evidence after this read
 const CHANGED = 'The run\'s result no longer matches what the reading was given';
 const UNREADABLE = 'The stored reading cannot be read back, so its proposal cannot be confirmed';
 const NOT_AS_STORED = 'The console\'s check no longer passes this proposal as it was stored';
-const RESULT = { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 999 }] } };
+// The dispatched test's own bundle (`test-uuid-001` is the test helper's task), so it is filed as one document per stage.
+const RESULT = { exit_code: 101, bundle_results: { bundle_id: 'test-uuid-001', controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 999 }] } };
+/** What makes the rules read the run as Detected, as the pack says: an EDR alert that names the run. */
+const ALERTED = { is_bundle_control: true, category: 'intel-driven', defender_detected: true };
+const NOT_HONOURED = 'A proposal that takes protection away cannot be confirmed in this release';
+const NO_DOCUMENT = 'The run has no result in the analytics store, so there is nothing for a confirmation to change';
+
+// A single-binary test that ran to the end, an alert on the host inside the run, and a reading that says the alert was about it.
+const RAN_PACK = { ...PACK, rule: { state: 'unprotected', reason: 'The test ran to the end and nothing named it.' }, stages: [], exit_code: 101 };
+const ALERT_SEEN = {
+  pack: JSON.stringify(RAN_PACK), rule_state: 'unprotected' as const,
+  answer: JSON.stringify({ ...proposal({ kind: 'alert_detected', stage: 0, evidence: ['E4'] }), stages: [] }),
+  checked: JSON.stringify({ status: 'accepted', kind: 'alert_detected', stage: 0, from: 'unprotected', to: 'detected', evidence: ['E4'] }),
+};
 
 let clock = 0;
 let logged: ReturnType<typeof vi.spyOn>;
@@ -157,6 +182,8 @@ beforeEach(() => {
   who.cookie = false;
   who.cookieLive = true;
   gate.on = true;
+  es.docs.clear();
+  Object.assign(es.state, { configured: true, failSearch: false, failBulk: false, beforeBulk: null });
   logged = vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 afterAll(() => {
@@ -164,17 +191,29 @@ afterAll(() => {
   realFs.rmSync(tmpHome, { recursive: true, force: true });
 });
 
-/** A finished run with a reading that proposes a change: the task and the reading, as the pass leaves them. */
-function run(over: Partial<NewReading> = {}, result: unknown = RESULT): { reading: number; task: string } {
+/** The run's result documents, as ingestion files them: one per stage of the dispatched test's bundle, else one. */
+function fileResult(task: string, result: any, fields: Record<string, unknown> = ALERTED): void {
+  for (const id of [...es.docs.keys()]) if (id === task || id.startsWith(`${task}::`)) es.docs.delete(id);
+  if (!result) return;
+  const controls = result.bundle_results?.bundle_id === 'test-uuid-001' ? result.bundle_results.controls as Array<{ control_id: string; exit_code: number }> : null;
+  if (controls) for (const c of controls) es.put(`${task}::${c.control_id}`, c.exit_code, fields);
+  else es.put(task, result.exit_code, { ...fields, is_bundle_control: undefined });
+}
+
+/** A finished run with a reading that proposes a change: the task, its result documents and the reading, as the pass leaves them. */
+function run(over: Partial<NewReading> = {}, result: unknown = RESULT, fields: Record<string, unknown> = ALERTED): { reading: number; task: string } {
   const task = over.task_id ?? `task-${clock + 1}`;
   const org = over.org_id ?? 'org-001';
   if (!testDb.prepare('SELECT 1 FROM agents WHERE id = ?').get(`agent-${org}`)) insertTestAgent(testDb, { id: `agent-${org}`, org_id: org, hostname: 'WS-014' });
   if (!testDb.prepare('SELECT 1 FROM tasks WHERE id = ?').get(task)) {
     insertTestTask(testDb, { id: task, agent_id: `agent-${org}`, org_id: org, type: 'execute_test', status: 'completed' });
     testDb.prepare('UPDATE tasks SET result = ? WHERE id = ?').run(JSON.stringify(result), task);
+    fileResult(task, result, fields);
   }
   return { reading: store({ ...over, task_id: task }), task };
 }
+/** A single-binary run that ran to the end with nothing naming it, and a reading that says an alert was about it. */
+const ranRun = (task?: string) => run({ ...ALERT_SEEN, ...(task ? { task_id: task } : {}) }, { exit_code: 101 }, { category: 'intel-driven' });
 const confirm = (reading: number, reason: unknown = REASON) => request(app).post(`${P}/${reading}/confirm`).send({ reason });
 const overrides = () => testDb.prepare('SELECT * FROM run_verdict_overrides ORDER BY id').all() as Array<Record<string, unknown>>;
 
@@ -210,6 +249,7 @@ describe('confirming a proposal', () => {
       from: 'detected', to: 'prevented', reason: REASON,
       confirmed: { by: 'Ana Ruiz', at: expect.any(String) },
       revoked: null,
+      effect: 'in_effect',
       snapshot: {
         read_at: '2026-12-19T10:01:00.000Z', model: 'claude-opus-5-5', rule_reason: 'An alert named the run on WS-014.',
         stages: [{ number: 1, exit_code: 101, report: 'ran' }, { number: 2, exit_code: 999, report: 'did_not_complete' }],
@@ -223,12 +263,23 @@ describe('confirming a proposal', () => {
       task_id: task, org_id: 'org-001', reading_id: reading, kind: 'stopped_by_control', stage: 2, control_id: 'S2',
       from_state: 'detected', to_state: 'prevented', reason: REASON, confirmed_by: 'user_ana', confirmed_by_name: 'Ana Ruiz',
       revoked_at: null, revoked_by: null, revoke_reason: null,
+      projection_state: 'applied',
+      projection_docs: JSON.stringify([{ id: `${task}::S1`, controlId: 'S1', exitCode: 101 }, { id: `${task}::S2`, controlId: 'S2', exitCode: 999 }]),
     })]);
     // The names table is not in the record, and no stand-in is left in it.
     expect(String(overrides()[0].snapshot)).not.toMatch(/HOST-1|USER-1/);
+    // On the run's result: the stage's own document says a control stopped it, the other only whose run it is.
+    expect(es.confirmed(`${task}::S2`)).toEqual({
+      confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true, confirmed_override_id: 1,
+    });
+    expect(es.confirmed(`${task}::S1`)).toEqual({ confirmed_override_id: 1 });
+    // No EDR's flag and no exit code is touched.
+    expect(es.fields(`${task}::S2`)).toMatchObject({ defender_detected: true });
+    expect(Object.keys(es.fields(`${task}::S2`)).filter((k) => /_(prevented|stage_detected|prevention_action)$/.test(k) && !k.startsWith('confirmed_'))).toEqual([]);
+    expect(es.docs.get(`${task}::S2`)!.source.event).toEqual({ ERROR: 999 });
   });
 
-  it('changes nothing but its own table', async () => {
+  it('changes nothing in the database but its own table', async () => {
     await reviewOn();
     const { reading, task } = run();
     const before = {
@@ -243,11 +294,22 @@ describe('confirming a proposal', () => {
 
   it('records a proposal about the run as a whole with no stage', async () => {
     await reviewOn();
-    const { reading } = run({ checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
+    const { reading, task } = ranRun();
     const res = await confirm(reading);
     expect(res.status).toBe(201);
-    expect(res.body.data).toMatchObject({ kind: 'weaker', stage: 0, from: 'detected', to: 'unprotected' });
+    expect(res.body.data).toMatchObject({ kind: 'alert_detected', stage: 0, from: 'unprotected', to: 'detected', effect: 'in_effect' });
     expect(overrides()[0]).toMatchObject({ control_id: null, stage: 0 });
+    // The alert is the run's: nothing says a control stopped anything.
+    expect(es.confirmed(task)).toEqual({ confirmed_detected: true, confirmed_override_id: 1 });
+  });
+
+  it('refuses a proposal that takes protection away: no rule reads one yet', async () => {
+    await reviewOn();
+    const { reading, task } = run({ checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) });
+    const res = await confirm(reading);
+    expect([res.status, res.body.error]).toEqual([409, NOT_HONOURED]);
+    expect(overrides()).toEqual([]);
+    expect(es.confirmed(`${task}::S2`)).toEqual({});
   });
 
   it('needs a written reason', async () => {
@@ -355,6 +417,89 @@ describe('confirming a proposal', () => {
   });
 });
 
+describe('the run\'s result in the analytics store', () => {
+  const reconcile = async () => (await import('../../services/readings/overrideProjection.js')).reconcileOverrideProjections();
+
+  it('refuses when the store cannot be read, has no result of the run, or holds another result', async () => {
+    await reviewOn();
+    const UNREADABLE_STORE = 'The run\'s results could not be read from the analytics store, so the proposal cannot be confirmed now. Try again later.';
+    const down = run({ task_id: 'task-down' });
+    es.state.failSearch = true;
+    expect([(await confirm(down.reading)).status, (await confirm(down.reading)).body.error]).toEqual([409, UNREADABLE_STORE]);
+    es.state.failSearch = false;
+    es.state.configured = false;
+    expect((await confirm(down.reading)).body.error).toBe(UNREADABLE_STORE);
+    es.state.configured = true;
+
+    const missing = run({ task_id: 'task-missing' });
+    es.docs.delete('task-missing::S2');
+    expect((await confirm(missing.reading)).body.error).toBe(NO_DOCUMENT);
+
+    // The stored exit code was rewritten (an EDR launch block does that): not the result the reading was given.
+    const rewritten = run({ task_id: 'task-rewritten' });
+    es.put('task-rewritten::S2', 126, ALERTED);
+    expect((await confirm(rewritten.reading)).body.error).toBe('The run\'s result in the analytics store is not the result the reading was given');
+    expect(overrides()).toEqual([]);
+  });
+
+  it('refuses when the rules no longer read the run as the reading found it', async () => {
+    await reviewOn();
+    // The alert that made the run Detected is no longer on its documents.
+    const quiet = run({ task_id: 'task-quiet' }, RESULT, { is_bundle_control: true, category: 'intel-driven' });
+    const res = await confirm(quiet.reading);
+    expect([res.status, res.body.error]).toEqual([409, 'The run reads as "unprotected" now, not as "detected" as when the reading was made. Look at its latest reading.']);
+    // An EDR's own evidence of the stop arrived since: nothing is left to confirm.
+    const proven = run({ task_id: 'task-proven' }, RESULT, { ...ALERTED, defender_stage_detected: true, defender_stage_prevented: true });
+    expect((await confirm(proven.reading)).body.error).toMatch(/^The run reads as "prevented" now/);
+    expect(overrides()).toEqual([]);
+  });
+
+  it('keeps the confirmation when the write fails, says so, and the next pass writes it', async () => {
+    await reviewOn();
+    const { reading, task } = run();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    es.state.failBulk = true;
+    const res = await confirm(reading);
+    expect([res.status, res.body.data.effect]).toEqual([201, 'pending']);
+    expect(es.confirmed(`${task}::S2`)).toEqual({});
+    es.state.failBulk = false;
+    expect(await reconcile()).toMatchObject({ applied: 1, failed: 0 });
+    expect((await request(app).get(`${O}/1`)).body.data.effect).toBe('in_effect');
+    expect(es.confirmed(`${task}::S2`)).toMatchObject({ confirmed_stage_prevented: true, confirmed_override_id: 1 });
+  });
+
+  it('takes the fields off when the override is revoked, also when that write fails at first', async () => {
+    await reviewOn();
+    const { reading, task } = run();
+    const id = (await confirm(reading)).body.data.id as number;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    es.state.failBulk = true;
+    const failed = await request(app).post(`${O}/${id}/revoke`).send({ reason: 'The alert was about another process.' });
+    expect([failed.status, failed.body.data.effect]).toEqual([200, 'removing']);
+    expect(es.confirmed(`${task}::S2`)).toMatchObject({ confirmed_override_id: id });
+    es.state.failBulk = false;
+    expect(await reconcile()).toMatchObject({ removed: 1 });
+    expect([es.confirmed(`${task}::S1`), es.confirmed(`${task}::S2`)]).toEqual([{}, {}]);
+    expect((await request(app).get(`${O}/${id}`)).body.data.effect).toBe('removed');
+
+    // Confirmed again, and revoked with the store up: off at once.
+    const again = (await confirm(reading)).body.data.id as number;
+    expect(es.confirmed(`${task}::S2`)).toMatchObject({ confirmed_override_id: again });
+    const revoked = await request(app).post(`${O}/${again}/revoke`).send({ reason: 'Confirmed on the wrong run.' });
+    expect(revoked.body.data.effect).toBe('removed');
+    expect(es.confirmed(`${task}::S2`)).toEqual({});
+  });
+
+  it('takes the fields off when revoking with confirming switched off', async () => {
+    await reviewOn();
+    const { reading, task } = run();
+    const id = (await confirm(reading)).body.data.id as number;
+    gate.on = false;
+    expect((await request(app).post(`${O}/${id}/revoke`).send({ reason: 'Confirming was switched off.' })).body.data.effect).toBe('removed');
+    expect(es.confirmed(`${task}::S2`)).toEqual({});
+  });
+});
+
 describe('revoking an override', () => {
   const revoke = (id: number, reason: unknown = 'The alert was about another process on the host.') =>
     request(app).post(`${O}/${id}/revoke`).send({ reason });
@@ -424,6 +569,7 @@ describe('the list of overrides', () => {
     expect(active.body.data).toEqual([{
       id: second, task_id: 'task-2', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
       from: 'detected', to: 'prevented', reason: REASON, confirmed: { by: 'Ana Ruiz', at: expect.any(String) }, revoked: null,
+      effect: 'in_effect',
     }]);
     expect((await request(app).get(`${O}?state=revoked`)).body.data.map((o: { id: number }) => o.id)).toEqual([first]);
     expect((await request(app).get(`${O}?state=all`)).body.data.map((o: { id: number }) => o.id)).toEqual([second, first]);
@@ -470,10 +616,23 @@ describe('a run that changed after its reading', () => {
 
   it('confirms a whole-run proposal only while the run is as the reading was given it', async () => {
     await reviewOn();
-    const still = failedRun('task-still');
+    // A single-binary test that did not complete: the reading says a control stopped it.
+    const stopped = {
+      ...wholeRun,
+      pack: JSON.stringify({ ...PACK, rule: { state: 'none', reason: 'The test did not complete.' }, stages: [], exit_code: 999 }),
+    };
+    const still = run({ ...stopped, task_id: 'task-still' }, { exit_code: 999 }, { category: 'intel-driven' });
     const ok = await confirm(still.reading);
     expect(ok.status).toBe(201);
-    expect(ok.body.data).toMatchObject({ kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented' });
+    expect(ok.body.data).toMatchObject({ kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented', effect: 'in_effect' });
+    expect(es.confirmed('task-still')).toEqual({
+      confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true, confirmed_override_id: 1,
+    });
+
+    // A watchdog-failed run with no result has no document a confirmation could stand on.
+    const none = failedRun('task-none');
+    const refused = await confirm(none.reading);
+    expect([refused.status, refused.body.error]).toEqual([409, NO_DOCUMENT]);
 
     // The agent's late result says the attack ran to the end: nothing stopped it.
     const late = failedRun('task-late');
@@ -490,22 +649,29 @@ describe('a run that changed after its reading', () => {
     expect(overrides()).toHaveLength(1);
   });
 
-  it('holds a proposal toward less protection to the same comparison', async () => {
+  it('holds a proposal about an alert on a staged run to the same comparison', async () => {
     await reviewOn();
-    const weaker = { checked: WEAKER, answer: JSON.stringify(proposal({ kind: 'weaker', stage: 0, weaker_to: 'unprotected', evidence: ['E3'] })) };
+    const seen = { ...ALERT_SEEN, pack: JSON.stringify({ ...PACK, rule: RAN_PACK.rule }) };
+    const bundle = (controls: unknown[]) => ({ bundle_id: 'test-uuid-001', controls });
     const changes: unknown[] = [
       { exit_code: 126, bundle_results: RESULT.bundle_results },
-      { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }] } },
-      { exit_code: 101, bundle_results: { controls: [...RESULT.bundle_results.controls, { control_id: 'S3', exit_code: 101 }] } },
+      { exit_code: 101, bundle_results: bundle([{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 126 }]) },
+      { exit_code: 101, bundle_results: bundle([...RESULT.bundle_results.controls, { control_id: 'S3', exit_code: 101 }]) },
       // The same exit code, now reported as skipped.
-      { exit_code: 101, bundle_results: { controls: [{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 999, skipped: true }] } },
+      { exit_code: 101, bundle_results: bundle([{ control_id: 'S1', exit_code: 101 }, { control_id: 'S2', exit_code: 999, skipped: true }]) },
       { exit_code: 101 },
     ];
     for (const [i, result] of changes.entries()) {
-      const made = run({ ...weaker, task_id: `task-w${i}` }, result);
+      const made = run({ ...seen, task_id: `task-w${i}` }, result, { is_bundle_control: true, category: 'intel-driven' });
       expect((await confirm(made.reading)).body.error).toBe(CHANGED);
     }
     expect(overrides()).toEqual([]);
+    // The run as the reading was given it is confirmed: the alert is on every stage's document, as an EDR's own run-wide flag is.
+    const same = run({ ...seen, task_id: 'task-same' }, RESULT, { is_bundle_control: true, category: 'intel-driven' });
+    expect((await confirm(same.reading)).body.data).toMatchObject({ kind: 'alert_detected', from: 'unprotected', to: 'detected', effect: 'in_effect' });
+    expect([es.confirmed('task-same::S1'), es.confirmed('task-same::S2')]).toEqual([
+      { confirmed_detected: true, confirmed_override_id: 1 }, { confirmed_detected: true, confirmed_override_id: 1 },
+    ]);
   });
 
   it('refuses a run that is not a finished attack test of the reading\'s organization', async () => {
@@ -559,7 +725,8 @@ describe('a run that changed after its reading', () => {
       ['pruned', (task) => { testDb.prepare('DELETE FROM run_readings WHERE task_id = ?').run(task); }, 404, 'Proposal not found'],
       ['taken', (task) => {
         insertOverride({ task_id: task, org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
-          reason: 'Confirmed by someone else first.', test: '', host: '', snapshot: '{}', confirmed_by: 'user_bo', confirmed_by_name: 'Bo', confirmed_at: '2026-12-19T11:00:00.000Z' });
+          reason: 'Confirmed by someone else first.', test: '', host: '', snapshot: '{}', confirmed_by: 'user_bo', confirmed_by_name: 'Bo', confirmed_at: '2026-12-19T11:00:00.000Z',
+          projection_docs: null });
       }, 409, 'This run already has a confirmed override. Revoke it first.'],
     ];
     for (const [name, change, status, error] of cases) {
@@ -653,12 +820,15 @@ describe('a stored reading that cannot be trusted', () => {
     await reviewOn();
     // The model numbers a stage on a proposal about the whole run; the check, and so the record, says 0.
     const long = 'x'.repeat(200_000);
-    const pack = JSON.stringify({ ...PACK, items: PACK.items.map((i) => (i.id === 'E3' ? { ...i, text: long } : i)) });
-    const made = run({ pack, checked: WEAKER, answer: JSON.stringify({ ...proposal({ kind: 'weaker', stage: 3, weaker_to: 'unprotected', evidence: ['E3'], reason: long }), what_happened: long }) });
+    const pack = JSON.stringify({ ...PACK, rule: RAN_PACK.rule, items: PACK.items.map((i) => (i.id === 'E4' ? { ...i, text: long } : i)) });
+    const made = run(
+      { ...ALERT_SEEN, pack, answer: JSON.stringify({ ...proposal({ kind: 'alert_detected', stage: 3, evidence: ['E4'], reason: long }), what_happened: long }) },
+      RESULT, { is_bundle_control: true, category: 'intel-driven' },
+    );
     const res = await confirm(made.reading);
     expect(res.status).toBe(201);
-    expect(res.body.data).toMatchObject({ stage: 0, snapshot: { proposal: { kind: 'weaker', stage: 0, weaker_to: 'unprotected' } } });
-    expect(res.body.data.snapshot.evidence.map((e: { id: string }) => e.id)).toEqual(['E3']);
+    expect(res.body.data).toMatchObject({ stage: 0, snapshot: { proposal: { kind: 'alert_detected', stage: 0 } } });
+    expect(res.body.data.snapshot.evidence.map((e: { id: string }) => e.id)).toEqual(['E4']);
     expect(String(overrides()[0].snapshot).length).toBeLessThan(25_000);
   });
 });
@@ -719,7 +889,8 @@ describe('the off switch, below the route', () => {
   it('refuses the write itself while confirming is off', () => {
     gate.on = false;
     expect(() => insertOverride({ task_id: 't', org_id: null, reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
-      reason: 'A reason of some length.', test: '', host: '', snapshot: '{}', confirmed_by: 'u', confirmed_by_name: null, confirmed_at: '2026-12-19T11:00:00.000Z' }))
+      reason: 'A reason of some length.', test: '', host: '', snapshot: '{}', confirmed_by: 'u', confirmed_by_name: null, confirmed_at: '2026-12-19T11:00:00.000Z',
+      projection_docs: null }))
       .toThrow('Confirming a proposal is not available in this release');
     expect(overrides()).toEqual([]);
   });
@@ -735,12 +906,33 @@ describe('the off switch, below the route', () => {
     };
     walk(root);
     const naming = (needle: string) => files.filter((f) => realFs.readFileSync(f, 'utf8').includes(needle)).map((f) => realPath.relative(root, f)).sort();
-    // A reader of this table decides what a run reads as. Adding one is a step of its own, and needs the maintainer's word.
-    expect(naming('run_verdict_overrides')).toEqual(['services/agent/database.ts', 'services/readings/store.ts']);
-    expect(naming('insertOverride')).toEqual(['api/readings.routes.ts', 'services/readings/store.ts']);
-    for (const reader of ['activeOverrideOf', 'overrideById', 'listOverrides', 'revokeOverride']) {
-      expect([reader, naming(reader)]).toEqual([reader, ['api/readings.routes.ts', 'services/readings/store.ts']]);
-    }
+    // What reads an override decides what a run reads as. Every list here is closed on purpose: a new name in
+    // one is a new way for an override to reach a verdict, and needs the maintainer's word.
+    const ROUTES = 'api/readings.routes.ts';
+    const STORE = 'services/readings/store.ts';
+    const WRITER = 'services/readings/overrideProjection.ts';
+    const lists: Record<string, string[]> = {
+      // The record.
+      run_verdict_overrides: ['services/agent/database.ts', STORE],
+      insertOverride: [ROUTES, STORE],
+      listOverrides: [ROUTES, STORE],
+      revokeOverride: [ROUTES, STORE],
+      activeOverrideOf: [ROUTES, WRITER, STORE],
+      overrideById: [ROUTES, WRITER, STORE],
+      setProjectionState: [WRITER, STORE],
+      // The record onto the run's result documents: one module writes, and three places start it.
+      applyProjection: [ROUTES, WRITER],
+      clearProjection: [ROUTES, WRITER],
+      reconcileOverrideProjections: ['server.ts', WRITER],
+      confirmedFieldsAtIngestion: ['services/agent/results.service.ts', WRITER],
+      // The documents' fields into the rules: through the evidence source list, nowhere by name.
+      evidenceSourceKeys: ['services/outcomes/vendors.ts', 'services/outcomes/verdict.ts', 'services/readings/confirmedFields.ts', 'services/reports/stageOutcome.ts'],
+      CONFIRMED_SOURCE: ['services/analytics/elasticsearch.ts', 'services/outcomes/vendors.ts', 'services/outcomes/verdict.ts', 'services/reports/stageOutcome.ts'],
+      // The field names themselves are spelled in one module.
+      confirmed_stage_prevented: ['services/readings/confirmedFields.ts'],
+      confirmed_override_id: ['services/readings/confirmedFields.ts'],
+    };
+    for (const [name, expected] of Object.entries(lists)) expect([name, naming(name)]).toEqual([name, [...expected].sort()]);
   });
 });
 

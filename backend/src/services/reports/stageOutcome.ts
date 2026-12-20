@@ -12,8 +12,8 @@
 // Its twin is frontend/src/pages/analytics/components/executions/__tests__/classifyExecution.test.ts.
 
 import type { OutcomeCounts, StageOutcome } from '../../types/reports.js';
-import { EDR_VENDOR_KEYS, edrFlagField, edrOwnDetectedClause, hasOwnEdrDetection } from '../outcomes/vendors.js';
-import type { EdrGroupRollup, EdrVendorKey } from '../outcomes/vendors.js';
+import { CONFIRMED_SOURCE, edrFlagField, edrOwnDetectedClause, evidenceSourceKeys, hasOwnEdrDetection } from '../outcomes/vendors.js';
+import type { EdrGroupRollup, EvidenceSourceKey } from '../outcomes/vendors.js';
 
 export const STAGE_OUTCOMES: readonly StageOutcome[] = [
   'protected', 'prevented', 'detected', 'unprotected', 'inconclusive', 'skipped',
@@ -57,7 +57,7 @@ function confirmedAction(source: Record<string, unknown>, field: string): boolea
 
 /** This stage's own EDR detection flag is set (stage-level, never bundle-level `*_detected`). */
 function stageDetected(source: Record<string, unknown>): boolean {
-  return EDR_VENDOR_KEYS.some((v) => flag(source, `${v}_stage_detected`));
+  return evidenceSourceKeys().some((v) => flag(source, `${v}_stage_detected`));
 }
 
 /**
@@ -75,14 +75,15 @@ function ownDetected(source: Record<string, unknown>): boolean {
  * docs enriched before it existed fall back to stage detection + a confirmed
  * action, which can't tell a stage alert's action from a bundle-wide one.
  */
-function vendorStagePrevented(source: Record<string, unknown>, v: EdrVendorKey): boolean {
+function vendorStagePrevented(source: Record<string, unknown>, v: EvidenceSourceKey): boolean {
+  if (v === CONFIRMED_SOURCE) return flag(source, `${v}_stage_prevented`);
   const own = getSourceField(source, `f0rtika.${v}_stage_prevented`);
   if (own !== undefined && own !== null) return own === true;
   return flag(source, `${v}_stage_detected`) && confirmedAction(source, `${v}_prevention_action`);
 }
 
 function stagePrevented(source: Record<string, unknown>): boolean {
-  return EDR_VENDOR_KEYS.some((v) => vendorStagePrevented(source, v));
+  return evidenceSourceKeys().some((v) => vendorStagePrevented(source, v));
 }
 
 /**
@@ -90,7 +91,7 @@ function stagePrevented(source: Record<string, unknown>): boolean {
  * 0, 101, 105, 126 or 127 (a stage that ran to completion or was protected is
  * never Prevented), and that vendor's own stage alert carried a confirmed action.
  */
-export function stagePreventedBy(source: Record<string, unknown>, vendor: EdrVendorKey): boolean {
+export function stagePreventedBy(source: Record<string, unknown>, vendor: EvidenceSourceKey): boolean {
   const code = exitCodeOf(source);
   if (code === undefined || code === 0 || CONCLUSIVE_EXIT_CODES.includes(code)) return false;
   return vendorStagePrevented(source, vendor);
@@ -102,10 +103,12 @@ export function stagePreventedBy(source: Record<string, unknown>, vendor: EdrVen
  * when a member stage is itself Prevented on that vendor's own evidence
  * (stagePreventedBy), never from a test-level `<v>_prevented` that a skipped or
  * completed stage, or an errored sibling without its own action, can carry.
+ * A person's confirmation is rolled up the same way (`confirmedDetected`,
+ * `confirmedPrevented`), while the release counts one.
  */
 export function rollupEdrFlags(memberSources: Array<Record<string, unknown>>): EdrGroupRollup {
   const rollup: EdrGroupRollup = {};
-  for (const v of EDR_VENDOR_KEYS) {
+  for (const v of evidenceSourceKeys()) {
     rollup[`${v}Detected`] = memberSources.some((src) => flag(src, `${v}_detected`));
     rollup[`${v}Prevented`] = memberSources.some((src) => stagePreventedBy(src, v));
   }
@@ -162,7 +165,10 @@ export const SKIPPED: Clause = {
 };
 
 /** stagePrevented() for one vendor: `_stage_prevented`, else (older docs) stage detection + a confirmed action. */
-export const stagePreventionClause = (v: EdrVendorKey): Clause => ({
+export const stagePreventionClause = (v: EvidenceSourceKey): Clause => (v === CONFIRMED_SOURCE
+  // A person's confirmation has no action to fall back on: its stage flag says it outright.
+  ? term(edrFlagField(v, 'stage_prevented'), true)
+  : {
   bool: {
     should: [
       term(edrFlagField(v, 'stage_prevented'), true),
@@ -180,9 +186,10 @@ export const stagePreventionClause = (v: EdrVendorKey): Clause => ({
   },
 });
 
+
 const STAGE_DETECTED: Clause = {
   bool: {
-    should: EDR_VENDOR_KEYS.map((v) => term(edrFlagField(v, 'stage_detected'), true)),
+    should: evidenceSourceKeys().map((v) => term(edrFlagField(v, 'stage_detected'), true)),
     minimum_should_match: 1,
   },
 };
@@ -190,7 +197,7 @@ const STAGE_DETECTED: Clause = {
 /** Stage-level prevention only (never the bundle-level `*_prevented` flags). */
 const STAGE_PREVENTION_SIGNAL: Clause = {
   bool: {
-    should: EDR_VENDOR_KEYS.map(stagePreventionClause),
+    should: evidenceSourceKeys().map(stagePreventionClause),
     minimum_should_match: 1,
   },
 };

@@ -1,0 +1,516 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type Database from 'better-sqlite3';
+import type { Task, TaskResult } from '../../../types/agent.js';
+
+// A confirmed override on its run's result documents: the pure field plan,
+// the check before a confirmation, the write, the clearing, the put-back at
+// ingestion and the pass. The store, the rules and the ingestion are real;
+// Elasticsearch is a results store in memory; the release's switch is mocked.
+
+const gate = vi.hoisted(() => ({ on: true }));
+vi.mock('../config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config.js')>()),
+  confirmationAvailable: () => gate.on,
+}));
+
+const { createFakeResultsStore } = await import('./helpers/fakeResultsStore.js');
+const es = createFakeResultsStore();
+vi.mock('../../analytics/settings.js', () => ({
+  SettingsService: class {
+    isConfigured() { return es.state.configured; }
+    getSettings() { return es.settings; }
+  },
+}));
+vi.mock('../../analytics/sharedClient.js', () => ({ getSharedEsClient: () => es.client }));
+vi.mock('../../analytics/client.js', () => ({ createEsClient: () => es.client }));
+vi.mock('../../analytics/index-management.service.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../analytics/index-management.service.js')>()),
+  createResultsIndex: async () => ({ created: false, message: 'exists' }),
+}));
+
+let testDb: Database.Database;
+const db = vi.hoisted(() => ({ down: false }));
+vi.mock('../../agent/database.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../agent/database.js')>()),
+  getDatabase: () => {
+    if (db.down) throw new Error('database is locked');
+    return testDb;
+  },
+}));
+
+const { createTestDatabase } = await import('../../../__tests__/helpers/db.js');
+const fields = await import('../confirmedFields.js');
+const writer = await import('../overrideProjection.js');
+const store = await import('../store.js');
+const { ingestResult, resetClient } = await import('../../agent/results.service.js');
+const { collectReadingInput, liveSources } = await import('../collector.js');
+type RunDoc = import('../confirmedFields.js').RunDoc;
+
+const TEST = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+const ALL = { confirmed_detected: true, confirmed_stage_detected: true, confirmed_prevented: true, confirmed_stage_prevented: true };
+const STAGED: RunDoc[] = [{ id: 't1::S1', controlId: 'S1', exitCode: 101 }, { id: 't1::S2', controlId: 'S2', exitCode: 999 }];
+const SINGLE: RunDoc[] = [{ id: 't2', controlId: null, exitCode: 999 }];
+
+function result(over: Partial<TaskResult> = {}): TaskResult {
+  return {
+    task_id: 't1', test_uuid: TEST, exit_code: 101, stdout: '', stderr: '', started_at: '2026-12-19T09:00:00Z', completed_at: '2026-12-19T09:04:00Z',
+    execution_duration_ms: 240000, binary_sha256: 'abc', hostname: 'ws-014', os: 'windows', arch: 'amd64', ...over,
+  } as TaskResult;
+}
+const bundle = (codes: Array<[string, number]>) => ({
+  bundle_id: TEST, bundle_name: 'Tunnel', bundle_category: 'intel-driven',
+  controls: codes.map(([control_id, exit_code]) => ({ control_id, control_name: control_id, exit_code, category: 'intel-driven', techniques: [], tactics: [] })),
+}) as unknown as TaskResult['bundle_results'];
+function task(id: string, res: TaskResult | null, status = 'completed'): Task {
+  return {
+    id, agent_id: 'agent-1', org_id: 'org-001', type: 'execute_test', priority: 1, status,
+    payload: { test_uuid: TEST, test_name: 'Tunnel', binary_name: 't.exe', binary_sha256: 'abc', binary_size: 1, execution_timeout: 300, arguments: [], metadata: { category: 'intel-driven' } },
+    result: res, notes: null, notes_history: [], created_at: '2026-12-19T08:59:00Z', assigned_at: '2026-12-19T09:00:00Z', completed_at: '2026-12-19T09:04:00Z',
+    ttl: 3600, created_by: 'u', target_index: null,
+  } as unknown as Task;
+}
+const stagedTask = () => task('t1', result({ bundle_results: bundle([['S1', 101], ['S2', 999]]) }));
+const singleTask = (code = 999) => task('t2', result({ task_id: 't2', exit_code: code }));
+
+/** A confirmed override, as the route leaves it: recorded, not written yet. */
+function confirmed(taskId: string, kind: string, stage: number, controlId: string | null, docs: RunDoc[]): number {
+  return store.insertOverride({
+    task_id: taskId, org_id: 'org-001', reading_id: 1, kind, stage, control_id: controlId, from_state: 'none', to_state: 'prevented',
+    reason: 'The indicator is set to block.', test: 'Tunnel', host: 'WS-014', snapshot: '{}', confirmed_by: 'user_ana', confirmed_by_name: 'Ana',
+    confirmed_at: '2026-12-19T12:00:00.000Z', projection_docs: JSON.stringify(docs),
+  });
+}
+const revoke = (id: number) => store.revokeOverride(id, { userId: 'user_ana', name: 'Ana', atIso: '2026-12-19T13:00:00.000Z', reason: 'Confirmed on the wrong run.' });
+const stateOf = (id: number) => store.overrideById(id)?.projection_state;
+const fileStaged = (extra: Record<string, unknown> = {}) => {
+  es.put('t1::S1', 101, { is_bundle_control: true, category: 'intel-driven', ...extra });
+  es.put('t1::S2', 999, { is_bundle_control: true, category: 'intel-driven', ...extra });
+};
+
+beforeEach(() => {
+  testDb = createTestDatabase();
+  gate.on = true;
+  db.down = false;
+  es.docs.clear();
+  Object.assign(es.state, { configured: true, failSearch: false, failBulk: false, beforeBulk: null, searches: 0, bulks: 0, mapped: [] });
+  resetClient();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+describe('which fields an override puts on which document', () => {
+  const plan = (kind: string, stage: number, controlId: string | null, docs: RunDoc[]) => {
+    const p = fields.projectOverride({ id: 7, kind, stage, control_id: controlId }, docs);
+    return p.ok ? Object.fromEntries([...p.writes].map(([id, v]) => [id, Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null))])) : p.why;
+  };
+
+  it('a stage stopped by a control: everything on the stage, the id alone on its siblings', () => {
+    expect(plan('stopped_by_control', 2, 'S2', STAGED)).toEqual({ 't1::S1': { confirmed_override_id: 7 }, 't1::S2': { ...ALL, confirmed_override_id: 7 } });
+  });
+
+  it('a single-binary test stopped by a control: everything on its one document', () => {
+    expect(plan('stopped_by_control', 0, null, SINGLE)).toEqual({ t2: { ...ALL, confirmed_override_id: 7 } });
+  });
+
+  it('an alert on the run: the run-wide flag on every document, and nothing that says stopped', () => {
+    expect(plan('alert_detected', 0, null, STAGED)).toEqual({
+      't1::S1': { confirmed_detected: true, confirmed_override_id: 7 }, 't1::S2': { confirmed_detected: true, confirmed_override_id: 7 },
+    });
+  });
+
+  it('never says stopped of a result that ran to the end, was skipped or was blocked', () => {
+    for (const code of [101, 0, 105, 126, 127]) {
+      expect([code, plan('stopped_by_control', 2, 'S2', [STAGED[0], { ...STAGED[1], exitCode: code }])])
+        .toEqual([code, 'the result ran to the end, was skipped or was blocked: it cannot be recorded as stopped']);
+      expect(fields.canHaveBeenStopped(code)).toBe(false);
+    }
+    expect(fields.canHaveBeenStopped(null)).toBe(false);
+    expect([999, 260, 1, -1, 259].every(fields.canHaveBeenStopped)).toBe(true);
+  });
+
+  it('writes nothing in part: no document for the stage, a staged run named as a whole, no documents, a kind no rule reads', () => {
+    const none = 'the run\'s result has no document for the stage the override is about';
+    expect(plan('stopped_by_control', 2, 'S9', STAGED)).toBe(none);
+    expect(plan('stopped_by_control', 2, null, STAGED)).toBe(none);
+    expect(plan('stopped_by_control', 0, null, STAGED)).toBe(none);
+    expect(plan('alert_detected', 0, null, [])).toBe('the run has no result document');
+    expect(plan('weaker', 0, null, STAGED)).toBe('no reader honours a confirmed "weaker" proposal');
+    expect(fields.HONOURED_KINDS).toEqual(['stopped_by_control', 'alert_detected']);
+  });
+
+  it('names the fields the rules read: the writer and the evidence source list agree', async () => {
+    const vendors = await import('../../outcomes/vendors.js');
+    const read = vendors.edrFlagSourceFields().filter((f) => f.startsWith('f0rtika.confirmed_'));
+    expect(read).toEqual(fields.CONFIRMED_FLAG_FIELDS.map((f) => `f0rtika.${f}`));
+    expect(Object.keys(fields.CONFIRMED_FIELD_MAPPINGS)).toEqual([...fields.CONFIRMED_FLAG_FIELDS, 'confirmed_override_id']);
+    const { RESULTS_INDEX_MAPPING } = await import('../../analytics/index-management.service.js');
+    expect(RESULTS_INDEX_MAPPING.mappings.properties.f0rtika.properties).toMatchObject(fields.CONFIRMED_FIELD_MAPPINGS);
+  });
+
+  it('takes a confirmation off a document, nested or flattened, and leaves the rest', () => {
+    const nested = { event: { ERROR: 999 }, f0rtika: { test_name: 'n', defender_detected: true, ...ALL, confirmed_override_id: 7 } };
+    expect(fields.withoutConfirmation(nested)).toEqual({ event: { ERROR: 999 }, f0rtika: { test_name: 'n', defender_detected: true } });
+    const flat = { 'event.ERROR': 999, 'f0rtika.defender_detected': true, 'f0rtika.confirmed_prevented': true, 'f0rtika.confirmed_override_id': 7 };
+    expect(fields.withoutConfirmation(flat)).toEqual({ 'event.ERROR': 999, 'f0rtika.defender_detected': true });
+    // The document itself is not changed.
+    expect(nested.f0rtika.confirmed_override_id).toBe(7);
+  });
+});
+
+describe('the check before a confirmation', () => {
+  const STOP = { kind: 'stopped_by_control', stage: 2, from: 'detected', to: 'prevented' } as const;
+  const check = async (t: Task, proposal: Parameters<typeof writer.liveCheck>[2], controlId: string | null) => {
+    const live = await writer.readLiveRun(t);
+    return live.ok ? writer.liveCheck(t, 'intel-driven', proposal, controlId, live.run) : live;
+  };
+
+  it('passes when the rules alone give the starting verdict and, with the fields, the proposed one', async () => {
+    fileStaged({ defender_detected: true });
+    expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: true, docs: STAGED });
+    es.put('t2', 999, { category: 'intel-driven' });
+    expect(await check(singleTask(), { kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented' }, null)).toEqual({ ok: true, docs: SINGLE });
+    es.put('t2', 101, { category: 'intel-driven' });
+    expect(await check(singleTask(101), { kind: 'alert_detected', stage: 0, from: 'unprotected', to: 'detected' }, null))
+      .toEqual({ ok: true, docs: [{ id: 't2', controlId: null, exitCode: 101 }] });
+  });
+
+  it('refuses when the run reads otherwise now than when the reading was made', async () => {
+    // No EDR alert on the documents any more: the rules read the run as unprotected.
+    fileStaged();
+    expect(await check(stagedTask(), STOP, 'S2')).toEqual({
+      ok: false, why: 'The run reads as "unprotected" now, not as "detected" as when the reading was made. Look at its latest reading.',
+    });
+    // An EDR's own evidence arrived since: the rules already read it as prevented.
+    fileStaged({ defender_detected: true, defender_stage_detected: true, defender_stage_prevented: true });
+    expect((await check(stagedTask(), STOP, 'S2') as { why: string }).why).toMatch(/^The run reads as "prevented" now/);
+  });
+
+  it('reads the starting verdict from the rules alone: fields an earlier override left count for nothing', async () => {
+    fileStaged({ defender_detected: true, ...ALL, confirmed_override_id: 3 });
+    expect((await check(stagedTask(), STOP, 'S2')).ok).toBe(true);
+    // And they cannot stand in for the EDR's alert either.
+    fileStaged({ ...ALL, confirmed_override_id: 3 });
+    expect((await check(stagedTask(), STOP, 'S2') as { why: string }).why).toMatch(/^The run reads as "unprotected" now/);
+  });
+
+  it('refuses when confirming would not give the verdict the proposal names', async () => {
+    fileStaged({ defender_detected: true });
+    expect(await check(stagedTask(), { ...STOP, to: 'protected' as never }, 'S2'))
+      .toEqual({ ok: false, why: 'Confirming this proposal would make the run read as "prevented", not as "protected" as it proposes' });
+    // A stage that ran to the end is never recorded as stopped.
+    es.put('t1::S2', 101, { is_bundle_control: true, defender_detected: true });
+    const ran = task('t1', result({ bundle_results: bundle([['S1', 101], ['S2', 101]]) }));
+    expect(await check(ran, STOP, 'S2')).toEqual({
+      ok: false, why: 'This proposal cannot be confirmed: the result ran to the end, was skipped or was blocked: it cannot be recorded as stopped',
+    });
+  });
+
+  it('refuses a run whose documents are missing, rewritten or unreadable', async () => {
+    const NO_DOCUMENT = 'The run has no result in the analytics store, so there is nothing for a confirmation to change';
+    const UNREADABLE = 'The run\'s results could not be read from the analytics store, so the proposal cannot be confirmed now. Try again later.';
+    es.put('t1::S1', 101, { is_bundle_control: true, defender_detected: true });
+    expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: false, why: NO_DOCUMENT });
+    expect(await check(task('t3', null, 'failed'), STOP, 'S2')).toEqual({ ok: false, why: NO_DOCUMENT });
+    // An EDR launch block rewrote the stored exit code: the store holds another result than the reading was given.
+    es.put('t2', 126, { category: 'intel-driven', edr_launch_blocked: true });
+    expect(await check(task('t2', result({ task_id: 't2', exit_code: 260 })), { kind: 'stopped_by_control', stage: 0, from: 'none', to: 'prevented' }, null))
+      .toEqual({ ok: false, why: 'The run\'s result in the analytics store is not the result the reading was given' });
+    es.state.failSearch = true;
+    expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: false, why: UNREADABLE });
+    es.state.failSearch = false;
+    es.state.configured = false;
+    expect(await check(stagedTask(), STOP, 'S2')).toEqual({ ok: false, why: UNREADABLE });
+  });
+});
+
+describe('writing and clearing', () => {
+  it('writes the fields, maps them first, and marks the override applied', async () => {
+    fileStaged({ defender_detected: true });
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    expect(stateOf(id)).toBe('pending');
+    expect(await writer.applyProjection(id)).toBe('applied');
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_override_id: id });
+    expect(es.state.mapped).toEqual(['achilles-results-2026.12']);
+    // Nothing else on the document moved.
+    expect(es.fields('t1::S2')).toMatchObject({ is_bundle_control: true, defender_detected: true });
+    // A second call changes nothing.
+    const bulks = es.state.bulks;
+    expect(await writer.applyProjection(id)).toBe('applied');
+    expect(es.state.bulks).toBe(bulks);
+  });
+
+  it('is in effect only on the result it was confirmed on', async () => {
+    // The stage's exit code is another one now.
+    es.put('t1::S1', 101);
+    es.put('t1::S2', 101);
+    const changed = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    expect(await writer.applyProjection(changed)).toBe('stale');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    // The documents are gone.
+    const gone = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    expect(await writer.applyProjection(gone)).toBe('stale');
+    // What was stored cannot be read back.
+    const unreadable = confirmed('t4', 'stopped_by_control', 0, null, SINGLE);
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_docs = 'not json' WHERE id = ?").run(unreadable);
+    expect(await writer.applyProjection(unreadable)).toBe('stale');
+    expect(es.state.bulks).toBe(0);
+  });
+
+  it('leaves the override pending when the store cannot be written, and writes nothing while confirming is off', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'alert_detected', 0, null, STAGED);
+    es.state.failBulk = true;
+    await expect(writer.applyProjection(id)).rejects.toThrow('ECONNREFUSED');
+    expect(stateOf(id)).toBe('pending');
+    es.state.failBulk = false;
+    gate.on = false;
+    expect(await writer.applyProjection(id)).toBe('pending');
+    expect(es.confirmed('t1::S1')).toEqual({});
+  });
+
+  it('takes the fields off on a revocation, whatever is switched off, and only its own', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    expect(revoke(id)).toBe(true);
+    expect(stateOf(id)).toBe('removing');
+    gate.on = false;
+    expect(await writer.clearProjection(id)).toBe('removed');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    expect(es.docs.get('t1::S2')!.source.event).toEqual({ ERROR: 999 });
+
+    // Confirmed again: clearing the first override again takes nothing of the second.
+    gate.on = true;
+    const second = confirmed('t1', 'alert_detected', 0, null, STAGED);
+    await writer.applyProjection(second);
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'removing' WHERE id = ?").run(id);
+    await writer.clearProjection(id);
+    expect(es.confirmed('t1::S2')).toEqual({ confirmed_detected: true, confirmed_override_id: second });
+  });
+
+  it('does not leave fields behind when the override is revoked while they are being written', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    // The revocation lands, and finds nothing to clear yet, just before the write does.
+    let cleared: Promise<unknown> = Promise.resolve();
+    es.state.beforeBulk = () => {
+      revoke(id);
+      cleared = writer.clearProjection(id);
+    };
+    await writer.applyProjection(id);
+    await cleared;
+    expect(stateOf(id)).toBe('removed');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+  });
+});
+
+describe('when the run\'s result is ingested again', () => {
+  it('puts the fields back on the same result', async () => {
+    const t = stagedTask();
+    await ingestResult(t, t.result!);
+    const docs = [...es.docs.keys()].sort();
+    expect(docs).toEqual(['t1::S1', 't1::S2']);
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+
+    // The agent sends the same result again: every document is written whole.
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_override_id: id });
+    expect(stateOf(id)).toBe('applied');
+  });
+
+  it('puts them back on a single document too, also before the first write got there', async () => {
+    const t = singleTask();
+    await ingestResult(t, t.result!);
+    const id = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(stateOf(id)).toBe('pending');
+  });
+
+  it('puts nothing on a different result, and the override is stale from then on', async () => {
+    const t = stagedTask();
+    await ingestResult(t, t.result!);
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    // A late result: the stage ran to the end after all.
+    const late = task('t1', result({ bundle_results: bundle([['S1', 101], ['S2', 101]]) }));
+    await ingestResult(late, late.result!);
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+    expect(stateOf(id)).toBe('stale');
+    // The first result again does not bring it back: a person looks first.
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t1::S2')).toEqual({});
+    expect(store.overridesInEffect([id])).toEqual(new Set());
+  });
+
+  it('holds an override about the whole run to the same result too', async () => {
+    const t = stagedTask();
+    await ingestResult(t, t.result!);
+    const id = confirmed('t1', 'alert_detected', 0, null, STAGED);
+    await writer.applyProjection(id);
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_detected: true, confirmed_override_id: id });
+    // Another exit code for a stage, or one stage more: not the result a person looked at.
+    for (const codes of [[['S1', 101], ['S2', 1]], [['S1', 101], ['S2', 999], ['S3', 101]]] as Array<Array<[string, number]>>) {
+      testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'applied' WHERE id = ?").run(id);
+      const other = task('t1', result({ bundle_results: bundle(codes) }));
+      await ingestResult(other, other.result!);
+      expect([codes.length, es.confirmed('t1::S1'), stateOf(id)]).toEqual([codes.length, {}, 'stale']);
+    }
+  });
+
+  it('puts nothing back for a revoked override', async () => {
+    const t = singleTask();
+    await ingestResult(t, t.result!);
+    const id = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(id);
+    revoke(id);
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t2')).toEqual({});
+  });
+
+  it('reads nothing while confirming is off, and never fails an ingestion', async () => {
+    const t = singleTask();
+    const id = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    gate.on = false;
+    // Nothing is written with a result while the release counts no confirmation.
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t2')).toEqual({});
+    db.down = true;
+    // The database is not even asked.
+    const warned = vi.mocked(console.warn).mock.calls.length;
+    await ingestResult(t, t.result!);
+    expect(es.confirmed('t2')).toEqual({});
+    expect(vi.mocked(console.warn).mock.calls.length).toBe(warned);
+    // With confirming on and the database failing, the result is still ingested, without the fields.
+    gate.on = true;
+    await ingestResult(t, t.result!);
+    expect(es.docs.has('t2')).toBe(true);
+    expect(es.confirmed('t2')).toEqual({});
+    db.down = false;
+    expect(stateOf(id)).toBe('pending');
+  });
+});
+
+describe('the pass', () => {
+  const NOW = new Date('2026-12-19T14:00:00.000Z');
+  const later = (ms: number) => new Date(Date.now() + ms);
+
+  it('finishes a write and a revocation that failed', async () => {
+    fileStaged();
+    es.put('t2', 999);
+    const a = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    const b = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(b);
+    revoke(b);
+    es.state.failBulk = true;
+    const failed = await writer.reconcileOverrideProjections(NOW);
+    // Both writes, and the sweep that would have cleared the revoked one.
+    expect(failed).toMatchObject({ applied: 0, removed: 0, failed: 3 });
+    expect([stateOf(a), stateOf(b)]).toEqual(['pending', 'removing']);
+    es.state.failBulk = false;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ applied: 1, removed: 1, failed: 0 });
+    expect([stateOf(a), stateOf(b)]).toEqual(['applied', 'removed']);
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: a });
+    expect(es.confirmed('t2')).toEqual({});
+  });
+
+  it('with confirming off, still finishes a revocation and writes nothing', async () => {
+    fileStaged();
+    es.put('t2', 999);
+    const pending = confirmed('t1', 'alert_detected', 0, null, STAGED);
+    const b = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(b);
+    revoke(b);
+    gate.on = false;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ applied: 0, removed: 1 });
+    expect([stateOf(pending), stateOf(b)]).toEqual(['pending', 'removed']);
+    expect(es.confirmed('t1::S1')).toEqual({});
+    expect(es.confirmed('t2')).toEqual({});
+  });
+
+  it('asks the store nothing while confirming is off and no override waits', async () => {
+    gate.on = false;
+    expect(await writer.reconcileOverrideProjections(NOW)).toEqual({ applied: 0, removed: 0, stale: 0, rewritten: 0, swept: 0, failed: 0 });
+    expect([es.state.searches, es.state.bulks]).toEqual([0, 0]);
+  });
+
+  it('looks back once at a write: fields an ingestion wrote over are written again', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    // An ingestion that had read no override yet lands after the write.
+    fileStaged();
+    // Too soon to look.
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ rewritten: 0 });
+    expect(es.confirmed('t1::S2')).toEqual({});
+    expect(await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000))).toMatchObject({ rewritten: 1 });
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(stateOf(id)).toBe('applied');
+  });
+
+  it('looks back at a write over a different result: stale, not written again', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    es.put('t1::S1', 101);
+    es.put('t1::S2', 101);
+    expect(await writer.reconcileOverrideProjections(later(writer.VERIFY_AFTER_MS + 1000))).toMatchObject({ rewritten: 0, stale: 1 });
+    expect(stateOf(id)).toBe('stale');
+    expect(es.confirmed('t1::S2')).toEqual({});
+  });
+
+  it('looks back at a revocation: fields an ingestion put back are taken off', async () => {
+    es.put('t2', 999);
+    const id = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(id);
+    revoke(id);
+    await writer.clearProjection(id);
+    // An ingestion that had read the override before the revocation lands after the clearing.
+    es.put('t2', 999, { ...ALL, confirmed_override_id: id });
+    // The sweep takes it off at once: no override in effect accounts for it.
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ swept: 1 });
+    expect(es.confirmed('t2')).toEqual({});
+  });
+
+  it('clears fields no override in effect accounts for: revoked, stale, or of no override at all', async () => {
+    fileStaged();
+    const inEffect = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(inEffect);
+    es.put('t2', 999, { ...ALL, confirmed_override_id: 4242 });
+    const stale = confirmed('t5', 'stopped_by_control', 0, null, [{ id: 't5', controlId: null, exitCode: 999 }]);
+    es.put('t5', 999, { ...ALL, confirmed_override_id: stale });
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'stale' WHERE id = ?").run(stale);
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ swept: 2, failed: 0 });
+    expect([es.confirmed('t2'), es.confirmed('t5')]).toEqual([{}, {}]);
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: inEffect });
+  });
+
+  it('never throws, and one override that fails does not stop the others', async () => {
+    es.put('t2', 999);
+    const bad = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    const good = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    es.state.failSearch = true;
+    expect((await writer.reconcileOverrideProjections(NOW)).failed).toBeGreaterThan(0);
+    es.state.failSearch = false;
+    // The first override's documents are gone: stale. The second is written.
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ applied: 1, stale: 1 });
+    expect([stateOf(bad), stateOf(good)]).toEqual(['stale', 'applied']);
+    es.state.configured = false;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ failed: 0 });
+    db.down = true;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ failed: 1 });
+  });
+});
+
+describe('the next reading of a confirmed run', () => {
+  it('is made on the rules\' own view: the confirmation is not evidence and does not move the rule verdict', async () => {
+    es.put('t2', 999, { category: 'intel-driven', ...ALL, confirmed_override_id: 9 });
+    const read = await liveSources.docs(['t2']);
+    expect(read.status).toBe('ok');
+    expect(read.docs.get('t2')).toEqual({ event: { ERROR: 999 }, f0rtika: { category: 'intel-driven' } });
+    const input = await collectReadingInput(singleTask(), { docs: liveSources.docs, alerts: async () => ({ status: 'ok', alerts: [], tenantIds: [] }) });
+    expect(JSON.stringify(input)).not.toContain('confirmed_');
+  });
+});

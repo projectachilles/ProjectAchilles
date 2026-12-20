@@ -677,6 +677,16 @@ export function initializeTables(database: Database.Database): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_run_verdict_overrides_active ON run_verdict_overrides(task_id) WHERE revoked_at IS NULL;
   `);
 
+  // Migration: where an override stands on its run's result documents
+  // (readings/overrideProjection.ts). `projection_state` is what was last
+  // asked of Elasticsearch, `projection_docs` the documents and exit codes
+  // the override was confirmed on, `projection_verified_at` the one look
+  // back after the write.
+  const overrideCols = new Set((database.prepare('PRAGMA table_info(run_verdict_overrides)').all() as Array<{ name: string }>).map((c) => c.name));
+  for (const column of ['projection_state', 'projection_docs', 'projection_at', 'projection_verified_at']) {
+    if (!overrideCols.has(column)) addColumn(database, `ALTER TABLE run_verdict_overrides ADD COLUMN ${column} TEXT DEFAULT NULL`);
+  }
+
   // Migration: expand api_keys.scope CHECK constraint to include 'admin'.
   // Must run after the CREATE TABLE IF NOT EXISTS api_keys above — on a fresh
   // database the table doesn't exist until that statement runs.

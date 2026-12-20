@@ -12,6 +12,7 @@
 import type { Task } from '../../types/agent.js';
 import { controlsOf } from '../outcomes/verdict.js';
 import { parseAnswer } from './answer.js';
+import { HONOURED_KINDS } from './confirmedFields.js';
 import { stageReport } from './evidencePack.js';
 import { checkProposal } from './proposalCheck.js';
 import type { CheckedProposal } from './proposalCheck.js';
@@ -47,6 +48,14 @@ export interface OverrideSummary {
   reason: string;
   confirmed: { by: string; at: string };
   revoked: { by: string; at: string; reason: string } | null;
+  /**
+   * Where the override stands on the run's results. `in_effect`: the verdict
+   * and the score read it. `pending`: confirmed, not written yet. `stale`: the
+   * run's result is no longer the one confirmed, so it is on record only.
+   * `removing`: revoked, not taken off yet. `removed`: revoked and taken off.
+   * `none`: a row nothing was ever written for.
+   */
+  effect: 'in_effect' | 'pending' | 'stale' | 'removing' | 'removed' | 'none';
 }
 
 export interface OverrideDetail extends OverrideSummary {
@@ -111,6 +120,10 @@ export function confirmable(row: ReadingRow): { ok: true; proposal: AcceptedProp
   }
   if (now.status !== 'accepted' || !same(now, stored)) {
     return { ok: false, why: 'The console\'s check no longer passes this proposal as it was stored' };
+  }
+  // A confirmation nothing would read is not taken: the verdict rules honour these kinds and no other.
+  if (!HONOURED_KINDS.includes(now.kind)) {
+    return { ok: false, why: 'A proposal that takes protection away cannot be confirmed in this release' };
   }
   return { ok: true, proposal: now, pack };
 }
@@ -219,6 +232,13 @@ function readSnapshot(stored: string): OverrideSnapshot | null {
 }
 
 /** An override as it is listed. A person is shown by name, never by user id. */
+function effectOf(row: Pick<OverrideListRow, 'revoked_at' | 'projection_state'>): OverrideSummary['effect'] {
+  const state = row.projection_state;
+  if (row.revoked_at) return state === 'removed' ? 'removed' : 'removing';
+  if (state === 'applied') return 'in_effect';
+  return state === 'pending' || state === 'stale' ? state : 'none';
+}
+
 export function overrideSummary(row: OverrideListRow): OverrideSummary {
   return {
     id: row.id,
@@ -234,6 +254,7 @@ export function overrideSummary(row: OverrideListRow): OverrideSummary {
     revoked: row.revoked_at
       ? { by: row.revoked_by_name || '', at: row.revoked_at, reason: row.revoke_reason ?? '' }
       : null,
+    effect: effectOf(row),
   };
 }
 
