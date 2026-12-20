@@ -582,39 +582,77 @@ export function setProjectionState(id: number, to: ProjectionState, from: readon
   return info.changes === 1;
 }
 
-/** Overrides whose documents still have to be written (`pending`) or cleared (`removing`), oldest first. */
-export function overridesToProject(limit: number): OverrideRow[] {
+/**
+ * Overrides whose documents still have to be written (`pending`) or cleared
+ * (`removing`), the one waiting longest first. One state per call: a queue of
+ * writes that keep failing must never hold up a revocation, or the other way.
+ */
+export function overridesToProject(state: 'pending' | 'removing', limit: number): OverrideRow[] {
   return getDatabase().prepare(`
-    SELECT * FROM run_verdict_overrides WHERE projection_state IN ('pending', 'removing') ORDER BY projection_at ASC, id ASC LIMIT ?
-  `).all(limit) as OverrideRow[];
+    SELECT * FROM run_verdict_overrides WHERE projection_state = ? ORDER BY projection_at ASC, id ASC LIMIT ?
+  `).all(state, limit) as OverrideRow[];
 }
 
-/** Overrides written or cleared before `beforeIso` and not looked back at since. */
-export function overridesToVerify(beforeIso: string, limit: number): OverrideRow[] {
+/** Send an override whose write or clearing failed to the back of its queue, so the ones behind it get their turn. */
+export function deferProjection(id: number, atIso: string): void {
+  getDatabase().prepare(`
+    UPDATE run_verdict_overrides SET projection_at = ? WHERE id = ? AND projection_state IN ('pending', 'removing')
+  `).run(atIso, id);
+}
+
+/**
+ * Overrides due a look at their documents: written or cleared before
+ * `beforeIso` and not looked at since, and written ones last looked at before
+ * `againBeforeIso`. The one not looked at for longest first.
+ */
+export function overridesToVerify(beforeIso: string, againBeforeIso: string, limit: number): OverrideRow[] {
   return getDatabase().prepare(`
     SELECT * FROM run_verdict_overrides
-    WHERE projection_state IN ('applied', 'removed') AND projection_verified_at IS NULL AND projection_at <= ?
-    ORDER BY projection_at ASC, id ASC LIMIT ?
-  `).all(beforeIso, limit) as OverrideRow[];
+    WHERE (projection_state IN ('applied', 'removed') AND projection_verified_at IS NULL AND projection_at <= ?)
+       OR (projection_state = 'applied' AND projection_verified_at IS NOT NULL AND projection_verified_at <= ?)
+    ORDER BY COALESCE(projection_verified_at, projection_at) ASC, id ASC LIMIT ?
+  `).all(beforeIso, againBeforeIso, limit) as OverrideRow[];
 }
 
-export function markProjectionVerified(id: number, atIso: string): void {
-  getDatabase().prepare('UPDATE run_verdict_overrides SET projection_verified_at = ? WHERE id = ?').run(atIso, id);
+/**
+ * Record that an override's documents were looked at and found as its row
+ * says. Only while the row is still the one that was looked at: a revocation
+ * that landed meanwhile must get its own look.
+ */
+export function markProjectionVerified(row: Pick<OverrideRow, 'id' | 'projection_state' | 'projection_at'>, atIso: string): boolean {
+  const info = getDatabase().prepare(`
+    UPDATE run_verdict_overrides SET projection_verified_at = ? WHERE id = ? AND projection_state IS ? AND projection_at IS ?
+  `).run(atIso, row.id, row.projection_state, row.projection_at);
+  return info.changes === 1;
 }
 
-/** Of these override ids, the ones in effect: not revoked, and written or about to be. An id that names no row is not one, nor is a stale override. */
-export function overridesInEffect(ids: readonly number[]): Set<number> {
-  const out = new Set<number>();
+/** Where an override this database has a row for stands. */
+export interface OverrideStanding { inEffect: boolean; projection_docs: string | null }
+
+/**
+ * Of these override ids, the ones this database has a row for: whether each is
+ * in effect (not revoked, and written or about to be; a stale one is not) and
+ * the documents it was confirmed on. An id with no row is not in the answer.
+ */
+export function overrideStanding(ids: readonly number[]): Map<number, OverrideStanding> {
+  const out = new Map<number, OverrideStanding>();
   const db = getDatabase();
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
     const rows = db.prepare(`
-      SELECT id FROM run_verdict_overrides
-      WHERE revoked_at IS NULL AND projection_state IN ('pending', 'applied') AND id IN (${chunk.map(() => '?').join(', ')})
-    `).all(...chunk) as Array<{ id: number }>;
-    for (const r of rows) out.add(r.id);
+      SELECT id, revoked_at, projection_state, projection_docs FROM run_verdict_overrides WHERE id IN (${chunk.map(() => '?').join(', ')})
+    `).all(...chunk) as Array<Pick<OverrideRow, 'id' | 'revoked_at' | 'projection_state' | 'projection_docs'>>;
+    for (const r of rows) {
+      const inEffect = r.revoked_at === null && (r.projection_state === 'pending' || r.projection_state === 'applied');
+      out.set(r.id, { inEffect, projection_docs: r.projection_docs });
+    }
   }
   return out;
+}
+
+/** Of these override ids, the ones in effect. An id that names no row is not one, nor is a stale override. */
+export function overridesInEffect(ids: readonly number[]): Set<number> {
+  return new Set([...overrideStanding(ids)].filter(([, s]) => s.inEffect).map(([id]) => id));
 }
 
 export function overrideById(id: number): OverrideRow | null {

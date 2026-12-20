@@ -92,7 +92,8 @@ beforeEach(() => {
   gate.on = true;
   db.down = false;
   es.docs.clear();
-  Object.assign(es.state, { configured: true, failSearch: false, failBulk: false, beforeBulk: null, searches: 0, bulks: 0, mapped: [] });
+  Object.assign(es.state, { configured: true, failSearch: false, failBulk: false, shardDown: null, noIndex: false, writeBlocked: null, beforeBulk: null, searches: 0, bulks: 0, mapped: [] });
+  writer.resetSweep();
   resetClient();
   vi.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -304,6 +305,84 @@ describe('writing and clearing', () => {
   });
 });
 
+describe('two writers, and a store that answers in part', () => {
+  it('two writes of the same override leave the fields on and the override applied', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    // The route's write and the pass's both read the row as pending.
+    let second: Promise<unknown> = Promise.resolve();
+    es.state.beforeBulk = () => { second = writer.applyProjection(id); };
+    expect(await writer.applyProjection(id)).toBe('applied');
+    expect(await second).toBe('applied');
+    expect(stateOf(id)).toBe('applied');
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_override_id: id });
+  });
+
+  it('a late clearing of one override leaves the fields a later override wrote meanwhile', async () => {
+    es.put('t2', 999);
+    const first = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    await writer.applyProjection(first);
+    revoke(first);
+    // Between the clearing's look and its write, the run is confirmed again and written.
+    let second = 0;
+    es.state.beforeBulk = () => {
+      testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'removed' WHERE id = ?").run(first);
+      second = confirmed('t2', 'alert_detected', 0, null, SINGLE);
+      es.put('t2', 999, { confirmed_detected: true, confirmed_override_id: second });
+      testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'removing' WHERE id = ?").run(first);
+    };
+    await expect(writer.clearProjection(first)).rejects.toThrow('1 of 1 result documents could not be updated');
+    expect(es.confirmed('t2')).toEqual({ confirmed_detected: true, confirmed_override_id: second });
+    // The next try finds nothing of the first override left.
+    expect(await writer.clearProjection(first)).toBe('removed');
+    expect(es.confirmed('t2')).toEqual({ confirmed_detected: true, confirmed_override_id: second });
+  });
+
+  it('a shard that does not answer is not "the result changed": the override waits, it is not made stale', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    es.state.shardDown = (doc) => doc === 't1::S2';
+    await expect(writer.applyProjection(id)).rejects.toThrow('only part of its answer');
+    expect(stateOf(id)).toBe('pending');
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ applied: 0, stale: 0 });
+    expect(stateOf(id)).toBe('pending');
+    es.state.shardDown = null;
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ applied: 1, stale: 0 });
+
+    // Nor at the look-back.
+    es.state.shardDown = (doc) => doc === 't1::S2';
+    await writer.reconcileOverrideProjections(new Date(Date.now() + writer.VERIFY_AFTER_MS + 1000));
+    expect(stateOf(id)).toBe('applied');
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+  });
+
+  it('a shard that does not answer is not "nothing left to clear": the revocation waits', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    revoke(id);
+    es.state.shardDown = (doc) => doc === 't1::S2';
+    await expect(writer.clearProjection(id)).rejects.toThrow('only part of its answer');
+    expect(stateOf(id)).toBe('removing');
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_override_id: id });
+    es.state.shardDown = null;
+    expect(await writer.clearProjection(id)).toBe('removed');
+    expect([es.confirmed('t1::S1'), es.confirmed('t1::S2')]).toEqual([{}, {}]);
+  });
+
+  it('a pattern that matches no index is no answer either', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    es.state.noIndex = true;
+    await expect(writer.applyProjection(id)).rejects.toThrow('no result index');
+    expect(stateOf(id)).toBe('pending');
+    // The sweep has nothing to look through, and says nothing.
+    testDb.prepare('DELETE FROM run_verdict_overrides').run();
+    expect(await writer.reconcileOverrideProjections(new Date())).toEqual({ applied: 0, removed: 0, stale: 0, rewritten: 0, swept: 0, failed: 0 });
+  });
+});
+
 describe('when the run\'s result is ingested again', () => {
   it('puts the fields back on the same result', async () => {
     const t = stagedTask();
@@ -486,6 +565,124 @@ describe('the pass', () => {
     expect([es.confirmed('t2'), es.confirmed('t5')]).toEqual([{}, {}]);
     expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: inEffect });
   });
+
+  it('a queue of writes that keep failing holds up neither a revocation nor a newer write', async () => {
+    // Fifty confirmations whose documents are in an index that refuses writes, all older than the two below.
+    for (let i = 0; i < 50; i += 1) {
+      es.put(`h${i}`, 999);
+      confirmed(`h${i}`, 'stopped_by_control', 0, null, [{ id: `h${i}`, controlId: null, exitCode: 999 }]);
+    }
+    es.put('t2', 999);
+    es.put('t6', 999);
+    const revoked = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'applied' WHERE id = ?").run(revoked);
+    es.put('t2', 999, { ...ALL, confirmed_override_id: revoked });
+    revoke(revoked);
+    const fresh = confirmed('t6', 'stopped_by_control', 0, null, [{ id: 't6', controlId: null, exitCode: 999 }]);
+    es.state.writeBlocked = (doc) => doc.startsWith('h');
+
+    // With confirming off, the revocation is still finished.
+    gate.on = false;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ removed: 1, failed: 0 });
+    expect([stateOf(revoked), es.confirmed('t2')]).toEqual(['removed', {}]);
+
+    // With it on, the failing ones go to the back and the newer write gets its turn.
+    gate.on = true;
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ applied: 0, failed: 50 });
+    expect(stateOf(fresh)).toBe('pending');
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ applied: 1 });
+    expect([stateOf(fresh), es.confirmed('t6')]).toEqual(['applied', { ...ALL, confirmed_override_id: fresh }]);
+  });
+
+  it('keeps looking: fields something took off after the first look are written again, and said', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    const first = later(writer.VERIFY_AFTER_MS + 1000);
+    await writer.reconcileOverrideProjections(first);
+    expect(store.overrideById(id)?.projection_verified_at).not.toBeNull();
+    // Another console on the same store clears what it has no record of.
+    fileStaged();
+    // Not looked at again at once.
+    expect(await writer.reconcileOverrideProjections(new Date(first.getTime() + 60_000))).toMatchObject({ rewritten: 0 });
+    expect(es.confirmed('t1::S2')).toEqual({});
+    vi.mocked(console.warn).mockClear();
+    expect(await writer.reconcileOverrideProjections(new Date(first.getTime() + writer.VERIFY_AGAIN_MS + 1000))).toMatchObject({ rewritten: 1 });
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(vi.mocked(console.warn).mock.calls.flat().join(' ')).toContain('another console on the same store');
+  });
+
+  it('keeps looking: a result rewritten in place under the fields makes the override stale, and the fields go', async () => {
+    es.put('t2', 260);
+    const docs = [{ id: 't2', controlId: null, exitCode: 260 }];
+    const id = confirmed('t2', 'stopped_by_control', 0, null, docs);
+    await writer.applyProjection(id);
+    const first = later(writer.VERIFY_AFTER_MS + 1000);
+    await writer.reconcileOverrideProjections(first);
+    // An EDR launch block is found later: the stored exit code becomes 126, the fields stay where they were.
+    (es.docs.get('t2')!.source.event as Record<string, unknown>).ERROR = 126;
+    expect(await writer.reconcileOverrideProjections(new Date(first.getTime() + writer.VERIFY_AGAIN_MS + 1000))).toMatchObject({ stale: 1, swept: 1 });
+    expect([stateOf(id), es.confirmed('t2')]).toEqual(['stale', {}]);
+  });
+
+  it('does not record a look at a row that changed while it looked', () => {
+    const id = confirmed('t2', 'stopped_by_control', 0, null, SINGLE);
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'applied' WHERE id = ?").run(id);
+    const looked = store.overrideById(id)!;
+    revoke(id);
+    expect(store.markProjectionVerified(looked, '2026-12-19T15:00:00.000Z')).toBe(false);
+    expect(store.overrideById(id)?.projection_verified_at).toBeNull();
+    expect(store.markProjectionVerified(store.overrideById(id)!, '2026-12-19T15:00:00.000Z')).toBe(true);
+  });
+
+  it('clears an id in effect from a document its override was not confirmed on', async () => {
+    fileStaged();
+    const id = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(id);
+    // A database restored beside newer documents gives an old id to a new override: another run still carries it.
+    es.put('t9', 999, { ...ALL, confirmed_override_id: id });
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ swept: 1, failed: 0 });
+    expect(es.confirmed('t9')).toEqual({});
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: id });
+    expect(es.confirmed('t1::S1')).toEqual({ confirmed_override_id: id });
+  });
+
+  it('clears confirmation flags on a document that names no override', async () => {
+    es.put('t2', 999, { confirmed_prevented: true, confirmed_stage_prevented: true, defender_detected: true });
+    es.put('t3', 999, { defender_detected: true });
+    expect(await writer.reconcileOverrideProjections(new Date())).toMatchObject({ swept: 1, failed: 0 });
+    expect(es.confirmed('t2')).toEqual({});
+    expect(es.fields('t2')).toMatchObject({ defender_detected: true });
+    expect(es.state.bulks).toBe(1);
+  });
+
+  it('goes through every id on documents, over as many passes as that takes', async () => {
+    fileStaged();
+    const inEffect = confirmed('t1', 'stopped_by_control', 2, 'S2', STAGED);
+    await writer.applyProjection(inEffect);
+    // More leftovers than one pass reads.
+    const LEFTOVERS = 5200;
+    for (let i = 0; i < LEFTOVERS; i += 1) es.put(`x${i}`, 999, { confirmed_detected: true, confirmed_override_id: 100_000 + i });
+    const first = await writer.reconcileOverrideProjections(new Date());
+    expect(first.swept).toBeGreaterThan(0);
+    expect(first.swept).toBeLessThan(LEFTOVERS);
+    const second = await writer.reconcileOverrideProjections(new Date());
+    expect(first.swept + second.swept).toBe(LEFTOVERS);
+    expect(es.confirmed(`x${LEFTOVERS - 1}`)).toEqual({});
+    expect(es.confirmed('t1::S2')).toEqual({ ...ALL, confirmed_override_id: inEffect });
+  }, 60_000);
+
+  it('reaches a leftover that sorts after more overrides in effect than one page holds', async () => {
+    for (let i = 0; i < 1000; i += 1) {
+      const id = confirmed(`k${i}`, 'alert_detected', 0, null, [{ id: `k${i}`, controlId: null, exitCode: 101 }]);
+      es.put(`k${i}`, 101, { confirmed_detected: true, confirmed_override_id: id });
+    }
+    testDb.prepare("UPDATE run_verdict_overrides SET projection_state = 'applied', projection_verified_at = projection_at").run();
+    es.put('t2', 999, { ...ALL, confirmed_override_id: 999_999 });
+    expect(await writer.reconcileOverrideProjections(NOW)).toMatchObject({ swept: 1, failed: 0 });
+    expect(es.confirmed('t2')).toEqual({});
+    expect(es.confirmed('k999')).toMatchObject({ confirmed_detected: true });
+  }, 60_000);
 
   it('never throws, and one override that fails does not stop the others', async () => {
     es.put('t2', 999);

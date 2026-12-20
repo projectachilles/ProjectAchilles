@@ -14,8 +14,8 @@
 //   confirmedFieldsAtIngestion  put them back when the run's result is
 //                               ingested again, and only on the same result
 //   reconcileOverrideProjections  finish what a failed write left, look back
-//                               once at each write, and clear fields no
-//                               override in effect accounts for
+//                               at each write, and clear fields no override
+//                               in effect accounts for
 //
 // Two rules hold throughout. An override is in effect only on the result it
 // was confirmed on (the same documents with the same exit codes): on any
@@ -32,11 +32,11 @@ import { fetchEdrDocs } from '../outcomes/edr.js';
 import { getSourceField } from '../reports/stageOutcome.js';
 import { confirmationAvailable } from './config.js';
 import {
-  CLEARED, CONFIRMED_FIELD_MAPPINGS, CONFIRMED_ID_FIELD, projectOverride, withConfirmation, withoutConfirmation,
+  CLEARED, CONFIRMED_FIELD_MAPPINGS, CONFIRMED_FLAG_FIELDS, CONFIRMED_ID_FIELD, projectOverride, withConfirmation, withoutConfirmation,
 } from './confirmedFields.js';
 import type { ConfirmedValues, RunDoc } from './confirmedFields.js';
 import {
-  activeOverrideOf, markProjectionVerified, overrideById, overridesInEffect, overridesToProject, overridesToVerify, setProjectionState,
+  activeOverrideOf, deferProjection, markProjectionVerified, overrideById, overrideStanding, overridesToProject, overridesToVerify, setProjectionState,
 } from './store.js';
 import type { OverrideRow, ProjectionState } from './store.js';
 import type { RuleState } from './types.js';
@@ -45,9 +45,12 @@ const ID_FIELD = `f0rtika.${CONFIRMED_ID_FIELD}`;
 const TIMEOUT_MS = 10_000;
 /** How long after a write the documents are looked at again: an ingestion that raced it has landed by then. */
 export const VERIFY_AFTER_MS = 10 * 60 * 1000;
+/** How long after a look a written override's documents are looked at again. */
+export const VERIFY_AGAIN_MS = 6 * 60 * 60 * 1000;
 const PASS_LIMIT = 50;
-/** Distinct override ids the sweep reads in one pass. */
+/** Distinct override ids the sweep reads in one page, and pages in one pass: it goes on from there on the next. */
 const SWEEP_IDS = 1000;
+const SWEEP_PAGES = 5;
 
 const ruleState = (state: string): RuleState =>
   (state === 'protected' || state === 'prevented' || state === 'detected' || state === 'unprotected' ? state : 'none');
@@ -170,6 +173,25 @@ async function ensureMapping(client: Client, index: string): Promise<void> {
   }
 }
 
+interface Answer { _shards?: { total?: number; failed?: number }; timed_out?: boolean }
+
+/**
+ * Hold a search answer to being the whole answer. Elasticsearch answers 200
+ * with what the shards it reached had: a shard that did not answer would read
+ * here as documents that are gone (the override stale for good) or as nothing
+ * left to clear (the fields staying on). Returns false when no index answered
+ * at all.
+ */
+function wholeAnswer(res: Answer, what: string): boolean {
+  if (res.timed_out || (res._shards?.failed ?? 0) > 0) throw new Error(`the analytics store gave only part of its answer (${what})`);
+  return (res._shards?.total ?? 1) > 0;
+}
+
+/** A document as it was read: a later write names this, and does nothing when the document was written since. */
+interface Seen { seqNo: number; primaryTerm: number }
+const seenOf = (hit: { _seq_no?: number; _primary_term?: number }): Seen | undefined =>
+  (typeof hit._seq_no === 'number' && typeof hit._primary_term === 'number' ? { seqNo: hit._seq_no, primaryTerm: hit._primary_term } : undefined);
+
 interface Located { index: string; exitCode: number | null; overrideId: number | null }
 
 /** Where each document is, with its exit code and the override it carries. */
@@ -186,6 +208,7 @@ async function locate(client: Client, pattern: string, ids: string[]): Promise<M
     },
     { requestTimeout: TIMEOUT_MS },
   );
+  if (!wholeAnswer(res, 'reading the run\'s documents')) throw new Error('the analytics store has no result index to read');
   for (const hit of res.hits.hits) {
     if (!hit._id || !hit._index) continue;
     const source = (hit._source ?? {}) as Record<string, unknown>;
@@ -195,12 +218,19 @@ async function locate(client: Client, pattern: string, ids: string[]): Promise<M
   return found;
 }
 
-/** Write fields on documents, each in its own index. Throws when any write failed. */
-async function writeFields(client: Client, writes: Array<{ id: string; index: string; values: ConfirmedValues }>): Promise<void> {
+interface FieldWrite { id: string; index: string; values: ConfirmedValues; seen?: Seen }
+
+/**
+ * Write fields on documents, each in its own index. A write with `seen` is
+ * made only when the document is still as it was read. Throws when any write
+ * failed, a document written since included: the caller's row keeps its state
+ * and the next pass reads again.
+ */
+async function writeFields(client: Client, writes: FieldWrite[]): Promise<void> {
   if (writes.length === 0) return;
   for (const index of new Set(writes.map((w) => w.index))) await ensureMapping(client, index);
   const operations = writes.flatMap((w) => [
-    { update: { _index: w.index, _id: w.id, retry_on_conflict: 3 } },
+    { update: { _index: w.index, _id: w.id, ...(w.seen ? { if_seq_no: w.seen.seqNo, if_primary_term: w.seen.primaryTerm } : { retry_on_conflict: 3 }) } },
     { doc: { f0rtika: w.values } },
   ]);
   const res = await client.bulk({ operations, refresh: 'wait_for' }, { requestTimeout: TIMEOUT_MS });
@@ -210,39 +240,54 @@ async function writeFields(client: Client, writes: Array<{ id: string; index: st
   }
 }
 
-/** Take an override's fields off every document that carries its id. Returns how many it cleared. */
-async function clearById(client: Client, pattern: string, overrideId: number): Promise<number> {
+/** Take the confirmation fields off the documents a query finds, each only while it is still as the search read it. */
+async function clearWhere(client: Client, pattern: string, query: Record<string, unknown>, what: string, keep?: ReadonlySet<string>): Promise<number> {
   const res = await client.search(
     {
       index: pattern,
       size: 10_000,
-      query: { term: { [ID_FIELD]: overrideId } },
+      query,
       _source: false,
+      seq_no_primary_term: true,
       ignore_unavailable: true,
       allow_no_indices: true,
     },
     { requestTimeout: TIMEOUT_MS },
   );
-  const writes = res.hits.hits.flatMap((hit) => (hit._id && hit._index ? [{ id: hit._id, index: hit._index, values: CLEARED }] : []));
+  if (!wholeAnswer(res, what)) throw new Error('the analytics store has no result index to read');
+  const writes: FieldWrite[] = res.hits.hits.flatMap((hit) =>
+    (hit._id && hit._index && !keep?.has(hit._id) ? [{ id: hit._id, index: hit._index, values: CLEARED, seen: seenOf(hit) }] : []));
   await writeFields(client, writes);
   return writes.length;
 }
 
+/**
+ * Take an override's fields off the documents that carry its id (all of them,
+ * or all but `keep`). A document that was written between the look and the
+ * write is left as it is and the call throws: it may carry another override's
+ * fields by now. Returns how many it cleared.
+ */
+const clearById = (client: Client, pattern: string, overrideId: number, keep?: ReadonlySet<string>): Promise<number> =>
+  clearWhere(client, pattern, { term: { [ID_FIELD]: overrideId } }, 'finding an override\'s documents', keep);
+
 const nowIso = () => new Date().toISOString();
 
-function markStale(row: OverrideRow, why: string): ProjectionState {
+/** Mark an override stale. Returns the state the row is in afterwards: another state when it had left `pending`/`applied` meanwhile. */
+function markStale(row: OverrideRow, why: string): ProjectionState | null {
   if (setProjectionState(row.id, 'stale', ['pending', 'applied'], nowIso())) {
     console.warn(`[Run readings] Override ${row.id} for task ${row.task_id} is not in effect: ${why}`);
+    return 'stale';
   }
-  return 'stale';
+  return overrideById(row.id)?.projection_state ?? null;
 }
 
 /**
  * Write a confirmed override's fields on its run's documents. Only on the
  * result it was confirmed on: documents that are gone, or whose exit codes
  * are no longer the ones confirmed, make the override `stale`. Returns the
- * state the override is left in; throws when Elasticsearch could not be
- * written, and the override then stays `pending` for the next pass.
+ * state the override is left in. Throws when Elasticsearch could not be read
+ * in full or written: the override then keeps the state it had (`pending`, or
+ * `removing` when it was revoked meanwhile) and the next pass goes on.
  */
 export async function applyProjection(id: number): Promise<ProjectionState | null> {
   const row = overrideById(id);
@@ -262,15 +307,18 @@ export async function applyProjection(id: number): Promise<ProjectionState | nul
 
   await writeFields(store.client, docs.map((d) => ({ id: d.id, index: located.get(d.id)!.index, values: plan.writes.get(d.id) ?? CLEARED })));
   if (setProjectionState(row.id, 'applied', ['pending'], nowIso())) return 'applied';
-  // Revoked (or found stale) while the write was on its way: the fields must not stay.
+  const after = overrideById(id);
+  // Another writer of this same override got there first (the route and the pass, a worker and the primary): the fields are that write's too.
+  if (after && !after.revoked_at && (after.projection_state === 'applied' || after.projection_state === 'pending')) return after.projection_state;
+  // Revoked, or found stale, while the write was on its way: the fields must not stay.
   await clearById(store.client, store.pattern, row.id);
   return overrideById(id)?.projection_state ?? null;
 }
 
 /**
  * Take a revoked override's fields off its run's documents. Works whatever is
- * switched off. Throws when Elasticsearch could not be written, and the
- * override then stays `removing` for the next pass.
+ * switched off. Throws when Elasticsearch could not be read in full or
+ * written, and the override then stays `removing` for the next pass.
  */
 export async function clearProjection(id: number): Promise<ProjectionState | null> {
   const row = overrideById(id);
@@ -324,52 +372,119 @@ export function confirmedFieldsAtIngestion(taskId: string, docs: readonly RunDoc
 
 export interface ReconcileResult { applied: number; removed: number; stale: number; rewritten: number; swept: number; failed: number }
 
-/** Look once more at an override written or cleared a while ago: an ingestion that raced the write has landed by now. */
-async function verify(store: { client: Client; pattern: string }, row: OverrideRow, result: ReconcileResult): Promise<void> {
+type Store = { client: Client; pattern: string };
+
+/**
+ * Look at an override's documents again. The first look comes a while after
+ * the write or the clearing (an ingestion that raced it has landed by then);
+ * a written override is then looked at again from time to time, because
+ * nothing else would notice fields that something took off, or a result
+ * rewritten in place under them.
+ */
+async function verify(store: Store, row: OverrideRow, result: ReconcileResult): Promise<void> {
   if (row.projection_state === 'removed') {
     result.swept += await clearById(store.client, store.pattern, row.id);
-    markProjectionVerified(row.id, nowIso());
+    markProjectionVerified(row, nowIso());
     return;
   }
   const docs = storedDocs(row) ?? [];
   const located = await locate(store.client, store.pattern, docs.map((d) => d.id));
   const whole = docs.length > 0 && docs.every((d) => located.get(d.id)?.overrideId === row.id && located.get(d.id)?.exitCode === d.exitCode);
   if (whole) {
-    markProjectionVerified(row.id, nowIso());
+    markProjectionVerified(row, nowIso());
     return;
   }
   // Written over since. Through the same door as the first write, which decides between writing again and stale.
   if (setProjectionState(row.id, 'pending', ['applied'], nowIso())) {
     const state = await applyProjection(row.id);
-    if (state === 'applied') result.rewritten += 1;
+    if (state === 'applied') {
+      result.rewritten += 1;
+      if (row.projection_verified_at) {
+        console.warn(`[Run readings] Override ${row.id} for task ${row.task_id}: its fields were no longer on the run's result documents and were written again. If this repeats, something else that writes to the analytics store is taking them off (another console on the same store does).`);
+      }
+    }
     if (state === 'stale') result.stale += 1;
   }
 }
 
-/** Clear the fields of every override id found on a document that no override in effect accounts for. */
-async function sweep(store: { client: Client; pattern: string }, result: ReconcileResult): Promise<void> {
-  const res = await store.client.search(
-    {
-      index: store.pattern,
-      size: 0,
-      query: { exists: { field: ID_FIELD } },
-      aggs: { ids: { terms: { field: ID_FIELD, size: SWEEP_IDS } } },
-      ignore_unavailable: true,
-      allow_no_indices: true,
-    },
-    { requestTimeout: TIMEOUT_MS },
-  );
-  const buckets = ((res.aggregations?.ids as { buckets?: Array<{ key: unknown }> } | undefined)?.buckets ?? []);
-  const ids = buckets.map((b) => Number(b.key)).filter((n) => Number.isSafeInteger(n));
-  if (ids.length === 0) return;
-  const inEffect = overridesInEffect(ids);
-  for (const id of ids) {
-    if (inEffect.has(id)) continue;
-    const cleared = await clearById(store.client, store.pattern, id);
-    if (cleared > 0) {
-      result.swept += cleared;
-      console.warn(`[Run readings] Cleared the confirmation fields of override ${id} from ${cleared} result documents: it is not in effect`);
+/** Where the sweep reads on from: it goes through the override ids on documents in pages, over as many passes as that takes. */
+let sweepAfter: Record<string, unknown> | undefined;
+
+/** For tests: start the sweep from the first id again. */
+export function resetSweep(): void {
+  sweepAfter = undefined;
+}
+
+/**
+ * Clear confirmation fields that no override in effect accounts for:
+ *
+ *   - an override id this database has a row for that is revoked or stale;
+ *   - an override id this database has no row for. Its fields would count
+ *     with nothing on record to show who confirmed it or to revoke: every
+ *     doubt ends with no fields. (A second console on the same analytics store
+ *     therefore clears this one's confirmations; the look-back writes them
+ *     again and says so in the log. One store, one console.)
+ *   - an id in effect, on a document that is not one the override was
+ *     confirmed on (a database restored beside newer documents gives an old id
+ *     to a new override);
+ *   - confirmation flags on a document that names no override at all.
+ */
+async function sweep(store: Store, result: ReconcileResult): Promise<void> {
+  for (let page = 0; page < SWEEP_PAGES; page += 1) {
+    const res = await store.client.search(
+      {
+        index: store.pattern,
+        size: 0,
+        query: { exists: { field: ID_FIELD } },
+        aggs: { ids: { composite: { size: SWEEP_IDS, sources: [{ id: { terms: { field: ID_FIELD } } }], ...(sweepAfter ? { after: sweepAfter } : {}) } } },
+        ignore_unavailable: true,
+        allow_no_indices: true,
+      },
+      { requestTimeout: TIMEOUT_MS },
+    );
+    if (!wholeAnswer(res, 'listing the overrides on documents')) {
+      sweepAfter = undefined;
+      return;
     }
+    const agg = res.aggregations?.ids as { buckets?: Array<{ key?: { id?: unknown }; doc_count?: number }>; after_key?: Record<string, unknown> } | undefined;
+    const buckets = (agg?.buckets ?? []).flatMap((b) => {
+      const id = Number(b.key?.id);
+      return Number.isSafeInteger(id) ? [{ id, count: b.doc_count ?? 0 }] : [];
+    });
+    const standing = overrideStanding(buckets.map((b) => b.id));
+    for (const { id, count } of buckets) {
+      const known = standing.get(id);
+      let cleared = 0;
+      let why = '';
+      if (!known) {
+        cleared = await clearById(store.client, store.pattern, id);
+        why = 'this console has no record of that override';
+      } else if (!known.inEffect) {
+        cleared = await clearById(store.client, store.pattern, id);
+        why = 'it is not in effect';
+      } else {
+        const own = new Set((storedDocs(known) ?? []).map((d) => d.id));
+        if (count > own.size) cleared = await clearById(store.client, store.pattern, id, own);
+        why = 'they are not documents it was confirmed on';
+      }
+      if (cleared > 0) {
+        result.swept += cleared;
+        console.warn(`[Run readings] Cleared the confirmation fields of override ${id} from ${cleared} result documents: ${why}`);
+      }
+    }
+    sweepAfter = buckets.length === SWEEP_IDS ? agg?.after_key : undefined;
+    if (!sweepAfter) break;
+  }
+
+  const unattributed = await clearWhere(
+    store.client,
+    store.pattern,
+    { bool: { must_not: [{ exists: { field: ID_FIELD } }], should: CONFIRMED_FLAG_FIELDS.map((f) => ({ exists: { field: `f0rtika.${f}` } })), minimum_should_match: 1 } },
+    'finding confirmation flags with no override',
+  );
+  if (unattributed > 0) {
+    result.swept += unattributed;
+    console.warn(`[Run readings] Cleared confirmation flags from ${unattributed} result documents that named no override`);
   }
 }
 
@@ -377,10 +492,11 @@ let running = false;
 
 /**
  * One pass over the overrides' standing on their documents. Never throws; one
- * override that fails is logged and tried again next pass. A revocation is
- * always finished, whatever is switched off; writing, looking back and the
- * sweep happen only while confirming is available, so an install with
- * confirming off and no override asks Elasticsearch nothing.
+ * override that fails is logged, sent to the back of its queue and tried again
+ * next pass. Revocations have a queue of their own and are finished whatever
+ * is switched off; writing, looking back and the sweep happen only while
+ * confirming is available, so an install with confirming off and no
+ * revocation waiting asks Elasticsearch nothing.
  */
 export async function reconcileOverrideProjections(now: Date = new Date()): Promise<ReconcileResult> {
   const result: ReconcileResult = { applied: 0, removed: 0, stale: 0, rewritten: 0, swept: 0, failed: 0 };
@@ -388,9 +504,11 @@ export async function reconcileOverrideProjections(now: Date = new Date()): Prom
   running = true;
   try {
     const available = confirmationAvailable();
-    const due = overridesToProject(PASS_LIMIT).filter((row) => row.projection_state === 'removing' || available);
-    const toVerify = available ? overridesToVerify(new Date(now.getTime() - VERIFY_AFTER_MS).toISOString(), PASS_LIMIT) : [];
+    const due = [...overridesToProject('removing', PASS_LIMIT), ...(available ? overridesToProject('pending', PASS_LIMIT) : [])];
     if (due.length === 0 && !available) return result;
+    const toVerify = available
+      ? overridesToVerify(new Date(now.getTime() - VERIFY_AFTER_MS).toISOString(), new Date(now.getTime() - VERIFY_AGAIN_MS).toISOString(), PASS_LIMIT)
+      : [];
     const store = es();
     if (!store) return result;
 
@@ -402,6 +520,7 @@ export async function reconcileOverrideProjections(now: Date = new Date()): Prom
         if (state === 'stale') result.stale += 1;
       } catch (err) {
         result.failed += 1;
+        deferProjection(row.id, nowIso());
         console.warn(`[Run readings] Override ${row.id}: its result documents could not be updated, will try again: ${err instanceof Error ? err.message : String(err)}`);
       }
     }

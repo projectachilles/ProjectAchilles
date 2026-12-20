@@ -49,8 +49,9 @@ export interface OverrideSummary {
   confirmed: { by: string; at: string };
   revoked: { by: string; at: string; reason: string } | null;
   /**
-   * Where the override stands on the run's results. `in_effect`: the verdict
-   * and the score read it. `pending`: confirmed, not written yet. `stale`: the
+   * Where the override stands on the run's results, as of the last write or
+   * look at them. `in_effect`: written on the run's result documents, where
+   * the verdict and the score read it. `pending`: confirmed, not written yet. `stale`: the
    * run's result is no longer the one confirmed, so it is on record only.
    * `removing`: revoked, not taken off yet. `removed`: revoked and taken off.
    * `none`: a row nothing was ever written for.

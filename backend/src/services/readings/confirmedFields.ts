@@ -12,8 +12,10 @@
 //   confirmed_override_id                                  which override wrote them, on every document of the run
 //
 // This module is pure: it decides the fields from the override and the
-// documents' exit codes, and writes nothing. Nothing here runs unless the
-// release lets a person confirm a proposal.
+// documents' exit codes, and writes nothing. The plan (`projectOverride`) is
+// used only while the release lets a person confirm a proposal; the readings
+// collector takes the fields off every document it reads (`withoutConfirmation`)
+// whatever is switched off.
 
 /** The kinds of confirmed proposal the readers honour. A kind not listed cannot be confirmed. */
 export const HONOURED_KINDS: readonly string[] = ['stopped_by_control', 'alert_detected'];
