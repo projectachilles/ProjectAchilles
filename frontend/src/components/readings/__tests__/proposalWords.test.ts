@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   DROP_REASON, OVERRIDES_NOTE, SET_ASIDE_COVERS, OVERRIDES_NOTE_OFF, PROPOSALS_NOTE, PROPOSALS_NOTE_CONFIRMING, checkText, confirmText, countsText, effectText,
-  overridesNote, proposalText, proposalsNote, revokeNote,
+  overridesNote, proposalText, proposalsNote, reasonHint, revokeNote,
 } from '../proposalWords';
 
 describe('proposalText', () => {
@@ -104,5 +104,15 @@ describe('the words about confirming', () => {
     for (const effect of ['stale', 'removing', 'removed', 'none'] as const) expect(effectText(effect, false)).toBe(effectText(effect, true));
     expect(revokeNote(true)).toMatch(/the run reads as the rules give it again/);
     expect(revokeNote(false)).not.toMatch(/score|reads as/);
+  });
+});
+
+describe('reasonHint', () => {
+  it('states the rule, then what is missing, then nothing', () => {
+    expect(reasonHint(0, 10)).toBe('Write at least 10 characters.');
+    expect(reasonHint(3, 10)).toBe('7 more characters needed.');
+    expect(reasonHint(9, 10)).toBe('1 more character needed.');
+    expect(reasonHint(10, 10)).toBe('');
+    expect(reasonHint(400, 10)).toBe('');
   });
 });

@@ -139,3 +139,15 @@ export function countsText(c: ProposalCounts): string[] {
   if (more > 0) lines.push(`Passed the check toward more protection: ${more} judged, ${c.toward_more.right} right, ${c.toward_more.wrong} wrong.`);
   return lines;
 }
+
+/**
+ * The line beside the Confirm and Revoke buttons, following what is written: the rule before
+ * anything is, how much is still missing while the reason is short, and nothing once the button
+ * is on (a fixed "is required" kept reading like an error after the reason was long enough).
+ */
+export function reasonHint(written: number, min: number): string {
+  if (written === 0) return `Write at least ${min} characters.`;
+  const missing = min - written;
+  if (missing <= 0) return '';
+  return `${missing} more ${missing === 1 ? 'character' : 'characters'} needed.`;
+}
