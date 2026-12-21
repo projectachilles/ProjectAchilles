@@ -16,7 +16,7 @@ Run readings exist only in `backend/` (Docker Compose, the public / on-prem serv
 
 A run's reading is the explanation only. A reading's proposal, the result of the console's check of it and the evidence as it was sent are returned by the [proposals](#proposals) endpoints, and only while the install shows proposals to reviewers. No endpoint returns the table of real names.
 
-A person's confirmation of a proposal is a [confirmed override](#confirmed-overrides). An override keeps a copy of the proposal and of the evidence it cites, and its endpoints return that copy whether or not proposals are shown. Confirming is switched off in this release, so no override exists yet.
+A person's confirmation of a proposal is a [confirmed override](#confirmed-overrides). An override keeps a copy of the proposal and of the evidence it cites, and its endpoints return that copy whether or not proposals are shown. Creating one needs the install to show proposals.
 
 ## Settings
 
@@ -428,10 +428,6 @@ The answer is the proposal as above, with `review` filled in. A second judgment 
 
 A person's confirmation of a proposal, with a written reason. See [Confirming a proposal](../user-guide/integrations/run-readings#confirming-a-proposal).
 
-:::warning[Confirming is not available in this release]
-`POST /proposals/:id/confirm` answers `409 Confirming a proposal is not available in this release` to every caller who may use it (a caller without the permission or a session gets the `403` first, a missing or short reason the `400`), so no override can be created. The list, detail and revoke routes answer as described: an override that exists must stay findable and revocable whatever is switched off.
-:::
-
 - Reading needs `analytics:proposals:read`. Confirming and revoking need `analytics:proposals:confirm` (administrator and operator) **and a signed-in user's session**: a caller without the permission (a `read`-scope API key, for one) gets `403 Insufficient permissions`, and an API key, a CLI token or a break-glass session that holds it gets `403 This action requires a signed-in user session`.
 - Every route is limited to the caller's organization. Another organization's override is a `404`. A caller with no organization sees the install's (`403` on every route with `REQUIRE_ORG_ISOLATION=true`).
 - The list and the detail answer whether or not the install shows proposals. A `read`-scope API key can therefore read an override's snapshot, real names included.
@@ -467,7 +463,7 @@ POST /api/integrations/run-readings/proposals/:id/confirm
 
 | Status | When |
 |--------|------|
-| `409` | Confirming is not available in this release. Also: the install does not show proposals (`Proposals are not shown on this install`), the proposal does not pass the check today, the run has a later reading or newer evidence, the run's result changed, the run already has an override that was not revoked, the run has no result in the analytics store or the store cannot be reached, the rules no longer give the verdicts the proposal names, or, for a lowering, the reading holds no record of the EDRs' evidence or an EDR has reported more since. The `error` text says which. |
+| `409` | The install does not show proposals (`Proposals are not shown on this install`), the proposal does not pass the check today, the run has a later reading or newer evidence, the run's result changed, the run already has an override that was not revoked, the run has no result in the analytics store or the store cannot be reached, the rules no longer give the verdicts the proposal names, or, for a lowering, the reading holds no record of the EDRs' evidence or an EDR has reported more since. The `error` text says which. |
 | `404` | No such proposal in the caller's organization. |
 | `403` | Missing permission, or not a signed-in session. |
 | `400` | The reason is missing, too short or too long. |
