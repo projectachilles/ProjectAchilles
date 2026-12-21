@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { reasonHint } from '@/components/readings/proposalWords';
 
 /** `Dec 19, 10:32 AM` in the viewer's zone; the stored text when it is not a time. */
 export function at(iso: string | null): string {
@@ -82,7 +83,7 @@ export function ReasonForm({ id, label, placeholder, action, min, max, busy, blo
           {action}
         </button>
         {busy && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
-        <span id={`${id}-hint`} className="text-[11px] text-faint">A reason of at least {min} characters is required.</span>
+        <span id={`${id}-hint`} className="text-[11px] text-faint">{reasonHint(written.length, min)}</span>
       </div>
     </form>
   );

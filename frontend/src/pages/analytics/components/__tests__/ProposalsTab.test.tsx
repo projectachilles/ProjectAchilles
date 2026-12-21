@@ -300,14 +300,21 @@ describe('confirming a proposal', () => {
     expect(screen.getByText(PROPOSALS_NOTE_CONFIRMING)).toBeTruthy();
     expect(screen.queryByText(PROPOSALS_NOTE)).toBeNull();
 
+    // The line beside the button follows what is written, and says nothing once it is enough.
+    const field = screen.getByLabelText('Why you confirm it');
+    const hint = () => document.getElementById(field.getAttribute('aria-describedby')!);
     expect(confirmButton()).toBeDisabled();
+    expect(hint()).toHaveTextContent('Write at least 10 characters.');
     write('too short');
     expect(confirmButton()).toBeDisabled();
+    expect(hint()).toHaveTextContent('1 more character needed.');
     // Spaces are not a reason.
     write('          ');
     expect(confirmButton()).toBeDisabled();
+    expect(hint()).toHaveTextContent('Write at least 10 characters.');
     write(`  ${REASON}  `);
     expect(confirmButton()).toBeEnabled();
+    expect(hint()).toHaveTextContent(/^$/);
     fireEvent.click(confirmButton()!);
 
     const done = await screen.findByTestId('proposal-confirmed');
