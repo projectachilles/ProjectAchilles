@@ -304,7 +304,7 @@ export default function ProposalsTab({ counts, onChanged, review, confirming, ov
   // or say an override counts where nothing reads it.
   /** The install shows proposals to reviewers. */
   review: boolean;
-  /** The server's release lets a person confirm a proposal. */
+  /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true on that install). */
   confirming: boolean;
   /** Confirmed overrides on record, revoked ones included. */
   overrides: number;

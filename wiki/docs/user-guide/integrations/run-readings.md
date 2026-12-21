@@ -187,6 +187,7 @@ On an install where the card is read-only, or when you prefer configuration in t
 | `RUN_READINGS_BATCH` | `false` asks for each reading at once. Default: batches. |
 | `RUN_READINGS_DAILY_LIMIT` | The daily limit, 1 to 5000. Default 300. |
 | `RUN_READINGS_REVIEW` | `true` shows proposals to reviewers. Any other value, or leaving it out, is off. |
+| `RUN_READINGS_CONFIRM` | `true` lets a person [confirm a proposal](#confirming-a-proposal) on this install. Any other value, or leaving it out, is off. Unlike the others, it is read whether or not the key comes from the environment, and no card or setting turns it on. Takes effect at the next restart. |
 
 **The environment comes before anything saved on the card.** While `RUN_READINGS_API_KEY` is set, `RUN_READINGS_ENABLED=false` (or leaving it out) switches readings off whatever was saved earlier. This is on purpose: switching off must always work.
 
@@ -333,7 +334,7 @@ The report ends with totals: the readings made, refused and failed, the number o
 ## Confirming a proposal \{#confirming-a-proposal}
 
 :::note[What confirming needs]
-The **Proposals** tab (tick **Show proposals to reviewers** on the Run readings card), an administrator or operator signed in to the console (an API key, a CLI token or a break-glass session cannot confirm), and a written reason of at least 10 characters. An install that never shows proposals has nothing to confirm, and its results and score are as before. Every confirmation can be [revoked](#revoking).
+Confirming is **off by default**. The deployment turns it on by setting `RUN_READINGS_CONFIRM=true` in the backend's environment and restarting; no card and no organization's administrator can. Then it needs the **Proposals** tab (tick **Show proposals to reviewers** on the Run readings card), an administrator or operator signed in to the console (an API key, a CLI token or a break-glass session cannot confirm), and a written reason of at least 10 characters. An install without `RUN_READINGS_CONFIRM=true` works exactly as before: no Confirm button, and every result, query and score as it was. Every confirmation can be [revoked](#revoking).
 :::
 
 A judgment records what you made of a proposal and changes nothing. A **confirmation** is a separate step: a person agrees with a proposal that passed the check, and the run then reads as the proposed verdict. It is the only way a reading can change a verdict. It always takes a person, a signed-in session and a written reason.

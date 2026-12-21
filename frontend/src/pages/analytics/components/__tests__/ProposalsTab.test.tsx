@@ -520,7 +520,7 @@ describe('the confirmed overrides beside the proposals', () => {
     render(<ProposalsTab {...SERVER} counts={null} onChanged={() => {}} review={false} overrides={1} />);
     const card = await screen.findByTestId('overrides-card');
     await within(card).findByRole('button', { name: 'Encrypted tunnel C2' });
-    expect(card).toHaveTextContent('On record, not counted in this release');
+    expect(card).toHaveTextContent('On record, not counted on this install');
     expect(card.textContent).not.toContain('In effect');
   });
 

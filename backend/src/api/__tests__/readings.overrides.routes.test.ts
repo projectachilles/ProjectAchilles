@@ -238,10 +238,24 @@ const confirm = (reading: number, reason: unknown = REASON) => request(app).post
 const overrides = () => testDb.prepare('SELECT * FROM run_verdict_overrides ORDER BY id').all() as Array<Record<string, unknown>>;
 
 describe('the release', () => {
-  it('does not let anyone confirm a proposal: the switch is off in the code', async () => {
+  it('is off unless the deployment sets RUN_READINGS_CONFIRM=true, and nothing else turns it on', async () => {
     const real = await vi.importActual<typeof import('../../services/readings/config.js')>('../../services/readings/config.js');
-    // Switching this on changes what runs read as. It needs the maintainer's word.
-    expect(real.CONFIRMATION_RELEASED).toBe(false);
+    // Switching this on changes what runs read as: it is the deployment's decision, in its environment.
+    expect(real.CONFIRM_ENV).toBe('RUN_READINGS_CONFIRM');
+    try {
+      vi.stubEnv('RUN_READINGS_CONFIRM', '');
+      expect(real.confirmationAvailable()).toBe(false);
+      for (const value of ['1', 'yes', 'TRUE', 'True', ' true', 'true ', 'on']) {
+        vi.stubEnv('RUN_READINGS_CONFIRM', value);
+        expect(real.confirmationAvailable()).toBe(false);
+      }
+      vi.stubEnv('RUN_READINGS_CONFIRM', 'true');
+      expect(real.confirmationAvailable()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    // An unset variable is off: the test environment sets none.
+    expect(process.env.RUN_READINGS_CONFIRM).toBeUndefined();
     expect(real.confirmationAvailable()).toBe(false);
   });
 
@@ -251,7 +265,7 @@ describe('the release', () => {
     gate.on = false;
     const res = await confirm(reading);
     expect(res.status).toBe(409);
-    expect(res.body.error).toBe('Confirming a proposal is not available in this release');
+    expect(res.body.error).toBe('Confirming proposals is not switched on for this install');
     expect(overrides()).toEqual([]);
     // The list answers, with nothing in it.
     expect((await request(app).get(O)).body).toMatchObject({ success: true, data: [], total: 0 });
@@ -1087,7 +1101,7 @@ describe('the off switch, below the route', () => {
     expect(() => insertOverride({ task_id: 't', org_id: null, reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
       reason: 'A reason of some length.', test: '', host: '', snapshot: '{}', confirmed_by: 'u', confirmed_by_name: null, confirmed_at: '2026-12-19T11:00:00.000Z',
       projection_docs: null }))
-      .toThrow('Confirming a proposal is not available in this release');
+      .toThrow('Confirming proposals is not switched on for this install');
     expect(overrides()).toEqual([]);
   });
 

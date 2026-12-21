@@ -16,7 +16,7 @@ Run readings exist only in `backend/` (Docker Compose, the public / on-prem serv
 
 A run's reading is the explanation only. A reading's proposal, the result of the console's check of it and the evidence as it was sent are returned by the [proposals](#proposals) endpoints, and only while the install shows proposals to reviewers. No endpoint returns the table of real names.
 
-A person's confirmation of a proposal is a [confirmed override](#confirmed-overrides). An override keeps a copy of the proposal and of the evidence it cites, and its endpoints return that copy whether or not proposals are shown. Creating one needs the install to show proposals.
+A person's confirmation of a proposal is a [confirmed override](#confirmed-overrides). An override keeps a copy of the proposal and of the evidence it cites, and its endpoints return that copy whether or not proposals are shown. Creating one needs `RUN_READINGS_CONFIRM=true` in the backend's environment (off by default) and an install that shows proposals.
 
 ## Settings
 
@@ -463,7 +463,7 @@ POST /api/integrations/run-readings/proposals/:id/confirm
 
 | Status | When |
 |--------|------|
-| `409` | The install does not show proposals (`Proposals are not shown on this install`), the proposal does not pass the check today, the run has a later reading or newer evidence, the run's result changed, the run already has an override that was not revoked, the run has no result in the analytics store or the store cannot be reached, the rules no longer give the verdicts the proposal names, or, for a lowering, the reading holds no record of the EDRs' evidence or an EDR has reported more since. The `error` text says which. |
+| `409` | Confirming is off on this install (`Confirming proposals is not switched on for this install`: `RUN_READINGS_CONFIRM` is not `true`), the install does not show proposals (`Proposals are not shown on this install`), the proposal does not pass the check today, the run has a later reading or newer evidence, the run's result changed, the run already has an override that was not revoked, the run has no result in the analytics store or the store cannot be reached, the rules no longer give the verdicts the proposal names, or, for a lowering, the reading holds no record of the EDRs' evidence or an EDR has reported more since. The `error` text says which. |
 | `404` | No such proposal in the caller's organization. |
 | `403` | Missing permission, or not a signed-in session. |
 | `400` | The reason is missing, too short or too long. |
@@ -549,4 +549,4 @@ A confirmation in effect is written on the run's result documents, and other end
 
 ## Environment variables
 
-`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH`, `RUN_READINGS_DAILY_LIMIT` and `RUN_READINGS_REVIEW` configure readings without the console. They come before anything saved through `POST /`. See [Environment Variables](../deployment/environment-variables#run-readings).
+`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH`, `RUN_READINGS_DAILY_LIMIT` and `RUN_READINGS_REVIEW` configure readings without the console. `RUN_READINGS_CONFIRM=true` lets a person confirm a proposal on this install; it is read whether or not the others are set, and nothing else turns it on. They come before anything saved through `POST /`. See [Environment Variables](../deployment/environment-variables#run-readings).

@@ -115,12 +115,12 @@ describe('the list', () => {
     expect(card).toHaveTextContent(OVERRIDES_NOTE_OFF);
     expect(card.textContent).not.toContain(OVERRIDES_NOTE);
     const standing = within(card).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell')[4].textContent);
-    expect(standing).toEqual(['On record, not counted in this release', 'On record, not counted in this release', 'Revoked']);
+    expect(standing).toEqual(['On record, not counted on this install', 'On record, not counted on this install', 'Revoked']);
     expect(card.textContent).not.toContain('In effect');
     // It can still be revoked, and the note promises no change of verdict or score.
     fireEvent.click(screen.getAllByRole('button', { name: 'Encrypted tunnel C2' })[0]);
     const detail = await screen.findByTestId('override-detail');
-    expect(await screen.findByTestId('override-standing')).toHaveTextContent('On record, not counted in this release');
+    expect(await screen.findByTestId('override-standing')).toHaveTextContent('On record, not counted on this install');
     expect(detail).toHaveTextContent('Revoking marks the override as revoked and takes its fields off the run\'s results.');
     expect(detail.textContent).not.toContain('the score');
     expect(revokeButton()).not.toBeNull();

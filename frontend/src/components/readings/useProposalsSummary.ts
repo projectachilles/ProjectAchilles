@@ -14,7 +14,7 @@ export interface ProposalsSummaryState {
   /** The install shows proposals to reviewers. */
   review: boolean;
   counts: ProposalCounts | null;
-  /** The server's release lets a person confirm a proposal. */
+  /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true on that install). */
   confirming: boolean;
   /** Confirmed overrides on record, revoked ones included. */
   overrides: number;
