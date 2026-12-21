@@ -253,7 +253,7 @@ function Detail({ readingId, canJudge, canConfirm, overridesKey, onJudged, onCon
                 <p>
                   Confirmed: the run reads as {VERDICT_WORD[done.to]}, where the rules alone gave {VERDICT_WORD[done.from]}. {effectText(done.effect, true)}.
                 </p>
-                <p className="mt-1 text-faint">It is listed under Confirmed overrides, where it can be revoked.</p>
+                <p className="mt-1 text-faint">It is listed under Overrides, where it can be revoked.</p>
               </div>
             ) : detail.confirm && (
               <div data-testid="proposal-confirm" className="border-t border-border pt-3">

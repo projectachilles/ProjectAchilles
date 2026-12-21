@@ -177,7 +177,7 @@ function HeroMetricsCard({
             <LedgerRow
               label={CONFIRMED_MARK.replace(/^c/, 'C')}
               value={confirmedCountShort(confirmed)}
-              title={`${confirmedCountText(confirmed)}. Analytics → Proposals lists them.`}
+              title={`${confirmedCountText(confirmed)}. Analytics lists them on its Proposals or Overrides tab.`}
               testId="score-confirmed"
             />
           )}
