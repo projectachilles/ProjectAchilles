@@ -16,6 +16,7 @@ import { CopyButton } from '../../shared/ui/CopyButton';
 import TaskStatusBadge from './TaskStatusBadge';
 import { TaskVerdictLine } from './TaskVerdictLine';
 import { RunReading } from '@/components/readings/RunReading';
+import { RunOverride } from '@/components/readings/RunOverride';
 import { formatDuration, normalizeUtc, taskName } from './taskFormat';
 import { useTaskOutput } from './useTaskOutput';
 import { cn } from '@/lib/utils';
@@ -79,6 +80,8 @@ function OutputBlock({
 
 export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDelete, onOpenNotes, fill = false }: TaskDetailPanelProps) {
   const [outputView, setOutputView] = useState<{ label: string; task: string; text: string } | null>(null);
+  // Bumped when the run's override changes, so the verdict line reads the verdict again.
+  const [overrideVersion, setOverrideVersion] = useState(0);
   const outcome = testOutcome(task);
   const output = useTaskOutput(task);
   // What a command task ran. The list names the run by it; here it is shown whole.
@@ -101,7 +104,8 @@ export default function TaskDetailPanel({ task, notice, onCancel, onRetry, onDel
           {outcome && outcome.basis !== 'exit' && (
             <p className={cn('mt-2 text-xs', TONE_TEXT[outcome.tone])}>{outcome.title}</p>
           )}
-          <TaskVerdictLine task={task} />
+          <TaskVerdictLine task={task} refreshKey={overrideVersion} />
+          <RunOverride taskId={task.type === 'execute_test' ? task.id : null} onChanged={() => setOverrideVersion((n) => n + 1)} className="mt-2" />
           <RunReading taskId={task.type === 'execute_test' ? task.id : null} refreshKey={task.status} className="mt-3" />
         </div>
         <div className="grid grid-cols-2 gap-3 border-b border-border p-4 md:grid-cols-4">

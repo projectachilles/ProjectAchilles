@@ -8,6 +8,7 @@ import { Alert } from '@/components/shared/ui/Alert';
 import { Spinner } from '@/components/shared/ui/Spinner';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/shared/ui/Dialog';
 import { RunReading } from '@/components/readings/RunReading';
+import { RunOverride } from '@/components/readings/RunOverride';
 import { useMarkGrid } from '@/pages/analytics/components/matrix/matrixGrid';
 import { CONFIRMED_MARK } from '@/lib/edrVendors';
 import { campaignsApi, type CellState, type RunMatrix, type RunNotice } from '@/services/api/campaigns';
@@ -438,7 +439,7 @@ export default function CampaignRunPage() {
           </span>
           {anyConfirmed && (
             <span data-testid="confirmed-legend" className="basis-full text-xs text-muted">
-              {`${CONFIRMED_SIGN} ${CONFIRMED_MARK} from the run's reading, not by the rules alone.`}
+              {`${CONFIRMED_SIGN} ${CONFIRMED_MARK}, not by the rules alone.`}
             </span>
           )}
         </div>
@@ -484,6 +485,7 @@ export default function CampaignRunPage() {
                     ))}
                   </ul>
                 )}
+                <RunOverride taskId={shown.cell.task_id} listNote="The evidence matrix shows the new verdict when the page is read again." className="mt-3" />
                 <RunReading taskId={shown.cell.task_id} className="mt-3" />
               </DialogContent>
             </Dialog>

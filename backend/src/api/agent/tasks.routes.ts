@@ -40,6 +40,7 @@ import { TASK_BREAKDOWN_KEY_RE } from '../../services/outcomes/taskOutcome.js';
 import { getTaskActivity } from '../../services/agent/taskActivity.service.js';
 import { getTaskVerdict } from '../../services/agent/taskVerdict.service.js';
 import { runReadingView } from '../../services/readings/view.js';
+import { overridesHonoured } from '../../services/readings/config.js';
 import { ALREADY_OVERRIDDEN, makeManualOverride, manualOptions, type ManualChange } from '../../services/readings/manualOverride.js';
 import { activeOverrideOf, overrideById } from '../../services/readings/store.js';
 import { overrideDetail, overrideSummary } from '../../services/readings/overrides.js';
@@ -629,7 +630,9 @@ adminTasksRouter.get(
  * The override in effect on this run, if any: a reading's proposal a person
  * confirmed or a change by hand, with who made it, when and why. Answers
  * whatever is switched off, as the overrides list does: an override that
- * exists has to stay findable and revocable.
+ * exists has to stay findable and revocable. `counted` beside it says whether
+ * this install's rules read an override at all, so the console never calls
+ * one the run's verdict where nothing counts it.
  */
 adminTasksRouter.get(
   '/tasks/:id/override',
@@ -638,7 +641,7 @@ adminTasksRouter.get(
   asyncHandler(async (req, res) => {
     requireTaskInScope(req);
     const row = activeOverrideOf(req.params.id);
-    res.json({ success: true, data: row ? overrideSummary(row) : null });
+    res.json({ success: true, data: row ? overrideSummary(row) : null, counted: overridesHonoured() });
   })
 );
 

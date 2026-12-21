@@ -38,6 +38,7 @@ import {
 } from './detailParts';
 import { ResultVersion } from './ResultVersion';
 import { RunReading } from '@/components/readings/RunReading';
+import { RunOverride } from '@/components/readings/RunOverride';
 import { StageList } from './StageList';
 import { MultiTestAlertsNote } from './MultiTestAlertsNote';
 import { ENDPOINT_VENDOR_IDS, VENDORS } from '../integrations/vendorConfig';
@@ -396,6 +397,7 @@ export function RunDetailPanel(props: RunDetailPanelProps) {
         {props.showVersions && versionExec && <ResultVersion exec={versionExec} detail />}
       </div>
 
+      <RunOverride taskId={readingTaskId ?? null} listNote="The list shows the new verdict when it is read again." className="mx-4 mt-4" />
       <RunReading taskId={readingTaskId} className="mx-4 mt-4" />
 
       {/* Body */}

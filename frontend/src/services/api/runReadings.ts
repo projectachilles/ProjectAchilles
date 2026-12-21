@@ -157,8 +157,12 @@ export type ConfirmHint = { ok: true; from: RuleState; to: RuleState } | { ok: f
 /** Where a confirmed override stands on the run's results. */
 export type OverrideEffect = 'in_effect' | 'pending' | 'stale' | 'removing' | 'removed' | 'none';
 
+/** `reading`: a reading's proposal a person confirmed. `manual`: a person changed the verdict by hand. */
+export type OverrideSource = 'reading' | 'manual';
+
 export interface OverrideSummary {
   id: number;
+  source: OverrideSource;
   task_id: string;
   test: string;
   host: string;
@@ -184,9 +188,45 @@ export interface OverrideSnapshot {
   evidence: Array<Omit<ProposalEvidenceItem, 'cited'>>;
 }
 
+/** What a person who changed a verdict by hand was shown: the run as it was then. */
+export interface ManualSnapshot {
+  source: 'manual';
+  /** The rules' reason for the verdict before the change. */
+  rule_reason: string;
+  stages: ManualStage[];
+  /** What the EDRs reported on each result document, by document id. */
+  evidence: Record<string, string[]>;
+}
+
 export interface OverrideDetail extends OverrideSummary {
-  /** Null when the stored copy cannot be read back. */
-  snapshot: OverrideSnapshot | null;
+  /** A reading's proposal, or the run as a person changing it by hand saw it. Null when the stored copy cannot be read back. */
+  snapshot: OverrideSnapshot | ManualSnapshot | null;
+}
+
+export interface ManualStage {
+  number: number;
+  control_id: string;
+  exit_code: number;
+  report: 'ran' | 'blocked' | 'did_not_complete' | 'skipped';
+}
+
+/** One change of a run's verdict the rules allow now; `stage` is the stage marked stopped (0 for the run, and for every other kind). */
+export interface ManualTarget {
+  to: RuleState;
+  kind: 'stopped_by_control' | 'alert_detected' | 'weaker';
+  stage: number;
+}
+
+/** What a person may change a run's verdict to by hand, now. */
+export interface ManualOptions {
+  from: RuleState;
+  reason: string;
+  stages: ManualStage[];
+  targets: ManualTarget[];
+  /** Why nothing can be changed, when `targets` is empty. */
+  why?: string;
+  /** What the EDRs report on each result document: sent back with the change, which is refused if it changed. */
+  evidence: Record<string, string[]>;
 }
 
 export interface OverrideListQuery {
@@ -208,6 +248,8 @@ export interface ProposalsSummary {
   counts: ProposalCounts | null;
   /** The server's release lets a person confirm a proposal. */
   confirming: boolean;
+  /** The rules count an override on this install: confirming, or changing a verdict by hand, is switched on. */
+  counted: boolean;
   /** Confirmed overrides on record for the organization, revoked ones included. */
   overrides: number;
 }
@@ -270,6 +312,7 @@ export const runReadingsApi = {
       review: response.data.review === true,
       counts: response.data.counts ?? null,
       confirming: response.data.confirming === true,
+      counted: response.data.counted === true,
       overrides: typeof response.data.overrides === 'number' ? response.data.overrides : 0,
     };
   },
@@ -307,6 +350,32 @@ export const runReadingsApi = {
 
   async getOverride(id: number): Promise<OverrideDetail> {
     const response = await apiClient.get(`/integrations/run-readings/overrides/${id}`);
+    return response.data.data;
+  },
+
+  /**
+   * The override in effect on a run, from a reading or by hand (null when it
+   * has none), and whether this install's rules count an override at all.
+   * Throws when it cannot be read.
+   */
+  async getRunOverride(taskId: string): Promise<{ override: OverrideSummary | null; counted: boolean }> {
+    const response = await apiClient.get(`/agent/admin/tasks/${encodeURIComponent(taskId)}/override`);
+    return { override: response.data.data ?? null, counted: response.data.counted === true };
+  },
+
+  /** What a person may change the run's verdict to by hand, now. */
+  async getOverrideOptions(taskId: string): Promise<ManualOptions> {
+    const response = await apiClient.get(`/agent/admin/tasks/${encodeURIComponent(taskId)}/override-options`);
+    return response.data.data;
+  },
+
+  /**
+   * Change the run's verdict by hand, with what the person was shown (the
+   * verdict and the EDR evidence) and a written reason. Refused when the run
+   * reads otherwise, or carries other evidence, than it was shown.
+   */
+  async changeVerdict(taskId: string, change: { from: RuleState; to: RuleState; stage: number; evidence: Record<string, string[]>; reason: string }): Promise<OverrideDetail> {
+    const response = await apiClient.post(`/agent/admin/tasks/${encodeURIComponent(taskId)}/override`, change);
     return response.data.data;
   },
 
