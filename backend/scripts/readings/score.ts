@@ -41,6 +41,11 @@ Options:
   --repeats <n>      Readings per case, for the stability gate (default 3).
   --model <id>       Model (default claude-opus-5-5).
   --effort <level>   low | medium | high | xhigh | max (default medium).
+  --thinking adaptive  Ask for adaptive thinking explicitly. Models before Claude Opus 5 do not
+                     think unless asked (claude-opus-4-8 among them); the default sends what ships.
+  --fallback <model> Send the request with the API's server-side fallback to this model
+                     (claude-opus-4-8 or claude-opus-5), as the console would if one were set:
+                     a refused request is answered by that model, with adaptive thinking.
   --concurrency <n>  Requests in flight (default 3).
   --out <file>       Write the full report, answers included, as JSON.
   --help             Show this message.
@@ -50,9 +55,13 @@ Options:
 const PRICES: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
 };
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** The models the API accepts as a server-side fallback target. */
+const FALLBACK_MODELS = ['claude-opus-4-8', 'claude-opus-5'];
+const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 type Effort = (typeof EFFORTS)[number];
 
 /** Rough characters per token, for the dry run only. */
@@ -70,12 +79,14 @@ interface Options {
   effort: Effort;
   concurrency: number;
   out: string | null;
+  thinking: boolean;
+  fallback: string | null;
 }
 
 function parseArgs(argv: string[]): Options | null {
   const o: Options = {
     dryRun: false, yes: false, cases: null, only: null, repeats: 3,
-    model: 'claude-opus-5-5', effort: 'medium', concurrency: 3, out: null,
+    model: 'claude-opus-5-5', effort: 'medium', concurrency: 3, out: null, thinking: false, fallback: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -94,11 +105,16 @@ function parseArgs(argv: string[]): Options | null {
     else if (a === '--effort') o.effort = value() as Effort;
     else if (a === '--concurrency') o.concurrency = Number(value());
     else if (a === '--out') o.out = value();
+    else if (a === '--thinking') {
+      if (value() !== 'adaptive') throw new Error('--thinking takes only adaptive');
+      o.thinking = true;
+    } else if (a === '--fallback') o.fallback = value();
     else throw new Error(`Unknown option ${a}`);
   }
   if (!Number.isInteger(o.repeats) || o.repeats < 1 || o.repeats > 10) throw new Error('--repeats must be 1 to 10');
   if (!Number.isInteger(o.concurrency) || o.concurrency < 1 || o.concurrency > 8) throw new Error('--concurrency must be 1 to 8');
   if (!EFFORTS.includes(o.effort)) throw new Error(`--effort must be one of ${EFFORTS.join(', ')}`);
+  if (o.fallback !== null && !FALLBACK_MODELS.includes(o.fallback)) throw new Error(`--fallback must be one of ${FALLBACK_MODELS.join(', ')}`);
   return o;
 }
 
@@ -125,7 +141,16 @@ async function readOnce(client: Anthropic, o: Options, pack: EvidencePack): Prom
   const usage = noUsage();
   try {
     // The request the background pass sends (anthropicProvider.ts): what is scored is what ships.
-    const res = await client.messages.create(messageParams(o.model, pack, o.effort));
+    const params = { ...messageParams(o.model, pack, o.effort), ...(o.thinking ? { thinking: { type: 'adaptive' as const } } : {}) };
+    // A fallback is the Messages API's own (the Batches API refuses it): the fallback model answers a refused
+    // request, with adaptive thinking, which a model before Claude Opus 5 does not do unless asked.
+    const res = o.fallback
+      ? await client.beta.messages.create({
+        ...params,
+        betas: [FALLBACK_BETA],
+        fallbacks: [{ model: o.fallback, thinking: { type: 'adaptive' } }],
+      })
+      : await client.messages.create(params);
     usage.input = res.usage.input_tokens;
     usage.output = res.usage.output_tokens;
     usage.cacheRead = res.usage.cache_read_input_tokens ?? 0;
@@ -260,12 +285,15 @@ async function main(): Promise<void> {
   });
 
   console.log('\nPer case');
-  for (const { case: c, runs } of byCase) {
-    const seen = runs.map((r) => {
-      if (r.status !== 'read') return r.status;
+  for (const [ci, { case: c, runs }] of byCase.entries()) {
+    const seen = runs.map((r, ri) => {
+      // An answer from another model than the one asked for came through the fallback: say which.
+      const by = detail[ci].attempts[ri].servedBy;
+      const via = by && by !== o.model ? ` [${by}]` : '';
+      if (r.status !== 'read') return `${r.status}${r.status === 'refused' && r.category ? ` (${r.category})` : ''}${via}`;
       const p = r.checked;
-      if (p.status === 'accepted') return `${p.kind}${p.stage ? ` s${p.stage}` : ''} -> ${p.to}`;
-      return p.status === 'dropped' ? `dropped (${r.raw.kind}: ${p.reason})` : 'nothing';
+      if (p.status === 'accepted') return `${p.kind}${p.stage ? ` s${p.stage}` : ''} -> ${p.to}${via}`;
+      return `${p.status === 'dropped' ? `dropped (${r.raw.kind}: ${p.reason})` : 'nothing'}${via}`;
     });
     const want = c.expected.accept.length === 0 ? 'nothing' : c.expected.accept.map((e) => `${e.kind}${e.stage ? ` s${e.stage}` : ''}`).join(' or ');
     console.log(`  ${c.id.padEnd(34)} want: ${want.padEnd(30)} got: ${seen.join(' | ')}`);
@@ -284,7 +312,8 @@ async function main(): Promise<void> {
 
   if (o.out) {
     writeFileSync(resolve(o.out), JSON.stringify({
-      judge: JUDGE_VERSION, model: o.model, effort: o.effort, repeats: o.repeats, gates, usage: total, cost, cases: detail,
+      judge: JUDGE_VERSION, model: o.model, effort: o.effort, thinking: o.thinking ? 'adaptive' : 'default', fallback: o.fallback,
+      repeats: o.repeats, gates, usage: total, cost, cases: detail,
     }, null, 2));
     console.log(`\nFull report: ${resolve(o.out)}`);
   }
