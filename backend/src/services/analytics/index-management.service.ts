@@ -5,7 +5,7 @@ import type { Client, estypes } from '@elastic/elasticsearch';
 import { SettingsService } from './settings.js';
 import { createEsClient } from './client.js';
 import { EDR_VENDOR_KEYS } from '../outcomes/vendors.js';
-import { confirmationAvailable } from '../readings/config.js';
+import { overridesHonoured } from '../readings/config.js';
 import { CONFIRMED_FIELD_MAPPINGS } from '../readings/confirmedFields.js';
 import { createAchillesIndex } from '../shared/esIndexCreate.js';
 
@@ -322,7 +322,7 @@ export async function listResultsIndices(pattern: string): Promise<IndexInfo[]> 
 }
 
 function confirmedFieldMappings(): Record<string, { type: 'boolean' | 'long' }> {
-  return confirmationAvailable() ? CONFIRMED_FIELD_MAPPINGS : {};
+  return overridesHonoured() ? CONFIRMED_FIELD_MAPPINGS : {};
 }
 
 function edrFlagMappings(): Record<string, { type: 'boolean' | 'keyword' }> {

@@ -46,7 +46,7 @@ import {
   CONFIRMED_SOURCE,
 } from '../outcomes/vendors.js';
 import type { EdrResultFlags } from '../outcomes/vendors.js';
-import { confirmationAvailable } from '../readings/config.js';
+import { overridesHonoured } from '../readings/config.js';
 import { overridesInEffectAggs, overridesInEffectOf } from '../readings/confirmedFields.js';
 import type { OverridesInEffect } from '../readings/confirmedFields.js';
 import type {
@@ -1538,7 +1538,7 @@ export class ElasticsearchService {
         ...(firstOfDay ? { earliest: { top_metrics: { metrics: [{ field: 'routing.event_time' }], sort: { 'routing.event_time': 'asc' } } } } : {}),
       },
     });
-    const scoringAggs = confirmationAvailable()
+    const scoringAggs = overridesHonoured()
       ? { scored_by_rules: matchTime(this.buildConclusiveResultsFilter()), scored_by_edrs: matchTime(scoredByVendorsAloneClause()) }
       : {};
     /** Whether the result at `ts` matches the clause of `agg`: the matching result nearest that end of the bucket is it. */
@@ -1754,7 +1754,7 @@ export class ElasticsearchService {
         // EDRs alone would score: a stage a person confirmed as stopped is scored through the confirmation, and
         // would bring the EDRs' run-wide flags with it. Not asked for while confirming is off, so the request
         // is then what it was.
-        ...(confirmationAvailable() ? {
+        ...(overridesHonoured() ? {
           combined_edr: {
             filter: {
               bool: {
@@ -4927,7 +4927,7 @@ function vendorFlagsOf(source: unknown): EdrResultFlags {
     if (typeof stagePrevented === 'boolean') out[`${v}_stage_prevented`] = stagePrevented;
   }
   // A person's confirmation, only where there is one and only while the release counts one.
-  if (confirmationAvailable()) {
+  if (overridesHonoured()) {
     for (const kind of ['detected', 'stage_detected', 'prevented', 'stage_prevented'] as const) {
       if (getField(source, edrFlagField(CONFIRMED_SOURCE, kind)) === true) out[`${CONFIRMED_SOURCE}_${kind}`] = true;
     }

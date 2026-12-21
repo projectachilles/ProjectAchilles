@@ -45,6 +45,7 @@ const confirming = vi.hoisted(() => ({ on: false }));
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),
   confirmationAvailable: () => confirming.on,
+  overridesHonoured: () => confirming.on,
 }));
 vi.mock('../../edr/edr-configured.js', () => ({ isAnyEdrConfigured: () => edrOn.value }));
 vi.mock('../guidanceLookup.js', () => ({

@@ -11,6 +11,7 @@ const gate = vi.hoisted(() => ({ on: true }));
 vi.mock('../config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../config.js')>()),
   confirmationAvailable: () => gate.on,
+  overridesHonoured: () => gate.on,
 }));
 
 const { createFakeResultsStore } = await import('./helpers/fakeResultsStore.js');
@@ -77,7 +78,7 @@ const singleTask = (code = 999) => task('t2', result({ task_id: 't2', exit_code:
 /** A confirmed override, as the route leaves it: recorded, not written yet. */
 function confirmed(taskId: string, kind: string, stage: number, controlId: string | null, docs: RunDoc[]): number {
   return store.insertOverride({
-    task_id: taskId, org_id: 'org-001', reading_id: 1, kind, stage, control_id: controlId, from_state: 'none', to_state: 'prevented',
+    source: 'reading', task_id: taskId, org_id: 'org-001', reading_id: 1, kind, stage, control_id: controlId, from_state: 'none', to_state: 'prevented',
     reason: 'The indicator is set to block.', test: 'Tunnel', host: 'WS-014', snapshot: '{}', confirmed_by: 'user_ana', confirmed_by_name: 'Ana',
     confirmed_at: '2026-12-19T12:00:00.000Z', projection_docs: JSON.stringify(docs),
   });
@@ -849,7 +850,7 @@ describe('a lowering on its documents', () => {
   };
   /** A confirmed lowering, as the route leaves it. */
   const lowered = (to: string, docs: unknown[] = SHOWN, confirmedAt = new Date().toISOString()) => store.insertOverride({
-    task_id: 't1', org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'prevented', to_state: to as never,
+    source: 'reading', task_id: 't1', org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'prevented', to_state: to as never,
     reason: 'The action was Achilles\' own.', test: 'Tunnel', host: 'WS-014', snapshot: '{}', confirmed_by: 'user_ana', confirmed_by_name: 'Ana',
     confirmed_at: confirmedAt, projection_docs: JSON.stringify(docs),
   });

@@ -27,7 +27,7 @@
 // collector takes the fields off every document it reads (`withoutConfirmation`)
 // whatever is switched off.
 
-import { confirmationAvailable } from './config.js';
+import { overridesHonoured } from './config.js';
 
 /** The kinds of confirmed proposal the readers honour. A kind not listed cannot be confirmed. */
 export const HONOURED_KINDS: readonly string[] = ['stopped_by_control', 'alert_detected', 'weaker'];
@@ -209,7 +209,7 @@ const idCardinality = () => ({ cardinality: { field: `f0rtika.${CONFIRMED_ID_FIE
  * confirming is off, so every request is then what it was.
  */
 export function overridesInEffectAggs(): Record<string, unknown> {
-  if (!confirmationAvailable()) return {};
+  if (!overridesHonoured()) return {};
   return {
     [OVERRIDES_AGG]: idCardinality(),
     // A lowering writes this field on every document of its run; a confirmation that adds evidence never does.

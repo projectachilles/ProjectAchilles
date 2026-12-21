@@ -68,6 +68,7 @@ import sophosRoutes, { sophosSyncService } from './api/sophos.routes.js';
 import readingsRoutes from './api/readings.routes.js';
 import { reconcileOverrideProjections } from './services/readings/overrideProjection.js';
 import { PASS_INTERVAL_MS, runReadingsPass } from './services/readings/pass.js';
+import { manualOverridesAvailable } from './services/readings/config.js';
 import riskAcceptanceRoutes from './api/risk-acceptance.routes.js';
 import noticesRoutes from './api/notices.routes.js';
 import campaignsRoutes from './api/campaigns.routes.js';
@@ -372,6 +373,8 @@ async function startServer() {
       testRunRecency: true,
       taskVerdict: true,
       runReadings: true,
+      // Whether a person can change a run's verdict by hand on this install (MANUAL_VERDICT_OVERRIDES).
+      manualOverrides: manualOverridesAvailable(),
       about: true,
       platform: 'docker',
     });

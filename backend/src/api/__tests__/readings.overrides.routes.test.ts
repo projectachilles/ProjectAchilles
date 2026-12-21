@@ -49,6 +49,7 @@ const gate = vi.hoisted(() => ({ on: true }));
 vi.mock('../../services/readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/readings/config.js')>()),
   confirmationAvailable: () => gate.on,
+  overridesHonoured: () => gate.on,
 }));
 
 const directory = vi.hoisted(() => ({ fail: false, during: null as null | (() => void) }));
@@ -279,7 +280,7 @@ describe('confirming a proposal', () => {
     const res = await confirm(reading, `  ${REASON}  `);
     expect(res.status).toBe(201);
     expect(res.body.data).toEqual({
-      id: 1, task_id: task, test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
+      id: 1, source: 'reading', task_id: task, test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
       from: 'detected', to: 'prevented', reason: REASON,
       confirmed: { by: 'Ana Ruiz', at: expect.any(String) },
       revoked: null,
@@ -668,7 +669,7 @@ describe('the list of overrides', () => {
     const active = await request(app).get(O);
     expect(active.body).toMatchObject({ success: true, total: 1, limit: 25, offset: 0 });
     expect(active.body.data).toEqual([{
-      id: second, task_id: 'task-2', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
+      id: second, source: 'reading', task_id: 'task-2', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
       from: 'detected', to: 'prevented', reason: REASON, confirmed: { by: 'Ana Ruiz', at: expect.any(String) }, revoked: null,
       effect: 'in_effect',
     }]);
@@ -825,7 +826,7 @@ describe('a run that changed after its reading', () => {
       ['reread', (task) => { store({ task_id: task }); }, 409, MOVED_ON],
       ['pruned', (task) => { testDb.prepare('DELETE FROM run_readings WHERE task_id = ?').run(task); }, 404, 'Proposal not found'],
       ['taken', (task) => {
-        insertOverride({ task_id: task, org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
+        insertOverride({ source: 'reading', task_id: task, org_id: 'org-001', reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
           reason: 'Confirmed by someone else first.', test: '', host: '', snapshot: '{}', confirmed_by: 'user_bo', confirmed_by_name: 'Bo', confirmed_at: '2026-12-19T11:00:00.000Z',
           projection_docs: null });
       }, 409, 'This run already has a confirmed override. Revoke it first.'],
@@ -993,7 +994,7 @@ describe('what the console is told before it offers anything', () => {
     await reviewOn();
     const { reading } = run();
     // Nothing on record: the answer has no key about overrides.
-    expect(Object.keys((await request(app).get(`${P}/summary`)).body).sort()).toEqual(['confirming', 'counts', 'review']);
+    expect(Object.keys((await request(app).get(`${P}/summary`)).body).sort()).toEqual(['confirming', 'counted', 'counts', 'review']);
     expect((await request(app).get(`${P}/summary`)).body.confirming).toBe(true);
 
     const id = (await confirm(reading)).body.data.id as number;
@@ -1098,7 +1099,7 @@ describe('what the console is told before it offers anything', () => {
 describe('the off switch, below the route', () => {
   it('refuses the write itself while confirming is off', () => {
     gate.on = false;
-    expect(() => insertOverride({ task_id: 't', org_id: null, reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
+    expect(() => insertOverride({ source: 'reading', task_id: 't', org_id: null, reading_id: 1, kind: 'weaker', stage: 0, control_id: null, from_state: 'detected', to_state: 'none',
       reason: 'A reason of some length.', test: '', host: '', snapshot: '{}', confirmed_by: 'u', confirmed_by_name: null, confirmed_at: '2026-12-19T11:00:00.000Z',
       projection_docs: null }))
       .toThrow('Confirming proposals is not switched on for this install');
@@ -1121,17 +1122,20 @@ describe('the off switch, below the route', () => {
     const ROUTES = 'api/readings.routes.ts';
     const STORE = 'services/readings/store.ts';
     const WRITER = 'services/readings/overrideProjection.ts';
+    // A person's change by hand (MANUAL_VERDICT_OVERRIDES): its rules, and its routes beside the run's verdict.
+    const MANUAL = 'services/readings/manualOverride.ts';
+    const TASKS = 'api/agent/tasks.routes.ts';
     const lists: Record<string, string[]> = {
       // The record.
       run_verdict_overrides: ['services/agent/database.ts', STORE],
-      insertOverride: [ROUTES, STORE],
+      insertOverride: [ROUTES, MANUAL, STORE],
       listOverrides: [ROUTES, STORE],
       revokeOverride: [ROUTES, STORE],
-      activeOverrideOf: [ROUTES, WRITER, STORE],
-      overrideById: [ROUTES, WRITER, STORE],
+      activeOverrideOf: [TASKS, ROUTES, MANUAL, WRITER, STORE],
+      overrideById: [TASKS, ROUTES, WRITER, STORE],
       setProjectionState: [WRITER, STORE],
       // The record onto the run's result documents: one module writes, and three places start it.
-      applyProjection: [ROUTES, WRITER],
+      applyProjection: [TASKS, ROUTES, WRITER],
       clearProjection: [ROUTES, WRITER],
       reconcileOverrideProjections: ['server.ts', WRITER],
       confirmedFieldsAtIngestion: ['services/agent/results.service.ts', WRITER],

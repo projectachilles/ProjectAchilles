@@ -22,7 +22,7 @@ import { parseTimeZone } from './timeZoneParam.js';
 import rateLimit from 'express-rate-limit';
 import { uiLimiterKey } from '../middleware/rateLimitKeys.js';
 
-import { confirmationAvailable } from '../services/readings/config.js';
+import { overridesHonoured } from '../services/readings/config.js';
 const router = Router();
 
 // Score definition: absent → 'executions' (API-key clients keep today's meaning).
@@ -308,7 +308,7 @@ router.get('/defense-score', asyncHandler(async (req, res) => {
     : await es.getDefenseScore(filterParams);
   // How many confirmed overrides are in effect on the period's results. Its own lookup, and never the
   // score's: one that fails leaves the score as it is.
-  const confirmed = !confirmationAvailable() ? null : await es.getOverridesInEffect(filterParams).catch((err: unknown) => {
+  const confirmed = !overridesHonoured() ? null : await es.getOverridesInEffect(filterParams).catch((err: unknown) => {
     console.warn(`[Run readings] Could not count the overrides in effect: ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });

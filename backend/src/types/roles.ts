@@ -27,6 +27,7 @@ export type Permission =
   | 'analytics:proposals:read'
   | 'analytics:proposals:write'
   | 'analytics:proposals:confirm'
+  | 'analytics:verdicts:override'
   // Endpoints module
   | 'endpoints:agents:read'
   | 'endpoints:agents:write'
@@ -74,6 +75,7 @@ const ALL_PERMISSIONS: readonly Permission[] = [
   'analytics:proposals:read',
   'analytics:proposals:write',
   'analytics:proposals:confirm',
+  'analytics:verdicts:override',
   'endpoints:agents:read',
   'endpoints:agents:write',
   'endpoints:agents:delete',
@@ -136,6 +138,8 @@ export const ROLE_PERMISSIONS: Record<AppRole, readonly Permission[]> = {
     'analytics:proposals:write',
     // Confirming a proposal changes what a run reads as; only while the release allows it, and from a signed-in session only
     'analytics:proposals:confirm',
+    // Changing a run's verdict by hand: only on an install that switches it on, and from a signed-in session only
+    'analytics:verdicts:override',
     // Endpoints — full read/write/create, cancel tasks (no deletes, no command tasks)
     'endpoints:agents:read',
     'endpoints:agents:write',

@@ -57,18 +57,40 @@ export interface RunReadingsSettingsMasked {
 }
 
 /**
- * Whether a person can confirm a proposal on this install. Off unless the
- * deployment sets `RUN_READINGS_CONFIRM=true`: a proposal is then read and
- * judged, and nothing more, and every query, mapping and background pass is what
- * it was before confirming existed. Confirming one is to change what the run
- * reads as, so it is the deployment's decision, made in its environment: no
- * card, no saved setting and no organization's administrator can turn it on.
- * Some clauses are built from it once, when their module loads (after `env.ts`,
- * the server's first import), so a change takes effect at the next restart.
+ * Whether a person can confirm a reading's proposal on this install. Off unless
+ * the deployment sets `RUN_READINGS_CONFIRM=true`: a proposal is then read and
+ * judged, and nothing more. Confirming one is to change what the run reads as,
+ * so it is the deployment's decision, made in its environment: no card, no
+ * saved setting and no organization's administrator can turn it on. It gates
+ * the proposals routes only; what reads an override is `overridesHonoured()`.
  */
 export const CONFIRM_ENV = 'RUN_READINGS_CONFIRM';
 export function confirmationAvailable(): boolean {
   return process.env[CONFIRM_ENV] === 'true';
+}
+
+/**
+ * Whether a person can change a run's verdict by hand, with a written reason,
+ * from the run's detail (no reading needed). The same rule as confirming: only
+ * `MANUAL_VERDICT_OVERRIDES=true` in the deployment's environment turns it on,
+ * independent of every `RUN_READINGS_*` variable.
+ */
+export const MANUAL_ENV = 'MANUAL_VERDICT_OVERRIDES';
+export function manualOverridesAvailable(): boolean {
+  return process.env[MANUAL_ENV] === 'true';
+}
+
+/**
+ * Whether the rules count an override on this install: a confirmed proposal or
+ * a manual change, either switch. Every reader of an override (the evidence
+ * sources, the set-aside fields, the mapping, the projection and the sweep, the
+ * counts) asks this, never the variables. With both off it is false, and every
+ * query, mapping and background pass is what it was before overrides existed.
+ * Some clauses are built from it once, when their module loads (after `env.ts`,
+ * the server's first import), so a change takes effect at the next restart.
+ */
+export function overridesHonoured(): boolean {
+  return confirmationAvailable() || manualOverridesAvailable();
 }
 
 /** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */
