@@ -38,8 +38,8 @@ export function stageConfirmedSuffix(exec: EnrichedTestExecution): string {
 
 /** What a set-aside says about a stage, after the stage's own sentence. */
 const SET_ASIDE_COPY = {
-  not_prevented: 'An EDR recorded an action on this run. A person confirmed from the run\'s reading that it did not stop the test, so it is not counted.',
-  not_detected: 'EDR alerts were matched to this run. A person confirmed from the run\'s reading that they are not evidence of it, so they are not counted.',
+  not_prevented: 'An EDR recorded an action on this run. A person confirmed that it did not stop the test, so it is not counted.',
+  not_detected: 'EDR alerts were matched to this run. A person confirmed that they are not evidence of it, so they are not counted.',
 } as const;
 
 const ACTION_COPY: Record<string, string> = {
@@ -189,7 +189,7 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
         return {
           kind,
           title: 'Stopped by a control: confirmed by a person.',
-          body: 'A person confirmed this from the run\'s reading. The rules alone do not read this stage as stopped.'
+          body: 'A person confirmed this. The rules alone do not read this stage as stopped.'
             + (alerted ? ` ${alerted} raised an alert naming this stage's binary.` : ''),
         };
       }
@@ -214,7 +214,7 @@ export function stageVerdict(exec: EnrichedTestExecution, siblings: EnrichedTest
           title: exec.error_code === 101
             ? 'Ran to completion. An alert on the run was raised: confirmed by a person.'
             : 'An alert on the run was raised: confirmed by a person.',
-          body: 'A person confirmed from the run\'s reading that an alert was raised and did not stop the test. The rules alone found no alert that names it.',
+          body: 'A person confirmed that an alert was raised and did not stop the test. The rules alone found no alert that names it.',
         };
       }
       return {

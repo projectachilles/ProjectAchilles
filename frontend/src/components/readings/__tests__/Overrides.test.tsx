@@ -14,7 +14,7 @@ const { OverridesCard } = await import('../Overrides');
 const { OVERRIDES_NOTE, OVERRIDES_NOTE_OFF } = await import('../proposalWords');
 
 const row = (over: Partial<OverrideSummary> = {}): OverrideSummary => ({
-  id: 3, task_id: 'task-1', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
+  id: 3, source: 'reading', task_id: 'task-1', test: 'Encrypted tunnel C2', host: 'WS-014', kind: 'stopped_by_control', stage: 2,
   from: 'detected', to: 'prevented', reason: 'The indicator is set to block and the alert names the stage.',
   confirmed: { by: 'Ana Ruiz', at: '2026-12-19T11:05:00.000Z' }, revoked: null, effect: 'in_effect',
   ...over,
@@ -47,7 +47,7 @@ beforeEach(() => {
 
 describe('the list', () => {
   it('lists the overrides that were not revoked first, and says what an override is', async () => {
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     const card = await screen.findByTestId('overrides-card');
     await screen.findByRole('button', { name: 'Encrypted tunnel C2' });
     expect(api.listOverrides).toHaveBeenCalledWith({ state: 'active', limit: 25, offset: 0 });
@@ -63,7 +63,7 @@ describe('the list', () => {
       overrides: [row({ id: 1, effect: 'stale' }), row({ id: 2, effect: 'pending' }), row({ id: 4, effect: 'removing', revoked: REVOKED }), row({ id: 5, effect: 'removed', revoked: REVOKED })],
       total: 4,
     });
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     const card = await screen.findByTestId('overrides-card');
     await screen.findAllByRole('button', { name: 'Encrypted tunnel C2' });
     expect(card).toHaveTextContent('Not in effect: the run\'s result, or the EDR evidence on it, changed after it was confirmed');
@@ -72,7 +72,7 @@ describe('the list', () => {
   });
 
   it('asks for the revoked ones, and for all', async () => {
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await screen.findByRole('button', { name: 'Encrypted tunnel C2' });
     fireEvent.click(screen.getByRole('button', { name: 'Revoked' }));
     await waitFor(() => expect(api.listOverrides).toHaveBeenLastCalledWith({ state: 'revoked', limit: 25, offset: 0 }));
@@ -82,11 +82,11 @@ describe('the list', () => {
 
   it('says so when there is none, and when the list cannot be read', async () => {
     api.listOverrides.mockResolvedValue({ overrides: [], total: 0 });
-    const first = render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    const first = render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     expect(await screen.findByText('No override is on record that was not revoked.')).toBeTruthy();
     first.unmount();
     api.listOverrides.mockRejectedValue(new Error('down'));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     expect(await screen.findByText('The overrides could not be loaded.')).toBeTruthy();
   });
 
@@ -95,7 +95,7 @@ describe('the list', () => {
     let left = 26;
     api.listOverrides.mockImplementation(async ({ offset }: { offset: number }) => (
       offset === 0 ? { overrides: many, total: left } : { overrides: left > 25 ? [row()] : [], total: left }));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await screen.findByRole('button', { name: 'Test 0' });
     fireEvent.click(screen.getByRole('button', { name: 'Next page of overrides' }));
     // The second page's one override is revoked: the page has nothing left.
@@ -109,7 +109,7 @@ describe('the list', () => {
 
   it('calls no override counted on a server whose release reads none', async () => {
     api.listOverrides.mockResolvedValue({ overrides: [row(), row({ id: 2, effect: 'pending' }), row({ id: 5, effect: 'removed', revoked: REVOKED })], total: 3 });
-    render(<OverridesCard canRevoke confirming={false} reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted={false} reloadKey={0} onChanged={() => {}} />);
     const card = await screen.findByTestId('overrides-card');
     await screen.findAllByRole('button', { name: 'Encrypted tunnel C2' });
     expect(card).toHaveTextContent(OVERRIDES_NOTE_OFF);
@@ -127,16 +127,16 @@ describe('the list', () => {
   });
 
   it('reads the list again when a proposal was confirmed outside it', async () => {
-    const { rerender } = render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    const { rerender } = render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await waitFor(() => expect(api.listOverrides).toHaveBeenCalledTimes(1));
-    rerender(<OverridesCard canRevoke confirming reloadKey={1} onChanged={() => {}} />);
+    rerender(<OverridesCard canRevoke counted reloadKey={1} onChanged={() => {}} />);
     await waitFor(() => expect(api.listOverrides).toHaveBeenCalledTimes(2));
   });
 });
 
 describe('one override', () => {
   it('shows who confirmed, why, what changes, and what the person was shown', async () => {
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     expect(await open()).toHaveTextContent('In effect');
     const detail = screen.getByTestId('override-detail');
     expect(api.getOverride).toHaveBeenCalledWith(3);
@@ -152,16 +152,16 @@ describe('one override', () => {
 
   it('says so when the stored copy of what was shown cannot be read', async () => {
     api.getOverride.mockResolvedValue(one({ snapshot: null }));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await open();
-    expect(screen.getByTestId('override-detail')).toHaveTextContent('What the person was shown when confirming cannot be read back.');
+    expect(screen.getByTestId('override-detail')).toHaveTextContent('What the person was shown cannot be read back.');
     // It can still be revoked.
     expect(revokeButton()).not.toBeNull();
   });
 
   it('revokes with a written reason, says what that does, and reads the list again', async () => {
     const onChanged = vi.fn();
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={onChanged} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={onChanged} />);
     await open();
     expect(screen.getByTestId('override-detail')).toHaveTextContent('Revoking takes the override out of effect: the run reads as the rules give it again');
     expect(revokeButton()).toBeDisabled();
@@ -183,7 +183,7 @@ describe('one override', () => {
     api.revokeOverride.mockRejectedValue({ response: { data: { error: 'This override was already revoked' } } });
     api.getOverride.mockResolvedValueOnce(one()).mockResolvedValue(one({ revoked: REVOKED, effect: 'removed' }));
     const onChanged = vi.fn();
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={onChanged} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={onChanged} />);
     await open();
     fireEvent.change(screen.getByLabelText('Why the override is revoked'), { target: { value: WHY } });
     fireEvent.click(revokeButton()!);
@@ -197,7 +197,7 @@ describe('one override', () => {
 
   it('keeps the form when the refusal leaves the override as it was', async () => {
     api.revokeOverride.mockRejectedValue({ response: { data: { error: 'The analytics store did not answer' } } });
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await open();
     fireEvent.change(screen.getByLabelText('Why the override is revoked'), { target: { value: WHY } });
     fireEvent.click(revokeButton()!);
@@ -209,7 +209,7 @@ describe('one override', () => {
   it('keeps the override on screen when reading it again after a refusal fails', async () => {
     api.revokeOverride.mockRejectedValue({ response: { data: { error: 'The analytics store did not answer' } } });
     api.getOverride.mockResolvedValueOnce(one()).mockRejectedValue(new Error('down'));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await open();
     fireEvent.change(screen.getByLabelText('Why the override is revoked'), { target: { value: WHY } });
     fireEvent.click(revokeButton()!);
@@ -221,7 +221,7 @@ describe('one override', () => {
   });
 
   it('keeps the revocation on screen when reading the list or the override again fails', async () => {
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await open();
     api.listOverrides.mockRejectedValue(new Error('down'));
     fireEvent.change(screen.getByLabelText('Why the override is revoked'), { target: { value: WHY } });
@@ -235,13 +235,13 @@ describe('one override', () => {
   });
 
   it('offers no revocation to a user who may not, or for one already revoked', async () => {
-    const first = render(<OverridesCard canRevoke={false} confirming reloadKey={0} onChanged={() => {}} />);
+    const first = render(<OverridesCard canRevoke={false} counted reloadKey={0} onChanged={() => {}} />);
     await open();
     expect(revokeButton()).toBeNull();
     first.unmount();
 
     api.getOverride.mockResolvedValue(one({ revoked: REVOKED, effect: 'removed' }));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     await open();
     expect(revokeButton()).toBeNull();
     expect(screen.getByTestId('override-revoked')).toHaveTextContent(WHY);
@@ -249,7 +249,7 @@ describe('one override', () => {
 
   it('says so when it cannot be loaded', async () => {
     api.getOverride.mockRejectedValue(new Error('down'));
-    render(<OverridesCard canRevoke confirming reloadKey={0} onChanged={() => {}} />);
+    render(<OverridesCard canRevoke counted reloadKey={0} onChanged={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Encrypted tunnel C2' }));
     expect(await screen.findByText('The override could not be loaded.')).toBeTruthy();
   });

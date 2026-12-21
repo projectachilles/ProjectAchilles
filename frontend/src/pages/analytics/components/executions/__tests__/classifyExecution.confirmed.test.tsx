@@ -150,12 +150,12 @@ describe('the stage verdict of an outcome that rests on a confirmation', () => {
     expect(stopped).toEqual({
       kind: 'prevented',
       title: 'Stopped by a control: confirmed by a person.',
-      body: 'A person confirmed this from the run\'s reading. The rules alone do not read this stage as stopped.',
+      body: 'A person confirmed this. The rules alone do not read this stage as stopped.',
     });
     // An EDR's alert on the stage is named as an alert, never as what stopped it.
     const alerted = stageVerdict(toExec({ exit: 999, bundle: true, flags: { ...STOPPED, defender_stage_detected: true, defender_stage_prevented: false, defender_prevention_action: 'quarantined' } }), []);
     expect(alerted.title).toBe('Stopped by a control: confirmed by a person.');
-    expect(alerted.body).toBe('A person confirmed this from the run\'s reading. The rules alone do not read this stage as stopped. Defender raised an alert naming this stage\'s binary.');
+    expect(alerted.body).toBe('A person confirmed this. The rules alone do not read this stage as stopped. Defender raised an alert naming this stage\'s binary.');
     expect(alerted.body).not.toMatch(/quarantined|reports it/);
   });
 
@@ -163,7 +163,7 @@ describe('the stage verdict of an outcome that rests on a confirmation', () => {
     expect(stageVerdict(toExec({ exit: 101, flags: ALERTED }), [])).toEqual({
       kind: 'detected',
       title: 'Ran to completion. An alert on the run was raised: confirmed by a person.',
-      body: 'A person confirmed from the run\'s reading that an alert was raised and did not stop the test. The rules alone found no alert that names it.',
+      body: 'A person confirmed that an alert was raised and did not stop the test. The rules alone found no alert that names it.',
     });
     expect(stageVerdict(toExec({ exit: 101, flags: { ...ALERTED, defender_detected: true } }), []).title).toBe('Ran to completion. An EDR alerted but did not stop it.');
     expect(stageVerdict(toExec({ exit: 999, bundle: true, flags: { defender_stage_detected: true, defender_stage_prevented: true, defender_prevention_action: 'blocked' } }), []).title)
@@ -266,7 +266,7 @@ describe('an outcome lowered by evidence a person set aside', () => {
     expect(stageVerdict(stoppedByEdr(NOT_PREVENTED), [])).toEqual({
       kind: 'detected',
       title: 'An EDR alerted. Its action is not counted: confirmed by a person.',
-      body: 'Defender raised an alert naming this stage\'s binary. An EDR recorded an action on this run. A person confirmed from the run\'s reading that it did not stop the test, so it is not counted.',
+      body: 'Defender raised an alert naming this stage\'s binary. An EDR recorded an action on this run. A person confirmed that it did not stop the test, so it is not counted.',
     });
     const errored = stageVerdict(toExec({ exit: 999, bundle: true, flags: { ...EDR_STOPPED_STAGE, ...NOT_DETECTED }, }), []);
     expect(errored.kind).toBe('inconclusive');
@@ -277,7 +277,7 @@ describe('an outcome lowered by evidence a person set aside', () => {
     expect(stageVerdict(alertedRun(NOT_DETECTED), [])).toEqual({
       kind: 'unprotected',
       title: 'Ran to completion with no block. The EDR alerts are not counted: confirmed by a person.',
-      body: 'EDR alerts were matched to this run. A person confirmed from the run\'s reading that they are not evidence of it, so they are not counted.',
+      body: 'EDR alerts were matched to this run. A person confirmed that they are not evidence of it, so they are not counted.',
     });
     // Never "no alert": there was one.
     expect(stageVerdict(alertedRun(NOT_DETECTED), []).title).not.toMatch(/no alert/);

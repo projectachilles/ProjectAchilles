@@ -278,7 +278,7 @@ export interface TaskVerdict {
   /** This run's key in the Executions list, when its documents were found. */
   run_key: string | null;
   hostname: string | null;
-  /** Set when the verdict rests on a person's confirmation of the run's reading, and not on the rules alone. */
+  /** Set when the verdict rests on a person's confirmation (of the run's reading or by hand), and not on the rules alone. */
   confirmed?: 'prevented' | 'detected' | 'not_prevented' | 'not_detected';
 }
 

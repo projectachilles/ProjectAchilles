@@ -26,7 +26,7 @@ const STATE_CLASS: Record<TaskVerdict['state'], string> = {
 
 const RULE_NOTE = 'By the rule Analytics, campaigns and the Finished email share: the stage exit codes plus the alerts of the connected EDRs.';
 /** The note of a verdict the rules alone would not give. */
-const CONFIRMED_NOTE = 'A person confirmed this from the run\'s reading. By the stage exit codes and the alerts of the connected EDRs alone, the rule Analytics, campaigns and the Finished email share gives another verdict.';
+const CONFIRMED_NOTE = 'A person confirmed this, from the run\'s reading or by hand. By the stage exit codes and the alerts of the connected EDRs alone, the rule Analytics, campaigns and the Finished email share gives another verdict.';
 
 /** Says so when the EDR's alerts were not weighed, so an "Unprotected" read from exit codes alone is not taken for more. */
 export function verdictCaveat(verdict: TaskVerdict, hygiene: boolean): string | null {
@@ -50,8 +50,8 @@ export function analyticsRunLink(verdict: TaskVerdict): string | null {
  * task that has none, on a server without the route, or for a user who cannot
  * read Analytics.
  */
-export function TaskVerdictLine({ task }: { task: AgentTask }) {
-  const answer = useTaskVerdict(task);
+export function TaskVerdictLine({ task, refreshKey = 0 }: { task: AgentTask; refreshKey?: number }) {
+  const answer = useTaskVerdict(task, refreshKey);
   if (answer.state === 'none') return null;
 
   if (answer.state !== 'ready') {
