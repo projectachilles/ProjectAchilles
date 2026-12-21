@@ -187,7 +187,7 @@ On an install where the card is read-only, or when you prefer configuration in t
 | `RUN_READINGS_BATCH` | `false` asks for each reading at once. Default: batches. |
 | `RUN_READINGS_DAILY_LIMIT` | The daily limit, 1 to 5000. Default 300. |
 | `RUN_READINGS_REVIEW` | `true` shows proposals to reviewers. Any other value, or leaving it out, is off. |
-| `RUN_READINGS_CONFIRM` | `true` lets a person [confirm a proposal](#confirming-a-proposal) on this install. Any other value, or leaving it out, is off. Unlike the others, it is read whether or not the key comes from the environment, and no card or setting turns it on. Takes effect at the next restart. |
+| `RUN_READINGS_CONFIRM` | `true` lets a person [confirm a proposal](#confirming-a-proposal) on this install. Any other value, or leaving it out, is off. Unlike the others, it is read whether or not the key comes from the environment, and no card or setting turns it on. Takes effect at the next restart. See [Turning confirming on](#turning-confirming-on). |
 
 **The environment comes before anything saved on the card.** While `RUN_READINGS_API_KEY` is set, `RUN_READINGS_ENABLED=false` (or leaving it out) switches readings off whatever was saved earlier. This is on purpose: switching off must always work.
 
@@ -336,6 +336,25 @@ The report ends with totals: the readings made, refused and failed, the number o
 :::note[What confirming needs]
 Confirming is **off by default**. The deployment turns it on by setting `RUN_READINGS_CONFIRM=true` in the backend's environment and restarting; no card and no organization's administrator can. Then it needs the **Proposals** tab (tick **Show proposals to reviewers** on the Run readings card), an administrator or operator signed in to the console (an API key, a CLI token or a break-glass session cannot confirm), and a written reason of at least 10 characters. An install without `RUN_READINGS_CONFIRM=true` works exactly as before: no Confirm button, and every result, query and score as it was. Every confirmation can be [revoked](#revoking).
 :::
+
+### Turning confirming on \{#turning-confirming-on}
+
+Confirming is switched on for one install at a time, by whoever runs its backend. Decide it with the people who own the install's results: a confirmation changes what a run reads as, and can change the Defense Score.
+
+1. **Show proposals** first, if you have not: tick **Show proposals to reviewers** on the Run readings card and save (or `RUN_READINGS_REVIEW=true` where the card is read-only). Confirming happens on the Proposals tab.
+2. **Set the variable** in the backend's environment and restart the backend, as your deployment does it:
+
+   | Deployment | Command or place |
+   |------------|------------------|
+   | Fly.io | `flyctl secrets set RUN_READINGS_CONFIRM=true -a <backend app>`. Fly restarts the backend's machines. |
+   | Render | The backend service's **Environment** page: add `RUN_READINGS_CONFIRM` with the value `true`, then save and deploy. |
+   | Docker Compose | Add `RUN_READINGS_CONFIRM=true` to `backend/.env`, then `docker compose up -d backend`. A `docker compose restart` does not read the file again. |
+   | Server install (`deploy-server.sh`, `achilles-installer`) | Add the line to `backend/.env`, then `docker compose -f docker-compose.server.yml up -d backend`. **It lasts only until the next run of the script** (an upgrade included), which rewrites `backend/.env`: add it again after each run. |
+
+   The value must be exactly `true`. Any other value (`1`, `yes`, `TRUE`) leaves confirming off.
+3. **Check it**: signed in as an administrator or operator, open **Analytics → Proposals** and a proposal that passed the check. Its detail now has a reason box and a **Confirm** button. Through the API, `GET /api/integrations/run-readings/proposals/summary` answers `"confirming": true`.
+
+**To switch it off**, remove the variable (on Fly.io, `flyctl secrets unset RUN_READINGS_CONFIRM -a <backend app>`) and restart the same way. Every override then stops counting: verdicts and the Defense Score go back to the rules alone. The overrides stay on record, listed under **Confirmed overrides**, and can still be revoked. Setting the variable again makes the ones still in effect count again.
 
 A judgment records what you made of a proposal and changes nothing. A **confirmation** is a separate step: a person agrees with a proposal that passed the check, and the run then reads as the proposed verdict. It is the only way a reading can change a verdict. It always takes a person, a signed-in session and a written reason.
 

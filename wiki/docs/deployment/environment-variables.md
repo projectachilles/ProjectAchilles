@@ -209,7 +209,7 @@ Optional. [Run readings](../user-guide/integrations/run-readings) can be configu
 | `RUN_READINGS_BATCH` | `false` asks for each reading at once instead of in batches (batches cost half). Default: batches |
 | `RUN_READINGS_DAILY_LIMIT` | Most readings asked for in any 24 hours, 1 to 5000. A higher value is read as 5000; any other invalid value is ignored. Default `300` |
 | `RUN_READINGS_REVIEW` | `true` shows what readings propose to reviewers (Analytics → Proposals). Any other value, or leaving it out, is off. Default: off |
-| `RUN_READINGS_CONFIRM` | `true` lets an administrator or operator confirm a proposal, which changes the run's verdict and can change the Defense Score. Read whether or not the other variables are set; no card or setting turns it on. Takes effect at the next restart. Default: off |
+| `RUN_READINGS_CONFIRM` | `true` lets an administrator or operator confirm a proposal, which changes the run's verdict and can change the Defense Score. Read whether or not the other variables are set; no card or setting turns it on. Takes effect at the next restart; steps per deployment in [Turning confirming on](../user-guide/integrations/run-readings#turning-confirming-on). Default: off |
 
 Unlike the EDR variables, these come **before** a section saved on the card: `RUN_READINGS_ENABLED=false` beside the key switches readings off whatever was saved, so that switching off always works. On a server install (`deploy-server.sh`, `achilles-installer`) the script rewrites `backend/.env` on every run and does not write these variables, so use the card there. `RUN_READINGS_CONFIRM` has no card: on a server install it is lost at the script's next run.
 
