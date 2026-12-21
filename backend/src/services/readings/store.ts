@@ -576,7 +576,7 @@ export type NewOverride = Omit<OverrideRow,
 
 export function insertOverride(o: NewOverride): number {
   // Said here as well as in the route: no caller writes a row while the release has confirming off.
-  if (!confirmationAvailable()) throw new Error('Confirming a proposal is not available in this release');
+  if (!confirmationAvailable()) throw new Error('Confirming proposals is not switched on for this install');
   const info = getDatabase().prepare(`
     INSERT INTO run_verdict_overrides (task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
       snapshot, confirmed_by, confirmed_by_name, confirmed_at, projection_state, projection_docs, projection_at)

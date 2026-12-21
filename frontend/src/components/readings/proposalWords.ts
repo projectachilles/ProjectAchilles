@@ -62,9 +62,9 @@ export const proposalsNote = (confirming: boolean): string => (confirming ? PROP
 export const OVERRIDES_NOTE =
   'A confirmed override changes a run\'s verdict, and the score can change with it. Each was confirmed by a person from a run\'s reading, with a written reason, and can be revoked.';
 
-/** The same list on a server whose release does not read overrides: they are a record, and count for nothing. */
+/** The same list on a server where confirming is off: overrides are a record, and count for nothing. */
 export const OVERRIDES_NOTE_OFF =
-  'These overrides are on record. This release does not let a person confirm a proposal and its rules read no override, so none of them changes a verdict or the score. Each can still be revoked.';
+  'These overrides are on record. Confirming is not switched on for this install, and its rules read no override, so none of them changes a verdict or the score. Each can still be revoked.';
 
 export const overridesNote = (confirming: boolean): string => (confirming ? OVERRIDES_NOTE : OVERRIDES_NOTE_OFF);
 
@@ -110,12 +110,12 @@ const EFFECT_TEXT: Record<OverrideEffect, string> = {
 };
 
 /**
- * Where an override stands on the run's results. On a server whose release
- * reads no override, one that is written on the results is still counted by
+ * Where an override stands on the run's results. On a server where confirming is
+ * off, no rule reads an override: one written on the results is counted by
  * nothing, and is not called in effect.
  */
 export function effectText(effect: OverrideEffect, confirming: boolean): string {
-  if (!confirming && (effect === 'in_effect' || effect === 'pending')) return 'On record, not counted in this release';
+  if (!confirming && (effect === 'in_effect' || effect === 'pending')) return 'On record, not counted on this install';
   return EFFECT_TEXT[effect];
 }
 

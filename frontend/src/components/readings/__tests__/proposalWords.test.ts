@@ -98,8 +98,8 @@ describe('the words about confirming', () => {
     expect(overridesNote(false)).toBe(OVERRIDES_NOTE_OFF);
     expect(OVERRIDES_NOTE_OFF).toMatch(/none of them changes a verdict or the score/);
     expect(effectText('in_effect', true)).toBe('In effect');
-    expect(effectText('in_effect', false)).toBe('On record, not counted in this release');
-    expect(effectText('pending', false)).toBe('On record, not counted in this release');
+    expect(effectText('in_effect', false)).toBe('On record, not counted on this install');
+    expect(effectText('pending', false)).toBe('On record, not counted on this install');
     // What is true whatever the release reads stays as it is.
     for (const effect of ['stale', 'removing', 'removed', 'none'] as const) expect(effectText(effect, false)).toBe(effectText(effect, true));
     expect(revokeNote(true)).toMatch(/the run reads as the rules give it again/);

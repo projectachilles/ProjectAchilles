@@ -57,14 +57,18 @@ export interface RunReadingsSettingsMasked {
 }
 
 /**
- * Whether a person can confirm a proposal in this release. Off: a proposal is
- * read and judged, and nothing more. Confirming one is to change what the run
- * reads as, so it is switched on here, in the code, and never by a setting an
- * install could flip. Switching it on needs the maintainer's word.
+ * Whether a person can confirm a proposal on this install. Off unless the
+ * deployment sets `RUN_READINGS_CONFIRM=true`: a proposal is then read and
+ * judged, and nothing more, and every query, mapping and background pass is what
+ * it was before confirming existed. Confirming one is to change what the run
+ * reads as, so it is the deployment's decision, made in its environment: no
+ * card, no saved setting and no organization's administrator can turn it on.
+ * Some clauses are built from it once, when their module loads (after `env.ts`,
+ * the server's first import), so a change takes effect at the next restart.
  */
-export const CONFIRMATION_RELEASED = false;
+export const CONFIRM_ENV = 'RUN_READINGS_CONFIRM';
 export function confirmationAvailable(): boolean {
-  return CONFIRMATION_RELEASED;
+  return process.env[CONFIRM_ENV] === 'true';
 }
 
 /** Readings and refusals one run can have. Evidence that keeps changing is then no longer followed. */

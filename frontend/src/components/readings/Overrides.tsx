@@ -189,7 +189,7 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
 export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
   /** A signed-in user with the permission to confirm; a break-glass session is not one. */
   canRevoke: boolean;
-  /** The server's release lets a person confirm a proposal, and so reads overrides: else they are a record only. */
+  /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true), and so reads overrides: else they are a record only. */
   confirming: boolean;
   /** Changes when something outside the card confirmed a proposal: the list is read again. */
   reloadKey: number;

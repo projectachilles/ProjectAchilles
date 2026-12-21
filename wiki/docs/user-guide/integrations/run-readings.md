@@ -1,14 +1,14 @@
 ---
 sidebar_position: 6
 title: "Run Readings"
-description: "A model reads the evidence of each finished attack-test run and explains what happened, beside the verdict. It never changes a result or the score."
+description: "A model reads the evidence of each finished attack-test run and explains what happened, beside the verdict. On its own it never changes a result or the score."
 ---
 
 # Run Readings
 
 A run reading is a short explanation of one attack-test run, written by a model. The model is given the run's evidence (the test's output, what each stage reported, the verdict, and your EDR's alerts on the host) and writes down what happened. The console shows the explanation in the run's detail, under the verdict.
 
-**A reading changes nothing.** The verdict (Protected, Prevented, Detected, Unprotected) is still decided by the rules described in [Exit Codes and Outcomes](../analytics/exit-codes-and-outcomes). No result, no report and no Defense Score is affected by a reading, whether it is right or wrong.
+**A reading on its own changes nothing.** The verdict (Protected, Prevented, Detected, Unprotected) is still decided by the rules described in [Exit Codes and Outcomes](../analytics/exit-codes-and-outcomes). No result, no report and no Defense Score is affected by a reading, whether it is right or wrong. The one exception is a person's decision: when a reading proposes a different verdict, an administrator or operator can [confirm the proposal](#confirming-a-proposal), with a written reason, and the run then reads as proposed, marked *confirmed by a person*.
 
 The feature is **off by default**. With it off, nothing is sent anywhere.
 
@@ -187,6 +187,7 @@ On an install where the card is read-only, or when you prefer configuration in t
 | `RUN_READINGS_BATCH` | `false` asks for each reading at once. Default: batches. |
 | `RUN_READINGS_DAILY_LIMIT` | The daily limit, 1 to 5000. Default 300. |
 | `RUN_READINGS_REVIEW` | `true` shows proposals to reviewers. Any other value, or leaving it out, is off. |
+| `RUN_READINGS_CONFIRM` | `true` lets a person [confirm a proposal](#confirming-a-proposal) on this install. Any other value, or leaving it out, is off. Unlike the others, it is read whether or not the key comes from the environment, and no card or setting turns it on. Takes effect at the next restart. See [Turning confirming on](#turning-confirming-on). |
 
 **The environment comes before anything saved on the card.** While `RUN_READINGS_API_KEY` is set, `RUN_READINGS_ENABLED=false` (or leaving it out) switches readings off whatever was saved earlier. This is on purpose: switching off must always work.
 
@@ -219,7 +220,7 @@ What the provider keeps of a request is governed by the terms of your Claude API
 
 Besides the explanation, a reading can hold a **proposal**: the model's suggestion that the run deserves a different verdict than the rules gave. For example, that a stage the test reported as "did not complete" was in fact stopped by the EDR, with the alert that shows it.
 
-**Nothing acts on a proposal.** The verdict by rule, every result and the Defense Score stay as they are, whatever a reading proposes and whatever a reviewer makes of it. (A later release will let a person confirm a proposal; see [Confirming a proposal](#confirming-a-proposal). It is switched off in this one.) Each proposal is checked by the console when it is stored ([the check](#the-check)), and the result is kept beside it.
+**Nothing acts on a proposal until a person confirms it.** The verdict by rule, every result and the Defense Score stay as they are, whatever a reading proposes and whatever a reviewer judges it. Only a confirmation, a separate step with a written reason, changes a run's verdict; see [Confirming a proposal](#confirming-a-proposal). Each proposal is checked by the console when it is stored ([the check](#the-check)), and the result is kept beside it.
 
 Proposals are shown in one place, and only when you switch it on: tick **Show proposals to reviewers** on the Run readings card and save. Administrators and operators then have a **Proposals** tab in Analytics. The tab's badge counts the proposals nobody has judged yet.
 
@@ -332,9 +333,28 @@ The report ends with totals: the readings made, refused and failed, the number o
 
 ## Confirming a proposal \{#confirming-a-proposal}
 
-:::warning[Not available in this release]
-Confirming is built and is switched off in the code of this release. No setting turns it on. The Proposals tab shows no Confirm button, the confirm route answers `409`, and no reading can change a verdict or the score. This section describes what confirming does, so it can be reviewed before it is released.
+:::note[What confirming needs]
+Confirming is **off by default**. The deployment turns it on by setting `RUN_READINGS_CONFIRM=true` in the backend's environment and restarting; no card and no organization's administrator can. Then it needs the **Proposals** tab (tick **Show proposals to reviewers** on the Run readings card), an administrator or operator signed in to the console (an API key, a CLI token or a break-glass session cannot confirm), and a written reason of at least 10 characters. An install without `RUN_READINGS_CONFIRM=true` works exactly as before: no Confirm button, and every result, query and score as it was. Every confirmation can be [revoked](#revoking).
 :::
+
+### Turning confirming on \{#turning-confirming-on}
+
+Confirming is switched on for one install at a time, by whoever runs its backend. Decide it with the people who own the install's results: a confirmation changes what a run reads as, and can change the Defense Score.
+
+1. **Show proposals** first, if you have not: tick **Show proposals to reviewers** on the Run readings card and save (or `RUN_READINGS_REVIEW=true` where the card is read-only). Confirming happens on the Proposals tab.
+2. **Set the variable** in the backend's environment and restart the backend, as your deployment does it:
+
+   | Deployment | Command or place |
+   |------------|------------------|
+   | Fly.io | `flyctl secrets set RUN_READINGS_CONFIRM=true -a <backend app>`. Fly restarts the backend's machines. |
+   | Render | The backend service's **Environment** page: add `RUN_READINGS_CONFIRM` with the value `true`, then save and deploy. |
+   | Docker Compose | Add `RUN_READINGS_CONFIRM=true` to `backend/.env`, then `docker compose up -d backend`. A `docker compose restart` does not read the file again. |
+   | Server install (`deploy-server.sh`, `achilles-installer`) | Add the line to `backend/.env`, then `docker compose -f docker-compose.server.yml up -d backend`. **It lasts only until the next run of the script** (an upgrade included), which rewrites `backend/.env`: add it again after each run. |
+
+   The value must be exactly `true`. Any other value (`1`, `yes`, `TRUE`) leaves confirming off.
+3. **Check it**: signed in as an administrator or operator, open **Analytics → Proposals** and a proposal that passed the check. Its detail now has a reason box and a **Confirm** button. Through the API, `GET /api/integrations/run-readings/proposals/summary` answers `"confirming": true`.
+
+**To switch it off**, remove the variable (on Fly.io, `flyctl secrets unset RUN_READINGS_CONFIRM -a <backend app>`) and restart the same way. Every override then stops counting: verdicts and the Defense Score go back to the rules alone. The overrides stay on record, listed under **Confirmed overrides**, and can still be revoked. Setting the variable again makes the ones still in effect count again.
 
 A judgment records what you made of a proposal and changes nothing. A **confirmation** is a separate step: a person agrees with a proposal that passed the check, and the run then reads as the proposed verdict. It is the only way a reading can change a verdict. It always takes a person, a signed-in session and a written reason.
 

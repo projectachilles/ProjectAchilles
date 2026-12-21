@@ -21,8 +21,8 @@
 //   - analytics:proposals:confirm → confirm a proposal, revoke an override; a
 //     signed-in user's session only
 //   - analytics:proposals:read    → the list and one override
-// Confirming is off in this release (`confirmationAvailable()`), so no
-// override can exist. Listing and revoking answer whatever is switched off.
+// Confirming is off unless the deployment sets RUN_READINGS_CONFIRM=true
+// (`confirmationAvailable()`). Listing and revoking answer whatever is switched off.
 // A confirmed override reaches the verdict rules and the score as fields on
 // the run's result documents (services/readings/overrideProjection.ts), which
 // those rules read only while confirming is available.
@@ -328,7 +328,7 @@ router.post(
 // Confirmed overrides
 // ---------------------------------------------------------------------------
 
-const CONFIRM_OFF = 'Confirming a proposal is not available in this release';
+const CONFIRM_OFF = 'Confirming proposals is not switched on for this install';
 
 /** The index that allows one override in effect per run, answered as the route's own refusal. */
 function uniqueOr409<T>(write: () => T): T {
