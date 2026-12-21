@@ -71,8 +71,8 @@ export function Method({ head, edrVendors = [...EDR_VENDOR_KEYS], versions, conf
         {versions && <p><b>Test versions.</b> {versionsText(versions)}</p>}
         {confirmed !== undefined && (
           <p data-testid="rp-method-confirmed">
-            <b>Confirmed by a person.</b> A model reads each run beside the rules and can propose a different result; a proposal counts only once a
-            person has confirmed it in the console, with a written reason. A confirmed stage is counted like any other of its outcome: stopped by a
+            <b>Confirmed by a person.</b> A person can change a run's result in the console, with a written reason: by confirming what a
+            model's reading of the run proposes, or by hand, within the same limits. A confirmed stage is counted like any other of its outcome: stopped by a
             control (Prevented), alerted on (Detected), or with an EDR's action or alert set aside (so the stage reads lower than the EDR's own
             record, which is not changed).
             {confirmed && ` ${confirmedCountText(confirmed)}.`}
