@@ -89,6 +89,7 @@ These features shipped since the v1.0.0 release:
 - &empty; CSV/JSON export for all visualizations
 - &empty; Blue team response metrics (Time to Detect, Time to Respond)
 - &empty; Scheduled report delivery (email/webhook)
+- &empty; Change a verdict on every host of a run at once — one reason, checked on each host's own result, skipped where the rules do not allow it, revocable as one; past runs only (builds on changing a verdict by hand)
 
 ### Test Management
 - &check; Test campaigns — grouped multi-test execution with aggregate results
