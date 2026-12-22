@@ -10,6 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),
   confirmationAvailable: () => true,
+  overridesHonoured: () => true,
 }));
 
 const { EDR_PREVENTED_ERROR_STAGE, OUTCOME_FILTERS, STAGE_OUTCOMES, classifyStage, confirmedChange, rollupEdrFlags, scoredByVendorsAloneClause, stagePreventedBy } = await import('../../reports/stageOutcome.js');
@@ -237,7 +238,7 @@ describe('the task-level verdict with a person\'s confirmation', () => {
     const v = judge(docs(STOPPED));
     expect(v).toMatchObject({
       state: 'prevented', confirmed: 'prevented',
-      reason: 'Stopped by a control during stage 2 (S2): confirmed by a person from the run\'s reading, not by the rules.',
+      reason: 'Stopped by a control during stage 2 (S2): confirmed by a person, not by the rules.',
       edr: 'confirmed by a person: stopped by a control',
     });
     expect(v.stages.map((s) => s.outcome)).toEqual(['unprotected', 'prevented']);
@@ -247,7 +248,7 @@ describe('the task-level verdict with a person\'s confirmation', () => {
     const v = judge(docs(ALERTED, ALERTED));
     expect(v).toMatchObject({
       state: 'detected', confirmed: 'detected',
-      reason: 'An alert on the run was raised and did not stop the test: confirmed by a person from the run\'s reading, not by the rules. Stage 2 (S2) reported no verdict (999: did not complete, cause not established).',
+      reason: 'An alert on the run was raised and did not stop the test: confirmed by a person, not by the rules. Stage 2 (S2) reported no verdict (999: did not complete, cause not established).',
       edr: 'confirmed by a person: alert raised',
     });
   });
@@ -276,7 +277,7 @@ describe('the task-level verdict with a person\'s confirmation', () => {
       taskId: 't2', exitCode: 999, error: null, stderrTail: null, category: 'intel-driven', controls: null,
       edr: { status: 'ok', docs: new Map([['t2', { event: { ERROR: 999 }, f0rtika: { ...STOPPED } }]]) },
     });
-    expect(v).toMatchObject({ state: 'prevented', confirmed: 'prevented', reason: 'Stopped by a control: confirmed by a person from the run\'s reading, not by the rules.' });
+    expect(v).toMatchObject({ state: 'prevented', confirmed: 'prevented', reason: 'Stopped by a control: confirmed by a person, not by the rules.' });
   });
 });
 
@@ -304,7 +305,7 @@ describe('the task-level verdict with evidence a person set aside', () => {
     expect(v).toMatchObject({
       state: 'detected', confirmed: 'not_prevented',
       reason: 'Defender raised an alert; it did not stop the test. '
-        + 'An EDR recorded an action on this run; a person confirmed from the run\'s reading that it did not stop the test, and it is not counted.',
+        + 'An EDR recorded an action on this run; a person confirmed that it did not stop the test, and it is not counted.',
       edr: 'Defender: alert raised; confirmed by a person: an EDR\'s action did not stop it',
     });
     expect(v.stages.map((s) => s.outcome)).toEqual(['unprotected', 'detected']);
@@ -315,7 +316,7 @@ describe('the task-level verdict with evidence a person set aside', () => {
     expect(v).toMatchObject({
       state: 'unprotected', confirmed: 'not_detected',
       reason: '1 of 2 stages ran without being blocked. Stage 2 (S2) reported no verdict (999: did not complete, cause not established). '
-        + 'EDR alerts were matched to this run; a person confirmed from the run\'s reading that they are not evidence of it, and they are not counted.',
+        + 'EDR alerts were matched to this run; a person confirmed that they are not evidence of it, and they are not counted.',
       edr: 'confirmed by a person: the EDR alerts are not evidence of this run',
     });
     expect(v.reason).not.toContain('No EDR alert matched');

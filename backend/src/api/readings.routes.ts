@@ -43,7 +43,7 @@ import { getIdentityDirectory } from '../services/identity/directory.js';
 import { IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { userText } from '../services/readings/anthropicProvider.js';
 import { categoryOf, collectReadingInput } from '../services/readings/collector.js';
-import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER, confirmationAvailable } from '../services/readings/config.js';
+import { RUN_READINGS_DEFAULT_MODEL, RUN_READINGS_PROVIDER, confirmationAvailable, overridesHonoured } from '../services/readings/config.js';
 import type { RunReadingsSettings } from '../services/readings/config.js';
 import { buildEvidencePack } from '../services/readings/evidencePack.js';
 import { NO_DOCUMENT, applyProjection, clearProjection, liveCheck, readLiveRun } from '../services/readings/overrideProjection.js';
@@ -202,8 +202,9 @@ function proposalRow(req: Request): ReadingRow {
  * shows proposals, and how many wait. The console asks this before it draws
  * the Proposals tab, so it answers with the review off too.
  *
- * Two more keys, each present only when it says something: `confirming` (true
- * while this release lets a person confirm a proposal) and `overrides` (how
+ * More keys, each present only when it says something: `confirming` (true
+ * while this install lets a person confirm a proposal), `counted` (true while
+ * the rules count an override, a confirmed proposal or a change by hand) and `overrides` (how
  * many confirmed overrides the caller's organization has on record, revoked
  * ones included: they stay findable and revocable with everything switched
  * off, so the console must know there is something to show).
@@ -213,6 +214,7 @@ router.get('/proposals/summary', requirePermission('analytics:proposals:read'), 
   const onRecord = listOverrides({ state: 'all', limit: 1, offset: 0, org }).total;
   const more = {
     ...(confirmationAvailable() ? { confirming: true } : {}),
+    ...(overridesHonoured() ? { counted: true } : {}),
     ...(onRecord > 0 ? { overrides: onRecord } : {}),
   };
   if (!reviewOn()) {
@@ -394,6 +396,7 @@ router.post(
       const checked = liveCheck(task!, categoryOf(task!), proposal, run.controlId, live.run, row.evidence);
       if (!checked.ok) throw new AppError(checked.why, 409);
       const id = insertOverride({
+        source: 'reading',
         task_id: row.task_id,
         org_id: row.org_id,
         reading_id: row.id,

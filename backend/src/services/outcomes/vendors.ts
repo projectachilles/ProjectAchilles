@@ -21,7 +21,7 @@
  */
 
 import type { QueryDslQueryContainer } from '@elastic/elasticsearch/lib/api/types.js';
-import { confirmationAvailable } from '../readings/config.js';
+import { overridesHonoured } from '../readings/config.js';
 export interface EdrVendor {
   key: string;
   name: string;
@@ -107,7 +107,7 @@ export type EvidenceSourceKey = EdrVendorKey | typeof CONFIRMED_SOURCE;
  * the regulator export, vendor statistics) keep `EDR_VENDOR_KEYS`.
  */
 export function evidenceSourceKeys(): readonly EvidenceSourceKey[] {
-  return confirmationAvailable() ? [...EDR_VENDOR_KEYS, CONFIRMED_SOURCE] : EDR_VENDOR_KEYS;
+  return overridesHonoured() ? [...EDR_VENDOR_KEYS, CONFIRMED_SOURCE] : EDR_VENDOR_KEYS;
 }
 
 /**
@@ -132,7 +132,7 @@ export type SetAside = 'detection' | 'prevention';
 
 /** The set-aside fields a reader fetches beside the flags it reads; none while confirming is off. */
 export function setAsideFields(what: SetAside = 'prevention'): string[] {
-  if (!confirmationAvailable()) return [];
+  if (!overridesHonoured()) return [];
   return what === 'detection' ? [NOT_DETECTED_FIELD] : [NOT_PREVENTED_FIELD, NOT_DETECTED_FIELD];
 }
 

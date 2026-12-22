@@ -19,7 +19,8 @@ import { checkProposal } from './proposalCheck.js';
 import type { CheckedProposal } from './proposalCheck.js';
 import { json, record, ruleState, text } from './review.js';
 import type { ProposalDetail, ProposalEvidenceItem } from './review.js';
-import type { OverrideListRow, OverrideRow, ReadingRow } from './store.js';
+import type { OverrideListRow, OverrideRow, OverrideSource, ReadingRow } from './store.js';
+import type { ManualSnapshot } from './manualOverride.js';
 import type { EvidencePack, RuleState, StageReport } from './types.js';
 
 export type AcceptedProposal = Extract<CheckedProposal, { status: 'accepted' }>;
@@ -38,6 +39,8 @@ export interface OverrideSnapshot {
 
 export interface OverrideSummary {
   id: number;
+  /** `reading`: a reading's proposal a person confirmed. `manual`: a person changed the verdict by hand. */
+  source: OverrideSource;
   task_id: string;
   test: string;
   host: string;
@@ -61,7 +64,8 @@ export interface OverrideSummary {
 }
 
 export interface OverrideDetail extends OverrideSummary {
-  snapshot: OverrideSnapshot | null;
+  /** What the person was shown: a reading's proposal, or for a change by hand the run as it was. Null when unreadable. */
+  snapshot: OverrideSnapshot | ManualSnapshot | null;
 }
 
 const STAGE_REPORTS: readonly StageReport[] = ['ran', 'blocked', 'did_not_complete', 'skipped'];
@@ -240,6 +244,28 @@ function readSnapshot(stored: string): OverrideSnapshot | null {
   };
 }
 
+/** A change by hand's snapshot, read back field by field; null when it cannot be read. */
+function readManualSnapshot(stored: string): ManualSnapshot | null {
+  const s = record(json(stored));
+  if (s.source !== 'manual') return null;
+  const evidence: Record<string, string[]> = {};
+  for (const [id, list] of Object.entries(record(s.evidence))) {
+    if (Array.isArray(list)) evidence[id] = list.filter((e): e is string => typeof e === 'string');
+  }
+  return {
+    source: 'manual',
+    rule_reason: text(s.rule_reason),
+    stages: (Array.isArray(s.stages) ? s.stages : []).flatMap((raw) => {
+      const stage = record(raw);
+      return typeof stage.number === 'number' && typeof stage.exit_code === 'number' && typeof stage.control_id === 'string'
+        && STAGE_REPORTS.includes(stage.report as StageReport)
+        ? [{ number: stage.number, control_id: stage.control_id, exit_code: stage.exit_code, report: stage.report as StageReport }]
+        : [];
+    }),
+    evidence,
+  };
+}
+
 /** An override as it is listed. A person is shown by name, never by user id. */
 function effectOf(row: Pick<OverrideListRow, 'revoked_at' | 'projection_state'>): OverrideSummary['effect'] {
   const state = row.projection_state;
@@ -251,6 +277,7 @@ function effectOf(row: Pick<OverrideListRow, 'revoked_at' | 'projection_state'>)
 export function overrideSummary(row: OverrideListRow): OverrideSummary {
   return {
     id: row.id,
+    source: row.source === 'manual' ? 'manual' : 'reading',
     task_id: row.task_id,
     test: row.test,
     host: row.host,
@@ -268,5 +295,5 @@ export function overrideSummary(row: OverrideListRow): OverrideSummary {
 }
 
 export function overrideDetail(row: OverrideRow): OverrideDetail {
-  return { ...overrideSummary(row), snapshot: readSnapshot(row.snapshot) };
+  return { ...overrideSummary(row), snapshot: row.source === 'manual' ? readManualSnapshot(row.snapshot) : readSnapshot(row.snapshot) };
 }

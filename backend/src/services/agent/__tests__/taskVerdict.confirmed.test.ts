@@ -9,6 +9,7 @@ import type { Task } from '../../../types/agent.js';
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),
   confirmationAvailable: () => true,
+  overridesHonoured: () => true,
 }));
 
 let answer: EdrDocs;
@@ -35,7 +36,7 @@ describe('a task verdict that rests on a person\'s confirmation', () => {
     answer = { status: 'ok', docs: new Map([['task-1::S1', stageDoc(101, { confirmed_override_id: 7 })], ['task-1::S2', stageDoc(999, STOPPED)]]) };
     const verdict = await getTaskVerdict(task(staged));
     expect(verdict).toMatchObject({ state: 'prevented', confirmed: 'prevented' });
-    expect(verdict?.reason).toContain('confirmed by a person from the run\'s reading, not by the rules');
+    expect(verdict?.reason).toContain('confirmed by a person, not by the rules');
   });
 
   it('has no such field when an EDR\'s own evidence gives the same verdict, or when nothing was confirmed', async () => {

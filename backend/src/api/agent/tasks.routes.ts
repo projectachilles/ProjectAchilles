@@ -40,6 +40,14 @@ import { TASK_BREAKDOWN_KEY_RE } from '../../services/outcomes/taskOutcome.js';
 import { getTaskActivity } from '../../services/agent/taskActivity.service.js';
 import { getTaskVerdict } from '../../services/agent/taskVerdict.service.js';
 import { runReadingView } from '../../services/readings/view.js';
+import { ALREADY_OVERRIDDEN, makeManualOverride, manualOptions, type ManualChange } from '../../services/readings/manualOverride.js';
+import { activeOverrideOf, overrideById } from '../../services/readings/store.js';
+import { overrideDetail, overrideSummary } from '../../services/readings/overrides.js';
+import { applyProjection } from '../../services/readings/overrideProjection.js';
+import { ManualOverrideSchema } from '../../schemas/readings.schemas.js';
+import { requireUserSession } from '../../middleware/userSession.middleware.js';
+import { sessionRowIsLive } from '../../services/auth/sessions.js';
+import { getIdentityDirectory } from '../../services/identity/directory.js';
 import { IntegrationsSettingsService } from '../../services/integrations/settings.js';
 import { parseTimeZone } from '../timeZoneParam.js';
 import {
@@ -613,6 +621,98 @@ adminTasksRouter.get(
     requireTaskInScope(req);
     const enabled = readingsAreOn();
     res.json({ success: true, data: runReadingView(req.params.id, { enabled, nowMs: Date.now() }), enabled });
+  })
+);
+
+/**
+ * GET /api/agent/admin/tasks/:id/override
+ * The override in effect on this run, if any: a reading's proposal a person
+ * confirmed or a change by hand, with who made it, when and why. Answers
+ * whatever is switched off, as the overrides list does: an override that
+ * exists has to stay findable and revocable.
+ */
+adminTasksRouter.get(
+  '/tasks/:id/override',
+  requirePermission('endpoints:tasks:read'),
+  requirePermission('analytics:proposals:read'),
+  asyncHandler(async (req, res) => {
+    requireTaskInScope(req);
+    const row = activeOverrideOf(req.params.id);
+    res.json({ success: true, data: row ? overrideSummary(row) : null });
+  })
+);
+
+/**
+ * GET /api/agent/admin/tasks/:id/override-options
+ * What a person may change this run's verdict to by hand, now: the verdict the
+ * rules give it, the changes the rules allow (each proved on the run's
+ * documents), and the EDR evidence on them, which the change sends back.
+ * 409 while the install has changing by hand off (`MANUAL_VERDICT_OVERRIDES`).
+ */
+adminTasksRouter.get(
+  '/tasks/:id/override-options',
+  requirePermission('endpoints:tasks:read'),
+  requirePermission('analytics:dashboards:read'),
+  requirePermission('analytics:verdicts:override'),
+  asyncHandler(async (req, res) => {
+    requireTaskInScope(req);
+    res.json({ success: true, data: await manualOptions(req.params.id, callerOrg(req)) });
+  })
+);
+
+/** The name shown beside a person's change. A lookup that fails is not a reason to lose the change. */
+async function nameOf(userId: string): Promise<string | null> {
+  try {
+    const user = await getIdentityDirectory().getUser(userId);
+    return user.name || user.email || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST /api/agent/admin/tasks/:id/override
+ * A person changes the run's verdict by hand, with a written reason: a
+ * signed-in session only (no API key, CLI token or break-glass session). The
+ * same moves a reading's proposal can make, refused when the run reads
+ * otherwise, or carries other EDR evidence, than the person was shown. The
+ * override is then written on the run's result documents; when that write
+ * fails it is on record as pending and the next pass writes it.
+ */
+adminTasksRouter.post(
+  '/tasks/:id/override',
+  requirePermission('endpoints:tasks:read'),
+  requirePermission('analytics:dashboards:read'),
+  requirePermission('analytics:verdicts:override'),
+  requireUserSession(),
+  validate(ManualOverrideSchema),
+  asyncHandler(async (req, res) => {
+    requireTaskInScope(req);
+    const userId = getUserId(req.auth);
+    if (!userId) throw new AppError('Authentication required', 401);
+    const change = req.body as ManualChange;
+    const name = await nameOf(userId);
+    const cookie = (res.locals.oidcSession as { cookieValue?: string } | undefined)?.cookieValue;
+    let id: number;
+    try {
+      id = await makeManualOverride(req.params.id, callerOrg(req), change, {
+        userId,
+        name,
+        sessionLive: () => cookie === undefined || sessionRowIsLive(cookie),
+      });
+    } catch (err) {
+      // The index that allows one override in effect per run, answered as the route's own refusal.
+      if ((err as { code?: unknown } | null)?.code === 'SQLITE_CONSTRAINT_UNIQUE') throw new AppError(ALREADY_OVERRIDDEN, 409);
+      throw err;
+    }
+    console.log(`[Overrides] Verdict changed by hand for task ${req.params.id}: ${change.from} to ${change.to} (override ${id}, by ${userId})`);
+    // The record stands whatever happens next; a write that fails here is finished by the next pass.
+    try {
+      await applyProjection(id);
+    } catch (err) {
+      console.warn(`[Overrides] Override ${id}: its result documents could not be updated, will try again: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    res.status(201).json({ success: true, data: overrideDetail(overrideById(id)!) });
   })
 );
 

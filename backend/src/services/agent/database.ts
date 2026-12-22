@@ -688,6 +688,10 @@ export function initializeTables(database: Database.Database): void {
   for (const column of ['projection_state', 'projection_docs', 'projection_at', 'projection_verified_at']) {
     if (!overrideCols.has(column)) addColumn(database, `ALTER TABLE run_verdict_overrides ADD COLUMN ${column} TEXT DEFAULT NULL`);
   }
+  // Migration: where an override came from. `reading` (a reading's proposal a
+  // person confirmed, every row before this column) or `manual` (a person
+  // changed the verdict by hand; its `reading_id` is 0, as no reading has it).
+  if (!overrideCols.has('source')) addColumn(database, "ALTER TABLE run_verdict_overrides ADD COLUMN source TEXT NOT NULL DEFAULT 'reading'");
 
   // Migration: what the EDRs had reported on a run's result documents when a
   // reading was made (readings/evidenceShown.ts). A confirmed proposal that

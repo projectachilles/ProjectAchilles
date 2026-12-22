@@ -31,7 +31,7 @@ import { judgeTask } from '../notices/finishedFindings.js';
 import { fetchEdrDocs } from '../outcomes/edr.js';
 import { EVIDENCE_FIELDS, EVIDENCE_SINCE_READING, NO_EVIDENCE_LIST, evidenceOn, notShown, parseEvidenceShown } from './evidenceShown.js';
 import { getSourceField } from '../reports/stageOutcome.js';
-import { confirmationAvailable } from './config.js';
+import { overridesHonoured } from './config.js';
 import {
   CLEARED, CONFIRMED_FIELD_MAPPINGS, CONFIRMED_FLAG_FIELDS, CONFIRMED_ID_FIELD, projectOverride, withConfirmation, withoutConfirmation,
 } from './confirmedFields.js';
@@ -149,6 +149,48 @@ const exitOf = (source: Record<string, unknown>): number | null => {
 };
 
 /**
+ * The verdict the rules alone give the run now, on its result documents with
+ * every confirmation taken off, once every document of the run's result is
+ * there with the result's own exit code. What a change by hand starts from,
+ * and what a confirmation must start from. Pure.
+ */
+export function liveVerdict(
+  task: Task,
+  category: string | null,
+  run: LiveRun,
+  manual = false,
+): {
+  ok: true;
+  before: RuleState;
+  /** The rules' own reason for that verdict ('' when they give none). */
+  reason: string;
+  expected: RunDoc[];
+  bare: Map<string, Record<string, unknown>>;
+  judged: { id: string; status: Task['status']; category: string | null; result: NonNullable<Task['result']> };
+} | { ok: false; why: string } {
+  if (!task.result) return { ok: false, why: NO_DOCUMENT };
+  const expected = resultDocsOf(task.id, task.payload?.test_uuid, task.result);
+  const bare = new Map<string, Record<string, unknown>>();
+  for (const doc of expected) {
+    const source = run.sources.get(doc.id);
+    if (!source) return { ok: false, why: NO_DOCUMENT };
+    // An exit code rewritten in the store (an EDR launch block) is another result than the run's own.
+    if (exitOf(source) !== doc.exitCode) {
+      return {
+        ok: false,
+        why: manual
+          ? 'The run\'s result in the analytics store is not the run\'s own result, so its verdict cannot be changed by hand'
+          : 'The run\'s result in the analytics store is not the result the reading was given',
+      };
+    }
+    bare.set(doc.id, withoutConfirmation(source));
+  }
+  const judged = { id: task.id, status: task.status, category, result: task.result };
+  const verdict = judgeTask(judged, { status: 'ok', docs: bare });
+  return { ok: true, before: ruleState(verdict.state), reason: verdict.verdict?.reason ?? '', expected, bare, judged };
+}
+
+/**
  * Whether confirming the proposal does what it says, on the run as it is:
  * every document of the run's result is there with the result's own exit
  * code; the rules alone give the verdict the proposal starts from; and with
@@ -161,31 +203,34 @@ export function liveCheck(
   proposal: { kind: string; stage: number; from: RuleState; to: RuleState },
   controlId: string | null,
   run: LiveRun,
-  /** The reading's own list of what the EDRs had reported (`run_readings.evidence`). A lowering needs it. */
+  /** The reading's own list of what the EDRs had reported (`run_readings.evidence`), or for a change by hand the list the person was shown. A lowering needs it. */
   shownEvidence: string | null = null,
+  /** A person's change by hand: the refusals then speak of the change, not of a reading's proposal. */
+  manual = false,
 ): { ok: true; docs: ConfirmedDoc[] } | { ok: false; why: string } {
-  if (!task.result) return { ok: false, why: NO_DOCUMENT };
-  const expected = resultDocsOf(task.id, task.payload?.test_uuid, task.result);
-  const bare = new Map<string, Record<string, unknown>>();
-  for (const doc of expected) {
-    const source = run.sources.get(doc.id);
-    if (!source) return { ok: false, why: NO_DOCUMENT };
-    // An exit code rewritten in the store (an EDR launch block) is another result than the reading was given.
-    if (exitOf(source) !== doc.exitCode) return { ok: false, why: 'The run\'s result in the analytics store is not the result the reading was given' };
-    bare.set(doc.id, withoutConfirmation(source));
-  }
-  const judged = { id: task.id, status: task.status, category, result: task.result };
-  const before = ruleState(judgeTask(judged, { status: 'ok', docs: bare }).state);
+  const now = liveVerdict(task, category, run, manual);
+  if (!now.ok) return now;
+  const { before, expected, bare, judged } = now;
   if (before !== proposal.from) {
-    return { ok: false, why: `The run reads as "${before}" now, not as "${proposal.from}" as when the reading was made. Look at its latest reading.` };
+    return {
+      ok: false,
+      why: manual
+        ? `The run reads as "${before}" now, not as "${proposal.from}" as when you opened it. Open it again.`
+        : `The run reads as "${before}" now, not as "${proposal.from}" as when the reading was made. Look at its latest reading.`,
+    };
   }
   const plan = projectOverride({ id: 0, kind: proposal.kind, stage: proposal.stage, control_id: controlId, from_state: proposal.from, to_state: proposal.to }, expected);
-  if (!plan.ok) return { ok: false, why: `This proposal cannot be confirmed: ${plan.why}` };
+  if (!plan.ok) return { ok: false, why: manual ? `This change cannot be made: ${plan.why}` : `This proposal cannot be confirmed: ${plan.why}` };
   const projected = new Map<string, Record<string, unknown>>();
   for (const [id, source] of bare) projected.set(id, withConfirmation(source, plan.writes.get(id) ?? CLEARED));
   const after = ruleState(judgeTask(judged, { status: 'ok', docs: projected }).state);
   if (after !== proposal.to) {
-    return { ok: false, why: `Confirming this proposal would make the run read as "${after}", not as "${proposal.to}" as it proposes` };
+    return {
+      ok: false,
+      why: manual
+        ? `This change would make the run read as "${after}", not as "${proposal.to}"`
+        : `Confirming this proposal would make the run read as "${after}", not as "${proposal.to}" as it proposes`,
+    };
   }
   if (proposal.kind !== 'weaker') return { ok: true, docs: expected };
   // A lowering covers the evidence the reading was made on, and no other: what the person was shown.
@@ -330,7 +375,7 @@ export async function applyProjection(id: number): Promise<ProjectionState | nul
   const row = overrideById(id);
   if (!row) return null;
   if (row.revoked_at || row.projection_state !== 'pending') return row.projection_state;
-  if (!confirmationAvailable()) return row.projection_state;
+  if (!overridesHonoured()) return row.projection_state;
   const store = es();
   if (!store) throw new Error('Elasticsearch is not configured');
 
@@ -381,7 +426,7 @@ const NOTHING: ReadonlyMap<string, Record<string, true | number>> = new Map();
  * ingestion is never failed or delayed for an override.
  */
 export function confirmedFieldsAtIngestion(taskId: string, docs: readonly RunDoc[]): ReadonlyMap<string, Record<string, true | number>> {
-  if (!confirmationAvailable()) return NOTHING;
+  if (!overridesHonoured()) return NOTHING;
   try {
     const row = activeOverrideOf(taskId);
     if (!row || (row.projection_state !== 'pending' && row.projection_state !== 'applied')) return NOTHING;
@@ -552,7 +597,7 @@ export async function reconcileOverrideProjections(now: Date = new Date()): Prom
   if (running) return result;
   running = true;
   try {
-    const available = confirmationAvailable();
+    const available = overridesHonoured();
     const due = [...overridesToProject('removing', PASS_LIMIT), ...(available ? overridesToProject('pending', PASS_LIMIT) : [])];
     if (due.length === 0 && !available) return result;
     const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();

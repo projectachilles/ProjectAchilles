@@ -29,6 +29,7 @@ const confirming = vi.hoisted(() => ({ on: false }));
 vi.mock('../../services/readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/readings/config.js')>()),
   confirmationAvailable: () => confirming.on,
+  overridesHonoured: () => confirming.on,
 }));
 
 // Mock SSRF validation — tests use placeholder hostnames that don't resolve.

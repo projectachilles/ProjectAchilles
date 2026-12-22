@@ -203,8 +203,8 @@ function withoutSetAside(src: Record<string, unknown>): Record<string, unknown> 
 
 /** What a lowering says, after the lead of the verdict the rules give without the evidence set aside. */
 const LOWERED_TEXT = {
-  not_prevented: 'An EDR recorded an action on this run; a person confirmed from the run\'s reading that it did not stop the test, and it is not counted.',
-  not_detected: 'EDR alerts were matched to this run; a person confirmed from the run\'s reading that they are not evidence of it, and they are not counted.',
+  not_prevented: 'An EDR recorded an action on this run; a person confirmed that it did not stop the test, and it is not counted.',
+  not_detected: 'EDR alerts were matched to this run; a person confirmed that they are not evidence of it, and they are not counted.',
 } as const;
 
 const joinNames = (names: string[]) => names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
@@ -284,7 +284,7 @@ export function cellVerdict(input: VerdictInput): Verdict {
     const at = prevented[0].stage !== null ? ` during stage ${prevented[0].stage} (${list[prevented[0].stage - 1].control_id})` : '';
     if (prevented[0].confirmed) {
       confirmed = 'prevented';
-      lead = `Stopped by a control${at}: confirmed by a person from the run's reading, not by the rules.`;
+      lead = `Stopped by a control${at}: confirmed by a person, not by the rules.`;
     } else {
       lead = `${joinNames(prevented.map((p) => p.vendor))} prevented it${act ? ` (${act})` : ''}${at}.`;
     }
@@ -292,7 +292,7 @@ export function cellVerdict(input: VerdictInput): Verdict {
     state = 'detected';
     if (detected[0].confirmed) {
       confirmed = 'detected';
-      lead = 'An alert on the run was raised and did not stop the test: confirmed by a person from the run\'s reading, not by the rules.';
+      lead = 'An alert on the run was raised and did not stop the test: confirmed by a person, not by the rules.';
     } else {
       lead = `${joinNames(detected.map((d) => d.vendor))} raised an alert; it did not stop the test.`;
     }

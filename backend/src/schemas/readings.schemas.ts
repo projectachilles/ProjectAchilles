@@ -50,3 +50,19 @@ export const RunReadingsTestSchema = z.object({
   model: Model.optional(),
   api_key: ApiKey.optional(),
 });
+
+const RULE_STATE = z.enum(['none', 'unprotected', 'detected', 'prevented', 'protected']);
+
+/**
+ * A person's change of a run's verdict by hand: the verdict and the EDR
+ * evidence they were shown (both must still be the run's when it is made), the
+ * verdict they chose, the stage for a stop (0 for the run), and why.
+ */
+export const ManualOverrideSchema = z.object({
+  from: RULE_STATE,
+  to: RULE_STATE,
+  stage: z.number().int().min(0).max(1000),
+  evidence: z.record(z.string().max(300), z.array(z.string().max(300)).max(100))
+    .refine((e) => Object.keys(e).length <= 5000, 'Too many result documents'),
+  reason: REASON,
+});

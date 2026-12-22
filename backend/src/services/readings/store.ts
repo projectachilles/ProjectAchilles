@@ -10,7 +10,10 @@ import { getDatabase } from '../agent/database.js';
 import { parseTaskRow } from '../agent/tasks.service.js';
 import type { TaskRow } from '../agent/tasks.service.js';
 import type { Task } from '../../types/agent.js';
-import { confirmationAvailable } from './config.js';
+import { confirmationAvailable, manualOverridesAvailable } from './config.js';
+
+/** The refusal of a change by hand on an install that has not switched it on. */
+export const MANUAL_OFF = 'Changing a verdict by hand is not switched on for this install';
 import type { Usage } from './provider.js';
 import type { RuleState } from './types.js';
 
@@ -532,7 +535,9 @@ export interface OverrideRow {
   id: number;
   task_id: string;
   org_id: string | null;
-  /** The reading the proposal came from. The reading is deleted after 90 days; the snapshot is what stays. */
+  /** Where the override came from: a reading's proposal a person confirmed, or a person's change by hand. */
+  source: OverrideSource;
+  /** The reading the proposal came from (deleted after 90 days; the snapshot is what stays); 0 for a change by hand. */
   reading_id: number;
   kind: string;
   /** The stage the override is about; 0 for the run as a whole. */
@@ -571,17 +576,26 @@ export interface OverrideRow {
  */
 export type ProjectionState = 'pending' | 'applied' | 'stale' | 'removing' | 'removed';
 
+/** `reading`: a reading's proposal a person confirmed. `manual`: a person changed the verdict by hand. */
+export type OverrideSource = 'reading' | 'manual';
+
+/** A change by hand has no reading: no reading has this id, as ids start at 1. */
+export const NO_READING = 0;
+
 export type NewOverride = Omit<OverrideRow,
   'id' | 'revoked_by' | 'revoked_by_name' | 'revoked_at' | 'revoke_reason' | 'projection_state' | 'projection_at' | 'projection_verified_at'>;
 
 export function insertOverride(o: NewOverride): number {
-  // Said here as well as in the route: no caller writes a row while the release has confirming off.
-  if (!confirmationAvailable()) throw new Error('Confirming proposals is not switched on for this install');
+  // Said here as well as in the routes: no caller writes a row of a source this install has switched off.
+  if (o.source === 'manual' ? !manualOverridesAvailable() : !confirmationAvailable()) {
+    throw new Error(o.source === 'manual' ? MANUAL_OFF : 'Confirming proposals is not switched on for this install');
+  }
+  if ((o.source === 'manual') !== (o.reading_id === NO_READING)) throw new Error('An override by hand has no reading, and a confirmed proposal has one');
   const info = getDatabase().prepare(`
-    INSERT INTO run_verdict_overrides (task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
+    INSERT INTO run_verdict_overrides (source, task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
       snapshot, confirmed_by, confirmed_by_name, confirmed_at, projection_state, projection_docs, projection_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-  `).run(o.task_id, o.org_id, o.reading_id, o.kind, o.stage, o.control_id, o.from_state, o.to_state, o.reason, o.test, o.host,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+  `).run(o.source, o.task_id, o.org_id, o.reading_id, o.kind, o.stage, o.control_id, o.from_state, o.to_state, o.reason, o.test, o.host,
     o.snapshot, o.confirmed_by, o.confirmed_by_name, o.confirmed_at, o.projection_docs, o.confirmed_at);
   return Number(info.lastInsertRowid);
 }
@@ -725,7 +739,7 @@ export function listOverrides(f: OverrideFilter): { rows: OverrideListRow[]; tot
   const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const total = (db.prepare(`SELECT COUNT(*) AS n FROM run_verdict_overrides ${where}`).get(...args) as { n: number }).n;
   const rows = db.prepare(`
-    SELECT id, task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
+    SELECT id, source, task_id, org_id, reading_id, kind, stage, control_id, from_state, to_state, reason, test, host,
       confirmed_by, confirmed_by_name, confirmed_at, revoked_by, revoked_by_name, revoked_at, revoke_reason,
       projection_state, projection_at, projection_verified_at
     FROM run_verdict_overrides ${where} ORDER BY id DESC LIMIT ? OFFSET ?

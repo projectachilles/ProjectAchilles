@@ -16,6 +16,7 @@ const confirming = vi.hoisted(() => ({ on: false }));
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),
   confirmationAvailable: () => confirming.on,
+  overridesHonoured: () => confirming.on,
 }));
 const s1Configured = vi.hoisted(() => ({ value: false }));
 const { mockFetchEdrDocs } = vi.hoisted(() => ({

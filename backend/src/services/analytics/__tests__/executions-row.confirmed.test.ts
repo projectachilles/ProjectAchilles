@@ -9,6 +9,7 @@ const gate = vi.hoisted(() => ({ on: true }));
 vi.mock('../../readings/config.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../readings/config.js')>()),
   confirmationAvailable: () => gate.on,
+  overridesHonoured: () => gate.on,
 }));
 
 const mockSearch = vi.fn();
