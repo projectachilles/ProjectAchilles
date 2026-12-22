@@ -85,23 +85,32 @@ const unique = (values: string[]): string[] => Array.from(new Set(values));
 const basename = (path: string): string => path.split(/[\\/]/).pop() ?? '';
 
 /** ISO time of an epoch value in milliseconds (or seconds, under 1e12); null when unusable. */
-function toIso(value: string | undefined): string | null {
+function toIso(value: string): string | null {
   const n = Number(value);
   const d = new Date(n < 1e12 ? n * 1000 : n);
   return d.getTime() >= EARLIEST_DATE_MS && d.getUTCFullYear() <= 9999 ? d.toISOString() : null;
 }
 
+/** The usable dates among a field's values, in the order collected. */
+const isoDates = (values: string[]): string[] => values.map(toIso).filter((d): d is string => d !== null);
+
+/** A technique (`t1562.001`) or cyber-hygiene (`ch-iep-001`) control id; what follows it is a variant. */
+const CONTROL_ID = /^(?:t\d{4}(?:\.\d{3})?|ch-[a-z0-9]+-\d+)(?=-|$)/;
+/** An extensionless variant after a sub-technique, which testOfFile misses. */
+const DOTTED_VARIANT = /^t\d{4}\.\d{3}-[a-z0-9_-]+$/;
+
 /** `<uuid>::<control>` when the file is a stage binary of an Achilles test, else null. */
 function stageOfFile(name: string): string | null {
   const uuid = name.slice(0, 36);
   if (testOfFile(`${uuid}.exe`) === null || name[36] !== '-') return null;
-  // testOfFile misses a variant after a sub-technique (`-t1562.001-x.exe`),
-  // which the stage evidence query does match: hence the `.exe` case.
-  if (!name.endsWith('.exe') && testOfFile(name) === null) return null;
-  const suffix = name.slice(37).replace(/\.exe$/, '');
-  // A technique control's variants are the same stage. Other control ids can't
-  // be told from a variant, so each counts as its own (no prevention if unsure).
-  const control = /^t\d{4}(?:\.\d{3})?(?=-|$)/.exec(suffix)?.[0] ?? suffix;
+  const rest = name.slice(37);
+  // testOfFile misses a variant after a sub-technique (`-t1562.001-x`, with or
+  // without `.exe`; the stage evidence query does match the `.exe` one).
+  if (!rest.endsWith('.exe') && testOfFile(name) === null && !DOTTED_VARIANT.test(rest)) return null;
+  const suffix = rest.replace(/\.exe$/, '');
+  // Any other control id can't be told from a variant, so each counts as its
+  // own stage (no prevention if unsure).
+  const control = CONTROL_ID.exec(suffix)?.[0] ?? suffix;
   return `${uuid}::${control}`;
 }
 
@@ -123,8 +132,13 @@ function statusOf(raw: string | undefined): string {
   return status.startsWith('resolved') ? 'resolved' : status;
 }
 
-/** Null when the alert has no id, or names neither a host nor an endpoint. */
+/**
+ * Null when the list item is not an object, has no alert id, or names neither a
+ * host nor an endpoint.
+ */
 export function transformCortexAlert(raw: CortexRawAlert): CortexAlertDoc | null {
+  // The client does not check list items, and one bad entry must not fail a batch.
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const all = collector(raw);
   const first = (field: string): string | undefined => all(field)[0];
 
@@ -154,11 +168,11 @@ export function transformCortexAlert(raw: CortexRawAlert): CortexAlertDoc | null
   ]);
   const ambiguous = stages.length > 1 || tests.length > 1;
 
-  const createdAt = toIso(first('detection_timestamp'));
-  const updatedAt = [toIso(first('last_modified_ts')), toIso(first('local_insert_ts')), createdAt]
-    .filter((d): d is string => d !== null)
-    .sort()
-    .pop() ?? null;
+  const createdAt = isoDates(all('detection_timestamp'))[0] ?? null;
+  const updatedAt = [
+    ...isoDates([...all('last_modified_ts'), ...all('local_insert_ts')]),
+    ...(createdAt ? [createdAt] : []),
+  ].sort().pop() ?? null;
   const status = statusOf(first('resolution_status'));
 
   return {

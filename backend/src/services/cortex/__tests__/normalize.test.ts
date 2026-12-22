@@ -190,6 +190,7 @@ describe('evidence files and stages', () => {
     // testOfFile does not know a variant after a sub-technique; the stage query does.
     [[stage('t1562.001-svcnotify'), stage('t1055')]],
     [[stage('ch-iep-001'), stage('ch-iep-002')]],
+    [[`${UUID}-t1562.001-svcnotify`, `${UUID}-t1055`]],
     [[stage('t1055'), 'aaaaaaaa-2222-4333-8444-555555555555-t1055.exe']],
   ])('gives no prevention for two stages: %j', (names) => {
     expect(doc({ actor_process_image_name: names })).toMatchObject({ prevention_action: null, action_raw: 'BLOCKED' });
@@ -199,6 +200,9 @@ describe('evidence files and stages', () => {
     [[stage('t1055'), `${UUID}.exe`]],
     [[stage('t1055'), stage('t1055-helper')]],
     [[stage('t1562.001'), stage('t1562.001-svcnotify')]],
+    [[stage('ch-iep-001'), stage('ch-iep-001-helper')]],
+    [[`${UUID}-t1562.001`, `${UUID}-t1562.001-svcnotify`]],
+    [[stage('t1055'), `${UUID}-t1562.001-svcnotify_output.txt`, `${UUID}-t1562.001-x.ps1`]],
     [[stage('t1055'), `${UUID}-t1055_output.txt`, `${UUID}-t1059.ps1`]],
   ])('keeps the prevention for one stage: %j', (names) => {
     expect(doc({ actor_process_image_name: names }).prevention_action).toBe('blocked');
@@ -234,6 +238,25 @@ describe('fields', () => {
     const d = doc({ detection_timestamp: '1798000000000', local_insert_ts: 1798000500, last_modified_ts: 'soon' });
     expect(d.created_at).toBe(DETECTED_AT);
     expect(d.updated_at).toBe(new Date(1798000500000).toISOString());
+  });
+
+  it.each([
+    [{ detection_timestamp: 0, events: [{ detection_timestamp: 1798000000000 }] }],
+    [{ detection_timestamp: [0, 1798000000000] }],
+  ])('takes the first usable detection date: %j', (over) => {
+    expect(doc(over)).toMatchObject({ created_at: DETECTED_AT, updated_at: DETECTED_AT });
+  });
+
+  it('takes the latest usable date of all the collected ones for updated_at', () => {
+    expect(doc({
+      last_modified_ts: [0, 1798000100000],
+      local_insert_ts: 'soon',
+      events: [{ local_insert_ts: 1798000900000 }, { last_modified_ts: 1798000300000 }],
+    }).updated_at).toBe(new Date(1798000900000).toISOString());
+  });
+
+  it.each([null, undefined, 'an alert', 7, [], [alert()]])('gives null for the list item %j', (item) => {
+    expect(transformCortexAlert(item as unknown as Record<string, unknown>)).toBeNull();
   });
 
   it.each([NaN, 0, -1, 5, 1e20, 'yesterday', '', null, {}])('treats the date %s as missing', (v) => {
