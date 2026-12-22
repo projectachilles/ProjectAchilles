@@ -218,7 +218,15 @@ export interface EnrichmentVendorTarget {
    * another revision is then re-checked once, for this vendor only, and gets
    * `<vendor>_rule_revision`. Unlike the other one-time checks, "no alert
    * matches" removes flags too, when the alert index still covers the result's
-   * time. At 1 nothing is read or written for it.
+   * time and the result has a usable run start; the re-check then looks for
+   * alerts created during the whole run, since a closed alert is found only by
+   * its creation time. At 1 nothing is read or written for it.
+   *
+   * Raise it only together with a full re-sync of the alerts: the re-check
+   * trusts the index to be complete from its oldest alert on.
+   *
+   * Known limit: an alert created before the run, matched only through its
+   * last update and closed since, is not found, so its flags go.
    */
   ruleRevision?: number;
 }
@@ -320,12 +328,16 @@ export class EdrAlertEnrichmentService {
           : null;
         const spanForm = alertTimeClause !== null;
         const runStart = spanForm ? { run_started_at: routing.run_started_at } : {};
+        // Rule-revision re-check: alerts created during the whole run.
+        const wholeRun = this.isRevisionRecheck(src) ? runWindow(routing.run_started_at, routing.event_time) : null;
+        const createdFrom = wholeRun ? { created_from: new Date(wholeRun.startMs).toISOString() } : {};
         const wideQuery = this.evidenceQueries.wide({
           test_uuid: testUuid,
           routing_event_time: routing.event_time ?? '',
           routing_hostname: routing.hostname ?? '',
           bundle_name: src.bundle_name,
           ...runStart,
+          ...createdFrom,
         });
         const stageQuery = this.evidenceQueries.stage({
           test_uuid: testUuid,
@@ -333,6 +345,7 @@ export class EdrAlertEnrichmentService {
           routing_hostname: routing.hostname ?? '',
           control_id: src.control_id ?? '',
           ...runStart,
+          ...createdFrom,
         });
         if (!wideQuery && !stageQuery) {
           // No usable query at all (probably malformed input).
@@ -643,12 +656,13 @@ export class EdrAlertEnrichmentService {
             // Rule revision (ruleRevision): a flagged result judged under
             // another revision re-runs the same one-time checks once. In that
             // pass alone, a sub-query that found nothing also counts as "no
-            // alert qualifies" (`noneLeft`), when the alert index reaches back
-            // to the result's time; otherwise its alerts may have aged out.
-            const revisionDue = this.ruleRevision > 1 && existing[`${v}_rule_revision`] !== this.ruleRevision;
-            const revisionRecheck = revisionDue && (recheck || existing[`${v}_stage_detected`] === true);
-            const noneLeft = revisionRecheck && oldestAlertMs !== null
-              && Date.parse(u.hit._source?.routing?.event_time) >= oldestAlertMs;
+            // alert qualifies" (`noneLeft`), when the queries covered the
+            // whole run (`wholeRun`) and the alert index reaches back to the
+            // result's time; otherwise its alerts may be closed or aged out.
+            const revisionRecheck = this.isRevisionRecheck(existing);
+            const routing = u.hit._source?.routing ?? {};
+            const wholeRun = revisionRecheck ? runWindow(routing.run_started_at, routing.event_time) : null;
+            const noneLeft = wholeRun !== null && oldestAlertMs !== null && wholeRun.eventTimeMs >= oldestAlertMs;
             const stageJudgeable = u.stageQueried && (u.stageHitsAll > 0 || noneLeft);
             const wideJudgeable = u.wideQueried && (u.wideHitsAll > 0 || noneLeft);
             const recheckAll = runRecheck || revisionRecheck;
@@ -815,15 +829,16 @@ export class EdrAlertEnrichmentService {
               f0rtika[`${v}_run_rule`] = RUN_RULE;
             }
             // The revision, in the same update too, once every sub-query
-            // answered: on a re-checked result (not while the oldest alert is
-            // unknown and a sub-query found nothing: that was not judged) and
-            // on a newly flagged one.
+            // answered: on a re-checked result and on a newly flagged one. Not
+            // while the oldest alert is unknown and a sub-query found nothing
+            // that knowing it could settle: the next pass tries again.
             const foundNothing = (u.stageQueried && u.stageHitsAll === 0) || (u.wideQueried && u.wideHitsAll === 0);
             if (
-              revisionDue
+              this.ruleRevision > 1
+              && existing[`${v}_rule_revision`] !== this.ruleRevision
               && u.answered === queued
               && (flagged(`${v}_detected`) || flagged(`${v}_stage_detected`))
-              && !(revisionRecheck && oldestAlertMs === null && foundNothing)
+              && !(wholeRun !== null && oldestAlertMs === null && foundNothing)
             ) {
               f0rtika[`${v}_rule_revision`] = this.ruleRevision;
             }
@@ -1140,6 +1155,14 @@ export class EdrAlertEnrichmentService {
 
   private get ruleRevision(): number {
     return this.target.ruleRevision ?? 1;
+  }
+
+  /** The result (its `f0rtika` fields) is flagged under another rule revision than the current one. */
+  private isRevisionRecheck(f0rtika: Record<string, unknown>): boolean {
+    const v = this.target.flagPrefix;
+    return this.ruleRevision > 1
+      && f0rtika[`${v}_rule_revision`] !== this.ruleRevision
+      && (f0rtika[`${v}_detected`] === true || f0rtika[`${v}_stage_detected`] === true);
   }
 
   private get recheckHours(): number {

@@ -5,8 +5,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // touching another vendor's. Revision 1 (the default) must change nothing.
 
 const { EdrAlertEnrichmentService } = await import('../alert-enrichment.service.js');
+const { buildCrowdStrikeEvidenceQuery, buildStageCrowdStrikeEvidenceQuery } = await import('../evidence-correlation.js');
+const { buildDefenderEvidenceQuery, buildStageDefenderEvidenceQuery } = await import('../../defender/evidence-correlation.js');
 
 const EVENT_TIME = '2026-10-20T10:00:00Z';
+/** A 20-minute run. */
+const RUN_START = '2026-10-20T09:40:00Z';
 const BEFORE = Date.parse('2026-10-01T00:00:00Z');
 const AFTER = Date.parse('2026-10-25T00:00:00Z');
 
@@ -26,7 +30,7 @@ const resultDoc = (flags: Record<string, unknown> = {}, exit = 999, routing: Rec
   _index: 'achilles-results-org',
   _source: {
     f0rtika: { test_uuid: 'b1::T1003', control_id: 'T1003', ...flags },
-    routing: { event_time: EVENT_TIME, hostname: 'win-host-01', ...routing },
+    routing: { event_time: EVENT_TIME, hostname: 'win-host-01', run_started_at: RUN_START, ...routing },
     event: { ERROR: exit },
   },
   sort: [EVENT_TIME],
@@ -55,6 +59,14 @@ describe('EDR alert enrichment — rule revision', () => {
     const ops = (bulk.mock.calls[0]?.[0].operations ?? []) as any[];
     const at = ops.findIndex((o) => o.update?._id === 'r1');
     return at < 0 ? undefined : ops[at + 1].doc.f0rtika;
+  };
+
+  /** The time clause (created_at range, then the last-update clause) of each alert query sent. */
+  const timeClauses = (): any[][] =>
+    (msearch.mock.calls[0][0].searches as any[]).filter((_, i) => i % 2 === 1).map((b) => b.query.bool.must[1].bool.should);
+  const TODAY = { gte: '2026-10-20T09:55:00.000Z', lte: '2026-10-20T10:30:00.000Z' };
+  const lastUpdateClause = {
+    bool: { filter: [{ range: { timestamp: TODAY } }], must_not: [{ terms: { status: ['resolved', 'closed'] } }] },
   };
 
   beforeEach(() => {
@@ -139,6 +151,75 @@ describe('EDR alert enrichment — rule revision', () => {
     msearch.mockResolvedValueOnce({ responses: [none, none] });
     await pass(2);
     expect(update()).toMatchObject({ crowdstrike_detected: false });
+  });
+
+  it('finds an alert created 15 minutes before the end of a 20-minute run and resolved since', async () => {
+    docs = [resultDoc(PREVENTED)];
+    // Answers as the index would: the alert is resolved, so only its creation time can find it.
+    const createdAt = Date.parse('2026-10-20T09:45:00Z');
+    msearch.mockImplementation(async ({ searches }: any) => ({
+      responses: (searches as any[]).filter((_, i) => i % 2 === 1).map((b) => {
+        const range = b.query.bool.must[1].bool.should[0].range.created_at;
+        return Date.parse(range.gte) <= createdAt && createdAt <= Date.parse(range.lte) ? hits('quarantined') : none;
+      }),
+    }));
+    await pass(2);
+    expect(timeClauses()).toHaveLength(2);
+    for (const clause of timeClauses()) {
+      expect(clause).toEqual([{ range: { created_at: { gte: '2026-10-20T09:39:00.000Z', lte: TODAY.lte } } }, lastUpdateClause]);
+    }
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+  });
+
+  it('a short run never narrows the window', async () => {
+    docs = [resultDoc(DETECTED, 999, { run_started_at: '2026-10-20T09:59:00Z' })];
+    msearch.mockResolvedValueOnce({ responses: [hits(), hits()] });
+    await pass(2);
+    for (const clause of timeClauses()) expect(clause).toEqual([{ range: { created_at: TODAY } }, lastUpdateClause]);
+  });
+
+  it.each([
+    ['revision 1', DETECTED, 1],
+    ['an unflagged result at revision 2', {}, 2],
+    ['a result already at revision 2', { ...DETECTED, crowdstrike_rule_revision: 2 }, 2],
+  ])('the alert queries keep today\'s bounds: %s', async (_name, flags, revision) => {
+    docs = [resultDoc(flags)];
+    msearch.mockResolvedValueOnce({ responses: [none, none] });
+    await pass(revision);
+    const bodies = (msearch.mock.calls[0][0].searches as any[]).filter((_, i) => i % 2 === 1);
+    const input = { test_uuid: 'b1::T1003', routing_event_time: EVENT_TIME, routing_hostname: 'win-host-01' };
+    expect(bodies.map((b) => b.query)).toEqual([
+      buildCrowdStrikeEvidenceQuery(input),
+      buildStageCrowdStrikeEvidenceQuery({ ...input, control_id: 'T1003' }),
+    ]);
+    for (const clause of timeClauses()) expect(clause).toEqual([{ range: { created_at: TODAY } }, lastUpdateClause]);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['not a date', 'soon'],
+    ['after the end', '2026-10-20T10:00:01Z'],
+  ])('zero hits remove nothing without a usable run start (%s), and the result is stamped', async (_name, run_started_at) => {
+    docs = [resultDoc(PREVENTED, 999, { run_started_at })];
+    msearch.mockResolvedValueOnce({ responses: [none, none] });
+    await pass(2);
+    for (const clause of timeClauses()) expect(clause).toEqual([{ range: { created_at: TODAY } }, lastUpdateClause]);
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+  });
+
+  it('without a run start the revision is stamped even when the oldest alert could not be read', async () => {
+    docs = [resultDoc(PREVENTED, 999, { run_started_at: undefined })];
+    oldest = () => null;
+    msearch.mockResolvedValueOnce({ responses: [none, none] });
+    await pass(2);
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+  });
+
+  it('Defender\'s own query builders ignore the widened bound', () => {
+    const input = { test_uuid: 'b1::T1003', routing_event_time: EVENT_TIME, routing_hostname: 'win-host-01', control_id: 'T1003' };
+    const widened = { ...input, created_from: '2026-10-20T09:39:00.000Z' };
+    expect(buildDefenderEvidenceQuery(widened)).toEqual(buildDefenderEvidenceQuery(input));
+    expect(buildStageDefenderEvidenceQuery(widened)).toEqual(buildStageDefenderEvidenceQuery(input));
   });
 
   it('keeps the flags when the oldest alert is newer than the result', async () => {
