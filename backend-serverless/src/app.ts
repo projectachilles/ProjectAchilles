@@ -158,6 +158,7 @@ app.get('/api/capabilities', (_req, res) => {
     runReadings: false,
     sentinelone: false,
     sophos: false,
+    cortex: false,
     alerting: false,
     about: false,
     platform: 'vercel',
