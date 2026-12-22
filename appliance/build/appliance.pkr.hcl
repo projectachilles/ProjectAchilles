@@ -63,6 +63,9 @@ source "qemu" "appliance" {
 
   # machine
   accelerator       = "kvm"
+  # The host's CPU, as the boot test uses: QEMU's default model has no SSSE3 or
+  # SSE4.1, and the frontend build (Vite) compiles WebAssembly that needs them.
+  cpu_model         = "host"
   cpus              = 4
   memory            = 8192
   machine_type      = "q35"
