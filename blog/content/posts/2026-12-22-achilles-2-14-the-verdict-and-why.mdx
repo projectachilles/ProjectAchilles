@@ -1,0 +1,139 @@
+---
+title: "Achilles 2.14: The Verdict, and Why"
+description: "A model can now read the evidence of each finished attack test and explain it beside the verdict, and a person can correct a verdict the rules got wrong, by name and with a reason. Both are off by default. Plus a Tasks page that says what the test reported, re-tests on exactly the hosts that failed, and a Finished email that says what changed."
+date: "2026-12-22"
+tags:
+  - release
+  - analytics
+  - ai
+  - continuous-validation
+  - security
+author: james
+lang: en
+translationKey: release-2-14-the-verdict-and-why
+image: "/release-2-14/tasks-verdict-and-reading.png"
+---
+
+## TL;DR
+
+- **Run readings.** A model reads the evidence of each finished attack test and explains, beside the verdict, what happened. The rules still decide the verdict. Off by default.
+- **A person can correct a verdict**, by confirming what a reading proposes or by hand, with a written reason. Every change carries a name, is marked wherever the result is worded, and can be revoked. Off by default.
+- **The Tasks page says what the test reported**, with the verdict beside it. The same run no longer reads Unprotected on one page and Detected on another.
+- **Re-test what failed**, on exactly the hosts where it failed, from the list that shows it.
+- **The Finished email says what changed**: what got worse, what is still open, what was fixed.
+
+---
+
+## A verdict is not an explanation
+
+Here is a real run, from a live install, with the names replaced. The test copies the way an intruder uses `tailcat`, a small tunnelling tool: download it, open an encrypted channel out, and send data through it.
+
+![The Tasks page: a list of runs, and the selected run's detail with the label Ran unblocked, the verdict Detected with its reason, a Change verdict link, and a reading of the run](/release-2-14/tasks-verdict-and-reading.png)
+
+The verdict is **Detected**: Microsoft Defender raised an alert and is not recorded as stopping anything. That is correct, and it leaves you with the question you actually have. Stage 1 ran. Stage 2 did not complete. Why? Did something stop it, or did it just fail?
+
+Until now, answering that meant opening the test's output, the stage results and the EDR's alerts side by side, and working it out. For one run, that's fine. For a fleet, nobody does it.
+
+2.14 is about that question.
+
+## A model reads the evidence
+
+With **run readings** on, the console sends each finished attack test's evidence to a model about 15 minutes after the run ends: the test's output, what each stage reported, the verdict by rule, and the EDR's alerts on that host. What comes back, usually within the hour after that, is a few sentences under the verdict:
+
+![A run's detail: the verdict Detected, and under it a Reading card written by a model, which cites evidence items and says it could not tell why the run did not complete](/release-2-14/run-reading.png)
+
+Look at what this one says. It follows the run stage by stage and points at the evidence for each statement. It found the two alerts on the tunnel's processes, and noticed that Defender recorded no action on them. Then it says it can't tell why stage 2 failed.
+
+That last sentence is the one we like most. A tool that always has an explanation is worse than none.
+
+**A reading is a colleague's note, not the measurement.** On its own it changes no verdict, no result and no score. The console also adds what it checked itself, which the model's text can't change: whether each cited alert falls inside the run, whether an action on it was our own auto-resolve, and a warning when its own check doesn't support what the reading concludes.
+
+### What leaves your install
+
+Evidence goes to the Claude API, with a key you supply. Before it's sent, host names, domains, user names, tenant ids and email addresses are replaced with stand-ins such as `HOST-1` and `USER-2`. The table that maps them back stays on your server.
+
+It isn't perfect, and you should know where it stops. IP addresses are sent as they are, and so is a name that appears only inside free text. So the settings card has a button that shows the exact text for your newest run, before you switch anything on.
+
+![The Run readings settings: the switch, the option to show proposals to reviewers, the API key and the model](/release-2-14/run-readings-settings.png)
+
+A daily limit bounds the cost, and a run is read at most five times. In our own test a reading cost about 1.5 US cents.
+
+### How far to trust it
+
+We measured before we built the rest. Fourteen cases, each with the expected answer written down before the model saw it, read three times each. The question that mattered was: how often does it credit a defense that did nothing? The answer was zero times.
+
+That is a small test, on cases we wrote ourselves. It was enough to show readings beside the verdict. It was not enough to let them near the score. The model's provider can also refuse to read a run, because the output of an attack test can look like an attack. When that happens the card says so, and the verdict stands.
+
+## When the rules are wrong
+
+Rules read exit codes and alert fields. They miss things a person knows.
+
+Take the run above. Those alerts came from a custom network indicator. The person who created it knows whether it was set to block or only to report. If it blocks, a control stopped stage 2, and the right verdict is Prevented. The recorded alert doesn't say so, so the rules can't.
+
+2.14 gives that person a way to say it:
+
+![The form to change a verdict by hand: the verdict the rules give, two possible changes, Prevented or Unprotected, what the change does, and a box for the reason](/release-2-14/change-verdict.png)
+
+There are two ways in, and each has its own switch:
+
+- **By hand.** **Change verdict**, in the run's detail. It needs no model and no API key.
+- **By confirming a proposal.** A reading can propose a different verdict. Reviewers see it with all the evidence the model was sent, and a person can confirm it.
+
+Whichever way it's done, the same limits hold:
+
+- **The form offers only what fits the run.** A stage that ran to the end can't become "stopped". Nothing can be turned into Protected.
+- **It takes a written reason and a signed-in person.** An API key or a CLI token can't do it.
+- **It shows.** The run reads *confirmed by a person* in the Executions list, the run's detail and the execution report, and carries a mark in the coverage matrix and in campaigns. The Defense Score tile says how many runs it includes, so nobody has to wonder whether the number was helped along.
+- **It can be undone.** Each change keeps the name, the reason and what the person was shown, and can be revoked. If the run's result changes later, it stops counting by itself.
+
+It works downwards too. If the alert the rules counted was about something else on that host, you can set it aside, and the score goes down.
+
+## Two pages, one story
+
+The Tasks page used to call a run Protected or Unprotected from the test's exit code. Analytics also weighs the EDR's alerts. So the run above would have read *Unprotected* on one page and *Detected* on the other, and both were right about different things.
+
+Tasks now says what the test reported, in the test's words: **Blocked**, **Ran unblocked**, **Did not complete**, **No result**. The verdict sits beside it, by the same rule as everywhere else, with its reason.
+
+We also corrected a label that claimed too much. Exit code 999 read "prerequisites not met". But a control that stops a stage without the test noticing ends in 999 too. It now says what we know: *did not complete, cause not established*.
+
+## Re-test exactly what failed
+
+2.12 added a card that says what moved the Defense Score, with the failures nobody has re-tested. Closing one meant finding the test, then picking the hosts from memory. Now the list has a button:
+
+![The re-test pane over the Dashboard: one test with the six hosts where it failed, all ticked, with Run Now, Schedule, a timeout and a priority](/release-2-14/retest-pane.png)
+
+Each failed test comes with only the hosts where it failed, already ticked. Run it now, or schedule it. A host with no active agent is listed as left out, not dropped in silence.
+
+## An email worth opening
+
+The Finished email used to say how many tests ended in each outcome. Six numbers, and no way to know whether to care.
+
+It now compares every test on every host with the last time it ran there. It leads with what got worse, with the techniques and the test's defense advice. Then come what is still open and since when, tests that got through on their first run, and what was fixed. It names tests and hosts, so check who is on the recipient list. One setting brings the short version back.
+
+## Also in 2.14
+
+- **Late results are kept.** A laptop that came back online could have its new task failed as offline, and then its real result thrown away. Now the real result wins.
+- **Test libraries stay put.** Docker and server installs downloaded their test libraries again after every upgrade. They now live in the data volume.
+- **Readings in the execution report**, if you tick the box, labelled as a model's. The box is unticked every time, because a report leaves the console.
+- **Security:** a test repository could stall the backend with a link to a device file, a break-glass session could open just after it was ended, `achilles logout` could leave a token file behind, and the CLI install instructions carried on after a failed checksum. All four are fixed. The [release notes](https://github.com/projectachilles/ProjectAchilles/releases/tag/v2.14.0) have the details and the dependency updates.
+
+## Upgrading to 2.14
+
+- **Nothing that reads or changes a verdict is switched on.** Without the new switches, verdicts and the Defense Score are decided as before.
+- **Server installs that switch on confirming or changing a verdict** must add the variable to `backend/.env` again after each upgrade. The installer rewrites that file, and without the variable those verdicts stop counting until it's back.
+- **Check the notice recipients.** The Finished email now names tests and hosts.
+- **The first start takes a little longer** on Docker and server installs, while the test libraries are downloaded into their new place.
+- **Building the frontend on a virtual machine?** Its CPU type needs SSSE3 and SSE4.1. If the build stops with `Wasm SIMD unsupported`, set the VM's CPU type to `host`.
+- **No new agent.** 0.7.7 is still current.
+
+To switch the new features on, start with the guides: [Run readings](https://docs.projectachilles.io/docs/user-guide/integrations/run-readings) and [Changing a verdict by hand](https://docs.projectachilles.io/docs/user-guide/analytics/changing-a-verdict). They don't work on Vercel installs.
+
+---
+
+## What we learned
+
+**Keep the measurement boring.** The short road was to let the model decide the verdict. But a score that can answer differently on the same evidence is not a score. So the rules measure, the model explains, and a person decides when the two disagree.
+
+**Check the claim, not the wording.** What a test prints is input an attacker could shape. So the console's check of a proposal never reads the test's output or the model's prose. It looks only at structure: exit codes, times, and which alerts are cited.
+
+**A label is a claim.** "Prerequisites not met" sends you to look for a missing prerequisite, even when the answer is in the EDR. "Cause not established" is less satisfying, and it's true.
