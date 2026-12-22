@@ -100,6 +100,8 @@ const FOLDERS_IN: Readonly<Record<string, readonly string[]>> = {
 };
 const STANDARD_FOLDERS: ReadonlySet<string> = new Set(Object.values(FOLDERS_IN).flat());
 const DRIVE = /^(?:[a-z]:|harddiskvolume\d{1,3})$/i;
+/** Below `\Device\`, a network path: the server follows. */
+const NETWORK_DEVICES: ReadonlySet<string> = new Set(['mup', 'lanmanredirector']);
 /** `\\?\`, `\\.\` and `\??\`. */
 const DEVICE_PREFIX = /^(?:\?{1,2}|\.)$/;
 
@@ -208,17 +210,23 @@ class Redactor {
     const name = this.standIn('host', short);
     const suffix = value.trim().slice(short.length + 1);
     if (!suffix) return name;
-    this.standIn('domain', suffix);
-    // The short name of the domain is how it appears in `DOMAIN\\user` and in folders.
-    this.standIn('domain', suffix.split('.')[0]);
+    this.domain(suffix);
     return `${name}.example.test`;
+  }
+
+  private domain(value: string): string {
+    const standIn = this.standIn('domain', value);
+    // Its short name is learned too: that is how it appears in `DOMAIN\user` and in folders.
+    const short = shortHostname(value);
+    if (short) this.standIn('domain', short);
+    return standIn;
   }
 
   private user(value: string): string {
     const slash = value.indexOf('\\');
-    if (slash >= 0) return `${this.standIn('domain', value.slice(0, slash))}\\${this.standIn('user', value.slice(slash + 1))}`;
+    if (slash >= 0) return `${this.domain(value.slice(0, slash))}\\${this.standIn('user', value.slice(slash + 1))}`;
     const at = value.lastIndexOf('@');
-    if (at >= 0) return `${this.standIn('user', value.slice(0, at))}@${this.standIn('domain', value.slice(at + 1))}`;
+    if (at >= 0) return `${this.standIn('user', value.slice(0, at))}@${this.domain(value.slice(at + 1))}`;
     return this.standIn('user', value);
   }
 
@@ -250,12 +258,14 @@ class Redactor {
   }
 
   /** A path or a bare file name: the last part is the file, the others are folders, and a network path starts with a host. */
-  private path(value: string): string {
+  private path(raw: string): string {
+    const lead = /^[\s"'`]*/.exec(raw)?.[0] ?? '';
+    const value = raw.slice(lead.length);
     const parts = value.split(/([\\/])/);
     let parent = '';
     let place = value.startsWith('/') ? '/' : value.startsWith('\\') ? 'drive' : '';
     let serverNext = /^[\\/]{2}/.test(value);
-    return parts.map((part, i) => {
+    return lead + parts.map((part, i) => {
       // Separators, and the nothing between two of them: `C:\\\\Users` is `C:\\Users`.
       if (i % 2 === 1 || part === '') return part;
       const lower = part.toLowerCase();
@@ -265,10 +275,12 @@ class Redactor {
         serverNext = false;
         return part;
       }
-      if (DEVICE_PREFIX.test(above) && lower === 'unc' || above === 'device' && lower === 'mup') {
+      if (DEVICE_PREFIX.test(above) && lower === 'unc' || above === 'device' && NETWORK_DEVICES.has(lower)) {
         serverNext = true;
         return part;
       }
+      // `\Device\Mup\;LanmanRedirector\;Z:0001\server`: the session comes before the server.
+      if (serverNext && part.startsWith(';')) return this.standIn('dir', part);
       if (serverNext && !DRIVE.test(part)) {
         serverNext = false;
         place = '';
@@ -317,6 +329,7 @@ class Redactor {
       case 'path': return this.path(value);
       case 'host': return this.host(value);
       case 'user': return this.user(value);
+      case 'domain': return this.domain(value);
       case 'removed': return REMOVED;
       default: return this.standIn(rule, value);
     }

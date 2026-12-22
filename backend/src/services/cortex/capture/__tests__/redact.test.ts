@@ -176,6 +176,12 @@ describe('known names inside paths and labels', () => {
     ['//LIBRARY/temp/x.docx', '//host-001/temp/file-001.docx'],
     ['\\\\?\\UNC\\LIBRARY\\temp\\x.docx', '\\\\?\\UNC\\host-001\\temp\\file-001.docx'],
     ['\\Device\\Mup\\LIBRARY\\temp\\x.docx', '\\Device\\Mup\\host-001\\temp\\file-001.docx'],
+    ['\\Device\\Mup\\;LanmanRedirector\\;Z:0001\\LIBRARY\\temp\\x.docx', '\\Device\\Mup\\dir-001\\dir-002\\host-001\\temp\\file-001.docx'],
+    ['\\Device\\LanmanRedirector\\LIBRARY\\temp\\x.docx', '\\Device\\LanmanRedirector\\host-001\\temp\\file-001.docx'],
+    ['  \\\\LIBRARY\\temp\\x.docx', '  \\\\host-001\\temp\\file-001.docx'],
+    ['"\\\\LIBRARY\\temp\\x.docx', '"\\\\host-001\\temp\\file-001.docx'],
+    [' \'//LIBRARY/temp/x.docx', ' \'//host-001/temp/file-001.docx'],
+    ['"\\Device\\Mup\\LIBRARY\\temp\\x.docx', '"\\Device\\Mup\\host-001\\temp\\file-001.docx'],
     ['\\\\LIBRARY.corp.example\\temp\\x.docx', '\\\\host-001.example.test\\temp\\file-001.docx'],
     ['\\\\LIBRARY', '\\\\host-001'],
     ['file://LIBRARY/temp/x.docx', 'dir-001//host-001/temp/file-001.docx'],
@@ -209,6 +215,14 @@ describe('known names inside paths and labels', () => {
     expect(pathWith({}, 'D:\\data\\temp\\cmd.exe')).toBe('D:\\dir-001\\temp\\cmd.exe');
   });
 
+  it.each([
+    ['agent_device_domain', 'temp.local'], ['dns_query_name', 'temp.local'],
+    ['user_name', 'jane@temp.local'], ['user_name', 'temp.local\\jane'], ['user_name', 'TEMP\\jane'], ['host_name', 'pc.temp.local'],
+  ])('knows the short name of the domain in %s %s', (field, value) => {
+    expect(pathWith({ [field]: value }, 'D:\\data\\temp\\x.exe')).toMatch(/^D:\\dir-001\\domain-00\d\\file-001\.exe$/);
+    expect(pathWith({ [field]: value }, 'C:\\Windows\\Temp\\x.exe')).toBe('C:\\Windows\\Temp\\file-001.exe');
+  });
+
   // Every kind of identifier, among them words on the redactor's own lists, in every position of a path.
   const IDENTIFIERS: [string, string][] = [
     ['host_name', 'zorg-pc'], ['host_name', 'LIBRARY'], ['host_name', 'powershell'], ['host_name', 'achilles-agent'],
@@ -220,6 +234,8 @@ describe('known names inside paths and labels', () => {
     'X', 'X.exe', 'X.docx', 'X\\a.txt', 'C:\\data\\X', 'C:\\data\\X.exe', 'C:\\data\\X\\a.txt', 'C:\\data\\X\\b\\a.txt',
     'C:\\Users\\x\\X\\a.txt', 'C:\\\\data\\\\X\\\\a.txt', 'C:/data/X/a.txt', '/srv/X/a.txt', '/srv/X',
     '\\\\X\\s\\a.txt', '\\\\X', '\\\\s\\X\\a.txt', '\\\\?\\UNC\\X\\s\\a.txt', '\\\\?\\C:\\data\\X\\a.txt', '\\Device\\Mup\\X\\s\\a.txt',
+    '\\Device\\Mup\\;LanmanRedirector\\;Z:0001\\X\\s\\a.txt', '\\Device\\LanmanRedirector\\X\\s\\a.txt', '\\Device\\LanmanRedirector\\;Z:0001\\X\\s\\a.txt',
+    '  \\\\X\\s\\a.txt', '"\\\\X\\s\\a.txt', '"C:\\data\\X\\a.txt',
     `C:\\data\\${UUID}-X.exe`, `C:\\data\\${UUID}-t1059-X.exe`, `C:\\data\\task-X-12\\a.txt`, 'C:\\data\\a.exe:X', 'C:\\data\\a.exe X',
   ];
   const PATH_NAMES = EVIDENCE_FILE_FIELDS.flatMap((f) => [f.name, f.path]);
@@ -230,6 +246,18 @@ describe('known names inside paths and labels', () => {
       // The path comes before the alert that names the identifier.
       const [first] = redactCortexCapture([{ ...planted, events: [planted] }, { events: [{ [field]: id }] }]);
       expect(JSON.stringify(first).toLowerCase(), path).not.toContain(id.toLowerCase());
+    }
+  });
+
+  it('takes a server spelled like a standard folder for a host in every network path', () => {
+    const servers = PATHS.filter((path) => /X\\s\\a\.txt$/.test(path));
+    expect(servers.length).toBeGreaterThanOrEqual(8);
+    for (const path of servers) {
+      for (const name of ['LIBRARY', 'temp', 'Windows', 'public', 'f0', 'users']) {
+        const out = String(pathWith({}, path.replace('X', name)));
+        expect(out, path).toContain('\\host-001\\');
+        expect(out.toLowerCase().split('\\'), path).not.toContain(name.toLowerCase());
+      }
     }
   });
 
