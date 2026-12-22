@@ -40,10 +40,6 @@ differ.
 
 ## Prerequisites
 
-> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
-> earlier, sign-in and sign-up fail on a newly created Clerk application. See
-> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
-
 - A domain you control (e.g. `example.com`) and the ability to create an A record.
 - A server (or a DigitalOcean account + `doctl` to create one).
 - Clerk application keys — [dashboard.clerk.com](https://dashboard.clerk.com) → API Keys.

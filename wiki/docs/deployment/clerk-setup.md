@@ -35,27 +35,11 @@ The screenshots on this page show a Development instance. The Production
 instance's pages look the same.
 :::
 
-## New Clerk applications don't work yet \{#new-clerk-apps}
-
-:::warning[Affects ProjectAchilles v2.14.0 and earlier]
-On a newly created Clerk application, sign-in and sign-up fail with
-"This app uses an outdated version of Clerk…".
-
-Clerk refuses the version of its SDK that these releases use. Changing the keys
-or settings of the new application doesn't help. An update to Clerk's current
-SDK is in progress.
+:::note["This app uses an outdated version of Clerk"]
+If sign-in shows this message, the deployment runs ProjectAchilles v2.14.0 or
+earlier, whose Clerk SDK is refused on newly created Clerk applications. Upgrade
+it to v2.14.1 or later; the application and its keys can stay as they are.
 :::
-
-Until a release with that update is out:
-
-- **Use a Clerk application you created earlier.** Older applications still
-  worked when we last checked, in December 2026. The deployment then shares that
-  application's users and roles, so don't use one that serves another
-  organization.
-- **On a server install, sign people in through your own identity provider**
-  instead, which needs no Clerk application: see [OIDC Sign-in](./oidc-sign-in).
-
-Deployments that already sign in with Clerk need no change.
 
 ## 1. Create the application
 

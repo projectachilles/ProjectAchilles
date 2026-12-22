@@ -11,6 +11,21 @@ This project uses two version streams:
 
 ## [Unreleased]
 
+## [2.14.1] - 2026-12-22
+
+**Sign-In on New Clerk Applications.** Clerk now refuses its older SDK on newly created applications, so a new install that signs people in with Clerk locked everyone out, its first admin included. This release moves the console and both backends to Clerk's current SDK.
+
+### Upgrade notes
+- **Upgrade if you are setting up a new Clerk application, or plan to.** No setting changes: the application, its keys and its users stay as they are.
+- **Vercel:** redeploy both projects, the frontend and the backend.
+- Installs that sign people in through their own identity provider (OIDC) were not affected.
+
+### Fixed
+- **Sign-in and sign-up work on newly created Clerk applications.** They failed with "This app uses an outdated version of Clerk…" on v2.14.0 and earlier. The console and both backends now use Clerk Core 3.
+
+### Changed
+- **An API request without a valid sign-in gets a 401 with a JSON error in Clerk mode too**, as documented and as in OIDC mode. Before, it was redirected (302) to `/`.
+
 ## [2.14.0] - 2026-12-22
 
 **The Verdict, and Why.** A result says what happened to an attack; this release is about why, and about what a person can do when the rules miss something. On installs that switch it on, a model reads the evidence of each finished attack test (its output, what each stage reported, the EDR's alerts) and explains it beside the verdict. The rules still decide the verdict: a reading changes nothing unless a person confirms what it proposes, with a written reason. A person can also change a verdict directly. Both ways are off by default, recorded with a name, marked wherever the result is worded, and revocable. The rest needs no switch: the Tasks page now says what each test reported and shows the verdict beside it, a failed test can be re-tested on exactly the hosts where it failed, and the Finished email says what changed instead of six counts. [Read the post](https://blog.projectachilles.io/posts/2026-12-22-achilles-2-14-the-verdict-and-why).
@@ -1278,7 +1293,8 @@ Complete platform overhaul — custom agent system, multi-deployment support, Mi
 | Agent 0.6.0 | 2026-04-03 | First tagged agent binary release |
 | 1.0.0 | 2024-12-10 | Initial release |
 
-[Unreleased]: https://github.com/projectachilles/ProjectAchilles/compare/v2.14.0...HEAD
+[Unreleased]: https://github.com/projectachilles/ProjectAchilles/compare/v2.14.1...HEAD
+[2.14.1]: https://github.com/projectachilles/ProjectAchilles/compare/v2.14.0...v2.14.1
 [2.14.0]: https://github.com/projectachilles/ProjectAchilles/compare/v2.13.0...v2.14.0
 [2.13.0]: https://github.com/projectachilles/ProjectAchilles/compare/v2.12.0...v2.13.0
 [2.12.0]: https://github.com/projectachilles/ProjectAchilles/compare/v2.11.0...v2.12.0

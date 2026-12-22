@@ -14,12 +14,6 @@ Deploy ProjectAchilles using Docker Compose for a production-like environment. T
 - **Git**
 - A [Clerk](https://clerk.com) account with API keys (see [Local Dev Quick Start](./quick-start-local#2-start-the-development-stack))
 
-:::warning[New Clerk applications can't sign in yet]
-With ProjectAchilles v2.14.0 and earlier, sign-in and sign-up fail on a newly
-created Clerk application. Read [New Clerk applications](../deployment/clerk-setup#new-clerk-apps) before you
-start.
-:::
-
 ## Linux / macOS
 
 ### 1. Clone and Configure

@@ -611,10 +611,6 @@ ProjectAchilles/
 
 All modules require [Clerk](https://clerk.com) authentication. Create a Clerk application and configure your keys:
 
-> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
-> earlier, sign-in and sign-up fail on a newly created Clerk application. See
-> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
-
 ```bash
 # frontend/.env (local dev server only)
 VITE_CLERK_PUBLISHABLE_KEY=pk_test_...

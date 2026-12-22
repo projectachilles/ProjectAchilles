@@ -1,6 +1,6 @@
 {
   "name": "project-achilles-backend",
-  "version": "2.14.0",
+  "version": "2.14.1",
   "description": "ProjectAchilles - Unified Security Platform Backend",
   "main": "dist/server.js",
   "type": "module",
