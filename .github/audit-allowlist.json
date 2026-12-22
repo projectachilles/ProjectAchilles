@@ -1,4 +1,23 @@
 {
   "$comment": "Accepted production advisories for .github/scripts/npm-audit-gate.mjs. Each entry needs a reason and an expiry (max ~3 months); an expired entry fails CI so the risk is re-checked. Never add an entry that has a fix: upgrade instead.",
-  "advisories": []
+  "advisories": [
+    {
+      "id": "GHSA-42h4-gpjh-8xhf",
+      "package": "domutils",
+      "projects": [
+        "wiki"
+      ],
+      "reason": "Fixed only in domutils 4.1.0, which no cheerio release supports (latest 1.2.0); with it the wiki build fails. The slow removeSubsets() needs a hostile HTML document. The wiki is a static site: domutils runs only while Docusaurus builds it, on this repository's own pages, never on input from a visitor. Upgrade as soon as cheerio supports domutils 4.",
+      "expires": "2027-03-22"
+    },
+    {
+      "id": "GHSA-67qx-9g9r-35qr",
+      "package": "domutils",
+      "projects": [
+        "wiki"
+      ],
+      "reason": "Fixed only in domutils 4.1.0, which no cheerio release supports (latest 1.2.0); with it the wiki build fails. The memory use of getFeed() needs a hostile RSS or Atom feed, and the wiki reads none. The wiki is a static site: domutils runs only while Docusaurus builds it, on this repository's own pages, never on input from a visitor. Upgrade as soon as cheerio supports domutils 4.",
+      "expires": "2027-03-22"
+    }
+  ]
 }
