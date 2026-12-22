@@ -69,7 +69,7 @@ export type CortexAlertsApi = 'v2' | 'v1';
 export interface CortexAlertSyncResult {
   fetched: number;
   synced: number;
-  /** Alerts the normalizer could not use (no id, or neither a host nor an endpoint). */
+  /** Alerts skipped: they name neither a host nor an endpoint (firewall, identity), or have no id. */
   filtered: number;
   errors: string[];
 }
@@ -78,6 +78,8 @@ export interface CortexSyncResult {
   timestamp: string;
   /** The API URL changed mid-run: nothing was checkpointed, a fresh sync follows. */
   tenantChanged?: boolean;
+  /** The checkpoints were reset mid-run: nothing was checkpointed, a fresh sync follows. */
+  checkpointsReset?: boolean;
   alerts?: CortexAlertSyncResult;
   /** The passes after the alerts; absent until every stored alert has the current shape. */
   enrichment?: EnrichmentPassResult;
@@ -90,6 +92,8 @@ export interface CortexSyncStatus {
   lastAlertSync: string | null;
   /** The tenant refuses `server_creation_time`: an alert arriving more than 14 days after its creation is missed. */
   late_alerts_limited: boolean;
+  /** Alerts the last sync skipped (CortexAlertSyncResult.filtered). */
+  skippedAlerts: number;
   lastSyncResult: CortexSyncResult | null;
   lastAttemptAt: string | null;
   lastError: { stage: 'setup' | 'alerts'; message: string; at: string } | null;

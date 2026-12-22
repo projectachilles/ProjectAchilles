@@ -312,14 +312,41 @@ describe('CortexSyncService: ranges and storage', () => {
     expect(state.last_alert_sync).toBe(iso(NOW));
   });
 
-  it('a read in which no alert is usable is an error and keeps the checkpoint', async () => {
-    for (let i = 0; i < 3; i++) tenant.push({ arrived: NOW - DAY, created: NOW - DAY, raw: { alertId: i } });
+  it('a read with no alert id at all is an error and keeps the checkpoint', async () => {
+    for (let i = 0; i < 3; i++) tenant.push({ arrived: NOW - DAY, created: NOW - DAY, raw: { alertId: i, host_name: 'WIN-HOST-01' } });
     const svc = new CortexSyncService();
     const result = await svc.syncAll();
     expect(result.alerts).toMatchObject({ fetched: 3, synced: 0, filtered: 3 });
     expect(result.alerts?.errors[0]).toMatch(/None of the 3 alerts/);
     expect(state).toEqual({});
     expect(mockEnrichment).not.toHaveBeenCalled();
+  });
+
+  it('a read with only firewall alerts is clean: skipped, counted, one warning without alert content', async () => {
+    for (let i = 0; i < 3; i++) addAlert(`fw-${i}`, NOW - DAY, { host_name: null, source: 'PAN NGFW', name: 'Example firewall alert' });
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts).toEqual({ fetched: 3, synced: 0, filtered: 3, errors: [] });
+    expect(state.last_alert_sync).toBe(iso(NOW));
+    expect(svc.getSyncStatus()).toMatchObject({ lastError: null, skippedAlerts: 3 });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/3 alert/);
+    expect(warn.mock.calls[0][0]).not.toMatch(/fw-|firewall|NGFW/);
+    expect(mockEnrichment).toHaveBeenCalledTimes(1);
+  });
+
+  it('one alert id is enough to know the shape, also inside v1 events', async () => {
+    tenant.push({ arrived: NOW - DAY, created: NOW - DAY, raw: { alertId: 1 } });
+    tenant.push({ arrived: NOW - DAY, created: NOW - DAY, raw: { events: [{ alert_id: '7' }] } });
+    expect((await new CortexSyncService().syncAll()).alerts).toMatchObject({ filtered: 2, errors: [] });
+    expect(state.last_alert_sync).toBe(iso(NOW));
+  });
+
+  it('an empty read gives no warning', async () => {
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(warn).not.toHaveBeenCalled();
+    expect(svc.getSyncStatus().skippedAlerts).toBe(0);
   });
 
   it('warns once per unknown action value', async () => {
@@ -583,6 +610,24 @@ describe('CortexSyncService: running', () => {
     svc.resetCheckpoints();
     await svc.syncAll();
     expect(earliestRead()).toBe(NOW - 30 * DAY);
+  });
+
+  it.each([['backfill', {}], ['incremental sync', synced(5 * MIN)]])('a reset during a %s wins: nothing is saved, and the next run starts afresh', async (_name, before) => {
+    state = { ...before, auto_resolve_mode: 'dry_run' };
+    const svc = new CortexSyncService();
+    let reset = false;
+    onSearch = () => { if (!reset) { reset = true; svc.resetCheckpoints(); } };
+    const result = await svc.syncAll();
+    expect(result.checkpointsReset).toBe(true);
+    expect(state).toEqual({ auto_resolve_mode: 'dry_run' });
+    expect(order).toEqual([]);
+    expect(svc.isDue()).toBe(true);
+
+    calls = [];
+    const next = await svc.syncAll();
+    expect(next.checkpointsReset).toBeUndefined();
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+    expect(state.last_alert_sync).toBe(iso(NOW));
   });
 
   it('the API key appears in no log and no status', async () => {

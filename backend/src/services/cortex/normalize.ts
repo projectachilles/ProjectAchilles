@@ -132,20 +132,26 @@ function statusOf(raw: string | undefined): string {
   return status.startsWith('resolved') ? 'resolved' : status;
 }
 
+/** The alert's id; undefined when the item has none, or is not an object. */
+export function cortexAlertId(raw: CortexRawAlert): string | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
+  return collector(raw)('alert_id')[0];
+}
+
 /**
  * Null when the list item is not an object, has no alert id, or names neither a
  * host nor an endpoint.
  */
 export function transformCortexAlert(raw: CortexRawAlert): CortexAlertDoc | null {
   // The client does not check list items, and one bad entry must not fail a batch.
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const alertId = cortexAlertId(raw);
+  if (!alertId) return null;
   const all = collector(raw);
   const first = (field: string): string | undefined => all(field)[0];
 
-  const alertId = first('alert_id');
   const hosts = unique(all('host_name').map((h) => shortHostname(h).toUpperCase()).filter(Boolean));
   const endpointId = first('endpoint_id') ?? null;
-  if (!alertId || (hosts.length === 0 && !endpointId)) return null;
+  if (hosts.length === 0 && !endpointId) return null;
 
   const filepaths = unique(PATH_FIELDS.flatMap(all).map((p) => p.toLowerCase()));
   const filenames = unique(

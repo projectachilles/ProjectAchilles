@@ -19,7 +19,7 @@ import { CortexApiError, CortexClient } from './cortex-client.js';
 import { CORTEX_DEFAULT_BACKFILL_DAYS, CORTEX_DEFAULT_POLL_INTERVAL_MINUTES, CORTEX_MAX_BACKFILL_DAYS } from './defaults.js';
 import { CortexEnrichmentService } from './enrichment.service.js';
 import { CORTEX_INDEX, ensureCortexIndex } from './index-management.js';
-import { KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
+import { cortexAlertId, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
 import type { CortexAlertDoc } from './normalize.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { SettingsService } from '../analytics/settings.js';
@@ -150,6 +150,9 @@ export class CortexSyncService {
     inProgress: false,
   };
 
+  /** Counts resetCheckpoints() calls, so a run notices one made while it was reading. */
+  private resets = 0;
+
   private settingsService(): IntegrationsSettingsService {
     return new IntegrationsSettingsService();
   }
@@ -193,6 +196,7 @@ export class CortexSyncService {
     if (this.run.inProgress) return { timestamp };
     this.run.inProgress = true;
     this.run.lastAttemptAt = timestamp;
+    const resetsBefore = this.resets;
     try {
       const svc = this.settingsService();
       const settings = svc.getCortexSettings();
@@ -215,6 +219,13 @@ export class CortexSyncService {
         result.tenantChanged = true;
         return result;
       }
+      // The same for a reset: saving would undo it.
+      if (this.resets !== resetsBefore) {
+        console.log('[Cortex] checkpoints reset during the sync: nothing saved, re-syncing');
+        this.run.lastAttemptAt = null;
+        result.checkpointsReset = true;
+        return result;
+      }
 
       if (learned) {
         // Saving merges, so nothing of another tenant's state may be left.
@@ -226,9 +237,9 @@ export class CortexSyncService {
         : null;
 
       // Until every alert was read by this version, no result is judged. The
-      // two reconciliations wait too: they would read the same alerts, and
-      // their one long look back per process would be spent on part of them.
-      // Every other EDR's own sync runs them for its alerts.
+      // two reconciliations are skipped with it, as in the SentinelOne sync.
+      // They serve the other EDRs, whose own syncs run them too: neither reads
+      // Cortex alerts while its evidence flags are off (edr/vendor-settings.ts).
       if (!this.alertsAreCurrent()) {
         console.log('[Cortex] results are not judged until all alerts were read');
         return result;
@@ -300,15 +311,21 @@ export class CortexSyncService {
       }
 
       let retryNeeded = false;
+      let anyId = false;
       await fetchWindow(client, window, async (page) => {
         out.fetched += page.length;
         const docs = page.map(transformCortexAlert).filter((d): d is CortexAlertDoc => d !== null);
         out.filtered += page.length - docs.length;
+        anyId ||= docs.length > 0 || page.some((alert) => cortexAlertId(alert) !== undefined);
         if (docs.length > 0 && await this.storeAlerts(es, docs, out)) retryNeeded = true;
       });
 
+      if (out.fetched > 0 && !anyId) {
+        throw new Error(`None of the ${out.fetched} alerts read from Cortex XDR has an alert id: the reply has a shape this version does not know`);
+      }
+      // Normal for firewall and identity alerts, but a renamed host field would look the same.
       if (out.fetched > 0 && out.filtered === out.fetched) {
-        throw new Error(`None of the ${out.fetched} alerts read from Cortex XDR could be used (no alert id, or no host): the reply may have a shape this version does not know`);
+        console.warn(`[Cortex] ${out.fetched} alert(s) read and all skipped: none names a host or an endpoint`);
       }
       if (!retryNeeded) {
         const at = new Date(now).toISOString();
@@ -380,8 +397,9 @@ export class CortexSyncService {
     }
   }
 
-  /** Make the next run a backfill. */
+  /** Make the next run a backfill. A run in progress saves nothing. */
   resetCheckpoints(): void {
+    this.resets++;
     this.settingsService().resetCortexSyncState();
   }
 
@@ -390,6 +408,7 @@ export class CortexSyncService {
     return {
       lastAlertSync: state.last_alert_sync ?? null,
       late_alerts_limited: state.time_field === 'creation_time',
+      skippedAlerts: this.run.lastSyncResult?.alerts?.filtered ?? 0,
       ...this.run,
     };
   }
