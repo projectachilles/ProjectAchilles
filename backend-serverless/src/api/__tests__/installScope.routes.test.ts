@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import request from 'supertest';
 import type { DbHelper } from '../../services/agent/database.js';
 import { createTestDatabase } from '../../__tests__/helpers/db.js';
@@ -68,6 +69,8 @@ const { errorHandler } = await import('../../middleware/error.middleware.js');
 
 function appAs(orgId?: string) {
   const app = express();
+  // As in app.ts; far above what these tests send.
+  app.use(rateLimit({ windowMs: 60_000, max: 1000 }));
   app.use(express.json());
   app.use((req, _res, next) => {
     (req as any).auth = {

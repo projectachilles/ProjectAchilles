@@ -36,11 +36,11 @@ updates:
       # blocks only VERSION updates; security PRs still fire. An ignore for a
       # package a directory doesn't use is a no-op there.
 
-      # Clerk Core 3 (clerk-react v6 / backend v3 / express v2) is a coordinated
-      # cross-SDK migration via the @clerk/upgrade CLI — it breaks the frontend
-      # test suite (useAuthenticatedApi + Clerk middleware). Core 2 is actively
-      # maintained with security backports; in-major patches still flow.
-      - dependency-name: "@clerk/clerk-react"
+      # A Clerk major is a coordinated migration of all three SDKs, not a bump:
+      # Core 3 changed req.auth so that the org and role guards failed open while
+      # the code still compiled. But don't skip majors for long: Clerk refuses
+      # old ones on newly created applications (Core 2, Dec 2026).
+      - dependency-name: "@clerk/react"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@clerk/backend"
         update-types: ["version-update:semver-major"]

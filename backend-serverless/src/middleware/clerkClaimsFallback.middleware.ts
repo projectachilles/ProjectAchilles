@@ -10,7 +10,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { clerkClient } from '@clerk/express';
-import { safeClerkAuth, type ClerkAuthLike } from './clerkAuthHelpers.js';
+import { safeClerkAuth, setRequestAuth, type ClerkAuthLike } from './clerkAuthHelpers.js';
 
 type Metadata = Record<string, unknown>;
 export type MetadataLoader = (userId: string) => Promise<Metadata>;
@@ -71,7 +71,7 @@ const isUserSession = (auth: ClerkAuthLike) =>
 /**
  * Runs right after clerkAuth: for a Clerk session whose token has no metadata
  * claim, replaces req.auth with the same auth plus sessionClaims.metadata from
- * Clerk, in the callable-with-fields shape @clerk/express uses (as
+ * Clerk, in the callable-with-fields shape clerkAuth sets (as
  * acceptCliAuth does). It never rejects: on any error req.auth stays as it was.
  */
 export function hydrateClaimsFromClerk(load: MetadataLoader = clerkLoader) {
@@ -94,12 +94,7 @@ async function hydrate(req: Request, load: MetadataLoader): Promise<void> {
 
   const metadata = await publicMetadataFor(auth.userId as string, load);
   const enriched = { ...auth, sessionClaims: { ...((auth.sessionClaims as object | undefined) ?? {}), metadata } };
-  const authFn = function () { return enriched; };
-  // defineProperty, not assignment: a function's own name/length are read-only.
-  for (const [k, v] of Object.entries(enriched)) {
-    Object.defineProperty(authFn, k, { value: v, enumerable: true, writable: true, configurable: true });
-  }
-  (req as unknown as Record<string, unknown>).auth = authFn;
+  setRequestAuth(req, enriched);
 }
 
 /** For tests. */

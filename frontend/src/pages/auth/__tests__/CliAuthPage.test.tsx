@@ -11,7 +11,7 @@ const auth = vi.hoisted(() => ({
   getToken: vi.fn().mockResolvedValue('clerk-session-token'),
 }));
 
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => auth,
   // The page asks the seam for the session kind (a Clerk session is always a user's).
   useUser: () => ({ user: null, isLoaded: true, isSignedIn: false }),

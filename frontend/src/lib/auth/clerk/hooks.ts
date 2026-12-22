@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from 'react';
-import { useAuth, useClerk, useUser } from '@clerk/clerk-react';
+import { useAuth, useClerk, useUser } from '@clerk/react';
 import type { AppRole } from '@/types/roles';
 import type { AuthHeaders, AuthState, AuthUser, CurrentUser } from '../types';
 

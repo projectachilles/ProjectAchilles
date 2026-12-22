@@ -6,13 +6,12 @@ import { clerkAuth } from '@/lib/auth/clerk';
 
 // The setup file's Clerk mock, with one sign-out function the test can see.
 const clerk = vi.hoisted(() => ({ signOut: vi.fn() }));
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => ({ isSignedIn: true, isLoaded: true, userId: 'test-user-001', getToken: vi.fn().mockResolvedValue('test-jwt-token') }),
   useUser: () => ({ user: { id: 'test-user-001', firstName: 'Test', lastName: 'User' }, isLoaded: true, isSignedIn: true }),
   useClerk: () => ({ signOut: clerk.signOut }),
   ClerkProvider: ({ children }: { children: React.ReactNode }) => children,
-  SignedIn: ({ children }: { children: React.ReactNode }) => children,
-  SignedOut: () => null,
+  Show: ({ when, children }: { when: string; children: React.ReactNode }) => (when === 'signed-in' ? children : null),
   RedirectToSignIn: () => null,
 }));
 vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ about: false }) }));

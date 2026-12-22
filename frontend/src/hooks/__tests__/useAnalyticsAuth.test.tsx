@@ -9,13 +9,12 @@ const clerkAuthState = vi.hoisted(() => ({
   isSignedIn: true,
   getToken: vi.fn().mockResolvedValue('test-jwt'),
 }));
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => clerkAuthState,
   useUser: () => ({ user: { id: 'u1' }, isLoaded: true, isSignedIn: true }),
   useClerk: () => ({ signOut: vi.fn() }),
   ClerkProvider: ({ children }: { children: ReactNode }) => children,
-  SignedIn: ({ children }: { children: ReactNode }) => children,
-  SignedOut: () => null,
+  Show: ({ when, children }: { when: string; children: ReactNode }) => (when === 'signed-in' ? children : null),
   RedirectToSignIn: () => null,
 }));
 

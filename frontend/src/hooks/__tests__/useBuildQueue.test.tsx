@@ -6,7 +6,7 @@ import type { BuildQueueDeps } from '@/lib/buildQueue';
 
 // The signed-in user, changeable per test (replaces the fixed user of the global Clerk mock).
 const auth = vi.hoisted(() => ({ isLoaded: true, userId: 'user-1' as string | null }));
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => ({ isLoaded: auth.isLoaded, isSignedIn: auth.userId != null, userId: auth.userId }),
 }));
 

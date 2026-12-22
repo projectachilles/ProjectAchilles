@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
-    "@clerk/backend": "^2.34.0",
-    "@clerk/express": "^1.7.87",
+    "@clerk/backend": "^3.41.0",
+    "@clerk/express": "^2.1.112",
     "@elastic/elasticsearch": "^8.19.2",
     "@types/jsonwebtoken": "^9.0.10",
     "axios": "^1.21.1",

@@ -3,7 +3,7 @@ import { getDatabase } from '../services/agent/database.js';
 import { authMode } from '../services/auth/authMode.js';
 import type { AppRole, Permission } from '../types/roles.js';
 import { hasPermissions, parseAppRole } from '../types/roles.js';
-import { safeClerkAuth } from './clerkAuthHelpers.js';
+import { safeClerkAuth, setRequestAuth } from './clerkAuthHelpers.js';
 import { AppError } from './error.middleware.js';
 import { isAuthUnavailable, PROVIDER_UNREACHABLE } from './providerUnreachable.js';
 
@@ -46,29 +46,35 @@ export function clerkAuth(req: Request, res: Response, next: NextFunction): void
     next();
     return;
   }
+  // A token Clerk cannot decode makes req.auth() throw: that caller is signed out.
+  const done = (err?: unknown): void => {
+    if (!err) setRequestAuth(req, safeClerkAuth(req) ?? {});
+    next(err);
+  };
   const header = req.headers.authorization;
   const bearer = header?.startsWith('Bearer ') ? header.slice(7) : null;
   if (!header || (bearer !== null && JWT_SHAPE.test(bearer))) {
-    clerkSessionAuth(req, res, next);
+    clerkSessionAuth(req, res, done);
     return;
   }
   delete req.headers.authorization;
   clerkSessionAuth(req, res, (err?: unknown) => {
     req.headers.authorization = header;
-    next(err);
+    done(err);
   });
 }
 
 /**
- * Require Clerk authentication
- * Returns 401 if user is not authenticated
+ * Require a signed-in caller, in both sign-in modes. A request passes when a
+ * principal is set on req.auth (a session, or one the CLI or API key middleware
+ * synthesised), else it gets a 401, or a 503 when its session could not be
+ * confirmed with the identity provider.
  *
- * Outside Clerk mode a request passes when a principal is set on req.auth (a
- * session, or one the API key middleware synthesised), else it gets a 401, or
- * a 503 when its session could not be confirmed with the identity provider.
+ * Not Clerk's requireAuth(): it is deprecated, redirects instead of answering
+ * 401, and since @clerk/express 2 it authenticates again and overwrites any
+ * req.auth Clerk did not set itself (CLI tokens, API keys, our role fallback).
  */
 export function requireClerkAuth() {
-  if (clerk) return clerk.requireAuth();
   return (req: Request, res: Response, next: NextFunction): void => {
     if (safeClerkAuth(req)?.userId) {
       next();
