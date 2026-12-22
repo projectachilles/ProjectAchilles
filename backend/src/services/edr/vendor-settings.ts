@@ -21,7 +21,7 @@ export interface VendorSettingsAdapter {
    * May this vendor's alert prove that the EDR killed the agent mid-test, so
    * the run is rewritten as Protected (edr/agent-kill-reconcile.service.ts) and
    * the Finished email waits for that? Required, so a new vendor has to decide.
-   * A vendor whose alerts for this haven't been seen live must say false.
+   * A newly added vendor says false until its alerts for this have been seen live.
    */
   agentKillEvidence: boolean;
 }
