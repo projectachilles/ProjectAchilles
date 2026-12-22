@@ -166,8 +166,10 @@ describe('fetchWindow', () => {
   it('splits a window that reaches the cap, earlier half first, and misses nothing', async () => {
     const from = NOW - 2 * HOUR;
     for (let i = 0; i < 12_000; i++) addAlert(`a${i}`, from + Math.round((i * 2 * HOUR) / 11_999));
-    const { ids } = await read(from, NOW);
+    const { ids, res } = await read(from, NOW);
     expect(new Set(ids).size).toBe(12_000);
+    // The instant the halves share is no repeat.
+    expect(res.duplicates).toBe(0);
     const halves = calls.filter((c) => c.offset === 0).slice(1);
     expect(halves[0].from).toBe(from);
     expect(halves[1].to).toBe(NOW);
@@ -200,7 +202,7 @@ describe('CortexSyncService: ranges and storage', () => {
     addAlert('1', NOW - 29 * DAY);
     addAlert('old', NOW - 31 * DAY);
     const result = await new CortexSyncService().syncAll();
-    expect(result.alerts).toEqual({ fetched: 1, synced: 1, filtered: 0, errors: [] });
+    expect(result.alerts).toEqual({ fetched: 1, synced: 1, filtered: 0, duplicates: 0, errors: [] });
     expect(earliestRead()).toBe(NOW - 30 * DAY);
     expect(calls[0]).toMatchObject({ field: 'server_creation_time', api: 'v2', to: NOW });
     expect([...store.keys()]).toEqual(['alert-1']);
@@ -240,14 +242,58 @@ describe('CortexSyncService: ranges and storage', () => {
     vi.setSystemTime(NOW + MIN);
     calls = [];
     await svc.syncAll();
-    expect(earliestRead()).toBe(NOW + MIN - 72 * HOUR);
+    expect(earliestRead()).toBe(NOW - 59 * MIN - 72 * HOUR);
     expect(state.last_reread).toBe(iso(NOW + MIN));
   });
 
   it('a checkpoint older than the re-read is still read from the checkpoint', async () => {
-    state = synced(10 * DAY);
+    state = synced(100 * DAY);
     await new CortexSyncService().syncAll();
-    expect(earliestRead()).toBe(NOW - 10 * DAY - 30 * MIN);
+    expect(earliestRead()).toBe(NOW - 100 * DAY - 30 * MIN);
+  });
+
+  it('after an outage, the re-read covers the 72 hours before the last one: a change made meanwhile arrives', async () => {
+    const alert = addAlert('1', NOW - 4 * DAY - 2 * HOUR);
+    vi.setSystemTime(NOW - 4 * DAY);
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(store.get('alert-1')?.prevention_action).toBeNull();
+
+    alert.raw.action = 'BLOCKED';
+    vi.setSystemTime(NOW);
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 7 * DAY);
+    expect(store.get('alert-1')?.prevention_action).toBe('blocked');
+  });
+
+  it('a re-read goes back 90 days at most, and one dated in the future counts as now', async () => {
+    state = synced(5 * MIN, { last_reread: iso(NOW - 89 * DAY) });
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 90 * DAY);
+
+    state = synced(5 * MIN, { last_reread: iso(NOW + 5 * DAY) });
+    calls = [];
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 72 * HOUR);
+  });
+
+  it('a backfill without a checkpoint also covers the oldest stored alert, 90 days back at most', async () => {
+    store.set('alert-1', { created_at: iso(NOW - 50 * DAY) });
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 50 * DAY - 30 * MIN);
+
+    state = {};
+    store.set('alert-2', { created_at: iso(NOW - 200 * DAY) });
+    calls = [];
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 90 * DAY);
+
+    state = {};
+    store = new Map([['alert-3', { created_at: iso(NOW - DAY) }]]);
+    calls = [];
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
   });
 
   it('a re-read replaces a changed action and status, and never writes f0rtika', async () => {
@@ -291,24 +337,100 @@ describe('CortexSyncService: ranges and storage', () => {
     expect(state).toEqual(before);
   });
 
-  it('a throttled document keeps the checkpoint; a permanently rejected one is reported and does not', async () => {
-    addAlert('1', NOW - DAY);
-    mockBulk.mockResolvedValueOnce({ errors: true, items: [{ update: { _id: 'alert-1', status: 429, error: { reason: 'rejected execution' } } }] });
-    const svc = new CortexSyncService();
-    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0, errors: ['alert-1: rejected execution'] });
-    expect(state).toEqual({});
+  /** The next bulk request refuses the named documents and stores the rest. */
+  const refuseOnce = (status: number | undefined, ids: string[]) => mockBulk.mockImplementationOnce(async ({ operations }) => {
+    const items: unknown[] = [];
+    for (let i = 0; i < operations.length; i += 2) {
+      const { _id } = operations[i].update as { _id: string };
+      if (ids.includes(_id)) {
+        items.push({ update: { _id, status, error: { reason: 'refused' } } });
+      } else {
+        applyBulk({ operations: operations.slice(i, i + 2) });
+        items.push({ update: { _id, status: 200 } });
+      }
+    }
+    return { errors: true, items };
+  });
 
-    mockBulk.mockResolvedValueOnce({ errors: true, items: [{ update: { _id: 'alert-1', status: 400, error: { reason: 'failed to parse' } } }] });
-    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0, errors: ['alert-1: failed to parse'] });
+  it.each([403, 404, 429, 503, undefined])('alerts refused with status %s keep the checkpoint: nothing saved or judged, and a backfill again', async (status) => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    refuseOnce(status, ['alert-1', 'alert-2']);
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0 });
+    expect(state).toEqual({});
+    expect(order).toEqual([]);
+    expect(svc.getSyncStatus().lastError?.message).toContain('refused');
+
+    calls = [];
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 2, errors: [] });
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+    expect(svc.getSyncStatus().lastError).toBeNull();
+  });
+
+  it('a page with some alerts refused with 403 stores the others and keeps the checkpoint', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    state = synced(2 * HOUR);
+    const before = { ...state };
+    refuseOnce(403, ['alert-2']);
+    expect((await new CortexSyncService().syncAll()).alerts).toMatchObject({ synced: 1, errors: ['alert-2: refused'] });
+    expect([...store.keys()]).toEqual(['alert-1']);
+    expect(state).toEqual(before);
+  });
+
+  it('one alert refused with 400 is reported and does not hold the checkpoint', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    refuseOnce(400, ['alert-2']);
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 1, errors: ['alert-2: refused'] });
     expect(state.last_alert_sync).toBe(iso(NOW));
-    expect(svc.getSyncStatus().lastError?.message).toBe('alert-1: failed to parse');
+    expect(svc.getSyncStatus().lastError?.message).toBe('alert-2: refused');
+  });
+
+  it('every alert of a run refused with 400 is an error that keeps the checkpoint', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    addAlert('fw', NOW - DAY, { host_name: null });
+    refuseOnce(400, ['alert-1', 'alert-2']);
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts?.errors[0]).toMatch(/refused all 2 alerts/);
+    expect(result.alerts?.errors).toContain('alert-1: refused');
+    expect(state).toEqual({});
+    expect(order).toEqual([]);
+  });
+
+  it('a repeated page is counted, warned about once with counts only, and is no error', async () => {
+    for (let i = 0; i < 250; i++) addAlert(`a${i}`, NOW - DAY + i);
+    let shifted = false;
+    onSearch = (q) => {
+      // Alerts created earlier than those already read push the list back.
+      if (q.offset !== 100 || shifted) return;
+      shifted = true;
+      for (let i = 0; i < 40; i++) addAlert(`b${i}`, NOW - 2 * DAY + i);
+    };
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts).toMatchObject({ fetched: 290, duplicates: 40, errors: [] });
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 40, lastError: null });
+    expect(state.last_alert_sync).toBe(iso(NOW));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/40 of 290/);
+
+    onSearch = () => {};
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(store.size).toBe(290);
+    expect(svc.getSyncStatus().duplicateAlerts).toBe(0);
   });
 
   it('an alert it cannot use is counted and skipped', async () => {
     addAlert('1', NOW - DAY);
     addAlert('2', NOW - DAY, { host_name: null });
     const result = await new CortexSyncService().syncAll();
-    expect(result.alerts).toEqual({ fetched: 2, synced: 1, filtered: 1, errors: [] });
+    expect(result.alerts).toEqual({ fetched: 2, synced: 1, filtered: 1, duplicates: 0, errors: [] });
     expect(state.last_alert_sync).toBe(iso(NOW));
   });
 
@@ -326,7 +448,7 @@ describe('CortexSyncService: ranges and storage', () => {
     for (let i = 0; i < 3; i++) addAlert(`fw-${i}`, NOW - DAY, { host_name: null, source: 'PAN NGFW', name: 'Example firewall alert' });
     const svc = new CortexSyncService();
     const result = await svc.syncAll();
-    expect(result.alerts).toEqual({ fetched: 3, synced: 0, filtered: 3, errors: [] });
+    expect(result.alerts).toEqual({ fetched: 3, synced: 0, filtered: 3, duplicates: 0, errors: [] });
     expect(state.last_alert_sync).toBe(iso(NOW));
     expect(svc.getSyncStatus()).toMatchObject({ lastError: null, skippedAlerts: 3 });
     expect(warn).toHaveBeenCalledTimes(1);
@@ -418,7 +540,7 @@ describe('CortexSyncService: time field and API version', () => {
     expect(svc.getSyncStatus().late_alerts_limited).toBe(true);
     addAlert('late', NOW - 20 * DAY, {}, NOW - 5 * DAY);
     await svc.syncAll();
-    expect(calls.every((c) => c.field === 'server_creation_time' && c.from === NOW - 14 * DAY)).toBe(true);
+    expect(calls.every((c) => c.field === 'server_creation_time' && c.from === NOW - 15 * DAY)).toBe(true);
     expect(store.has('alert-late')).toBe(true);
     expect(state.time_field).toBe('server_creation_time');
     expect(svc.getSyncStatus().late_alerts_limited).toBe(false);
@@ -428,8 +550,25 @@ describe('CortexSyncService: time field and API version', () => {
     state = synced(5 * MIN, { time_field: 'creation_time', last_long_reread: iso(NOW - DAY) });
     rejectServerClock(400);
     await new CortexSyncService().syncAll();
-    expect(calls.at(-1)).toMatchObject({ field: 'creation_time', from: NOW - 14 * DAY });
+    expect(calls.at(-1)).toMatchObject({ field: 'creation_time', from: NOW - 15 * DAY });
     expect(state).toMatchObject({ time_field: 'creation_time', last_long_reread: iso(NOW), last_reread: iso(NOW) });
+  });
+
+  it('after an outage, the 14-day re-read starts 14 days before the last one', async () => {
+    state = synced(10 * DAY, { time_field: 'creation_time', last_long_reread: iso(NOW - 10 * DAY) });
+    rejectServerClock(400);
+    addAlert('late', NOW - 23 * DAY, {}, NOW - 9 * DAY - 12 * HOUR);
+    await new CortexSyncService().syncAll();
+    expect(store.has('alert-late')).toBe(true);
+    expect(earliestRead()).toBe(NOW - 24 * DAY);
+  });
+
+  it('switching after an outage reads the 14 days before the checkpoint', async () => {
+    state = synced(10 * DAY);
+    rejectServerClock(400);
+    addAlert('late', NOW - 23 * DAY, {}, NOW - 9 * DAY - 12 * HOUR);
+    await new CortexSyncService().syncAll();
+    expect(store.has('alert-late')).toBe(true);
   });
 
   it('v2 answering 404 falls back to v1, which is stored and used next time', async () => {

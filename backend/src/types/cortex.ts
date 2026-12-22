@@ -71,6 +71,8 @@ export interface CortexAlertSyncResult {
   synced: number;
   /** Alerts skipped: they name neither a host nor an endpoint (firewall, identity), or have no id. */
   filtered: number;
+  /** Alerts sent again within one window: the list may have shifted while it was paged. */
+  duplicates: number;
   errors: string[];
 }
 
@@ -94,6 +96,8 @@ export interface CortexSyncStatus {
   late_alerts_limited: boolean;
   /** Alerts the last sync skipped (CortexAlertSyncResult.filtered). */
   skippedAlerts: number;
+  /** Repeated alerts in the last sync (CortexAlertSyncResult.duplicates). */
+  duplicateAlerts: number;
   lastSyncResult: CortexSyncResult | null;
   lastAttemptAt: string | null;
   lastError: { stage: 'setup' | 'alerts'; message: string; at: string } | null;

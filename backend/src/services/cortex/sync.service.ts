@@ -72,13 +72,17 @@ export interface CortexWindow {
  * Read every alert of a window, page by page. A window with more alerts than
  * the API can count is split in half, earlier half first; the halves share an
  * instant so that nothing falls between them. An alert can reach `onPage` twice.
+ * `duplicates` counts the alerts sent again within one window: a list that
+ * shifts between two pages repeats some and may leave others out.
  */
 export async function fetchWindow(
   client: AlertReader,
   q: CortexWindow,
   onPage: (alerts: CortexRawAlert[]) => Promise<void>,
-): Promise<{ fetched: number }> {
+): Promise<{ fetched: number; duplicates: number }> {
   let fetched = 0;
+  let duplicates = 0;
+  const seen = new Set<string>();
   while (true) {
     const page = await client.searchAlerts({ from: q.from, to: q.to, field: q.field, offset: fetched }, q.api);
     if (page.total >= TOTAL_CAP) {
@@ -86,11 +90,20 @@ export async function fetchWindow(
       const middle = Math.floor((q.from + q.to) / 2);
       const earlier = await fetchWindow(client, { ...q, to: middle }, onPage);
       const later = await fetchWindow(client, { ...q, from: middle }, onPage);
-      return { fetched: fetched + earlier.fetched + later.fetched };
+      return {
+        fetched: fetched + earlier.fetched + later.fetched,
+        duplicates: duplicates + earlier.duplicates + later.duplicates,
+      };
     }
     if (page.alerts.length > 0) await onPage(page.alerts);
+    for (const alert of page.alerts) {
+      const id = cortexAlertId(alert);
+      if (id === undefined) continue;
+      if (seen.has(id)) duplicates++;
+      seen.add(id);
+    }
     fetched += page.alerts.length;
-    if (fetched >= page.total) return { fetched };
+    if (fetched >= page.total) return { fetched, duplicates };
     if (page.alerts.length === 0) throw new Error(`Cortex XDR sent an empty page before the end of the list (${fetched} of ${page.total} alerts)`);
   }
 }
@@ -131,6 +144,18 @@ async function acceptedWindow(client: AlertReader, q: CortexWindow): Promise<Cor
 function due(last: string | undefined, every: number, now: number): boolean {
   const age = now - Date.parse(last ?? '');
   return !(age >= 0 && age < every);
+}
+
+/** No read goes further back than this, except to an older checkpoint. */
+const earliest = (now: number): number => now - CORTEX_MAX_BACKFILL_DAYS * DAY_MS;
+
+/**
+ * Where a re-read starts: `range` before the last one, not before now, so that
+ * an outage in between leaves out nothing that changed meanwhile.
+ */
+function rereadFrom(last: string | undefined, range: number, now: number): number {
+  const since = Date.parse(last ?? '');
+  return Math.max((Number.isNaN(since) ? now : Math.min(since, now)) - range, earliest(now));
 }
 
 /** Action values already warned about in this process. */
@@ -237,9 +262,10 @@ export class CortexSyncService {
         : null;
 
       // Until every alert was read by this version, no result is judged. The
-      // two reconciliations are skipped with it, as in the SentinelOne sync.
-      // They serve the other EDRs, whose own syncs run them too: neither reads
-      // Cortex alerts while its evidence flags are off (edr/vendor-settings.ts).
+      // two reconciliations are skipped with it (the SentinelOne sync skips them
+      // only on a scope change or a failed sync). That costs nothing: they serve
+      // the other EDRs, whose own syncs run them too, and neither reads Cortex
+      // alerts while its evidence flags are off (edr/vendor-settings.ts).
       if (!this.alertsAreCurrent()) {
         console.log('[Cortex] results are not judged until all alerts were read');
         return result;
@@ -252,7 +278,7 @@ export class CortexSyncService {
       const message = describeError(err);
       this.run.lastError = { stage: 'setup', message, at: new Date().toISOString() };
       console.error(`[Cortex] sync failed: ${message}`);
-      const result: CortexSyncResult = { timestamp, alerts: { fetched: 0, synced: 0, filtered: 0, errors: [message] } };
+      const result: CortexSyncResult = { timestamp, alerts: { fetched: 0, synced: 0, filtered: 0, duplicates: 0, errors: [message] } };
       this.run.lastSyncResult = result;
       return result;
     } finally {
@@ -266,16 +292,21 @@ export class CortexSyncService {
    */
   private async readFrom(es: Client, state: CortexSyncState, now: number, backfill: number, longReread: boolean): Promise<number> {
     const checkpoint = Date.parse(state.last_alert_sync ?? '');
-    if (Number.isNaN(checkpoint)) return backfill;
-
-    let from = checkpoint - OVERLAP_MS;
-    if (state.sync_version !== CORTEX_SYNC_VERSION) {
+    const firstRun = Number.isNaN(checkpoint);
+    let from = firstRun ? backfill : checkpoint - OVERLAP_MS;
+    // The version is current after this read, so it must reach every stored alert.
+    if (firstRun || state.sync_version !== CORTEX_SYNC_VERSION) {
       const res = await es.search({ index: CORTEX_INDEX, size: 0, aggs: { oldest: { min: { field: 'created_at' } } } });
       const oldest = (res.aggregations?.oldest as { value?: number | null } | undefined)?.value;
-      from = Math.max(Math.min(from, oldest ? oldest - OVERLAP_MS : backfill), now - CORTEX_MAX_BACKFILL_DAYS * DAY_MS);
+      from = Math.max(Math.min(from, oldest ? oldest - OVERLAP_MS : backfill), earliest(now));
     }
-    if (due(state.last_reread, REREAD_EVERY_MS, now)) from = Math.min(from, now - REREAD_RANGE_MS);
-    if (longReread) from = Math.min(from, now - LONG_REREAD_RANGE_MS);
+    if (firstRun) return from;
+    if (due(state.last_reread, REREAD_EVERY_MS, now)) {
+      from = Math.min(from, rereadFrom(state.last_reread ?? state.last_alert_sync, REREAD_RANGE_MS, now));
+    }
+    if (longReread) {
+      from = Math.min(from, rereadFrom(state.last_long_reread ?? state.last_alert_sync, LONG_REREAD_RANGE_MS, now));
+    }
     return from;
   }
 
@@ -287,7 +318,7 @@ export class CortexSyncService {
     state: CortexSyncState,
   ): Promise<{ result: CortexAlertSyncResult; learned?: CortexSyncState }> {
     const now = Date.now();
-    const out: CortexAlertSyncResult = { fetched: 0, synced: 0, filtered: 0, errors: [] };
+    const out: CortexAlertSyncResult = { fetched: 0, synced: 0, filtered: 0, duplicates: 0, errors: [] };
     let learned: CortexSyncState | undefined;
 
     try {
@@ -307,12 +338,12 @@ export class CortexSyncService {
       // Just switched: an alert that arrived since the checkpoint may have been
       // created long before it, and only the long range finds it now.
       if (window.field === 'creation_time' && !byCreation && state.last_alert_sync) {
-        window.from = Math.min(window.from, now - LONG_REREAD_RANGE_MS);
+        window.from = Math.min(window.from, rereadFrom(state.last_alert_sync, LONG_REREAD_RANGE_MS, now));
       }
 
       let retryNeeded = false;
       let anyId = false;
-      await fetchWindow(client, window, async (page) => {
+      const read = await fetchWindow(client, window, async (page) => {
         out.fetched += page.length;
         const docs = page.map(transformCortexAlert).filter((d): d is CortexAlertDoc => d !== null);
         out.filtered += page.length - docs.length;
@@ -326,6 +357,15 @@ export class CortexSyncService {
       // Normal for firewall and identity alerts, but a renamed host field would look the same.
       if (out.fetched > 0 && out.filtered === out.fetched) {
         console.warn(`[Cortex] ${out.fetched} alert(s) read and all skipped: none names a host or an endpoint`);
+      }
+      out.duplicates = read.duplicates;
+      if (read.duplicates > 0) {
+        console.warn(`[Cortex] ${read.duplicates} of ${read.fetched} alerts were sent more than once: the list may have shifted while it was read`);
+      }
+      // One refused document is that document's problem; all of them is the index's.
+      const usable = out.fetched - out.filtered;
+      if (usable > 0 && out.synced === 0) {
+        throw new Error(`Elasticsearch refused all ${usable} alerts: ${out.errors[0]}`);
       }
       if (!retryNeeded) {
         const at = new Date(now).toISOString();
@@ -360,10 +400,10 @@ export class CortexSyncService {
     out.synced += docs.length - failed.length;
     let retry = false;
     for (const op of failed) {
-      // A 4xx other than 429 (mapping, parsing) fails the same way every time:
-      // report it, but don't let one document hold the checkpoint back forever.
-      const status = op?.status ?? 0;
-      if (status === 429 || status >= 500 || status === 0) retry = true;
+      // Only a 400 (mapping, parsing) is about the document and fails the same
+      // way every time: it is reported, but does not hold the checkpoint back.
+      // Anything else (no permission, no index, throttling) can be put right.
+      if (op?.status !== 400) retry = true;
       if (out.errors.length < MAX_LISTED_ERRORS) out.errors.push(`${op?._id}: ${op?.error?.reason}`);
     }
     return retry;
@@ -409,6 +449,7 @@ export class CortexSyncService {
       lastAlertSync: state.last_alert_sync ?? null,
       late_alerts_limited: state.time_field === 'creation_time',
       skippedAlerts: this.run.lastSyncResult?.alerts?.filtered ?? 0,
+      duplicateAlerts: this.run.lastSyncResult?.alerts?.duplicates ?? 0,
       ...this.run,
     };
   }
