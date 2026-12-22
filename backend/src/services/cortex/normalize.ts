@@ -54,10 +54,18 @@ export function preventionAction(source: string, action: string): 'blocked' | nu
   return isAgentSource(source) && BLOCKING_ACTIONS.has(action) ? 'blocked' : null;
 }
 
-// The process roles whose image names and paths are evidence.
-const PROCESS_ROLES = ['actor_process', 'causality_actor_process', 'os_actor_process', 'action_process'];
-const NAME_FIELDS = [...PROCESS_ROLES.map((r) => `${r}_image_name`), 'action_file_name'];
-const PATH_FIELDS = [...PROCESS_ROLES.map((r) => `${r}_image_path`), 'action_file_path'];
+/**
+ * The fields whose file names and paths are evidence: the four process roles
+ * and the file acted on. The capture (capture/) reads the same list.
+ */
+export const EVIDENCE_FILE_FIELDS: ReadonlyArray<{ role: string; name: string; path: string }> = [
+  ...['actor_process', 'causality_actor_process', 'os_actor_process', 'action_process'].map((role) => ({
+    role, name: `${role}_image_name`, path: `${role}_image_path`,
+  })),
+  { role: 'action_file', name: 'action_file_name', path: 'action_file_path' },
+];
+const NAME_FIELDS = EVIDENCE_FILE_FIELDS.map((f) => f.name);
+const PATH_FIELDS = EVIDENCE_FILE_FIELDS.map((f) => f.path);
 /** The file acted on first, then the processes. */
 const HASH_FIELDS = ['action_file_sha256', 'action_process_image_sha256', 'actor_process_image_sha256'];
 

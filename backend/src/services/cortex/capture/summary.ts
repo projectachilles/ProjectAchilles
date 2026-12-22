@@ -2,11 +2,8 @@
 // so nothing in it can identify anyone.
 
 import { testOfFile } from '../../edr/multiTestEvidence.js';
-import { transformCortexAlert } from '../normalize.js';
+import { EVIDENCE_FILE_FIELDS, transformCortexAlert } from '../normalize.js';
 import type { CortexRawAlert } from '../../../types/cortex.js';
-
-/** The process roles, and the file acted on. */
-const ROLES = ['causality_actor_process', 'os_actor_process', 'actor_process', 'action_process', 'action_file'] as const;
 
 export interface CortexCaptureSummary {
   alerts: number;
@@ -44,9 +41,8 @@ export function summarizeCortexCapture(redacted: CortexRawAlert[]): CortexCaptur
     const key = `${label('source')} × ${label('action')}`;
     bySourceAndAction[key] = (bySourceAndAction[key] ?? 0) + 1;
 
-    for (const role of ROLES) {
-      const fields = role === 'action_file' ? ['action_file_name', 'action_file_path'] : [`${role}_image_name`, `${role}_image_path`];
-      const files = fields.flatMap((f) => values(alert, f)).map((v) => String(v).split(/[\\/]/).pop() ?? '');
+    for (const { role, name, path } of EVIDENCE_FILE_FIELDS) {
+      const files = [name, path].flatMap((f) => values(alert, f)).map((v) => String(v).split(/[\\/]/).pop() ?? '');
       const uuidLength = 36;
       const stage = files.some((f) => f[uuidLength] === '-' && testOfFile(f.slice(0, uuidLength)) !== null);
       const orchestrator = files.some((f) => f[uuidLength] !== '-' && testOfFile(f) !== null);

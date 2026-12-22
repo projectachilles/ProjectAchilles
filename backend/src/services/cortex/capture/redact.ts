@@ -9,34 +9,36 @@
 //  - Hosts, users, domains, IPs, SIDs and ids become stand-ins, the same one for
 //    the same value in the whole capture.
 //  - Paths and file names keep only standard folders, common Windows programs
-//    and Achilles' own names; every other part becomes a stand-in.
+//    and Achilles' own names; every other part becomes a stand-in. A name known
+//    from an identifier field is replaced even when it is on one of these lists.
 //  - Labels (source, action, title...) are kept only when every word is a known
 //    product word.
 //
 // When a capture shows that something useful was removed, add the exact word,
 // folder or field here. Never loosen a rule.
 
+import { normalizeTechniqueId } from '../../../data/techniqueAliases.js';
 import { shortHostname } from '../../edr/agent-kill-evidence.js';
+import { EVIDENCE_FILE_FIELDS } from '../normalize.js';
 import type { CortexRawAlert } from '../../../types/cortex.js';
 
 /** What stands where a value was removed, so that the reader sees there was one. */
 export const REMOVED = '[removed]';
 
 type StandInKind = 'host' | 'user' | 'domain' | 'ip' | 'mac' | 'sid' | 'endpoint' | 'dir' | 'file' | 'variant' | 'unknown';
-type Rule = StandInKind | 'number' | 'enum' | 'title' | 'time' | 'version' | 'technique' | 'path' | 'removed';
-
-const PROCESS_ROLES = ['actor_process', 'causality_actor_process', 'os_actor_process', 'action_process'];
+type Rule = StandInKind | 'number' | 'enum' | 'label' | 'title' | 'time' | 'version' | 'technique' | 'path' | 'removed';
 
 /** The only fields that reach the output, with what may be left of their values. */
 const FIELDS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ['alert_id', 'number'], ['case_id', 'number'],
-  ['source', 'enum'], ['action', 'enum'], ['action_pretty', 'enum'], ['category', 'enum'], ['severity', 'enum'],
-  ['resolution_status', 'enum'], ['event_type', 'enum'], ['agent_os_type', 'enum'],
+  ['source', 'enum'], ['action', 'enum'], ['action_pretty', 'label'], ['category', 'label'], ['severity', 'label'],
+  ['resolution_status', 'label'], ['event_type', 'label'], ['agent_os_type', 'label'],
   ['name', 'title'], ['description', 'removed'],
   ['detection_timestamp', 'time'], ['local_insert_ts', 'time'], ['last_modified_ts', 'time'],
   ['creation_time', 'time'], ['server_creation_time', 'time'], ['event_timestamp', 'time'],
   ['agent_version', 'version'],
   ['mitre_technique_id_and_name', 'technique'], ['mitre_tactic_id_and_name', 'technique'],
+  // The host field transformCortexAlert reads, first.
   ['host_name', 'host'], ['agent_hostname', 'host'], ['agent_fqdn', 'host'], ['action_external_hostname', 'host'],
   ['endpoint_id', 'endpoint'],
   ['user_name', 'user'], ['actor_effective_username', 'user'], ['causality_actor_effective_username', 'user'],
@@ -46,8 +48,7 @@ const FIELDS: ReadonlyMap<string, Rule> = new Map<string, Rule>([
   ['host_ip', 'ip'], ['host_ip_list', 'ip'], ['agent_ip_addresses', 'ip'], ['agent_ip_addresses_v6', 'ip'],
   ['action_local_ip', 'ip'], ['action_remote_ip', 'ip'],
   ['mac', 'mac'], ['mac_addresses', 'mac'],
-  ...PROCESS_ROLES.flatMap((r): [string, Rule][] => [[`${r}_image_name`, 'path'], [`${r}_image_path`, 'path']]),
-  ['action_file_name', 'path'], ['action_file_path', 'path'],
+  ...EVIDENCE_FILE_FIELDS.flatMap((f): [string, Rule][] => [[f.name, 'path'], [f.path, 'path']]),
 ]);
 
 /** Words of Palo Alto's own labels, and of ATT&CK's tactics. Nothing an organization would name something after. */
@@ -66,14 +67,42 @@ const PRODUCT_WORDS: ReadonlySet<string> = new Set((
   + 'windows linux macos'
 ).split(' '));
 
-const STANDARD_FOLDERS: ReadonlySet<string> = new Set([
-  'windows', 'system32', 'syswow64', 'winsxs', 'windowspowershell', 'v1.0', 'wbem', 'drivers', 'tasks', 'fonts',
-  'program files', 'program files (x86)', 'programdata', 'users', 'documents and settings', 'appdata', 'local', 'locallow', 'roaming',
-  'temp', 'tmp', 'microsoft', 'start menu', 'programs', 'startup', 'desktop', 'documents', 'downloads', 'public', 'default',
-  '$recycle.bin', 'device',
-  'usr', 'bin', 'sbin', 'lib', 'lib64', 'etc', 'var', 'opt', 'home', 'root', 'dev', 'proc', 'run', 'library', 'applications', 'private',
-  'f0',
-]);
+/**
+ * Folders every system has, under the folder each belongs in; `drive` and `/` are
+ * the top, `profile` is the folder of a person. Kept wherever they stand, except
+ * when a host, user or other known name is spelled the same: then only here.
+ */
+const FOLDERS_IN: Readonly<Record<string, readonly string[]>> = {
+  drive: ['windows', 'program files', 'program files (x86)', 'programdata', 'users', 'documents and settings', 'temp', '$recycle.bin', 'f0', 'device'],
+  '/': [
+    'users', 'usr', 'bin', 'sbin', 'lib', 'lib64', 'etc', 'var', 'opt', 'home', 'root', 'dev', 'proc', 'run', 'tmp', 'library', 'applications', 'private',
+  ],
+  windows: ['system32', 'syswow64', 'winsxs', 'temp', 'fonts', 'tasks', 'start menu'],
+  system32: ['windowspowershell', 'wbem', 'drivers', 'tasks'],
+  syswow64: ['windowspowershell', 'wbem', 'drivers', 'tasks'],
+  windowspowershell: ['v1.0'],
+  users: ['public', 'default'],
+  'documents and settings': ['public', 'default'],
+  profile: ['appdata', 'desktop', 'documents', 'downloads'],
+  appdata: ['local', 'locallow', 'roaming'],
+  local: ['temp', 'microsoft', 'programs', 'bin', 'sbin', 'lib', 'etc'],
+  locallow: ['microsoft'],
+  roaming: ['microsoft'],
+  programdata: ['microsoft'],
+  microsoft: ['windows'],
+  'start menu': ['programs'],
+  programs: ['startup'],
+  usr: ['bin', 'sbin', 'lib', 'lib64', 'local'],
+  var: ['tmp', 'run', 'lib'],
+  private: ['tmp', 'var', 'etc'],
+  opt: ['f0'],
+  tmp: ['f0'],
+};
+const STANDARD_FOLDERS: ReadonlySet<string> = new Set(Object.values(FOLDERS_IN).flat());
+const DRIVE = /^(?:[a-z]:|harddiskvolume\d{1,3})$/i;
+/** `\\?\`, `\\.\` and `\??\`. */
+const DEVICE_PREFIX = /^(?:\?{1,2}|\.)$/;
+
 /** The folder below these is named after a person. */
 const USER_FOLDERS: ReadonlySet<string> = new Set(['users', 'home', 'documents and settings']);
 const SHARED_PROFILES: ReadonlySet<string> = new Set(['public', 'default']);
@@ -90,9 +119,9 @@ const KEPT_EXTENSION = /\.(?:exe|dll|sys|ps1|bat|cmd|vbs|js|hta|msi|lnk|bin|dat|
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 /** `<uuid>`, `<uuid>-<control>` or `<uuid>-<control>-<variant>`, with or without `.exe`. The variant is free text. */
-const TEST_FILE = new RegExp(`^(${UUID}(?:-(?:t\\d{4}(?:\\.\\d{3})?|ch-[a-z][a-z0-9]{1,2}-\\d{3}))?)(?:-([a-z0-9_-]+))?(\\.exe)?$`, 'i');
+const TEST_FILE = new RegExp(`^((${UUID})(?:-(t\\d{4}(?:\\.\\d{3})?|ch-[a-z][a-z0-9]{1,2}-\\d{3}))?)(?:-([a-z0-9_-]+))?(\\.exe)?$`, 'i');
 /** The agent's folder for a run: `task-<id>-<random number>`. */
-const TASK_FOLDER = new RegExp(`^task-${UUID}(?:-\\d+)?$`, 'i');
+const TASK_FOLDER = new RegExp(`^task-(${UUID})(?:-\\d+)?$`, 'i');
 
 const EARLIEST_MS = Date.UTC(2000, 0, 1);
 const LATEST_MS = Date.UTC(2100, 0, 1);
@@ -105,17 +134,30 @@ function isTime(value: string): boolean {
   return ms >= EARLIEST_MS && ms <= LATEST_MS;
 }
 
+const wordsOf = (value: string): string[] => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
 /** Every word is a product word. `numbers` also allows one short number (`SEV_040_HIGH`, `BLOCKED_12`). */
 function isProductLabel(value: string, numbers: boolean): boolean {
   // The character check comes first: splitting would otherwise skip over a name in another script.
   if (!/^[a-z0-9 _()&/-]+$/i.test(value)) return false;
-  const words = value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const words = wordsOf(value);
   const unknown = words.filter((w) => !PRODUCT_WORDS.has(w));
   return words.length > unknown.length && (unknown.length === 0 || (numbers && unknown.length === 1 && /^\d{1,3}$/.test(unknown[0])));
 }
 
+/** No label of the product is longer; also bounds the comparison with the known names. */
+const MAX_LABEL_WORDS = 20;
+
+/** Kinds that name someone or something of the organization. */
+const IDENTIFIER_KINDS = ['host', 'user', 'domain', 'endpoint', 'ip', 'sid', 'mac'] as const;
+
 class Redactor {
   private readonly standIns = new Map<string, Map<string, number>>();
+  /** The words of every known identifier, joined by spaces. */
+  private readonly identifierWords = new Set<string>();
+
+  /** While `learning`, only stand-ins are collected: the known names are incomplete, so comparing with them is of no use. */
+  constructor(public learning = true) {}
 
   /** The number standing for a value; the same for the same value, whatever its case. */
   private numberOf(kind: string, value: string): number {
@@ -123,7 +165,10 @@ class Redactor {
     if (!known) this.standIns.set(kind, (known = new Map()));
     const key = value.trim().toLowerCase();
     const n = known.get(key) ?? known.size + 1;
-    known.set(key, n);
+    if (!known.has(key)) {
+      known.set(key, n);
+      if ((IDENTIFIER_KINDS as readonly string[]).includes(kind)) this.identifierWords.add(wordsOf(key).join(' '));
+    }
     return n;
   }
 
@@ -135,22 +180,37 @@ class Redactor {
     return this.standIns.get(kind)?.has(value.trim().toLowerCase()) ?? false;
   }
 
-  /** The value holds a host, user, domain or endpoint id seen anywhere in the capture. */
+  /** The stand-in of a whole value that is a known identifier of any kind, else null. */
+  private known(value: string): string | null {
+    const short = shortHostname(value);
+    if (short !== '' && this.knows('host', short)) return this.standIn('host', short);
+    const kind = IDENTIFIER_KINDS.find((k) => this.knows(k, value));
+    return kind ? this.standIn(kind, value) : null;
+  }
+
+  /** Cortex writes ids without dashes, so a UUID is looked up both ways. */
+  private knownUuid(uuid: string): boolean {
+    return this.known(uuid) !== null || this.known(uuid.replaceAll('-', '')) !== null;
+  }
+
+  /** A run of the label's words is the name of a host, user, domain... seen anywhere in the capture. */
   private holdsIdentifier(value: string): boolean {
-    const text = value.toLowerCase();
-    return (['host', 'user', 'domain', 'endpoint'] as const).some((kind) =>
-      [...(this.standIns.get(kind)?.keys() ?? [])].some((known) => {
-        const escaped = known.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        return known !== '' && new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`).test(text);
-      }));
+    if (this.learning) return false;
+    const words = wordsOf(value);
+    if (words.length > MAX_LABEL_WORDS) return true;
+    return words.some((_, from) => words.slice(from).some((__, n) => this.identifierWords.has(words.slice(from, from + n + 1).join(' '))));
   }
 
   private host(value: string): string {
+    // A server given by address: its first number is not a name.
+    if (/^\s*\d+(?:\.\d+){3}\s*$/.test(value)) return this.standIn('ip', value);
     const short = shortHostname(value);
     const name = this.standIn('host', short);
     const suffix = value.trim().slice(short.length + 1);
     if (!suffix) return name;
     this.standIn('domain', suffix);
+    // The short name of the domain is how it appears in `DOMAIN\\user` and in folders.
+    this.standIn('domain', suffix.split('.')[0]);
     return `${name}.example.test`;
   }
 
@@ -163,37 +223,76 @@ class Redactor {
   }
 
   private file(name: string): string {
+    const standIn = () => `${this.standIn('file', name)}${KEPT_EXTENSION.exec(name)?.[0].toLowerCase() ?? ''}`;
+    // Known names first: a host may be called `powershell`.
+    if (this.known(name) || this.known(name.replace(/\.[^.]*$/, ''))) return standIn();
     if (KNOWN_FILES.has(name.toLowerCase())) return name;
-    const test = TEST_FILE.exec(name);
-    if (test) return `${test[1]}${test[2] ? `-${this.standIn('variant', test[2])}` : ''}${test[3] ?? ''}`;
-    return `${this.standIn('file', name)}${KEPT_EXTENSION.exec(name)?.[0].toLowerCase() ?? ''}`;
+    const [, kept, uuid, control, variant, exe] = TEST_FILE.exec(name) ?? [];
+    if (!kept || this.knownUuid(uuid) || (control && this.known(control))) return standIn();
+    return `${kept}${variant ? `-${this.standIn('variant', variant)}` : ''}${exe ?? ''}`;
   }
 
-  private folder(name: string, parent: string): string {
+  /** A folder's name in the output, and its place for the folder below it (a key of FOLDERS_IN, or nothing). */
+  private folder(name: string, parent: string, place: string): { out: string; place: string } {
     const lower = name.toLowerCase();
-    if (USER_FOLDERS.has(parent) && !SHARED_PROFILES.has(lower)) return this.standIn('user', name);
-    if (name === '' || STANDARD_FOLDERS.has(lower) || TASK_FOLDER.test(name)) return name;
-    if (/^(?:[a-z]:|[.?]|harddiskvolume\d{1,3})$/i.test(name)) return name;
-    if (this.knows('host', shortHostname(name))) return this.standIn('host', shortHostname(name));
-    for (const kind of ['user', 'domain'] as const) if (this.knows(kind, name)) return this.standIn(kind, name);
-    return this.standIn('dir', name);
+    if (DRIVE.test(name)) return { out: name, place: 'drive' };
+    if (USER_FOLDERS.has(parent) && !SHARED_PROFILES.has(lower)) return { out: this.standIn('user', name), place: 'profile' };
+    const belongs = FOLDERS_IN[place]?.includes(lower) ?? false;
+    // Known names first, so that a list keeps none of them outside its place.
+    const known = belongs ? null : this.known(name);
+    if (known) return { out: known, place: '' };
+    if (STANDARD_FOLDERS.has(lower)) {
+      const below = SHARED_PROFILES.has(lower) ? 'profile' : lower;
+      return { out: name, place: belongs ? below : '' };
+    }
+    const task = TASK_FOLDER.exec(name);
+    return { out: task && !this.knownUuid(task[1]) ? name : this.standIn('dir', name), place: '' };
   }
 
-  /** A path or a bare file name: the last part is the file, the others are folders. */
+  /** A path or a bare file name: the last part is the file, the others are folders, and a network path starts with a host. */
   private path(value: string): string {
     const parts = value.split(/([\\/])/);
     let parent = '';
+    let place = value.startsWith('/') ? '/' : value.startsWith('\\') ? 'drive' : '';
+    let serverNext = /^[\\/]{2}/.test(value);
     return parts.map((part, i) => {
-      if (i % 2 === 1) return part; // the separator
-      if (i === parts.length - 1) {
-        if (part === '') return '';
-        // A path may end in the profile folder itself.
-        return USER_FOLDERS.has(parent) ? this.folder(part, parent) : this.file(part);
+      // Separators, and the nothing between two of them: `C:\\\\Users` is `C:\\Users`.
+      if (i % 2 === 1 || part === '') return part;
+      const lower = part.toLowerCase();
+      const above = parent;
+      parent = lower;
+      if (serverNext && DEVICE_PREFIX.test(part) || above === '' && part === '??') {
+        serverNext = false;
+        return part;
       }
-      const kept = this.folder(part, parent);
-      parent = part.toLowerCase();
-      return kept;
+      if (DEVICE_PREFIX.test(above) && lower === 'unc' || above === 'device' && lower === 'mup') {
+        serverNext = true;
+        return part;
+      }
+      if (serverNext && !DRIVE.test(part)) {
+        serverNext = false;
+        place = '';
+        return this.host(part);
+      }
+      serverNext = false;
+      // `file://server/...`
+      if (/^[a-z][a-z0-9+.-]+:$/i.test(part)) {
+        serverNext = true;
+        return this.standIn('dir', part);
+      }
+      // A path may end in the profile folder itself.
+      if (i === parts.length - 1 && !USER_FOLDERS.has(above)) return this.file(part);
+      const folder = this.folder(part, above, place);
+      place = folder.place;
+      return folder.out;
     }).join('');
+  }
+
+  /** The id as the normalizer reads it. `T1059 - PowerShell` keeps its form, not its name. */
+  private technique(value: string): string {
+    const id = normalizeTechniqueId(value) ?? /^\s*(TA\d{4})\b/i.exec(value)?.[1].toUpperCase();
+    if (!id) return REMOVED;
+    return value.trim().slice(id.length).startsWith(' - ') ? `${id} - ${REMOVED}` : id;
   }
 
   private scalar(rule: Rule, raw: string | number): string | number {
@@ -208,8 +307,12 @@ class Redactor {
       case 'time': return isTime(value) ? raw : REMOVED;
       // Major and minor only: four parts can't be told from an IP address.
       case 'version': return /^\d{1,2}\.\d{1,2}(?=\.\d+(?:\.\d+)?$|$)/.exec(value)?.[0] ?? REMOVED;
-      case 'technique': return /^TA?\d{4}(?:\.\d{3})?(?![\w.])/.exec(value)?.[0] ?? REMOVED;
+      case 'technique': return this.technique(value);
+      // `source` and `action` are not compared with the known names: the
+      // verdict rests on them, so they have to stay readable, and a value made
+      // of product words alone says nothing about the host that shares one.
       case 'enum': return isProductLabel(value, true) ? value : this.standIn('unknown', value);
+      case 'label': return isProductLabel(value, true) && !this.holdsIdentifier(value) ? value : this.standIn('unknown', value);
       case 'title': return isProductLabel(value, false) && !this.holdsIdentifier(value) ? value : REMOVED;
       case 'path': return this.path(value);
       case 'host': return this.host(value);
@@ -247,6 +350,7 @@ export function redactCortexCapture(alerts: CortexRawAlert[]): CortexRawAlert[] 
   // Twice: the first run learns every host and user, so that the second also
   // knows them in the paths of earlier alerts.
   alerts.forEach((alert) => redactor.record(alert));
+  redactor.learning = false;
   return alerts.map((alert) => redactor.record(alert));
 }
 

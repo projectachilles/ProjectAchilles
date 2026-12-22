@@ -35,10 +35,14 @@ The Viewer role is enough. Read every output file before you pass it on.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Credentials to strip from any error text; set once main() has read them. */
+/** Credentials and the tenant's host, to strip from any error text; set once main() has read them. */
 let secrets: string[] = [];
-const errorText = (err: unknown): string =>
-  secrets.reduce((text, secret) => text.split(secret).join('[redacted]'), describeError(err)).slice(0, 400);
+function errorText(err: unknown): string {
+  // Whole words only: a key id can be as short as one digit.
+  const strip = (text: string, secret: string) =>
+    text.replace(new RegExp(`(?<![a-z0-9])${secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`, 'gi'), '[redacted]');
+  return secrets.reduce(strip, describeError(err)).slice(0, 400);
+}
 
 /** What a request came to: for the output, so a status or a count and never a message. */
 type Answer = { status: 'ok' | 'error' | number; count?: number };
@@ -99,7 +103,7 @@ async function main(): Promise<void> {
     process.exitCode = 2;
     return;
   }
-  secrets = [key];
+  secrets = [key, keyId];
   const outDir = resolve(args.out);
   if (existsSync(outDir) && readdirSync(outDir).length > 0) throw new Error('The output directory is not empty');
 
@@ -110,6 +114,8 @@ async function main(): Promise<void> {
     key_type: process.env.CORTEX_API_KEY_TYPE === 'standard' ? 'standard' : 'advanced',
     permission_mode: 'read_only',
   });
+  const host = new URL(client.baseUrl).hostname;
+  secrets.push(host, host.slice('api-'.length));
   const to = Date.now();
   const from = to - args.days * DAY_MS;
 
@@ -168,7 +174,7 @@ async function main(): Promise<void> {
 
   const dropped = droppedFieldNames(alerts);
   if (dropped.length > 0) process.stdout.write(`\nFields left out (names only, not in the output): ${dropped.join(', ')}\n`);
-  process.stdout.write(`\nWrote ${redacted.length} redacted alert(s) to ${outDir}\nRead every file before you pass it on. Don't pass on this terminal output: error messages in it are not redacted.\n`);
+  process.stdout.write(`\nWrote ${redacted.length} redacted alert(s) to ${outDir}\nRead every file before you pass it on. Don't pass on this terminal output: error messages in it can hold what Cortex answered.\n`);
 }
 
 main().catch((err: unknown) => {

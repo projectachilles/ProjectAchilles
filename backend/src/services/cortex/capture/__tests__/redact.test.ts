@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { droppedFieldNames, redactCortexCapture } from '../redact.js';
-import { transformCortexAlert } from '../../normalize.js';
+import { EVIDENCE_FILE_FIELDS, transformCortexAlert } from '../../normalize.js';
 
 const UUID = '11111111-2222-4333-8444-555555555555';
 const TASK = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
@@ -88,7 +88,7 @@ describe('redactCortexCapture', () => {
       category: 'Malware',
       detection_timestamp: 1798000000000,
       local_insert_ts: 1798000060000,
-      mitre_technique_id_and_name: ['T1059.001'],
+      mitre_technique_id_and_name: ['T1059.001 - [removed]'],
       actor_process_image_name: ['powershell.exe'],
       causality_actor_process_image_name: [STAGE],
       causality_actor_process_image_path: [`C:\\F0\\task-${TASK}-123456\\${STAGE}`],
@@ -159,5 +159,98 @@ describe('redactCortexCapture', () => {
 describe('droppedFieldNames', () => {
   it('names the fields left out, from alerts and events, without values', () => {
     expect(droppedFieldNames([{ host_name: 'a', hostname: 'jane', events: [{ new_field: 'x' }, null] }, null as never])).toEqual(['hostname', 'new_field']);
+  });
+});
+
+describe('known names inside paths and labels', () => {
+  const ENDPOINT = '9f8e7d6c-1111-4222-8333-444455556666';
+  /** The path as redacted at the top level and in an event, with `known` in the same alert; both must agree. */
+  const pathWith = (known: Record<string, unknown>, path: string) => {
+    const out = one({ ...known, action_file_path: path, events: [{ ...known, action_file_path: path }] });
+    expect((out.events as Record<string, unknown>[])[0].action_file_path).toBe(out.action_file_path);
+    return out.action_file_path;
+  };
+
+  it.each([
+    ['\\\\LIBRARY\\temp\\x.docx', '\\\\host-001\\temp\\file-001.docx'],
+    ['//LIBRARY/temp/x.docx', '//host-001/temp/file-001.docx'],
+    ['\\\\?\\UNC\\LIBRARY\\temp\\x.docx', '\\\\?\\UNC\\host-001\\temp\\file-001.docx'],
+    ['\\Device\\Mup\\LIBRARY\\temp\\x.docx', '\\Device\\Mup\\host-001\\temp\\file-001.docx'],
+    ['\\\\LIBRARY.corp.example\\temp\\x.docx', '\\\\host-001.example.test\\temp\\file-001.docx'],
+    ['\\\\LIBRARY', '\\\\host-001'],
+    ['file://LIBRARY/temp/x.docx', 'dir-001//host-001/temp/file-001.docx'],
+    ['\\\\?\\C:\\Windows\\cmd.exe', '\\\\?\\C:\\Windows\\cmd.exe'],
+    ['\\\\.\\C:\\Windows\\cmd.exe', '\\\\.\\C:\\Windows\\cmd.exe'],
+  ])('takes the server of %s for a host nobody named before', (path, expected) => {
+    expect(pathWith({}, path)).toBe(expected);
+  });
+
+  it('gives a server the stand-in of the host it is', () => {
+    expect(pathWith({ host_name: ['FIRST', 'LIBRARY.corp.example'] }, '\\\\LIBRARY\\temp\\x.docx')).toBe('\\\\host-002\\temp\\file-001.docx');
+  });
+
+  it('never takes a known endpoint id for a test file or a run folder', () => {
+    for (const known of [{ endpoint_id: ENDPOINT }, { endpoint_id: ENDPOINT.replaceAll('-', '') }]) {
+      for (const path of [`C:\\F0\\${ENDPOINT}`, `C:\\F0\\${ENDPOINT}.exe`, `C:\\F0\\${ENDPOINT}-t1059.exe`, `C:\\${ENDPOINT}\\a.txt`, `C:\\F0\\task-${ENDPOINT}-12\\a.txt`]) {
+        expect(pathWith(known, path)).not.toContain(ENDPOINT);
+      }
+    }
+  });
+
+  it('keeps a standard folder with the name of a user only where that folder belongs', () => {
+    const user = { user_name: 'temp' };
+    expect(pathWith(user, 'C:\\Windows\\Temp\\cmd.exe')).toBe('C:\\Windows\\Temp\\cmd.exe');
+    expect(pathWith(user, 'C:\\Users\\x\\AppData\\Local\\Temp\\cmd.exe')).toBe('C:\\Users\\user-002\\AppData\\Local\\Temp\\cmd.exe');
+    expect(pathWith(user, 'C:\\Users\\temp\\cmd.exe')).toBe('C:\\Users\\user-001\\cmd.exe');
+    expect(pathWith(user, 'C:\\\\Users\\\\temp\\\\cmd.exe')).toBe('C:\\\\Users\\\\user-001\\\\cmd.exe');
+    expect(pathWith(user, 'D:\\data\\temp\\cmd.exe')).toBe('D:\\dir-001\\user-001\\cmd.exe');
+    expect(pathWith({ host_name: 'LIBRARY' }, '/Library/cmd.exe')).toBe('/Library/cmd.exe');
+    expect(pathWith({ host_name: 'LIBRARY' }, 'C:\\Library\\cmd.exe')).toBe('C:\\host-001\\cmd.exe');
+    expect(pathWith({}, 'D:\\data\\temp\\cmd.exe')).toBe('D:\\dir-001\\temp\\cmd.exe');
+  });
+
+  // Every kind of identifier, among them words on the redactor's own lists, in every position of a path.
+  const IDENTIFIERS: [string, string][] = [
+    ['host_name', 'zorg-pc'], ['host_name', 'LIBRARY'], ['host_name', 'powershell'], ['host_name', 'achilles-agent'],
+    ['user_name', 'zed'], ['user_name', 'temp'], ['user_name', 'public'], ['user_name', 'curl'],
+    ['agent_device_domain', 'ZORG'], ['agent_device_domain', 'microsoft'], ['endpoint_id', ENDPOINT], ['endpoint_id', 'f0'],
+    ['host_ip', '10.20.30.40'], ['host_ip', 'fe80::1:2'], ['actor_primary_user_sid', 'S-1-5-21-1-2-3-1001'],
+  ];
+  const PATHS = [
+    'X', 'X.exe', 'X.docx', 'X\\a.txt', 'C:\\data\\X', 'C:\\data\\X.exe', 'C:\\data\\X\\a.txt', 'C:\\data\\X\\b\\a.txt',
+    'C:\\Users\\x\\X\\a.txt', 'C:\\\\data\\\\X\\\\a.txt', 'C:/data/X/a.txt', '/srv/X/a.txt', '/srv/X',
+    '\\\\X\\s\\a.txt', '\\\\X', '\\\\s\\X\\a.txt', '\\\\?\\UNC\\X\\s\\a.txt', '\\\\?\\C:\\data\\X\\a.txt', '\\Device\\Mup\\X\\s\\a.txt',
+    `C:\\data\\${UUID}-X.exe`, `C:\\data\\${UUID}-t1059-X.exe`, `C:\\data\\task-X-12\\a.txt`, 'C:\\data\\a.exe:X', 'C:\\data\\a.exe X',
+  ];
+  const PATH_NAMES = EVIDENCE_FILE_FIELDS.flatMap((f) => [f.name, f.path]);
+
+  it.each(IDENTIFIERS)('lets %s %s through in no path position', (field, id) => {
+    for (const path of PATHS) {
+      const planted = Object.fromEntries(PATH_NAMES.map((name) => [name, [path.replace('X', () => id)]]));
+      // The path comes before the alert that names the identifier.
+      const [first] = redactCortexCapture([{ ...planted, events: [planted] }, { events: [{ [field]: id }] }]);
+      expect(JSON.stringify(first).toLowerCase(), path).not.toContain(id.toLowerCase());
+    }
+  });
+
+  it('checks titles and labels for known names, but not source and action', () => {
+    const label = { name: 'Malware Analysis', category: 'Malware', action_pretty: 'Prevented (Blocked)', source: 'XDR Agent', action: 'BLOCKED' };
+    expect(one({ ...label, user_name: 'malware', host_name: 'BLOCKED', agent_device_domain: 'xdr' })).toMatchObject({
+      name: '[removed]', category: 'unknown-001', action_pretty: 'unknown-002', source: 'XDR Agent', action: 'BLOCKED',
+    });
+    expect(one({ ...label, host_name: 'MALWARE-ANALYSIS' })).toMatchObject({ name: '[removed]', category: 'Malware' });
+    expect(one({ ...label, host_name: 'pc.malware.example' }).category).toBe('unknown-001');
+  });
+});
+
+describe('techniques', () => {
+  it('keeps every id the normalizer reads, and the form it came in', () => {
+    const ids = (raw: string) => one({ mitre_technique_id_and_name: raw }).mitre_technique_id_and_name;
+    expect(ids(' T1059 - jane')).toBe('T1059 - [removed]');
+    expect(ids('t1059.001 - jane')).toBe('T1059.001 - [removed]');
+    expect(ids('T1059')).toBe('T1059');
+    expect(ids('T1059 (jane)')).toBe('T1059');
+    expect(ids('jane T1059')).toBe('[removed]');
+    expect(one({ mitre_tactic_id_and_name: 'TA0002 - Execution' }).mitre_tactic_id_and_name).toBe('TA0002 - [removed]');
   });
 });
