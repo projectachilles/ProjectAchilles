@@ -3,6 +3,7 @@
 // and verified with CLERK_JWT_KEY, so nothing goes over the network.
 import { createSign, generateKeyPairSync } from 'node:crypto';
 import express, { type RequestHandler } from 'express';
+import rateLimit from 'express-rate-limit';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -33,6 +34,8 @@ const loadMetadata = vi.fn(async () => ({ role: 'admin' }));
 
 function app(...between: RequestHandler[]) {
   const a = express();
+  // As in the server; far above what these tests send.
+  a.use(rateLimit({ windowMs: 60_000, max: 1000 }));
   a.use(mw.clerkAuth, hydrateClaimsFromClerk(loadMetadata), ...between);
   a.get('/who', mw.requireClerkAuth(), (req, res) => {
     res.json({
