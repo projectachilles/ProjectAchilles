@@ -2,7 +2,7 @@ import '@testing-library/jest-dom/vitest';
 import { beforeEach, vi } from 'vitest';
 
 // Mock Clerk globally for all frontend tests
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => ({
     isSignedIn: true,
     isLoaded: true,
@@ -18,8 +18,7 @@ vi.mock('@clerk/clerk-react', () => ({
     signOut: vi.fn(),
   }),
   ClerkProvider: ({ children }: { children: React.ReactNode }) => children,
-  SignedIn: ({ children }: { children: React.ReactNode }) => children,
-  SignedOut: () => null,
+  Show: ({ when, children }: { when: string; children: React.ReactNode }) => (when === 'signed-in' ? children : null),
   RedirectToSignIn: () => null,
 }));
 
@@ -27,7 +26,7 @@ vi.mock('@clerk/clerk-react', () => ({
 // (lib/auth/boot.ts). Tests run in Clerk mode. Both modules are imported in a
 // hook, not at the top of this file, so each test registers into the modules
 // its own code will read:
-// - the Clerk code binds to the test file's own vi.mock('@clerk/clerk-react')
+// - the Clerk code binds to the test file's own vi.mock('@clerk/react')
 //   when it has one (the hook runs after the file registered its mocks);
 // - after a vi.resetModules() the registry is a fresh module, and the hook
 //   imports that one.

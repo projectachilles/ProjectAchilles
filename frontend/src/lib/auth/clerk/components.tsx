@@ -2,12 +2,11 @@ import type { ReactNode } from 'react';
 import {
   ClerkProvider,
   RedirectToSignIn,
-  SignedIn,
-  SignedOut,
+  Show,
   SignIn,
   SignUp,
   UserProfile,
-} from '@clerk/clerk-react';
+} from '@clerk/react';
 
 const cardAppearance = {
   elements: {
@@ -30,10 +29,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 export function SignedInOnly({ children }: { children: ReactNode }) {
   return (
     <>
-      <SignedIn>{children}</SignedIn>
-      <SignedOut>
+      <Show when="signed-in">{children}</Show>
+      <Show when="signed-out">
         <RedirectToSignIn />
-      </SignedOut>
+      </Show>
     </>
   );
 }
@@ -45,7 +44,8 @@ export function SignInScreen() {
         routing="path"
         path="/sign-in"
         signUpUrl="/sign-up"
-        afterSignInUrl="/dashboard"
+        fallbackRedirectUrl="/dashboard"
+        signUpFallbackRedirectUrl="/dashboard"
         appearance={cardAppearance}
       />
     </div>
@@ -59,7 +59,8 @@ export function SignUpScreen() {
         routing="path"
         path="/sign-up"
         signInUrl="/sign-in"
-        afterSignUpUrl="/dashboard"
+        fallbackRedirectUrl="/dashboard"
+        signInFallbackRedirectUrl="/dashboard"
         appearance={cardAppearance}
       />
     </div>

@@ -5,7 +5,7 @@ const clerk = vi.hoisted(() => ({
   auth: { isLoaded: true as boolean, isSignedIn: true as boolean | undefined, userId: 'user_1' as string | null | undefined, getToken: vi.fn() },
   user: null as unknown, userLoaded: true as boolean, signOut: vi.fn(),
 }));
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useAuth: () => clerk.auth,
   useUser: () => ({ user: clerk.user, isLoaded: clerk.userLoaded, isSignedIn: clerk.user !== null }),
   useClerk: () => ({ signOut: clerk.signOut }),

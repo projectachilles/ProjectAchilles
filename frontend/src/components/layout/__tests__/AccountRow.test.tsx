@@ -11,7 +11,7 @@ type TestUser = {
 
 const clerk = vi.hoisted(() => ({ user: null as unknown, isLoaded: true }));
 
-vi.mock('@clerk/clerk-react', () => ({
+vi.mock('@clerk/react', () => ({
   useUser: () => ({ user: clerk.user, isLoaded: clerk.isLoaded, isSignedIn: clerk.user !== null }),
 }));
 

@@ -79,7 +79,7 @@ Key directories:
 - `components/shared/ui/` - Base UI primitives (Button, Card, Input)
 - `services/api/` - API client modules
 - `hooks/` - Custom hooks (`useAuthenticatedApi` attaches the headers `useAuthHeaders()` returns; with Clerk, the bearer JWT)
-- `lib/auth/` - The auth seam (Clerk or OIDC, chosen at start from `GET /api/auth/config`). Import from `@/lib/auth`; only `lib/auth/clerk/` may import `@clerk/clerk-react`
+- `lib/auth/` - The auth seam (Clerk or OIDC, chosen at start from `GET /api/auth/config`). Import from `@/lib/auth`; only `lib/auth/clerk/` may import `@clerk/react`
 - `store/` - Redux slices; use typed hooks `useAppDispatch`/`useAppSelector` (not raw `useDispatch`/`useSelector`)
 
 ### Backend (`backend/src/`)
