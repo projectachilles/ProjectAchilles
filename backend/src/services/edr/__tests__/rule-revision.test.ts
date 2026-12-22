@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import type { EnrichmentVendorTarget } from '../alert-enrichment.service.js';
 
 // A vendor's rule revision (EnrichmentVendorTarget.ruleRevision) lets its
 // stored results be re-judged once after its alert parsing changed, without
@@ -48,9 +49,11 @@ describe('EDR alert enrichment — rule revision', () => {
   const client = { search, msearch, bulk } as any;
   let docs: unknown[];
   let oldest: () => unknown;
+  /** Added to the oldest-alert answer (a partial one). */
+  let oldestAnswer: Record<string, unknown>;
 
-  const pass = (ruleRevision?: number) =>
-    new EdrAlertEnrichmentService(client, 'achilles-results-*', { alertIndex: 'achilles-crowdstrike', flagPrefix: 'crowdstrike', ruleRevision })
+  const pass = (ruleRevision?: number, target: Partial<EnrichmentVendorTarget> = {}) =>
+    new EdrAlertEnrichmentService(client, 'achilles-results-*', { alertIndex: 'achilles-crowdstrike', flagPrefix: 'crowdstrike', ruleRevision, ...target })
       .runEnrichmentPass({ batchSize: 200 });
   /** The searches that read the results index / the alert index. */
   const searchesOf = (index: string) => search.mock.calls.map((c) => c[0]).filter((s) => s.index === index);
@@ -73,8 +76,9 @@ describe('EDR alert enrichment — rule revision', () => {
     vi.resetAllMocks();
     docs = [];
     oldest = () => BEFORE;
+    oldestAnswer = {};
     search.mockImplementation(async (req: any) => (req.index === 'achilles-crowdstrike'
-      ? { hits: { hits: [] }, aggregations: { oldest: { value: oldest() } } }
+      ? { hits: { hits: [] }, aggregations: { oldest: { value: oldest() } }, ...oldestAnswer }
       : { hits: { hits: docs } }));
     bulk.mockResolvedValue({ items: [{ update: { result: 'updated' } }] });
   });
@@ -145,12 +149,117 @@ describe('EDR alert enrichment — rule revision', () => {
     expect(update()).toEqual({ crowdstrike_stage_detected: false, crowdstrike_stage_prevented: false, crowdstrike_rule_revision: 2 });
   });
 
-  it('an oldest alert created exactly at the result time covers it', async () => {
-    docs = [resultDoc(DETECTED)];
-    oldest = () => Date.parse(EVENT_TIME);
+  // The index covers a result from the start of the created_at window searched:
+  // a minute before the run start, or 5 minutes before the end if earlier.
+  it.each([
+    ['long run, exactly at the start', RUN_START, '2026-10-20T09:39:00Z', true],
+    ['long run, just after the start', RUN_START, '2026-10-20T09:39:01Z', false],
+    ['long run, oldest alert during the run', RUN_START, '2026-10-20T09:55:00Z', false],
+    ['short run, exactly at the start', '2026-10-20T09:59:00Z', '2026-10-20T09:55:00Z', true],
+    ['short run, just after the start', '2026-10-20T09:59:00Z', '2026-10-20T09:55:01Z', false],
+  ])('the oldest alert must be as old as the window searched: %s', async (_name, run_started_at, oldestAt, covered) => {
+    docs = [resultDoc(DETECTED, 999, { run_started_at })];
+    oldest = () => Date.parse(oldestAt);
     msearch.mockResolvedValueOnce({ responses: [none, none] });
     await pass(2);
-    expect(update()).toMatchObject({ crowdstrike_detected: false });
+    expect(update()).toEqual({
+      ...(covered && { crowdstrike_detected: false, crowdstrike_stage_detected: false, crowdstrike_stage_prevented: false, crowdstrike_prevented: false, crowdstrike_prevention_action: null }),
+      crowdstrike_rule_revision: 2,
+    });
+  });
+
+  it.each([
+    ['no run start', { run_started_at: undefined }, BEFORE, { crowdstrike_rule_revision: 2 }],
+    ['the oldest alert is too recent', {}, AFTER, { crowdstrike_rule_revision: 2 }],
+    ['the oldest alert is unknown', {}, null, undefined],
+  ])('keeps the prevention of a stage that could not be judged when a test-level alert has no action: %s', async (_name, routing, oldestAt, expected) => {
+    docs = [resultDoc(PREVENTED, 999, routing)];
+    oldest = () => oldestAt;
+    msearch.mockResolvedValueOnce({ responses: [hits(), none] });
+    await pass(2);
+    expect(update()).toEqual(expected);
+  });
+
+  it('keeps the stored action of such a stage when the test-level alert has another one', async () => {
+    docs = [resultDoc(PREVENTED)];
+    oldest = () => AFTER;
+    msearch.mockResolvedValueOnce({ responses: [hits('blocked'), none] });
+    await pass(2);
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+  });
+
+  describe.each([
+    ['a failed shard', { _shards: { total: 2, successful: 1, failed: 1 } }],
+    ['a timeout', { timed_out: true }],
+  ])('a partial answer (%s)', (_name, partial) => {
+    it.each([
+      ['stage', [hits(), { ...none, ...partial }]],
+      ['wide', [{ ...none, ...partial }, hits()]],
+    ])('holds the result back: %s sub-query', async (kind, responses) => {
+      docs = [resultDoc(PREVENTED)];
+      msearch.mockResolvedValueOnce({ responses });
+      const result = await pass(2);
+      expect(update()).toBeUndefined();
+      expect(result.errors).toEqual([expect.stringContaining(`/${kind}]: partial answer`)]);
+    });
+
+    it('leaves the oldest alert unknown', async () => {
+      docs = [resultDoc(PREVENTED)];
+      oldestAnswer = partial;
+      msearch.mockResolvedValueOnce({ responses: [none, none] });
+      const result = await pass(2);
+      expect(update()).toBeUndefined();
+      expect(result.errors).toEqual([expect.stringContaining('oldest alert: partial answer')]);
+    });
+
+    it('is read as before at revision 1', async () => {
+      docs = [resultDoc()];
+      msearch.mockResolvedValueOnce({ responses: [{ ...hits(), ...partial }, { ...none, ...partial }] });
+      const result = await pass(1);
+      expect(update()).toEqual({ crowdstrike_detected: true, crowdstrike_evidence_rule: 'file_verdict' });
+      expect(result.errors).toEqual([]);
+    });
+  });
+
+  it('zero hits remove nothing when the vendor\'s own builders do not search the whole run', async () => {
+    docs = [resultDoc(PREVENTED)];
+    msearch.mockResolvedValueOnce({ responses: [none, none] });
+    await pass(2, { evidenceQueries: { wide: buildDefenderEvidenceQuery, stage: buildStageDefenderEvidenceQuery } });
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+  });
+
+  it('with crediting by run, re-judges a result already under the run rule from its own run\'s evidence', async () => {
+    // Crediting by run reads the test off the file name, so the id must be a real uuid.
+    const uuid = '11111111-2222-4333-8444-555555555555';
+    docs = [resultDoc({ ...PREVENTED, test_uuid: `${uuid}::T1003`, crowdstrike_run_rule: 'run_own_evidence' })];
+    const item = (at: string) => ({
+      file: `${uuid}-t1003.exe`, path: 'c:\\f0', parent: null, parent_path: null, kind: 'process', verdict: 'malicious',
+      action: 'quarantined', started_at: at, added_at: at,
+    });
+    const alert = (at: string) => ({
+      hits: {
+        total: { value: 1 },
+        hits: [{ _id: 'alert-1', _source: { prevention_action: 'quarantined', evidence_filenames: [`${uuid}-t1003.exe`], evidence_items: [item(at)], f0rtika: { achilles_correlated: true } } }],
+      },
+    });
+    const ownRun = alert('2026-10-20T09:50:00Z');
+    const earlierRun = alert('2026-10-14T09:50:00Z');
+
+    msearch.mockResolvedValueOnce({ responses: [ownRun, ownRun] });
+    await pass(2, { runScopedEvidence: true });
+    expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
+
+    bulk.mockClear();
+    msearch.mockResolvedValueOnce({ responses: [earlierRun, earlierRun] });
+    await pass(2, { runScopedEvidence: true });
+    expect(update()).toEqual({
+      crowdstrike_detected: false,
+      crowdstrike_stage_detected: false,
+      crowdstrike_prevented: false,
+      crowdstrike_stage_prevented: false,
+      crowdstrike_prevention_action: null,
+      crowdstrike_rule_revision: 2,
+    });
   });
 
   it('finds an alert created 15 minutes before the end of a 20-minute run and resolved since', async () => {

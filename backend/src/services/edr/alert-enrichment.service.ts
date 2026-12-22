@@ -9,6 +9,7 @@ import {
   buildCrowdStrikeEvidenceQuery,
   buildStageCrowdStrikeEvidenceQuery,
   extractBundleUuid,
+  PRE_WINDOW_MS,
 } from './evidence-correlation.js';
 import type { EnrichmentPassOptions, EnrichmentPassResult } from '../../types/edr.js';
 import { isAchillesMitigated, ACHILLES_MITIGATION_FIELDS, ACHILLES_MITIGATED_QUERY } from '../shared/achillesMitigation.js';
@@ -169,7 +170,22 @@ export interface EvidenceQueryBuilders {
    * builders define none, so the other vendors keep today's queries.
    */
   alertTime?: (routingEventTime: string) => Record<string, unknown> | null;
+  /**
+   * Both builders take `created_from` and then find alerts created during the
+   * whole run. Not declared = no: a rule-revision re-check (ruleRevision) then
+   * removes nothing because a query found nothing.
+   */
+  takesCreatedFrom?: boolean;
 }
+
+const SHARED_EVIDENCE_QUERIES: EvidenceQueryBuilders = {
+  wide: buildCrowdStrikeEvidenceQuery,
+  stage: buildStageCrowdStrikeEvidenceQuery,
+  takesCreatedFrom: true,
+};
+
+/** Elasticsearch answered with only what the shards it reached in time had. */
+const isPartialAnswer = (res: any): boolean => (res?._shards?.failed ?? 0) > 0 || res?.timed_out === true;
 
 /**
  * Which vendor's alert index to read and which `f0rtika.<vendor>_*` flags to
@@ -217,10 +233,12 @@ export interface EnrichmentVendorTarget {
    * parsing change makes the stored flags doubtful: every result flagged under
    * another revision is then re-checked once, for this vendor only, and gets
    * `<vendor>_rule_revision`. Unlike the other one-time checks, "no alert
-   * matches" removes flags too, when the alert index still covers the result's
-   * time and the result has a usable run start; the re-check then looks for
-   * alerts created during the whole run, since a closed alert is found only by
-   * its creation time. At 1 nothing is read or written for it.
+   * matches" removes flags too, when the result has a usable run start and the
+   * alert index reaches back to the start of the time searched; the re-check
+   * then looks for alerts created during the whole run, since a closed alert
+   * is found only by its creation time. That needs query builders that declare
+   * `takesCreatedFrom`: the shared ones do, Defender's own don't, so there "no
+   * alert matches" removes nothing. At 1 nothing is read or written for it.
    *
    * Raise it only together with a full re-sync of the alerts: the re-check
    * trusts the index to be complete from its oldest alert on.
@@ -329,8 +347,8 @@ export class EdrAlertEnrichmentService {
         const spanForm = alertTimeClause !== null;
         const runStart = spanForm ? { run_started_at: routing.run_started_at } : {};
         // Rule-revision re-check: alerts created during the whole run.
-        const wholeRun = this.isRevisionRecheck(src) ? runWindow(routing.run_started_at, routing.event_time) : null;
-        const createdFrom = wholeRun ? { created_from: new Date(wholeRun.startMs).toISOString() } : {};
+        const searchedFrom = this.wholeRunSearchedFrom(hit);
+        const createdFrom = searchedFrom !== null ? { created_from: new Date(searchedFrom).toISOString() } : {};
         const wideQuery = this.evidenceQueries.wide({
           test_uuid: testUuid,
           routing_event_time: routing.event_time ?? '',
@@ -479,6 +497,12 @@ export class EdrAlertEnrichmentService {
           if (!resp) continue;
           if (resp.error) {
             result.errors.push(`msearch[${i}/${q.kind}]: ${JSON.stringify(resp.error).slice(0, 200)}`);
+            continue;
+          }
+          // Above revision 1 finding nothing can remove flags, so an answer
+          // from part of the index is no answer.
+          if (this.ruleRevision > 1 && isPartialAnswer(resp)) {
+            result.errors.push(`msearch[${i}/${q.kind}]: partial answer (failed shards or timeout)`);
             continue;
           }
           const total = typeof resp.hits?.total === 'number'
@@ -657,12 +681,12 @@ export class EdrAlertEnrichmentService {
             // another revision re-runs the same one-time checks once. In that
             // pass alone, a sub-query that found nothing also counts as "no
             // alert qualifies" (`noneLeft`), when the queries covered the
-            // whole run (`wholeRun`) and the alert index reaches back to the
-            // result's time; otherwise its alerts may be closed or aged out.
+            // whole run and the alert index reaches back to where they
+            // started (`searchedFrom`); otherwise its alerts may be closed or
+            // aged out.
             const revisionRecheck = this.isRevisionRecheck(existing);
-            const routing = u.hit._source?.routing ?? {};
-            const wholeRun = revisionRecheck ? runWindow(routing.run_started_at, routing.event_time) : null;
-            const noneLeft = wholeRun !== null && oldestAlertMs !== null && wholeRun.eventTimeMs >= oldestAlertMs;
+            const searchedFrom = this.wholeRunSearchedFrom(u.hit);
+            const noneLeft = searchedFrom !== null && oldestAlertMs !== null && oldestAlertMs <= searchedFrom;
             const stageJudgeable = u.stageQueried && (u.stageHitsAll > 0 || noneLeft);
             const wideJudgeable = u.wideQueried && (u.wideHitsAll > 0 || noneLeft);
             const recheckAll = runRecheck || revisionRecheck;
@@ -793,7 +817,11 @@ export class EdrAlertEnrichmentService {
                 const code = u.hit._source?.event?.ERROR as number | undefined;
                 const conclusive = code !== undefined && CONCLUSIVE_OUTCOME_CODES.has(code);
                 const sourceVisible = conclusive ? stageJudgeable && !u.stageUnjudged : wideJudgeable && !u.wideUnjudged;
-                if (wasPrevented && sourceVisible) {
+                // In a revision re-check, a stage still prevented because its
+                // own alerts could not be judged keeps the test-level flag and
+                // action: they may come from those alerts.
+                const heldByStage = revisionRecheck && (!stageJudgeable || u.stageUnjudged) && now(`${v}_stage_prevented`) === true;
+                if (wasPrevented && sourceVisible && !heldByStage) {
                   if (qualifying.length === 0) {
                     f0rtika[`${v}_prevented`] = false;
                     f0rtika[`${v}_prevention_action`] = null;
@@ -838,7 +866,7 @@ export class EdrAlertEnrichmentService {
               && existing[`${v}_rule_revision`] !== this.ruleRevision
               && u.answered === queued
               && (flagged(`${v}_detected`) || flagged(`${v}_stage_detected`))
-              && !(wholeRun !== null && oldestAlertMs === null && foundNothing)
+              && !(searchedFrom !== null && oldestAlertMs === null && foundNothing)
             ) {
               f0rtika[`${v}_rule_revision`] = this.ruleRevision;
             }
@@ -1135,7 +1163,8 @@ export class EdrAlertEnrichmentService {
 
   /**
    * When the oldest alert still in the vendor's index was created; null when
-   * the index holds none or the read failed (reported in `errors`).
+   * the index holds none, or the read failed or was partial (reported in
+   * `errors`).
    */
   private async oldestAlertMs(errors: string[]): Promise<number | null> {
     try {
@@ -1145,6 +1174,7 @@ export class EdrAlertEnrichmentService {
         query: { term: { doc_type: 'alert' } },
         aggs: { oldest: { min: { field: 'created_at' } } },
       });
+      if (isPartialAnswer(response)) throw new Error('partial answer (failed shards or timeout)');
       const value = (response.aggregations as any)?.oldest?.value;
       return typeof value === 'number' ? value : null;
     } catch (err) {
@@ -1165,12 +1195,24 @@ export class EdrAlertEnrichmentService {
       && (f0rtika[`${v}_detected`] === true || f0rtika[`${v}_stage_detected`] === true);
   }
 
+  /**
+   * Where the created_at window of the result's alert queries starts when they
+   * cover its whole run: only in a revision re-check, with builders that widen
+   * and a usable run start. null otherwise.
+   */
+  private wholeRunSearchedFrom(hit: any): number | null {
+    if (!this.evidenceQueries.takesCreatedFrom || !this.isRevisionRecheck(hit._source?.f0rtika ?? {})) return null;
+    const routing = hit._source?.routing ?? {};
+    const run = runWindow(routing.run_started_at, routing.event_time);
+    return run && Math.min(run.startMs, run.eventTimeMs - PRE_WINDOW_MS);
+  }
+
   private get recheckHours(): number {
     return this.target.recheckUnpreventedHours ?? DEFAULT_RECHECK_UNPREVENTED_HOURS;
   }
 
   private get evidenceQueries(): EvidenceQueryBuilders {
-    return this.target.evidenceQueries ?? { wide: buildCrowdStrikeEvidenceQuery, stage: buildStageCrowdStrikeEvidenceQuery };
+    return this.target.evidenceQueries ?? SHARED_EVIDENCE_QUERIES;
   }
 
   private errMsg(err: unknown): string {
