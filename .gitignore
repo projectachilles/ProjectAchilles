@@ -48,7 +48,8 @@ npm-debug.log*
 .vite/
 
 # Claude Code
-.claude/
+**/.claude/*
+!/.claude/rules/
 .superpowers/
 docs/superpowers/
 
