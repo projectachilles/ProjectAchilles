@@ -426,7 +426,7 @@ The answer is the proposal as above, with `review` filled in. A second judgment 
 
 ## Confirmed overrides \{#confirmed-overrides}
 
-A person's confirmation of a proposal, with a written reason. See [Confirming a proposal](../user-guide/integrations/run-readings#confirming-a-proposal).
+A person's confirmation of a proposal, or a [change by hand](#changes-by-hand), with a written reason. See [Confirming a proposal](../user-guide/integrations/run-readings#confirming-a-proposal) and [Changing a verdict by hand](../user-guide/analytics/changing-a-verdict). Both are the same kind of record, told apart by `source`, and listed, read and revoked through the routes below.
 
 - Reading needs `analytics:proposals:read`. Confirming and revoking need `analytics:proposals:confirm` (administrator and operator) **and a signed-in user's session**: a caller without the permission (a `read`-scope API key, for one) gets `403 Insufficient permissions`, and an API key, a CLI token or a break-glass session that holds it gets `403 This action requires a signed-in user session`.
 - Every route is limited to the caller's organization. Another organization's override is a `404`. A caller with no organization sees the install's (`403` on every route with `REQUIRE_ORG_ISOLATION=true`).
@@ -434,12 +434,13 @@ A person's confirmation of a proposal, with a written reason. See [Confirming a 
 
 ### What the summary and the detail add
 
-`GET /proposals/summary` adds two keys, each only when it says something:
+`GET /proposals/summary` adds three keys, each only when it says something:
 
 | Field | Meaning |
 |-------|---------|
-| `confirming` | `true` while this release lets a person confirm. Absent otherwise. |
-| `overrides` | The number of overrides on record for the caller's organization, revoked ones included. Absent when there are none. |
+| `confirming` | `true` while this install lets a person confirm a proposal (`RUN_READINGS_CONFIRM=true`). Absent otherwise. |
+| `counted` | `true` while the install's rules read overrides: confirming or changing a verdict by hand is switched on. Absent otherwise; an override on record then changes no verdict and no score. |
+| `overrides` | The number of overrides on record for the caller's organization, from readings and by hand, revoked ones included. Absent when there are none. |
 
 While confirming is available, `GET /proposals/:id` adds `confirm` beside `data`:
 
@@ -468,7 +469,7 @@ POST /api/integrations/run-readings/proposals/:id/confirm
 | `403` | Missing permission, or not a signed-in session. |
 | `400` | The reason is missing, too short or too long. |
 
-### List
+### List \{#list-overrides}
 
 ```
 GET /api/integrations/run-readings/overrides?state=active&limit=25&offset=0
@@ -486,6 +487,7 @@ GET /api/integrations/run-readings/overrides?state=active&limit=25&offset=0
   "data": [
     {
       "id": 4,
+      "source": "reading",
       "task_id": "6f0c2f0e-7d57-4b61-9a54-0d2f6a8c1e11",
       "test": "Encrypted tunnel C2",
       "host": "WS-014",
@@ -507,9 +509,10 @@ GET /api/integrations/run-readings/overrides?state=active&limit=25&offset=0
 
 | Field | Meaning |
 |-------|---------|
+| `source` | `reading` (a person confirmed a reading's proposal) or `manual` (a person changed the verdict by hand). |
 | `kind` | `stopped_by_control`, `alert_detected` or `weaker` (a lowering). |
 | `stage` | The stage the override is about; `0` for the run as a whole. |
-| `from`, `to` | The verdict by rule when the reading was made, and the confirmed one. |
+| `from`, `to` | The verdict by rule when the reading was made (for a change by hand, when the person made it), and the confirmed one. |
 | `confirmed.by`, `revoked.by` | The person's name, else their email address; an empty string when neither could be looked up. Never a user id. |
 | `revoked` | `null`, or `{ "by", "at", "reason" }`. |
 | `effect` | `in_effect` (written on the run's results), `pending` (confirmed, not written yet), `stale` (the run's result or the EDR evidence on it changed: on record only), `removing` (revoked, not taken off yet), `removed`, `none`. It is as of the last write or check, so it can lag by up to 6 hours. |
@@ -520,7 +523,7 @@ GET /api/integrations/run-readings/overrides?state=active&limit=25&offset=0
 GET /api/integrations/run-readings/overrides/:id
 ```
 
-The list's fields plus `snapshot`: what the person was shown when they confirmed (`read_at`, `model`, `rule_reason`, `stages` with exit codes, the `proposal` with the model's reason, the `explanation`, and the cited `evidence` items with real names). `snapshot` is `null` when the stored copy cannot be read. It is bounded: at most 40 cited items, the explanation and each item's text cut at 8,000 characters, the two reasons and each item's title at 2,000.
+The list's fields plus `snapshot`: what the person was shown. For a confirmed proposal (`read_at`, `model`, `rule_reason`, `stages` with exit codes, the `proposal` with the model's reason, the `explanation`, and the cited `evidence` items with real names). `snapshot` is `null` when the stored copy cannot be read. It is bounded: at most 40 cited items, the explanation and each item's text cut at 8,000 characters, the two reasons and each item's title at 2,000. For a change by hand, `{ "source": "manual", "rule_reason", "stages", "evidence" }`: the rules' reason, each stage's `number`, `control_id`, `exit_code` and `report`, and what the EDRs had reported on each result document (see `evidence` below).
 
 ### Revoke
 
@@ -536,7 +539,7 @@ Answers `200` with the override. `409 This override was already revoked` for a s
 
 ### Fields on other endpoints
 
-A confirmation in effect is written on the run's result documents, and other endpoints say so. **All of these are absent while confirming is not available.** While it is available they are absent on a result no confirmation decides, except the two run-level fields noted in the table.
+An override in effect is written on the run's result documents, and other endpoints say so. **All of these are absent while the install's rules read no override** (neither `RUN_READINGS_CONFIRM` nor `MANUAL_VERDICT_OVERRIDES` is `true`). While it is available they are absent on a result no confirmation decides, except the two run-level fields noted in the table.
 
 | Endpoint | Field | Meaning |
 |----------|-------|---------|
@@ -547,6 +550,89 @@ A confirmation in effect is written on the run's result documents, and other end
 | `GET /api/agent/admin/tasks/:id/verdict` | `confirmed` | The same four values, when the verdict rests on a confirmation. |
 | `GET /api/analytics/executions/paginated` | `confirmed_detected`, `confirmed_stage_detected`, `confirmed_prevented`, `confirmed_stage_prevented`, `confirmed_not_prevented`, `confirmed_not_detected` on a row; `confirmedDetected`, `confirmedPrevented`, `confirmedNotDetected`, `confirmedNotPrevented` on a run | The row fields are present only where true, and so are `confirmedNotDetected` and `confirmedNotPrevented`. `confirmedDetected` and `confirmedPrevented` are on every run, `true` or `false`, like the EDRs' own `<vendor>Detected` and `<vendor>Prevented`. |
 
+## Changes by hand \{#changes-by-hand}
+
+A person changes a run's verdict without a reading, on an install with `MANUAL_VERDICT_OVERRIDES=true`. See [Changing a verdict by hand](../user-guide/analytics/changing-a-verdict). `GET /api/capabilities` answers `"manualOverrides": true` there. The routes are on the task, beside its verdict, and limited to the caller's organization like the task routes (another organization's task is a `404`).
+
+### The run's override
+
+```
+GET /api/agent/admin/tasks/:id/override
+```
+
+Needs `endpoints:tasks:read` and `analytics:proposals:read`. Answers whatever is switched off:
+
+```json
+{ "success": true, "data": { "id": 7, "source": "manual", "...": "the list's fields" }, "counted": true }
+```
+
+`data` is the override that was not revoked on the run, from a reading or by hand (the [list's fields](#list-overrides)), or `null`. `counted` is whether the install's rules read overrides at all.
+
+### What can be changed
+
+```
+GET /api/agent/admin/tasks/:id/override-options
+```
+
+Needs `endpoints:tasks:read`, `analytics:dashboards:read` and `analytics:verdicts:override` (administrator and operator).
+
+```json
+{
+  "success": true,
+  "data": {
+    "from": "detected",
+    "reason": "Stage 2 did not complete. Defender raised an alert naming the run.",
+    "stages": [
+      { "number": 1, "control_id": "S1", "exit_code": 101, "report": "ran" },
+      { "number": 2, "control_id": "S2", "exit_code": 999, "report": "did_not_complete" }
+    ],
+    "targets": [
+      { "to": "prevented", "kind": "stopped_by_control", "stage": 2 },
+      { "to": "unprotected", "kind": "weaker", "stage": 0 }
+    ],
+    "evidence": {
+      "6f0c2f0e-7d57-4b61-9a54-0d2f6a8c1e11::S1": ["defender_detected"],
+      "6f0c2f0e-7d57-4b61-9a54-0d2f6a8c1e11::S2": ["defender_detected", "defender_stage_detected"]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `from`, `reason` | The verdict the rules give the run now, and their reason. |
+| `targets` | The changes the rules allow now, each checked on the run's result documents with the change applied. `stage` is the stage marked stopped, `0` for the run as a whole and for every other kind. Empty when none is possible, with `why` saying why. |
+| `evidence` | What the EDRs report on each result document now, by document id: each vendor flag that is set (`<vendor>_detected`, `<vendor>_stage_prevented`, …) and each prevention action (`<vendor>_prevention_action=<value>`). Sent back with the change. |
+
+`409` while changing by hand is off (`Changing a verdict by hand is not switched on for this install`), when the run already has an override that was not revoked, when it is not a finished attack test (a cyber-hygiene result has no verdict to change), or when the analytics store cannot be read.
+
+### Change the verdict
+
+```
+POST /api/agent/admin/tasks/:id/override
+```
+
+```json
+{
+  "from": "detected",
+  "to": "prevented",
+  "stage": 2,
+  "evidence": { "6f0c2f0e-7d57-4b61-9a54-0d2f6a8c1e11::S1": ["defender_detected"], "...": "as the options gave it" },
+  "reason": "The indicator is set to block and the device timeline shows the connection refused."
+}
+```
+
+The same permissions as the options, and a signed-in user's session (an API key, a CLI token or a break-glass session gets `403 This action requires a signed-in user session`). `from` and `evidence` are what the options answered; `to` and `stage` one of its `targets`. `reason` is at most 1,000 characters, and at least 10 once control and invisible characters are left out. Everything is decided again under one write lock, on the run as it is: the change is never turned into another. Answers `201` with the override (the [detail's](#one-override) shape, `source: "manual"`).
+
+| Status | When |
+|--------|------|
+| `409` | Changing by hand is off, the run reads otherwise than `from` (`The run reads differently now than when you opened it. Open it again.`), an EDR reported something not in `evidence` (`The EDRs reported something new on this run since you opened it. Open it again to see it.`), the change is not one of the run's targets, the run already has an override that was not revoked, or the analytics store cannot be read. |
+| `404` | No such task in the caller's organization. |
+| `403` | Missing permission, or not a signed-in session. |
+| `400` | The body does not validate (a reason too short or too long, a verdict that does not exist). |
+
+Revoking is the override's own route, [`POST /overrides/:id/revoke`](#revoke), with `analytics:proposals:confirm`.
+
 ## Environment variables
 
-`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH`, `RUN_READINGS_DAILY_LIMIT` and `RUN_READINGS_REVIEW` configure readings without the console. `RUN_READINGS_CONFIRM=true` lets a person confirm a proposal on this install; it is read whether or not the others are set, and nothing else turns it on. They come before anything saved through `POST /`. See [Environment Variables](../deployment/environment-variables#run-readings).
+`RUN_READINGS_API_KEY`, `RUN_READINGS_ENABLED`, `RUN_READINGS_MODEL`, `RUN_READINGS_BATCH`, `RUN_READINGS_DAILY_LIMIT` and `RUN_READINGS_REVIEW` configure readings without the console. `RUN_READINGS_CONFIRM=true` lets a person confirm a proposal on this install; it is read whether or not the others are set, and nothing else turns it on. They come before anything saved through `POST /`. `MANUAL_VERDICT_OVERRIDES=true` lets a person change a verdict by hand; it does not need any of the others. See [Environment Variables](../deployment/environment-variables#run-readings).

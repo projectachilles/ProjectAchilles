@@ -354,7 +354,9 @@ Confirming is switched on for one install at a time, by whoever runs its backend
    The value must be exactly `true`. Any other value (`1`, `yes`, `TRUE`) leaves confirming off.
 3. **Check it**: signed in as an administrator or operator, open **Analytics → Proposals** and a proposal that passed the check. Its detail now has a reason box and a **Confirm** button. Through the API, `GET /api/integrations/run-readings/proposals/summary` answers `"confirming": true`.
 
-**To switch it off**, remove the variable (on Fly.io, `flyctl secrets unset RUN_READINGS_CONFIRM -a <backend app>`) and restart the same way. Every override then stops counting: verdicts and the Defense Score go back to the rules alone. The overrides stay on record, listed under **Confirmed overrides**, and can still be revoked. Setting the variable again makes the ones still in effect count again.
+**To switch it off**, remove the variable (on Fly.io, `flyctl secrets unset RUN_READINGS_CONFIRM -a <backend app>`) and restart the same way. Every override then stops counting: verdicts and the Defense Score go back to the rules alone. The overrides stay on record, listed under **Overrides**, and can still be revoked. Setting the variable again makes the ones still in effect count again. With `MANUAL_VERDICT_OVERRIDES=true` set, the rules still read every override, these included.
+
+A person can also change a run's verdict without a reading, on installs that switch that on: see [Changing a verdict by hand](../analytics/changing-a-verdict). It uses the same overrides, marks and revocation as a confirmation, and the overrides list shows both.
 
 A judgment records what you made of a proposal and changes nothing. A **confirmation** is a separate step: a person agrees with a proposal that passed the check, and the run then reads as the proposed verdict. It is the only way a reading can change a verdict. It always takes a person, a signed-in session and a written reason.
 
@@ -418,8 +420,8 @@ A verdict that rests on a confirmation says so wherever it is worded:
 | Where | What you see |
 |-------|--------------|
 | Executions list, run detail, stage detail | **confirmed by a person** after the outcome. The CSV export's Result cell carries the same words. |
-| Tasks detail panel, campaign cell detail | The verdict line and the reason say a person confirmed it from the run's reading. |
-| Defense Score tile | In Analytics, a row **Confirmed by a person** with the number of runs. On the Dashboard, *· 3 confirmed by a person* in the tile's caption. Hovering either explains it: *3 runs in this period read as they do because a person confirmed a reading's proposal*. |
+| Tasks detail panel, Analytics run detail, campaign cell detail | The verdict line and the reason say a person confirmed it, and under the verdict who did, when and why, with **Revoke**. |
+| Defense Score tile | In Analytics, a row **Confirmed by a person** with the number of runs. On the Dashboard, *· 3 confirmed by a person* in the tile's caption. Hovering either explains it: *3 runs in this period read as they do because a person confirmed them*. |
 | Coverage matrix | A dot in the corner of the cell, explained in the legend. |
 | Campaign run page | A `†` after the state, on screen and in print, with a line under the totals. |
 | Execution report | The stages a confirmation changed are named in words under the run (*S3 confirmed by a person*), and the summary and Method pages carry the count. |
@@ -462,7 +464,7 @@ Each override shows one of these:
 
 ### Revoking
 
-Open the override in the **Confirmed overrides** list on the Proposals tab, write a reason (10 to 1,000 characters), and press **Revoke the override**. The run reads as the rules give it again, and the score can change with it. The record stays, with both names and both reasons. The same run can be confirmed again later.
+Open the override in the **Overrides** list on the Proposals tab (or under the run's verdict), write a reason (10 to 1,000 characters), and press **Revoke the override**. The run reads as the rules give it again, and the score can change with it. The record stays, with both names and both reasons. The same run can be confirmed again later.
 
 Revoking needs the same permission and a signed-in session. It works whatever is switched off: the list of overrides stays available when proposals are hidden, so an override can always be found and revoked.
 

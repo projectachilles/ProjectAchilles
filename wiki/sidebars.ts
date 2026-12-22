@@ -91,6 +91,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/analytics/execution-report',
             'user-guide/analytics/multi-index',
             'user-guide/analytics/risk-acceptance',
+            'user-guide/analytics/changing-a-verdict',
             'user-guide/analytics/microsoft-defender',
             'user-guide/analytics/crowdstrike',
             'user-guide/analytics/sentinelone',
