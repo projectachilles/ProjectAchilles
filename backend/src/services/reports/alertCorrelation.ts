@@ -30,6 +30,7 @@ import { DEFENDER_INDEX } from '../defender/index-management.js';
 import { CROWDSTRIKE_INDEX } from '../crowdstrike/index-management.js';
 import { SENTINELONE_INDEX } from '../sentinelone/index-management.js';
 import { SOPHOS_INDEX } from '../sophos/index-management.js';
+import { CORTEX_INDEX } from '../cortex/index-management.js';
 import type { EdrVendorKey } from '../outcomes/vendors.js';
 import { leftOutOfRun, projectAlertHit } from '../alerts/alertHit.js';
 import { EVIDENCE_ITEMS_FIELD, foundBySpanOnly, runWindow } from '../edr/runEvidence.js';
@@ -95,12 +96,21 @@ export const SOPHOS_ADAPTER: VendorAdapter = {
   buildTimeWindowQuery: crowdstrikeTimeWindow,
 };
 
+/** Cortex docs share the CrowdStrike evidence shape and correlation rules. */
+export const CORTEX_ADAPTER: VendorAdapter = {
+  vendor: 'cortex',
+  index: CORTEX_INDEX,
+  buildEvidenceQuery: buildCrowdStrikeEvidenceQuery,
+  buildTimeWindowQuery: crowdstrikeTimeWindow,
+};
+
 /** Every registry vendor's adapter; a vendor missing here is a compile error. */
 export const VENDOR_ADAPTERS: Record<EdrVendorKey, VendorAdapter> = {
   defender: DEFENDER_ADAPTER,
   crowdstrike: CROWDSTRIKE_ADAPTER,
   sentinelone: SENTINELONE_ADAPTER,
   sophos: SOPHOS_ADAPTER,
+  cortex: CORTEX_ADAPTER,
 };
 
 export interface CorrelationRun {

@@ -16,6 +16,7 @@ import {
   SENTINELONE_INDEX, SENTINELONE_POSTURE_INDEX, ensureSentinelOneIndex, ensureSentinelOnePostureIndex,
 } from '../sentinelone/index-management.js';
 import { SOPHOS_INDEX, ensureSophosIndex } from '../sophos/index-management.js';
+import { CORTEX_INDEX, ensureCortexIndex } from '../cortex/index-management.js';
 import type { EdrVendorKey } from '../outcomes/vendors.js';
 import { configuredVendorKeys } from './vendor-settings.js';
 
@@ -52,6 +53,7 @@ const VENDOR_ES: Record<EdrVendorKey, VendorEs> = {
     },
   },
   sophos: { indices: [SOPHOS_INDEX], ensure: ensureSophosIndex },
+  cortex: { indices: [CORTEX_INDEX], ensure: ensureCortexIndex },
 };
 
 const VENDOR_PRIVILEGES = ['read', 'write', 'view_index_metadata', 'create_index', 'manage'];

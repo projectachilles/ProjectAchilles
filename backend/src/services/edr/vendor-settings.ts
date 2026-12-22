@@ -54,6 +54,18 @@ export const VENDOR_SETTINGS: Record<EdrVendorKey, VendorSettingsAdapter> = {
     launchBlockEvidence: true,
     agentKillEvidence: true,
   },
+  cortex: {
+    isConfigured: (s) => s.isCortexConfigured(),
+    autoResolveMode: (s) => s.getCortexAutoResolveMode(),
+    // Cortex can name the orchestrator (causality_actor) on an alert about
+    // something it started, which would read as a block of the orchestrator.
+    // Turn on once a real launch block has been captured from a tenant.
+    launchBlockEvidence: false,
+    // The kill rule ignores file names, and a run it rewrote as Protected
+    // stays that way. Turn on once a real alert for an agent Cortex killed
+    // mid-test has been captured from a tenant.
+    agentKillEvidence: false,
+  },
 };
 
 /** EDR integrations configured right now, in registry order. Deployment-wide settings. */

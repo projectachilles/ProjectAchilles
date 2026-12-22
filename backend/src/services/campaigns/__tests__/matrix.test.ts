@@ -30,6 +30,7 @@ vi.mock('../../integrations/settings.js', () => ({
     isCrowdStrikeConfigured() { return false; }
     isSentinelOneConfigured() { return s1Configured.value; }
     isSophosConfigured() { return false; }
+    isCortexConfigured() { return false; }
   },
 }));
 const { mockCurrentFingerprintMap } = vi.hoisted(() => ({

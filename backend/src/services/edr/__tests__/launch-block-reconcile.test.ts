@@ -41,6 +41,7 @@ vi.mock('../../integrations/settings.js', () => ({
     isCrowdStrikeConfigured = () => edrConfigured.crowdstrike;
     isSentinelOneConfigured = () => edrConfigured.sentinelone;
     isSophosConfigured = () => edrConfigured.sophos;
+    isCortexConfigured = () => false;
   },
 }));
 

@@ -51,6 +51,14 @@ export const EDR_VENDORS = [
     abbrev: 'SX',
     reportName: 'Sophos',
   },
+  {
+    key: 'cortex',
+    name: 'Cortex XDR',
+    label: 'Palo Alto Cortex XDR',
+    productName: 'Palo Alto Networks Cortex XDR',
+    abbrev: 'CX',
+    reportName: 'Cortex XDR',
+  },
 ] as const satisfies readonly EdrVendor[];
 
 export type EdrVendorKey = (typeof EDR_VENDORS)[number]['key'];
@@ -62,7 +70,7 @@ export const EDR_VENDOR_KEYS: readonly EdrVendorKey[] = EDR_VENDORS.map((v) => v
  * registry order: CrowdStrike's disposition is the most specific, Defender's
  * remediation status the least.
  */
-export const PREVENTION_ACTION_PRECEDENCE: readonly EdrVendorKey[] = ['crowdstrike', 'sentinelone', 'sophos', 'defender'];
+export const PREVENTION_ACTION_PRECEDENCE: readonly EdrVendorKey[] = ['crowdstrike', 'sentinelone', 'sophos', 'cortex', 'defender'];
 
 export function edrVendor(key: EdrVendorKey): EdrVendor {
   const vendor = EDR_VENDORS.find((v) => v.key === key);

@@ -5,6 +5,7 @@ import type { RunReadingsSettings } from '../services/readings/config.js';
 import type { CrowdStrikeRegion, CrowdStrikeZtaStatus } from './crowdstrike.js';
 import type { SentinelOneIntegrationSettings, SentinelOneSyncState } from './sentinelone.js';
 import type { SophosIntegrationSettings, SophosSyncState, SophosDiscovery } from './sophos.js';
+import type { CortexIntegrationSettings, CortexSyncState } from './cortex.js';
 export type { AutoResolveMode };
 export type { CrowdStrikeRegion };
 
@@ -165,6 +166,7 @@ export interface OrgIntegrationSettings {
   crowdstrike?: CrowdStrikeIntegrationSettings;
   sentinelone?: SentinelOneIntegrationSettings;
   sophos?: SophosIntegrationSettings;
+  cortex?: CortexIntegrationSettings;
   alerts?: AlertSettings;
   pre_execution_notices?: PreExecutionNoticeSettings;
 }
@@ -209,6 +211,9 @@ export interface IntegrationsSettings {
   sophos?: SophosIntegrationSettings;
   /** Sophos checkpoints, toggles and discovered tenant info when the credentials come from env vars. */
   sophos_sync?: SophosSyncState & Partial<SophosDiscovery>;
+  cortex?: CortexIntegrationSettings;
+  /** Cortex XDR sync state when the credentials come from env vars. */
+  cortex_sync?: CortexSyncState;
   alerts?: AlertSettings;
   pre_execution_notices?: PreExecutionNoticeSettings;
   /** Run readings: the model provider's key and switches. Deployment-wide, never per org. */

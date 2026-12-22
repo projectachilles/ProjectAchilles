@@ -44,6 +44,20 @@ import {
   SOPHOS_AUTO_RESOLVE_MODES,
   SOPHOS_DEFAULT_AUTO_RESOLVE_MODE,
 } from '../sophos/defaults.js';
+import type {
+  CortexCredentials,
+  CortexIntegrationSettings,
+  CortexPermissionMode,
+  CortexSettingsMasked,
+  CortexSyncState,
+} from '../../types/cortex.js';
+import { normalizeCortexApiUrl } from '../cortex/cortex-client.js';
+import {
+  CORTEX_AUTO_RESOLVE_MODES,
+  CORTEX_DEFAULT_AUTO_RESOLVE_MODE,
+  CORTEX_DEFAULT_BACKFILL_DAYS,
+  CORTEX_DEFAULT_POLL_INTERVAL_MINUTES,
+} from '../cortex/defaults.js';
 import { EDR_VENDOR_KEYS } from '../outcomes/vendors.js';
 import {
   S1_DEFAULT_POLL_INTERVAL_MINUTES,
@@ -68,6 +82,20 @@ const DEPLOYMENT_WIDE_S1 = 'SentinelOne is configured for the whole deployment, 
 
 /** An org caller asked to change the deployment-wide (legacy) Sophos settings. */
 const DEPLOYMENT_WIDE_SOPHOS = 'Sophos is configured for the whole deployment, not for this organization. Change or disconnect it from an account without an active organization.';
+
+/** An org caller asked to change the deployment-wide (legacy) Cortex XDR settings. */
+const DEPLOYMENT_WIDE_CORTEX = 'Cortex XDR is configured for the whole deployment, not for this organization. Change or disconnect it from an account without an active organization.';
+/** Shared by the settings service and the route so the message never drifts. */
+export const CORTEX_KEY_FOR_NEW_TENANT = 'Enter the API key for the new API URL or key ID (the saved key is only used with the saved URL and key ID)';
+
+/** What the Cortex sync learned from the tenant; dropped when the tenant changes. */
+const CORTEX_CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api'] as const;
+const CORTEX_SYNC_STATE_KEYS = [...CORTEX_CHECKPOINT_KEYS, 'auto_resolve_mode'] as const;
+
+/** The named keys of a Cortex sync state that have a value. */
+function pickCortexState(from: CortexSyncState, keys: ReadonlyArray<keyof CortexSyncState>): CortexSyncState {
+  return Object.fromEntries(keys.filter((k) => from[k] !== undefined).map((k) => [k, from[k]]));
+}
 
 /** Persisted Defender sync state (defender section, or `defender_sync` for env-var credentials). */
 type DefenderSyncTimestamps = Pick<DefenderIntegrationSettings, 'last_alert_sync' | 'last_score_sync' | 'sync_version' | 'evidence_items_version'>;
@@ -313,6 +341,14 @@ export class IntegrationsSettingsService {
       };
       decryptSophos(settings.sophos);
 
+      // Same for Cortex XDR (api_key only; the URL and key ID are identifiers, stored in clear).
+      const decryptCortex = (cx: CortexIntegrationSettings | undefined) => {
+        if (cx?.api_key?.startsWith('enc:')) {
+          cx.api_key = this.decrypt(cx.api_key.slice(4));
+        }
+      };
+      decryptCortex(settings.cortex);
+
       // Run readings: the provider key only. Deployment-wide, so no org copy.
       if (settings.run_readings?.api_key?.startsWith('enc:')) {
         settings.run_readings.api_key = this.decrypt(settings.run_readings.api_key.slice(4));
@@ -325,6 +361,7 @@ export class IntegrationsSettingsService {
         decryptCrowdStrike(org.crowdstrike);
         decryptSentinelOne(org.sentinelone);
         decryptSophos(org.sophos);
+        decryptCortex(org.cortex);
         // Org alert sections are written encrypted by saveAlertSettings; without
         // this, org-scoped SMTP/Slack would be used with ciphertext credentials
         // and re-encrypted on the next partial save.
@@ -1655,6 +1692,222 @@ export class IntegrationsSettingsService {
       delete section.sync_gap;
     }
     this.ensureSettingsDir();
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Palo Alto Cortex XDR
+  // ---------------------------------------------------------------------------
+
+  private getEnvCortexSettings(): CortexIntegrationSettings | null {
+    const apiUrl = process.env.CORTEX_API_URL;
+    const keyId = process.env.CORTEX_API_KEY_ID;
+    const apiKey = process.env.CORTEX_API_KEY;
+    if (!apiUrl || !keyId || !apiKey) return null;
+    let normalized: string;
+    try {
+      normalized = normalizeCortexApiUrl(apiUrl);
+    } catch (err) {
+      console.warn(`[integrations] Ignoring invalid CORTEX_API_URL: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
+    return {
+      api_url: normalized,
+      api_key_id: keyId,
+      api_key: apiKey,
+      key_type: process.env.CORTEX_API_KEY_TYPE === 'standard' ? 'standard' : 'advanced',
+      permission_mode: process.env.CORTEX_PERMISSION_MODE === 'response' ? 'response' : 'read_only',
+      configured: true,
+      label: process.env.CORTEX_LABEL || undefined,
+    };
+  }
+
+  /** Check if Cortex XDR credentials are provided via environment variables. */
+  isEnvCortexConfigured(): boolean {
+    return this.getEnvCortexSettings() !== null;
+  }
+
+  /** Returns decrypted Cortex XDR settings. Org-specific > legacy file > env vars. */
+  getCortexSettings(): CortexIntegrationSettings | null {
+    const fileSettings = this.getFileSettings();
+
+    const orgSection = this.getOrgSection(fileSettings);
+    if (orgSection?.cortex?.configured) return orgSection.cortex;
+    if (fileSettings?.cortex?.configured) return fileSettings.cortex;
+
+    // Env-var credentials keep their non-secret state in the standalone key.
+    const env = this.getEnvCortexSettings();
+    return env && { ...fileSettings?.cortex_sync, ...env };
+  }
+
+  /**
+   * Save Cortex XDR settings (encrypts the API key). Supports partial update;
+   * the key is only replaced when a new one is given. With an org id, only
+   * that org's own section is used as the base, so a partial save never copies
+   * the legacy credentials into an org.
+   */
+  saveCortexSettings(update: Partial<CortexIntegrationSettings>): void {
+    this.ensureSettingsDir();
+
+    const existing = this.getRawFileSettingsForWrite();
+    const decrypted = this.getFileSettings() ?? {};
+    const current = this.orgId ? this.getOrgSection(decrypted)?.cortex : decrypted.cortex;
+
+    const apiUrl = update.api_url ? normalizeCortexApiUrl(update.api_url) : current?.api_url;
+    const keyId = update.api_key_id || current?.api_key_id;
+    const urlChanged = apiUrl !== current?.api_url;
+    // The saved key belongs to the saved tenant and key ID: never send it to another.
+    if (current && !update.api_key && (urlChanged || keyId !== current.api_key_id)) {
+      throw new Error(CORTEX_KEY_FOR_NEW_TENANT);
+    }
+    const apiKey = update.api_key || current?.api_key;
+    if (!apiUrl || !keyId || !apiKey) {
+      throw new Error(this.orgId && !current && decrypted.cortex
+        ? DEPLOYMENT_WIDE_CORTEX
+        : 'api_url, api_key_id and api_key are required for initial setup');
+    }
+
+    const permissionMode = (update.permission_mode ?? current?.permission_mode) === 'response' ? 'response' : 'read_only';
+    // 'enabled' writes to Cortex XDR: going back to read-only switches it off
+    // (fail closed). dry_run never writes and survives.
+    const currentResolve = current?.auto_resolve_mode;
+    const autoResolveMode = permissionMode !== 'response' && currentResolve === 'enabled' ? 'disabled' : currentResolve;
+
+    const merged: CortexIntegrationSettings = {
+      api_url: apiUrl,
+      api_key_id: keyId,
+      api_key: 'enc:' + this.encrypt(apiKey),
+      key_type: (update.key_type ?? current?.key_type) === 'standard' ? 'standard' : 'advanced',
+      permission_mode: permissionMode,
+      configured: true,
+      label: update.label !== undefined ? update.label : current?.label,
+      poll_interval_minutes: update.poll_interval_minutes ?? current?.poll_interval_minutes ?? CORTEX_DEFAULT_POLL_INTERVAL_MINUTES,
+      backfill_days: update.backfill_days ?? current?.backfill_days ?? CORTEX_DEFAULT_BACKFILL_DAYS,
+      auto_resolve_mode: autoResolveMode,
+    };
+    // What was learned from one tenant says nothing about another.
+    if (current && !urlChanged) Object.assign(merged, pickCortexState(current, CORTEX_CHECKPOINT_KEYS));
+
+    if (this.orgId) {
+      existing.orgs ??= {};
+      existing.orgs[this.orgId] ??= {};
+      existing.orgs[this.orgId].cortex = merged;
+    } else {
+      existing.cortex = merged;
+    }
+
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), { mode: 0o600 });
+  }
+
+  /** Check if the Cortex XDR integration is configured (file or env). */
+  isCortexConfigured(): boolean {
+    return this.getCortexCredentials() !== null;
+  }
+
+  getCortexPermissionMode(): CortexPermissionMode {
+    return this.getCortexSettings()?.permission_mode === 'response' ? 'response' : 'read_only';
+  }
+
+  /** Returns raw decrypted credentials for the Cortex XDR client. */
+  getCortexCredentials(): CortexCredentials | null {
+    const settings = this.getCortexSettings();
+    if (!settings?.configured || !settings.api_url || !settings.api_key_id || !settings.api_key) return null;
+    return {
+      api_url: settings.api_url,
+      api_key_id: settings.api_key_id,
+      api_key: settings.api_key,
+      key_type: settings.key_type === 'standard' ? 'standard' : 'advanced',
+      permission_mode: settings.permission_mode === 'response' ? 'response' : 'read_only',
+    };
+  }
+
+  /** Masked view for API responses: the key is never returned, only whether it is set. */
+  getCortexSettingsMasked(): CortexSettingsMasked {
+    const settings = this.getCortexSettings();
+    const envConfigured = this.isEnvCortexConfigured();
+    if (!settings?.configured) return { configured: false, env_configured: envConfigured };
+    return {
+      configured: true,
+      env_configured: envConfigured,
+      api_url: settings.api_url,
+      api_key_id: settings.api_key_id,
+      api_key_set: !!settings.api_key,
+      key_type: settings.key_type === 'standard' ? 'standard' : 'advanced',
+      permission_mode: settings.permission_mode === 'response' ? 'response' : 'read_only',
+      label: settings.label,
+      poll_interval_minutes: settings.poll_interval_minutes ?? CORTEX_DEFAULT_POLL_INTERVAL_MINUTES,
+      backfill_days: settings.backfill_days ?? CORTEX_DEFAULT_BACKFILL_DAYS,
+      auto_resolve_mode: this.getCortexAutoResolveMode(),
+    };
+  }
+
+  /**
+   * Remove Cortex XDR credentials from the settings file. Refuses when the
+   * credentials come from environment variables, like the other EDRs.
+   */
+  deleteCortexSettings(): void {
+    if (this.isEnvCortexConfigured()) {
+      throw new Error(
+        'Cannot disconnect: Cortex XDR credentials are set via environment variables (CORTEX_API_URL, CORTEX_API_KEY_ID, CORTEX_API_KEY). Remove these env vars to disconnect.',
+      );
+    }
+
+    const raw = this.getRawFileSettingsForWrite();
+    if (this.orgId && raw.orgs?.[this.orgId]?.cortex) {
+      delete raw.orgs[this.orgId].cortex;
+    } else if (!this.orgId && raw.cortex) {
+      delete raw.cortex;
+      delete raw.cortex_sync;
+    } else if (this.orgId && raw.cortex) {
+      // Answering "disconnected" here would be false: the deployment-wide
+      // integration keeps syncing.
+      throw new Error(DEPLOYMENT_WIDE_CORTEX);
+    } else {
+      return;
+    }
+    this.ensureSettingsDir();
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
+  }
+
+  /** Current auto-resolve mode; unknown / missing values fail closed to 'disabled'. */
+  getCortexAutoResolveMode(): AutoResolveMode {
+    const mode = this.getCortexSettings()?.auto_resolve_mode;
+    return mode && CORTEX_AUTO_RESOLVE_MODES.includes(mode) ? mode : CORTEX_DEFAULT_AUTO_RESOLVE_MODE;
+  }
+
+  /**
+   * Read the persisted sync state from the cortex section (file-based
+   * credentials) or the standalone cortex_sync key (env var credentials).
+   */
+  getCortexSyncState(): CortexSyncState {
+    const raw = this.getRawFileSettings();
+    const section = (this.orgId ? raw?.orgs?.[this.orgId]?.cortex : undefined) ?? raw?.cortex ?? raw?.cortex_sync;
+    return section ? pickCortexState(section, CORTEX_SYNC_STATE_KEYS) : {};
+  }
+
+  /**
+   * Save only sync state without touching credentials (raw file write, no
+   * decrypt/re-encrypt cycle). Never creates a cortex section: with env var
+   * credentials it goes to the standalone key. Keys left undefined are untouched.
+   */
+  saveCortexSyncState(state: CortexSyncState): void {
+    this.ensureSettingsDir();
+    const existing = this.getRawFileSettingsForWrite();
+    const section: CortexSyncState = (this.orgId ? existing.orgs?.[this.orgId]?.cortex : undefined)
+      ?? existing.cortex
+      ?? (existing.cortex_sync ??= {});
+    Object.assign(section, pickCortexState(state, CORTEX_SYNC_STATE_KEYS));
+    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(existing, null, 2), { mode: 0o600 });
+  }
+
+  /** Clear what the sync learned, so the next one re-runs the initial backfill. Keeps the auto-resolve mode. */
+  resetCortexSyncState(): void {
+    this.ensureSettingsDir();
+    const raw = this.getRawFileSettingsForWrite();
+    for (const section of [raw.cortex, raw.cortex_sync, this.orgId ? raw.orgs?.[this.orgId]?.cortex : undefined]) {
+      if (!section) continue;
+      for (const key of CORTEX_CHECKPOINT_KEYS) delete section[key];
+    }
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
   }
 

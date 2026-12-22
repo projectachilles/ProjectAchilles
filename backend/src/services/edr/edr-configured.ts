@@ -6,6 +6,7 @@ import { DEFENDER_INDEX } from '../defender/index-management.js';
 import { CROWDSTRIKE_INDEX } from '../crowdstrike/index-management.js';
 import { SENTINELONE_INDEX } from '../sentinelone/index-management.js';
 import { SOPHOS_INDEX } from '../sophos/index-management.js';
+import { CORTEX_INDEX } from '../cortex/index-management.js';
 import { EDR_VENDOR_KEYS } from '../outcomes/vendors.js';
 import type { EdrVendorKey } from '../outcomes/vendors.js';
 import { VENDOR_SETTINGS, configuredVendorKeys } from './vendor-settings.js';
@@ -17,6 +18,7 @@ const INDEX_BY_VENDOR: Record<EdrVendorKey, string> = {
   crowdstrike: CROWDSTRIKE_INDEX,
   sentinelone: SENTINELONE_INDEX,
   sophos: SOPHOS_INDEX,
+  cortex: CORTEX_INDEX,
 };
 
 export const VENDOR_INDICES: ReadonlyArray<VendorIndex> = EDR_VENDOR_KEYS.map((vendor) => ({

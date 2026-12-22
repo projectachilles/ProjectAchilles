@@ -43,6 +43,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                   "should": [
                     {
                       "term": {
+                        "f0rtika.cortex_stage_detected": true,
+                      },
+                    },
+                    {
+                      "term": {
                         "f0rtika.crowdstrike_stage_detected": true,
                       },
                     },
@@ -70,6 +75,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                 "bool": {
                   "minimum_should_match": 1,
                   "should": [
+                    {
+                      "bool": {
+                        "minimum_should_match": 1,
+                        "should": [
+                          {
+                            "bool": {
+                              "filter": [
+                                {
+                                  "term": {
+                                    "f0rtika.cortex_stage_detected": true,
+                                  },
+                                },
+                                {
+                                  "terms": {
+                                    "f0rtika.cortex_prevention_action": [
+                                      "blocked",
+                                      "process_killed",
+                                      "quarantined",
+                                    ],
+                                  },
+                                },
+                              ],
+                              "must_not": [
+                                {
+                                  "exists": {
+                                    "field": "f0rtika.cortex_stage_prevented",
+                                  },
+                                },
+                              ],
+                            },
+                          },
+                          {
+                            "term": {
+                              "f0rtika.cortex_stage_prevented": true,
+                            },
+                          },
+                        ],
+                      },
+                    },
                     {
                       "bool": {
                         "minimum_should_match": 1,
@@ -249,6 +293,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                         "filter": [
                           {
                             "term": {
+                              "f0rtika.cortex_detected": true,
+                            },
+                          },
+                        ],
+                        "must_not": [
+                          {
+                            "term": {
+                              "f0rtika.is_bundle_control": true,
+                            },
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
                               "f0rtika.crowdstrike_detected": true,
                             },
                           },
@@ -314,6 +376,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                             },
                           },
                         ],
+                      },
+                    },
+                    {
+                      "term": {
+                        "f0rtika.cortex_stage_detected": true,
                       },
                     },
                     {
@@ -430,6 +497,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                   "should": [
                     {
                       "term": {
+                        "f0rtika.cortex_stage_detected": true,
+                      },
+                    },
+                    {
+                      "term": {
                         "f0rtika.crowdstrike_stage_detected": true,
                       },
                     },
@@ -492,6 +564,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
           "bool": {
             "minimum_should_match": 1,
             "should": [
+              {
+                "bool": {
+                  "minimum_should_match": 1,
+                  "should": [
+                    {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
+                              "f0rtika.cortex_stage_detected": true,
+                            },
+                          },
+                          {
+                            "terms": {
+                              "f0rtika.cortex_prevention_action": [
+                                "blocked",
+                                "process_killed",
+                                "quarantined",
+                              ],
+                            },
+                          },
+                        ],
+                        "must_not": [
+                          {
+                            "exists": {
+                              "field": "f0rtika.cortex_stage_prevented",
+                            },
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      "term": {
+                        "f0rtika.cortex_stage_prevented": true,
+                      },
+                    },
+                  ],
+                },
+              },
               {
                 "bool": {
                   "minimum_should_match": 1,
@@ -717,6 +828,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                   "filter": [
                     {
                       "term": {
+                        "f0rtika.cortex_detected": true,
+                      },
+                    },
+                  ],
+                  "must_not": [
+                    {
+                      "term": {
+                        "f0rtika.is_bundle_control": true,
+                      },
+                    },
+                  ],
+                },
+              },
+              {
+                "bool": {
+                  "filter": [
+                    {
+                      "term": {
                         "f0rtika.crowdstrike_detected": true,
                       },
                     },
@@ -782,6 +911,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > OUTCOME_FILTERS 1
                       },
                     },
                   ],
+                },
+              },
+              {
+                "term": {
+                  "f0rtika.cortex_stage_detected": true,
                 },
               },
               {
@@ -904,6 +1038,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > SOURCE_FIELDS 1`]
 [
   "event.ERROR",
   "f0rtika.category",
+  "f0rtika.cortex_detected",
+  "f0rtika.cortex_prevented",
+  "f0rtika.cortex_prevention_action",
+  "f0rtika.cortex_stage_detected",
+  "f0rtika.cortex_stage_prevented",
   "f0rtika.crowdstrike_detected",
   "f0rtika.crowdstrike_prevented",
   "f0rtika.crowdstrike_prevention_action",
@@ -936,6 +1075,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > buildDetectedFilt
     "bool": {
       "minimum_should_match": 1,
       "should": [
+        {
+          "term": {
+            "f0rtika.cortex_detected": true,
+          },
+        },
         {
           "term": {
             "f0rtika.crowdstrike_detected": true,
@@ -1119,6 +1263,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                             "filter": [
                               {
                                 "term": {
+                                  "f0rtika.cortex_detected": true,
+                                },
+                              },
+                            ],
+                            "must_not": [
+                              {
+                                "term": {
+                                  "f0rtika.is_bundle_control": true,
+                                },
+                              },
+                            ],
+                          },
+                        },
+                        {
+                          "bool": {
+                            "filter": [
+                              {
+                                "term": {
                                   "f0rtika.crowdstrike_detected": true,
                                 },
                               },
@@ -1188,6 +1350,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                         },
                         {
                           "term": {
+                            "f0rtika.cortex_stage_detected": true,
+                          },
+                        },
+                        {
+                          "term": {
                             "f0rtika.crowdstrike_stage_detected": true,
                           },
                         },
@@ -1251,6 +1418,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                           "bool": {
                             "minimum_should_match": 1,
                             "should": [
+                              {
+                                "bool": {
+                                  "minimum_should_match": 1,
+                                  "should": [
+                                    {
+                                      "bool": {
+                                        "filter": [
+                                          {
+                                            "term": {
+                                              "f0rtika.cortex_stage_detected": true,
+                                            },
+                                          },
+                                          {
+                                            "terms": {
+                                              "f0rtika.cortex_prevention_action": [
+                                                "blocked",
+                                                "process_killed",
+                                                "quarantined",
+                                              ],
+                                            },
+                                          },
+                                        ],
+                                        "must_not": [
+                                          {
+                                            "exists": {
+                                              "field": "f0rtika.cortex_stage_prevented",
+                                            },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                    {
+                                      "term": {
+                                        "f0rtika.cortex_stage_prevented": true,
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
                               {
                                 "bool": {
                                   "minimum_should_match": 1,
@@ -1479,6 +1685,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                                         "filter": [
                                           {
                                             "term": {
+                                              "f0rtika.cortex_stage_detected": true,
+                                            },
+                                          },
+                                          {
+                                            "terms": {
+                                              "f0rtika.cortex_prevention_action": [
+                                                "blocked",
+                                                "process_killed",
+                                                "quarantined",
+                                              ],
+                                            },
+                                          },
+                                        ],
+                                        "must_not": [
+                                          {
+                                            "exists": {
+                                              "field": "f0rtika.cortex_stage_prevented",
+                                            },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                    {
+                                      "term": {
+                                        "f0rtika.cortex_stage_prevented": true,
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                              {
+                                "bool": {
+                                  "minimum_should_match": 1,
+                                  "should": [
+                                    {
+                                      "bool": {
+                                        "filter": [
+                                          {
+                                            "term": {
                                               "f0rtika.crowdstrike_stage_detected": true,
                                             },
                                           },
@@ -1636,6 +1881,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                 "should": [
                   {
                     "term": {
+                      "f0rtika.cortex_detected": true,
+                    },
+                  },
+                  {
+                    "term": {
                       "f0rtika.crowdstrike_detected": true,
                     },
                   },
@@ -1669,6 +1919,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
               "bool": {
                 "minimum_should_match": 1,
                 "should": [
+                  {
+                    "term": {
+                      "f0rtika.cortex_detected": true,
+                    },
+                  },
                   {
                     "term": {
                       "f0rtika.crowdstrike_detected": true,
@@ -1749,6 +2004,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                     "bool": {
                       "minimum_should_match": 1,
                       "should": [
+                        {
+                          "bool": {
+                            "minimum_should_match": 1,
+                            "should": [
+                              {
+                                "bool": {
+                                  "filter": [
+                                    {
+                                      "term": {
+                                        "f0rtika.cortex_stage_detected": true,
+                                      },
+                                    },
+                                    {
+                                      "terms": {
+                                        "f0rtika.cortex_prevention_action": [
+                                          "blocked",
+                                          "process_killed",
+                                          "quarantined",
+                                        ],
+                                      },
+                                    },
+                                  ],
+                                  "must_not": [
+                                    {
+                                      "exists": {
+                                        "field": "f0rtika.cortex_stage_prevented",
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                              {
+                                "term": {
+                                  "f0rtika.cortex_stage_prevented": true,
+                                },
+                              },
+                            ],
+                          },
+                        },
                         {
                           "bool": {
                             "minimum_should_match": 1,
@@ -1935,6 +2229,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                       "should": [
                         {
                           "term": {
+                            "f0rtika.cortex_detected": true,
+                          },
+                        },
+                        {
+                          "term": {
                             "f0rtika.crowdstrike_detected": true,
                           },
                         },
@@ -1960,6 +2259,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchBundlePairRu
                     "bool": {
                       "minimum_should_match": 1,
                       "should": [
+                        {
+                          "term": {
+                            "f0rtika.cortex_prevented": true,
+                          },
+                        },
                         {
                           "term": {
                             "f0rtika.crowdstrike_prevented": true,
@@ -2093,6 +2397,12 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchDocPairRuns 
                   "field": "f0rtika.sophos_stage_detected",
                 },
                 {
+                  "field": "f0rtika.cortex_detected",
+                },
+                {
+                  "field": "f0rtika.cortex_stage_detected",
+                },
+                {
                   "field": "f0rtika.defender_prevented",
                 },
                 {
@@ -2103,6 +2413,9 @@ exports[`EDR vendor characterization (pre-registry refactor) > fetchDocPairRuns 
                 },
                 {
                   "field": "f0rtika.sophos_prevented",
+                },
+                {
+                  "field": "f0rtika.cortex_prevented",
                 },
                 {
                   "field": "event.ERROR",
@@ -2283,6 +2596,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                     "bool": {
                                       "minimum_should_match": 1,
                                       "should": [
+                                        {
+                                          "bool": {
+                                            "minimum_should_match": 1,
+                                            "should": [
+                                              {
+                                                "bool": {
+                                                  "filter": [
+                                                    {
+                                                      "term": {
+                                                        "f0rtika.cortex_stage_detected": true,
+                                                      },
+                                                    },
+                                                    {
+                                                      "terms": {
+                                                        "f0rtika.cortex_prevention_action": [
+                                                          "blocked",
+                                                          "process_killed",
+                                                          "quarantined",
+                                                        ],
+                                                      },
+                                                    },
+                                                  ],
+                                                  "must_not": [
+                                                    {
+                                                      "exists": {
+                                                        "field": "f0rtika.cortex_stage_prevented",
+                                                      },
+                                                    },
+                                                  ],
+                                                },
+                                              },
+                                              {
+                                                "term": {
+                                                  "f0rtika.cortex_stage_prevented": true,
+                                                },
+                                              },
+                                            ],
+                                          },
+                                        },
                                         {
                                           "bool": {
                                             "minimum_should_match": 1,
@@ -2514,6 +2866,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                                   "filter": [
                                                     {
                                                       "term": {
+                                                        "f0rtika.cortex_stage_detected": true,
+                                                      },
+                                                    },
+                                                    {
+                                                      "terms": {
+                                                        "f0rtika.cortex_prevention_action": [
+                                                          "blocked",
+                                                          "process_killed",
+                                                          "quarantined",
+                                                        ],
+                                                      },
+                                                    },
+                                                  ],
+                                                  "must_not": [
+                                                    {
+                                                      "exists": {
+                                                        "field": "f0rtika.cortex_stage_prevented",
+                                                      },
+                                                    },
+                                                  ],
+                                                },
+                                              },
+                                              {
+                                                "term": {
+                                                  "f0rtika.cortex_stage_prevented": true,
+                                                },
+                                              },
+                                            ],
+                                          },
+                                        },
+                                        {
+                                          "bool": {
+                                            "minimum_should_match": 1,
+                                            "should": [
+                                              {
+                                                "bool": {
+                                                  "filter": [
+                                                    {
+                                                      "term": {
                                                         "f0rtika.crowdstrike_stage_detected": true,
                                                       },
                                                     },
@@ -2693,6 +3084,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                       "filter": [
                                         {
                                           "term": {
+                                            "f0rtika.cortex_detected": true,
+                                          },
+                                        },
+                                      ],
+                                      "must_not": [
+                                        {
+                                          "term": {
+                                            "f0rtika.is_bundle_control": true,
+                                          },
+                                        },
+                                      ],
+                                    },
+                                  },
+                                  {
+                                    "bool": {
+                                      "filter": [
+                                        {
+                                          "term": {
                                             "f0rtika.crowdstrike_detected": true,
                                           },
                                         },
@@ -2758,6 +3167,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                           },
                                         },
                                       ],
+                                    },
+                                  },
+                                  {
+                                    "term": {
+                                      "f0rtika.cortex_stage_detected": true,
                                     },
                                   },
                                   {
@@ -2838,6 +3252,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                     "bool": {
                                       "minimum_should_match": 1,
                                       "should": [
+                                        {
+                                          "bool": {
+                                            "minimum_should_match": 1,
+                                            "should": [
+                                              {
+                                                "bool": {
+                                                  "filter": [
+                                                    {
+                                                      "term": {
+                                                        "f0rtika.cortex_stage_detected": true,
+                                                      },
+                                                    },
+                                                    {
+                                                      "terms": {
+                                                        "f0rtika.cortex_prevention_action": [
+                                                          "blocked",
+                                                          "process_killed",
+                                                          "quarantined",
+                                                        ],
+                                                      },
+                                                    },
+                                                  ],
+                                                  "must_not": [
+                                                    {
+                                                      "exists": {
+                                                        "field": "f0rtika.cortex_stage_prevented",
+                                                      },
+                                                    },
+                                                  ],
+                                                },
+                                              },
+                                              {
+                                                "term": {
+                                                  "f0rtika.cortex_stage_prevented": true,
+                                                },
+                                              },
+                                            ],
+                                          },
+                                        },
                                         {
                                           "bool": {
                                             "minimum_should_match": 1,
@@ -3028,6 +3481,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                       "filter": [
                                         {
                                           "term": {
+                                            "f0rtika.cortex_detected": true,
+                                          },
+                                        },
+                                      ],
+                                      "must_not": [
+                                        {
+                                          "term": {
+                                            "f0rtika.is_bundle_control": true,
+                                          },
+                                        },
+                                      ],
+                                    },
+                                  },
+                                  {
+                                    "bool": {
+                                      "filter": [
+                                        {
+                                          "term": {
                                             "f0rtika.crowdstrike_detected": true,
                                           },
                                         },
@@ -3093,6 +3564,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                           },
                                         },
                                       ],
+                                    },
+                                  },
+                                  {
+                                    "term": {
+                                      "f0rtika.cortex_stage_detected": true,
                                     },
                                   },
                                   {
@@ -3260,6 +3736,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                           "bool": {
                             "minimum_should_match": 1,
                             "should": [
+                              {
+                                "bool": {
+                                  "minimum_should_match": 1,
+                                  "should": [
+                                    {
+                                      "bool": {
+                                        "filter": [
+                                          {
+                                            "term": {
+                                              "f0rtika.cortex_stage_detected": true,
+                                            },
+                                          },
+                                          {
+                                            "terms": {
+                                              "f0rtika.cortex_prevention_action": [
+                                                "blocked",
+                                                "process_killed",
+                                                "quarantined",
+                                              ],
+                                            },
+                                          },
+                                        ],
+                                        "must_not": [
+                                          {
+                                            "exists": {
+                                              "field": "f0rtika.cortex_stage_prevented",
+                                            },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                    {
+                                      "term": {
+                                        "f0rtika.cortex_stage_prevented": true,
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
                               {
                                 "bool": {
                                   "minimum_should_match": 1,
@@ -3495,6 +4010,45 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                                               "filter": [
                                                 {
                                                   "term": {
+                                                    "f0rtika.cortex_stage_detected": true,
+                                                  },
+                                                },
+                                                {
+                                                  "terms": {
+                                                    "f0rtika.cortex_prevention_action": [
+                                                      "blocked",
+                                                      "process_killed",
+                                                      "quarantined",
+                                                    ],
+                                                  },
+                                                },
+                                              ],
+                                              "must_not": [
+                                                {
+                                                  "exists": {
+                                                    "field": "f0rtika.cortex_stage_prevented",
+                                                  },
+                                                },
+                                              ],
+                                            },
+                                          },
+                                          {
+                                            "term": {
+                                              "f0rtika.cortex_stage_prevented": true,
+                                            },
+                                          },
+                                        ],
+                                      },
+                                    },
+                                    {
+                                      "bool": {
+                                        "minimum_should_match": 1,
+                                        "should": [
+                                          {
+                                            "bool": {
+                                              "filter": [
+                                                {
+                                                  "term": {
                                                     "f0rtika.crowdstrike_stage_detected": true,
                                                   },
                                                 },
@@ -3665,6 +4219,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > getExecutionActiv
                     "bool": {
                       "minimum_should_match": 1,
                       "should": [
+                        {
+                          "term": {
+                            "f0rtika.cortex_detected": true,
+                          },
+                        },
                         {
                           "term": {
                             "f0rtika.crowdstrike_detected": true,
@@ -3861,6 +4420,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > runAnyStageCombin
                     "should": [
                       {
                         "term": {
+                          "f0rtika.cortex_detected": true,
+                        },
+                      },
+                      {
+                        "term": {
                           "f0rtika.crowdstrike_detected": true,
                         },
                       },
@@ -3979,6 +4543,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > runAnyStageCombin
                             "filter": [
                               {
                                 "term": {
+                                  "f0rtika.cortex_detected": true,
+                                },
+                              },
+                            ],
+                            "must_not": [
+                              {
+                                "term": {
+                                  "f0rtika.is_bundle_control": true,
+                                },
+                              },
+                            ],
+                          },
+                        },
+                        {
+                          "bool": {
+                            "filter": [
+                              {
+                                "term": {
                                   "f0rtika.crowdstrike_detected": true,
                                 },
                               },
@@ -4044,6 +4626,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > runAnyStageCombin
                                 },
                               },
                             ],
+                          },
+                        },
+                        {
+                          "term": {
+                            "f0rtika.cortex_stage_detected": true,
                           },
                         },
                         {
@@ -4168,6 +4755,24 @@ exports[`EDR vendor characterization (pre-registry refactor) > runCombinedScoreQ
                         "filter": [
                           {
                             "term": {
+                              "f0rtika.cortex_detected": true,
+                            },
+                          },
+                        ],
+                        "must_not": [
+                          {
+                            "term": {
+                              "f0rtika.is_bundle_control": true,
+                            },
+                          },
+                        ],
+                      },
+                    },
+                    {
+                      "bool": {
+                        "filter": [
+                          {
+                            "term": {
                               "f0rtika.crowdstrike_detected": true,
                             },
                           },
@@ -4233,6 +4838,11 @@ exports[`EDR vendor characterization (pre-registry refactor) > runCombinedScoreQ
                             },
                           },
                         ],
+                      },
+                    },
+                    {
+                      "term": {
+                        "f0rtika.cortex_stage_detected": true,
                       },
                     },
                     {

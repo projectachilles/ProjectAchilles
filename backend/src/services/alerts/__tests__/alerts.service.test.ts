@@ -17,6 +17,7 @@ vi.mock('../../integrations/settings.js', () => ({
       isDefenderConfigured: mockIsDefenderConfigured,
       isSentinelOneConfigured: mockS1Configured,
       isSophosConfigured: () => false,
+      isCortexConfigured: () => false,
       saveAlertSettings: mockSaveAlertSettings,
     };
   },

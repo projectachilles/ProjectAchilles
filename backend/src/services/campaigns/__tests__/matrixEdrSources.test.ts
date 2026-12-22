@@ -9,7 +9,8 @@ describe('campaign matrix EDR sources', () => {
       isCrowdStrikeConfigured: () => true,
       isSentinelOneConfigured: () => true,
       isSophosConfigured: () => true,
+      isCortexConfigured: () => true,
     } as unknown as IntegrationsSettingsService;
-    expect(matrixEdrSources(svc)).toEqual(['Microsoft Defender', 'CrowdStrike Falcon', 'SentinelOne', 'Sophos Intercept X']);
+    expect(matrixEdrSources(svc)).toEqual(['Microsoft Defender', 'CrowdStrike Falcon', 'SentinelOne', 'Sophos Intercept X', 'Palo Alto Cortex XDR']);
   });
 });
