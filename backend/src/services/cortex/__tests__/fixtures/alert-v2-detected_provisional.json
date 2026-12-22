@@ -1,0 +1,23 @@
+{
+  "_comment": "Built from public documentation, not captured from a tenant. Replace with a real capture.",
+  "alert_id": 1002,
+  "detection_timestamp": 1798000000000,
+  "name": "Suspicious Process Creation",
+  "description": "Analytics detection",
+  "category": "Execution",
+  "severity": "SEV_030_MEDIUM",
+  "source": "XDR Analytics",
+  "action": "DETECTED",
+  "action_pretty": "Detected (Reported)",
+  "resolution_status": "STATUS_025_RESOLVED_OTHER",
+  "case_id": null,
+  "host_name": "WIN-HOST-01",
+  "endpoint_id": null,
+  "mitre_technique_id_and_name": [],
+  "actor_process_image_name": [
+    "11111111-2222-4333-8444-555555555555.exe"
+  ],
+  "actor_process_command_line": [
+    "cmd.exe /c EXAMPLE-SECRET"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "_comment": "Built from public documentation, not captured from a tenant. Replace with a real capture.",
+  "alert_id": "1003",
+  "detection_timestamp": 1798000000,
+  "local_insert_ts": 1798000030000,
+  "name": "WildFire Malware",
+  "description": "Suspicious executable",
+  "category": "Malware",
+  "severity": "SEV_090_SOMETHING",
+  "source": "XDR Agent",
+  "action": "PROMPT_BLOCK",
+  "action_pretty": "Prevented (Prompt Block)",
+  "resolution_status": "STATUS_020_UNDER_INVESTIGATION",
+  "case_id": "7",
+  "host_name": null,
+  "endpoint_id": "ep-example-01",
+  "events": [
+    {
+      "mitre_technique_id_and_name": "T1204.002 - Malicious File",
+      "causality_actor_process_image_name": "11111111-2222-4333-8444-555555555555-t1204.002.exe",
+      "causality_actor_process_command_line": "cmd.exe /c EXAMPLE-SECRET",
+      "action_process_image_name": "cmd.exe",
+      "action_process_image_path": "C:\\Windows\\System32\\cmd.exe",
+      "action_process_image_command_line": "cmd.exe /c EXAMPLE-SECRET",
+      "action_process_image_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    null,
+    {
+      "actor_process_image_name": "CMD.EXE",
+      "actor_process_image_path": null
+    }
+  ]
+}
