@@ -75,12 +75,6 @@ Checking Clerk authentication...
 
 The script opens Clerk's dashboard in your browser, prompts you for both keys, validates them against Clerk's API, and writes them to both `backend/.env` and `frontend/.env` automatically.
 
-:::warning[New Clerk applications can't sign in yet]
-With ProjectAchilles v2.14.0 and earlier, sign-in and sign-up fail on a newly
-created Clerk application. Read [New Clerk applications](../deployment/clerk-setup#new-clerk-apps) before you
-start.
-:::
-
 :::tip[Already Have Clerk Keys?]
 If you've set up Clerk before, just add `CLERK_PUBLISHABLE_KEY` and `CLERK_SECRET_KEY` to `backend/.env` before running the script — it will detect them and skip the interactive setup.
 :::

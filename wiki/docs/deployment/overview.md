@@ -10,12 +10,6 @@ ProjectAchilles supports eight deployment targets. Choose based on your requirem
 
 Every target signs users in through Clerk. Set up the Clerk app first, including the session token claim and the first admin's role: see [Clerk Setup](./clerk-setup).
 
-:::warning[New Clerk applications can't sign in yet]
-With ProjectAchilles v2.14.0 and earlier, sign-in and sign-up fail on a newly
-created Clerk application. Read [New Clerk applications](./clerk-setup#new-clerk-apps) before you
-start.
-:::
-
 ## Comparison Matrix
 
 | Target | Backend | Database | File Storage | Agent Builds | Cost | Best For |

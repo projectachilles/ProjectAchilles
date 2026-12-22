@@ -153,10 +153,6 @@ Or in PowerShell:
 
 ProjectAchilles uses [Clerk](https://clerk.com) for authentication. You need a free Clerk account.
 
-> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
-> earlier, sign-in and sign-up fail on a newly created Clerk application. See
-> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
-
 1. Go to https://clerk.com and sign up
 2. Create a new application:
    - **Name:** `ProjectAchilles` (or any name you prefer)
