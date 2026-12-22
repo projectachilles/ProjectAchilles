@@ -35,6 +35,11 @@ export function launchBlockVendorIndices(): VendorIndex[] {
   return configuredVendorIndices().filter((v) => VENDOR_SETTINGS[v.vendor].launchBlockEvidence);
 }
 
+/** Configured vendors whose alerts may prove that the EDR killed the agent mid-test. */
+export function agentKillVendorIndices(): VendorIndex[] {
+  return configuredVendorIndices().filter((v) => VENDOR_SETTINGS[v.vendor].agentKillEvidence);
+}
+
 /** True when any EDR integration in the registry is configured. */
 export function isAnyEdrConfigured(): boolean {
   return configuredVendorIndices().length > 0;

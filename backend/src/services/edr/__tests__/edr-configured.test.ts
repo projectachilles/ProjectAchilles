@@ -12,7 +12,9 @@ vi.mock('../../integrations/settings.js', () => ({
   },
 }));
 
-const { isAnyEdrConfigured, configuredVendorIndices, launchBlockVendorIndices } = await import('../edr-configured.js');
+const { isAnyEdrConfigured, configuredVendorIndices, launchBlockVendorIndices, agentKillVendorIndices } =
+  await import('../edr-configured.js');
+const { VENDOR_SETTINGS } = await import('../vendor-settings.js');
 
 describe('isAnyEdrConfigured', () => {
   it('is true when any one EDR is configured', () => {
@@ -35,6 +37,19 @@ describe('launchBlockVendorIndices', () => {
     ]);
     edrConfigured = { defender: true, crowdstrike: false, sentinelone: false, sophos: false };
     expect(launchBlockVendorIndices()).toEqual([]);
+  });
+});
+
+describe('agentKillVendorIndices', () => {
+  it('lists the configured vendors that may prove an agent kill', () => {
+    edrConfigured = { defender: true, crowdstrike: false, sentinelone: false, sophos: true };
+    expect(agentKillVendorIndices()).toEqual(configuredVendorIndices());
+    VENDOR_SETTINGS.sophos.agentKillEvidence = false;
+    try {
+      expect(agentKillVendorIndices()).toEqual([{ vendor: 'defender', index: 'achilles-defender' }]);
+    } finally {
+      VENDOR_SETTINGS.sophos.agentKillEvidence = true;
+    }
   });
 });
 

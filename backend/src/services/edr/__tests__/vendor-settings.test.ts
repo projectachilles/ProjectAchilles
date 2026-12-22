@@ -41,4 +41,11 @@ describe('vendor settings adapter', () => {
     expect(VENDOR_SETTINGS.sentinelone.launchBlockEvidence).toBe(true);
     expect(VENDOR_SETTINGS.sophos.launchBlockEvidence).toBe(true);
   });
+
+  it("every one of these vendors' alerts may prove that the EDR killed the agent", () => {
+    expect(VENDOR_SETTINGS.defender.agentKillEvidence).toBe(true);
+    expect(VENDOR_SETTINGS.crowdstrike.agentKillEvidence).toBe(true);
+    expect(VENDOR_SETTINGS.sentinelone.agentKillEvidence).toBe(true);
+    expect(VENDOR_SETTINGS.sophos.agentKillEvidence).toBe(true);
+  });
 });

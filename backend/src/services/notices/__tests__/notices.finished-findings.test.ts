@@ -47,7 +47,10 @@ vi.mock('../../readings/config.js', async (importOriginal) => ({
   confirmationAvailable: () => confirming.on,
   overridesHonoured: () => confirming.on,
 }));
-vi.mock('../../edr/edr-configured.js', () => ({ isAnyEdrConfigured: () => edrOn.value }));
+vi.mock('../../edr/edr-configured.js', () => ({
+  isAnyEdrConfigured: () => edrOn.value,
+  agentKillVendorIndices: () => (edrOn.value ? [{ vendor: 'sentinelone', index: 'achilles-sentinelone' }] : []),
+}));
 vi.mock('../guidanceLookup.js', () => ({
   createAdviceReader: mockCreateAdviceReader,
   orderForAdvice: (t: string[]) => t,

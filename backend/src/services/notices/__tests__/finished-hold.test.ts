@@ -22,12 +22,16 @@ vi.mock('os', async () => {
   return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
 
-const { mockSendMail, edrOn } = vi.hoisted(() => ({
+const { mockSendMail, edrOn, killEvidence } = vi.hoisted(() => ({
   mockSendMail: vi.fn(),
   edrOn: { value: true },
+  killEvidence: { value: true },
 }));
 vi.mock('../../outcomes/edr.js', () => ({ fetchEdrDocs: async () => ({ status: 'not_configured', docs: new Map() }) }));
-vi.mock('../../edr/edr-configured.js', () => ({ isAnyEdrConfigured: () => edrOn.value }));
+vi.mock('../../edr/edr-configured.js', () => ({
+  isAnyEdrConfigured: () => edrOn.value,
+  agentKillVendorIndices: () => (edrOn.value && killEvidence.value ? [{ vendor: 'sentinelone', index: 'achilles-sentinelone' }] : []),
+}));
 vi.mock('../../alerts/email.service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../alerts/email.service.js')>()),
   sendMail: mockSendMail,
@@ -145,7 +149,7 @@ describe('finishedSettleHoldActive', () => {
 });
 
 describe('finishedPass and EDR-killed runs', () => {
-  function writeSettings() {
+  function writeSettings(notices: { finished_include_findings?: boolean } = {}) {
     fs.mkdirSync(SETTINGS_DIR, { recursive: true });
     fs.writeFileSync(path.join(SETTINGS_DIR, 'integrations.json'), JSON.stringify({
       alerts: {
@@ -159,6 +163,7 @@ describe('finishedPass and EDR-killed runs', () => {
       pre_execution_notices: {
         enabled: true, recipients: RECIPIENTS, lead_minutes: 5, max_wait_minutes: 60, pickup_window_minutes: 120,
         send_finished: true, last_smtp_check_at: NOW.toISOString(), last_smtp_check_ok: true, last_smtp_check_message: 'ok',
+        ...notices,
       },
     }));
   }
@@ -214,6 +219,7 @@ describe('finishedPass and EDR-killed runs', () => {
     mockSendMail.mockReset();
     mockSendMail.mockImplementation(async (_cfg: unknown, mail: { to: string[] }) => ({ accepted: mail.to, rejected: [] }));
     edrOn.value = true;
+    killEvidence.value = true;
   });
 
   afterAll(() => {
@@ -241,6 +247,21 @@ describe('finishedPass and EDR-killed runs', () => {
     insertSentNotice('n1');
     linkTask('k1', 'n1', { status: 'failed', result: { error: OFFLINE, exit_code: -1 }, completedAt: ago(5 * MIN) });
     expect((await processNotices(NOW)).finished).toBe(1);
+  });
+
+  it('does not wait when the only connected EDR supplies no kill evidence', async () => {
+    killEvidence.value = false;
+    insertSentNotice('n1');
+    linkTask('k1', 'n1', { status: 'failed', result: { error: OFFLINE, exit_code: -1 }, completedAt: ago(5 * MIN) });
+    expect((await processNotices(NOW)).finished).toBe(1);
+  });
+
+  it('still waits for alerts to settle before an email with findings, with such an EDR', async () => {
+    killEvidence.value = false;
+    writeSettings({ finished_include_findings: true });
+    insertSentNotice('n1');
+    linkTask('k1', 'n1', { status: 'completed', result: { exit_code: 101 }, completedAt: ago(5 * MIN) });
+    expect((await processNotices(NOW)).finished).toBe(0);
   });
 
   it('Finished counts a reconciled kill as protected', async () => {

@@ -615,14 +615,14 @@ function resultError(result: string | null): unknown {
 }
 
 /**
- * Should the Finished email wait? True while, with an EDR connected, a run's
- * latest attempt was cut off by a watchdog less than 15 minutes ago and the
- * EDR reconciliation pass has not yet proved (es_ingested = 1) that the EDR
+ * Should the Finished email wait? True while, with an EDR connected that
+ * supplies kill evidence (`agentKillEvidence`), a run's latest attempt was cut
+ * off by a watchdog less than 15 minutes ago and the EDR reconciliation pass has not yet proved (es_ingested = 1) that the EDR
  * killed it. Derived from task rows only, so it survives a restart. Tasks the
  * pass never reconciles (cyber-hygiene, never assigned) don't hold.
  */
-export function finishedHoldActive(rows: TaskOutcomeRow[], now: Date, edrConfigured: boolean): boolean {
-  if (!edrConfigured) return false;
+export function finishedHoldActive(rows: TaskOutcomeRow[], now: Date, killEvidenceAvailable: boolean): boolean {
+  if (!killEvidenceAvailable) return false;
   return latestAttempts(rows).some((r) => {
     if (r.status !== 'failed' || r.es_ingested !== 0 || !r.completed_at || !r.assigned_at) return false;
     if (r.category === 'cyber-hygiene') return false;

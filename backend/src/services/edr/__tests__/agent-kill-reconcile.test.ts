@@ -62,6 +62,7 @@ vi.mock('../../integrations/settings.js', () => ({
 }));
 
 const { EdrAgentKillReconciler, runAgentKillReconciliation, resetAgentKillLookback } = await import('../agent-kill-reconcile.service.js');
+const { VENDOR_SETTINGS } = await import('../vendor-settings.js');
 const { resetClient } = await import('../../agent/results.service.js');
 const { deleteTask, submitResult } = await import('../../agent/tasks.service.js');
 
@@ -126,6 +127,11 @@ function reconciler(): InstanceType<typeof EdrAgentKillReconciler> {
   return new EdrAgentKillReconciler(esClient as unknown as Client, 'achilles-results-*');
 }
 
+/** Every vendor supplies kill evidence today, so opting out is set here and undone after each test. */
+function optOutOfKillEvidence(...vendors: Array<keyof typeof VENDOR_SETTINGS>): void {
+  for (const v of vendors) VENDOR_SETTINGS[v].agentKillEvidence = false;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   resetClient();
@@ -158,6 +164,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const v of Object.values(VENDOR_SETTINGS)) v.agentKillEvidence = true;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -658,6 +665,31 @@ describe('EdrAgentKillReconciler.runPass', () => {
     expect(mockMsearch).not.toHaveBeenCalled();
   });
 
+  it('is a no-op when no configured EDR supplies kill evidence', async () => {
+    optOutOfKillEvidence('defender', 'crowdstrike', 'sentinelone');
+    addKilledTask('8089b475', 'agent-4862', '2026-10-26 16:06:05', '2026-10-26 16:12:59');
+    alertStore[S1] = [s1Threat('s1-threat-4862', 'LT4862', '2026-10-26T16:06:32.719Z')];
+
+    const result = await reconciler().runPass({ now: NOW });
+
+    expect(result).toEqual({ candidates: 0, reconciled: 0, vendorsAdded: 0, errors: [] });
+    expect(mockMsearch).not.toHaveBeenCalled();
+    expect(mockIndex).not.toHaveBeenCalled();
+    expect(taskRow('8089b475').es_ingested).toBe(0);
+  });
+
+  it('does not search the index of a vendor that supplies no kill evidence', async () => {
+    optOutOfKillEvidence('sentinelone');
+    addKilledTask('8089b475', 'agent-4862', '2026-10-26 16:06:05', '2026-10-26 16:12:59');
+    alertStore[S1] = [s1Threat('s1-threat-4862', 'LT4862', '2026-10-26T16:06:32.719Z')];
+
+    const result = await reconciler().runPass({ now: NOW });
+
+    const { searches } = mockMsearch.mock.calls[0][0];
+    expect(searches.filter((_: unknown, i: number) => i % 2 === 0).map((h: { index: string }) => h.index)).toEqual([DEFENDER, CROWDSTRIKE]);
+    expect(result.reconciled).toBe(0);
+  });
+
   it('rewrites the same _id on the next pass when the stamp failed after the doc was written', async () => {
     addKilledTask('8089b475', 'agent-4862', '2026-10-26 16:06:05', '2026-10-26 16:12:59');
     alertStore[S1] = [s1Threat('s1-threat-4862', 'LT4862', '2026-10-26T16:06:32.719Z')];
@@ -751,6 +783,24 @@ describe('runAgentKillReconciliation', () => {
     edrConfigured = { defender: false, crowdstrike: false, sentinelone: true };
     mockMsearch.mockRejectedValueOnce(new Error('es down'));
     await runAgentKillReconciliation();
+
+    const result = await runAgentKillReconciliation();
+
+    expect(result).toEqual({ candidates: 1, reconciled: 1, vendorsAdded: 0, errors: [] });
+  });
+
+  it('keeps the 30-day lookback while the only connected EDR supplies no kill evidence', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    addKilledTask('oct06', 'agent-4862', '2026-10-06 16:06:05', '2026-10-06 16:12:59');
+    alertStore[S1] = [s1Threat('threat-oct06', 'LT4862', '2026-10-06T16:06:32.000Z')];
+
+    edrConfigured = { defender: true, crowdstrike: false, sentinelone: false };
+    optOutOfKillEvidence('defender');
+    await runAgentKillReconciliation();
+    // A vendor that does supply it is connected later: the old kill is still in reach.
+    edrConfigured = { defender: true, crowdstrike: false, sentinelone: true };
 
     const result = await runAgentKillReconciliation();
 
