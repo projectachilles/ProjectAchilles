@@ -115,6 +115,19 @@ describe('when it is offered', () => {
     expect(line).toHaveTextContent('On record, not counted on this install');
     expect(line.textContent).not.toContain('Verdict Prevented');
   });
+
+  it('calls only an override in effect the run\'s verdict: a pending or stale one is on record', async () => {
+    api.getRunOverride.mockResolvedValue({ override: override({ effect: 'stale' }), counted: true });
+    const { unmount } = render(<RunOverride taskId="task-1" />);
+    const stale = await screen.findByTestId('run-override-line');
+    expect(stale).toHaveTextContent('Override to Prevented, on record: set by Ana Ruiz by hand on');
+    expect(stale).toHaveTextContent('Not in effect');
+    expect(stale.textContent).not.toContain('Verdict Prevented');
+    unmount();
+    api.getRunOverride.mockResolvedValue({ override: override({ effect: 'pending' }), counted: true });
+    render(<RunOverride taskId="task-1" />);
+    expect(await screen.findByTestId('run-override-line')).toHaveTextContent(/^Override to Prevented, on record:/);
+  });
 });
 
 describe('the form', () => {
@@ -144,7 +157,7 @@ describe('the form', () => {
     write(`  ${REASON}  `);
     fireEvent.click(button);
     await waitFor(() => expect(api.changeVerdict).toHaveBeenCalledWith('task-1', { from: 'detected', to: 'prevented', stage: 2, evidence: EVIDENCE, reason: REASON }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Changed: the run reads as Prevented. In effect. The list shows the new verdict when it is read again.');
+    expect(await screen.findByRole('status')).toHaveTextContent('Changed: the run reads as Prevented. The list shows the new verdict when it is read again.');
     expect(onChanged).toHaveBeenCalledTimes(1);
     // The run's override is read again, for its line.
     await waitFor(() => expect(api.getRunOverride).toHaveBeenCalledTimes(2));
@@ -167,6 +180,44 @@ describe('the form', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Change verdict' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The EDRs reported something new on this run since you opened it. Open it again to see it.');
     await waitFor(() => expect(api.getOverrideOptions).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('an answer for a run no longer shown', () => {
+  it('drops a change that lands after the panel moved to another run', async () => {
+    let answer!: (value: unknown) => void;
+    api.changeVerdict.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const onChanged = vi.fn();
+    const { rerender } = render(<RunOverride taskId="task-1" onChanged={onChanged} />);
+    fireEvent.click(await screen.findByTestId('run-override-open'));
+    fireEvent.click((await screen.findAllByRole('radio'))[0]);
+    write(REASON);
+    fireEvent.click(screen.getByRole('button', { name: 'Change verdict' }));
+    await waitFor(() => expect(api.changeVerdict).toHaveBeenCalled());
+    rerender(<RunOverride taskId="task-2" onChanged={onChanged} />);
+    await screen.findByTestId('run-override-open');
+    answer(override());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('drops a revocation that lands after the panel moved to another run', async () => {
+    let answer!: (value: unknown) => void;
+    api.revokeOverride.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    api.getRunOverride.mockImplementation(async (id: string) => ({ override: id === 'task-1' ? override() : null, counted: true }));
+    const onChanged = vi.fn();
+    const { rerender } = render(<RunOverride taskId="task-1" onChanged={onChanged} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    write('The block was on another stage.');
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke the override' }));
+    await waitFor(() => expect(api.revokeOverride).toHaveBeenCalled());
+    rerender(<RunOverride taskId="task-2" onChanged={onChanged} />);
+    await screen.findByTestId('run-override-open');
+    answer({ ...override(), revoked: { by: 'Ana Ruiz', at: '2026-12-21T11:00:00.000Z', reason: 'x' }, snapshot: null });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 });
 

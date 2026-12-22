@@ -50,6 +50,10 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const doneRef = useRef<HTMLParagraphElement>(null);
+  // The run shown now. The panels reuse this component from run to run, so an answer to a change or a
+  // revocation that arrives after another run is shown belongs to nothing on screen, and is dropped.
+  const shownRef = useRef(taskId);
+  useEffect(() => { shownRef.current = taskId; }, [taskId]);
 
   useEffect(() => {
     if (!wanted) return;
@@ -80,24 +84,33 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
   const override = loaded?.override ?? null;
   // The install's rules read no override: one on record is not the run's verdict, and is not called so.
   const counted = loaded?.counted === true;
+  // Only an override the rules count and that is written on the run's results is the run's verdict;
+  // a pending, stale or removed one is on record and nothing more.
+  const isVerdict = counted && override?.effect === 'in_effect';
   const canChange = manualOverrides && mayChange && signedIn && loaded !== null && override === null;
   if (!override && !canChange && !done) return null;
 
   const revoke = async (reason: string) => {
     if (!override) return;
+    const forRun = taskId;
     setSaving(true);
     setError(null);
+    let failed: unknown = null;
     try {
       await runReadingsApi.revokeOverride(override.id, reason);
-      setRevoking(false);
-      setDone(`Revoked: the run reads as the rules give it again.${listNote ? ` ${listNote}` : ''}`);
-      onChanged?.();
     } catch (err) {
-      setError(errorText(err, 'The override could not be revoked'));
-    } finally {
-      setSaving(false);
-      setTick((t) => t + 1);
+      failed = err;
     }
+    if (shownRef.current !== forRun) return;
+    setSaving(false);
+    setTick((t) => t + 1);
+    if (failed) {
+      setError(errorText(failed, 'The override could not be revoked'));
+      return;
+    }
+    setRevoking(false);
+    setDone(`Revoked: the run reads as the rules give it again.${listNote ? ` ${listNote}` : ''}`);
+    onChanged?.();
   };
 
   return (
@@ -106,10 +119,10 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
         <div data-testid="run-override-line">
           <p className="text-muted">
             <span className="text-faint">
-              {counted ? `Verdict ${VERDICT_WORD[override.to]}, ${CONFIRMED_MARK}: ` : `Override to ${VERDICT_WORD[override.to]}, on record: `}
+              {isVerdict ? `Verdict ${VERDICT_WORD[override.to]}, ${CONFIRMED_MARK}: ` : `Override to ${VERDICT_WORD[override.to]}, on record: `}
             </span>
             {override.source === 'manual' ? 'set' : 'confirmed'} by {override.confirmed.by || 'a person'} {SOURCE_TEXT[override.source]} on {at(override.confirmed.at)}
-            {(override.effect !== 'in_effect' || !counted) && <span className="text-warning"> · {effectText(override.effect, counted)}</span>}
+            {!isVerdict && <span className="text-warning"> · {effectText(override.effect, counted)}</span>}
           </p>
           <p className="mt-1 whitespace-pre-line text-foreground">{override.reason}</p>
           {mayRevoke && signedIn && !revoking && (
@@ -143,9 +156,10 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
         <ChangeForm
           taskId={taskId}
           onCancel={() => setOpen(false)}
-          onChanged={(made) => {
+          onChanged={(forRun, made) => {
+            if (shownRef.current !== forRun) return;
             setOpen(false);
-            setDone(`Changed: the run reads as ${VERDICT_WORD[made.to]}. ${effectText(made.effect, true)}.${listNote ? ` ${listNote}` : ''}`);
+            setDone(`${made.effect === 'in_effect' ? `Changed: the run reads as ${VERDICT_WORD[made.to]}.` : `Changed to ${VERDICT_WORD[made.to]}: ${effectText(made.effect, true)}.`}${listNote ? ` ${listNote}` : ''}`);
             setTick((t) => t + 1);
             onChanged?.();
           }}
@@ -161,7 +175,8 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
 function ChangeForm({ taskId, onCancel, onChanged }: {
   taskId: string;
   onCancel: () => void;
-  onChanged: (made: OverrideSummary) => void;
+  /** The change was recorded, for the run named (the panel may show another one by then). */
+  onChanged: (forRun: string, made: OverrideSummary) => void;
 }) {
   const [options, setOptions] = useState<ManualOptions | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -191,7 +206,7 @@ function ChangeForm({ taskId, onCancel, onChanged }: {
     setSaving(true);
     setError(null);
     try {
-      onChanged(await runReadingsApi.changeVerdict(taskId, { from: options.from, to: target.to, stage: target.stage, evidence: options.evidence, reason }));
+      onChanged(taskId, await runReadingsApi.changeVerdict(taskId, { from: options.from, to: target.to, stage: target.stage, evidence: options.evidence, reason }));
     } catch (err) {
       setError(errorText(err, 'The verdict could not be changed'));
       // The run may read otherwise now: what it allows is read again.
