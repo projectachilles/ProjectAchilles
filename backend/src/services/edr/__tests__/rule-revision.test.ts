@@ -188,6 +188,49 @@ describe('EDR alert enrichment — rule revision', () => {
     expect(update()).toEqual({ crowdstrike_rule_revision: 2 });
   });
 
+  describe('a test-level query that finds only multi-test listings', () => {
+    const uuid = '11111111-2222-4333-8444-555555555555';
+    const flags = { ...PREVENTED, test_uuid: `${uuid}::T1003` };
+    const listing = {
+      hits: {
+        total: { value: 1 },
+        hits: [{
+          _id: 'alert-1',
+          _source: {
+            evidence_filenames: [`${uuid}-t1003.exe`, '99999999-2222-4333-8444-555555555555-t1059.exe'],
+            f0rtika: { achilles_correlated: true },
+          },
+        }],
+      },
+    };
+
+    it.each([
+      ['no run start', { run_started_at: undefined }, BEFORE, { crowdstrike_rule_revision: 2 }],
+      ['the oldest alert is too recent', {}, AFTER, { crowdstrike_rule_revision: 2 }],
+      ['the oldest alert is unknown', {}, null, undefined],
+    ])('keeps the detection of a stage that could not be judged: %s', async (_name, routing, oldestAt, expected) => {
+      docs = [resultDoc(flags, 999, routing)];
+      oldest = () => oldestAt;
+      msearch.mockResolvedValueOnce({ responses: [listing, none] });
+      await pass(2);
+      expect(update()).toEqual(expected);
+    });
+
+    it('drops both detections when the stage was judged and has nothing', async () => {
+      docs = [resultDoc(flags)];
+      msearch.mockResolvedValueOnce({ responses: [listing, none] });
+      await pass(2);
+      expect(update()).toEqual({
+        crowdstrike_detected: false,
+        crowdstrike_stage_detected: false,
+        crowdstrike_prevented: false,
+        crowdstrike_stage_prevented: false,
+        crowdstrike_prevention_action: null,
+        crowdstrike_rule_revision: 2,
+      });
+    });
+  });
+
   describe.each([
     ['a failed shard', { _shards: { total: 2, successful: 1, failed: 1 } }],
     ['a timeout', { timed_out: true }],

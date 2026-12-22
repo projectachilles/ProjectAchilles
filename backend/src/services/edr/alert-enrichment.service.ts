@@ -701,6 +701,10 @@ export class EdrAlertEnrichmentService {
               u.stageUnjudged = true;
               u.wideUnjudged = true;
             }
+            // A revision re-check that could not judge the stage's own alerts:
+            // while a stage flag stays, the test-level flag it implies stays
+            // too, since it may come from those same alerts.
+            const stageNotJudged = revisionRecheck && (!stageJudgeable || u.stageUnjudged);
             if (wide)  f0rtika[`${v}_detected`]       = true;
             if (stage) f0rtika[`${v}_stage_detected`] = true;
             // Vendor-confirmed prevention — rides alongside the detected flags.
@@ -784,9 +788,9 @@ export class EdrAlertEnrichmentService {
             // rule and a new rule revision re-arm it.
             if (u.wideQueried && (existing[`${v}_evidence_rule`] !== EVIDENCE_RULE || recheckAll)) {
               const wasWide = existing[`${v}_detected`] === true;
-              if (wasWide && !u.wideUnjudged && wideJudgeable && u.wideHitsCounting === 0) {
+              const stageAfter = (f0rtika[`${v}_stage_detected`] ?? existing[`${v}_stage_detected`]) === true;
+              if (wasWide && !u.wideUnjudged && wideJudgeable && u.wideHitsCounting === 0 && !(stageNotJudged && stageAfter)) {
                 f0rtika[`${v}_detected`] = false;
-                const stageAfter = (f0rtika[`${v}_stage_detected`] ?? existing[`${v}_stage_detected`]) === true;
                 if (!stageAfter) {
                   f0rtika[`${v}_prevented`] = false;
                   f0rtika[`${v}_prevention_action`] = null;
@@ -817,10 +821,8 @@ export class EdrAlertEnrichmentService {
                 const code = u.hit._source?.event?.ERROR as number | undefined;
                 const conclusive = code !== undefined && CONCLUSIVE_OUTCOME_CODES.has(code);
                 const sourceVisible = conclusive ? stageJudgeable && !u.stageUnjudged : wideJudgeable && !u.wideUnjudged;
-                // In a revision re-check, a stage still prevented because its
-                // own alerts could not be judged keeps the test-level flag and
-                // action: they may come from those alerts.
-                const heldByStage = revisionRecheck && (!stageJudgeable || u.stageUnjudged) && now(`${v}_stage_prevented`) === true;
+                // Kept with its action while the stage stays prevented unjudged.
+                const heldByStage = stageNotJudged && now(`${v}_stage_prevented`) === true;
                 if (wasPrevented && sourceVisible && !heldByStage) {
                   if (qualifying.length === 0) {
                     f0rtika[`${v}_prevented`] = false;
