@@ -25,6 +25,7 @@ const SYNC = {
   sync_version: 2,
   time_field: 'creation_time',
   alerts_api: 'v1',
+  synced_api_url: URL_A,
 } as const;
 const ENV_VARS = ['CORTEX_API_URL', 'CORTEX_API_KEY_ID', 'CORTEX_API_KEY', 'CORTEX_API_KEY_TYPE', 'CORTEX_PERMISSION_MODE', 'CORTEX_LABEL'];
 
@@ -245,7 +246,16 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
 
     svc.resetCortexSyncState();
     expect(svc.getCortexSyncState()).toEqual({ auto_resolve_mode: 'dry_run' });
-    expect(svc.getCortexCredentials()?.api_key).toBe(KEY);
+    expect(svc.getCortexCredentials()).toMatchObject(CREDS);
+  });
+
+  it('the tenant the state belongs to is kept apart from the credentials, so a changed env URL is noticed', () => {
+    setEnv();
+    const svc = new IntegrationsSettingsService();
+    svc.saveCortexSyncState(SYNC);
+    process.env.CORTEX_API_URL = URL_B;
+    expect(svc.getCortexCredentials()?.api_url).toBe(URL_B);
+    expect(svc.getCortexSyncState().synced_api_url).toBe(URL_A);
   });
 
   it('never overwrites an integrations.json it cannot parse', () => {

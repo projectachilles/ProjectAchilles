@@ -1,0 +1,396 @@
+// Cortex XDR alert sync: polls the Alerts API on a configurable interval,
+// normalizes the alerts and upserts them into achilles-cortex.
+//
+//  - First run: backfill `backfill_days`. Afterwards: incremental from the
+//    stored checkpoint, with an overlap.
+//  - Alerts are fetched by the time they reached Cortex
+//    (`server_creation_time`), so one from a host that was offline for days is
+//    not missed. A tenant that refuses that field is read by `creation_time`.
+//  - The API has no "changed since" filter, so recent alerts are re-read once
+//    an hour: a late action or status change arrives that way.
+//
+// Everything a run learns (checkpoint, time field, API version, sync version)
+// is stored together, and only after a clean read. A run that fails anywhere
+// leaves the stored state as it was, and the next one reads the same range
+// again; documents are keyed by alert id, so reading twice is harmless.
+
+import type { Client } from '@elastic/elasticsearch';
+import { CortexApiError, CortexClient } from './cortex-client.js';
+import { CORTEX_DEFAULT_BACKFILL_DAYS, CORTEX_DEFAULT_POLL_INTERVAL_MINUTES, CORTEX_MAX_BACKFILL_DAYS } from './defaults.js';
+import { CortexEnrichmentService } from './enrichment.service.js';
+import { CORTEX_INDEX, ensureCortexIndex } from './index-management.js';
+import { KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
+import type { CortexAlertDoc } from './normalize.js';
+import { IntegrationsSettingsService } from '../integrations/settings.js';
+import { SettingsService } from '../analytics/settings.js';
+import { createEsClient } from '../analytics/client.js';
+import { runAgentKillReconciliation, failedAgentKillPass } from '../edr/agent-kill-reconcile.service.js';
+import { runLaunchBlockReconciliation, failedLaunchBlockPass } from '../edr/launch-block-reconcile.service.js';
+import { describeError } from '../shared/networkError.js';
+import type { EnrichmentPassResult } from '../../types/edr.js';
+import type {
+  CortexAlertsApi,
+  CortexAlertSyncResult,
+  CortexRawAlert,
+  CortexSyncResult,
+  CortexSyncState,
+  CortexSyncStatus,
+  CortexTimeField,
+} from '../../types/cortex.js';
+
+/** Raise when the alert document changes: every stored alert is then read again. */
+export const CORTEX_SYNC_VERSION = 1;
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** Read this much before the checkpoint again, for clock differences and late writes. */
+const OVERLAP_MS = 30 * MINUTE_MS;
+const REREAD_EVERY_MS = HOUR_MS;
+const REREAD_RANGE_MS = 72 * HOUR_MS;
+const LONG_REREAD_EVERY_MS = DAY_MS;
+const LONG_REREAD_RANGE_MS = 14 * DAY_MS;
+
+/** `total_count` stops at 9,999, so a count this high may hide alerts. */
+const TOTAL_CAP = 9_900;
+const MIN_SPLIT_MS = MINUTE_MS;
+
+const MAX_LISTED_ERRORS = 20;
+
+type AlertReader = Pick<CortexClient, 'searchAlerts'>;
+
+/** `from` and `to` are epoch milliseconds, both included. */
+export interface CortexWindow {
+  from: number;
+  to: number;
+  field: CortexTimeField;
+  api: CortexAlertsApi;
+}
+
+/**
+ * Read every alert of a window, page by page. A window with more alerts than
+ * the API can count is split in half, earlier half first; the halves share an
+ * instant so that nothing falls between them. An alert can reach `onPage` twice.
+ */
+export async function fetchWindow(
+  client: AlertReader,
+  q: CortexWindow,
+  onPage: (alerts: CortexRawAlert[]) => Promise<void>,
+): Promise<{ fetched: number }> {
+  let fetched = 0;
+  while (true) {
+    const page = await client.searchAlerts({ from: q.from, to: q.to, field: q.field, offset: fetched }, q.api);
+    if (page.total >= TOTAL_CAP) {
+      if (q.to - q.from <= MIN_SPLIT_MS) throw new Error('Too many alerts in one minute to read completely');
+      const middle = Math.floor((q.from + q.to) / 2);
+      const earlier = await fetchWindow(client, { ...q, to: middle }, onPage);
+      const later = await fetchWindow(client, { ...q, from: middle }, onPage);
+      return { fetched: fetched + earlier.fetched + later.fetched };
+    }
+    if (page.alerts.length > 0) await onPage(page.alerts);
+    fetched += page.alerts.length;
+    if (fetched >= page.total) return { fetched };
+    if (page.alerts.length === 0) throw new Error(`Cortex XDR sent an empty page before the end of the list (${fetched} of ${page.total} alerts)`);
+  }
+}
+
+const hasStatus = (err: unknown, ...statuses: number[]): boolean =>
+  err instanceof CortexApiError && statuses.includes(err.statusCode);
+
+/** The alerts API version that answers this request: the given one, or the other when it answers 404. */
+async function answeringApi(client: AlertReader, q: CortexWindow): Promise<CortexAlertsApi> {
+  const request = { from: q.from, to: q.to, field: q.field, offset: 0 };
+  try {
+    await client.searchAlerts(request, q.api);
+    return q.api;
+  } catch (err) {
+    if (!hasStatus(err, 404)) throw err;
+    const other = q.api === 'v2' ? 'v1' : 'v2';
+    await client.searchAlerts(request, other);
+    return other;
+  }
+}
+
+/**
+ * The window with the time field and API version the tenant accepts.
+ * `creation_time` replaces `server_creation_time` only when the same request
+ * works with it: a passing server error fails both, and changes nothing.
+ */
+async function acceptedWindow(client: AlertReader, q: CortexWindow): Promise<CortexWindow> {
+  try {
+    return { ...q, api: await answeringApi(client, q) };
+  } catch (err) {
+    if (q.field !== 'server_creation_time' || !hasStatus(err, 400, 500)) throw err;
+    const byCreation: CortexWindow = { ...q, field: 'creation_time' };
+    return { ...byCreation, api: await answeringApi(client, byCreation) };
+  }
+}
+
+/** True when `every` has passed since `last`, or `last` is missing, unreadable or in the future. */
+function due(last: string | undefined, every: number, now: number): boolean {
+  const age = now - Date.parse(last ?? '');
+  return !(age >= 0 && age < every);
+}
+
+/** Action values already warned about in this process. */
+const warnedActions = new Set<string>();
+
+function warnUnknownAction(action: string | null): void {
+  if (!action || KNOWN_ACTIONS.has(action) || warnedActions.has(action)) return;
+  warnedActions.add(action);
+  console.warn(`[Cortex] unknown alert action ${JSON.stringify(action.slice(0, 100))}: read as detected, not prevented`);
+}
+
+export class CortexSyncService {
+  private run: Pick<CortexSyncStatus, 'lastSyncResult' | 'lastAttemptAt' | 'lastError' | 'inProgress'> = {
+    lastSyncResult: null,
+    lastAttemptAt: null,
+    lastError: null,
+    inProgress: false,
+  };
+
+  private settingsService(): IntegrationsSettingsService {
+    return new IntegrationsSettingsService();
+  }
+
+  private getEsClient(): Client {
+    const settings = new SettingsService().getSettings();
+    if (!settings.configured) throw new Error('Elasticsearch is not configured');
+    return createEsClient(settings);
+  }
+
+  /**
+   * The stored state, or nothing when it belongs to another tenant: env
+   * credentials can change without passing through saveCortexSettings, which
+   * clears it.
+   */
+  private tenantState(): CortexSyncState {
+    const svc = this.settingsService();
+    const state = svc.getCortexSyncState();
+    const apiUrl = svc.getCortexCredentials()?.api_url;
+    return apiUrl && state.synced_api_url === apiUrl ? state : {};
+  }
+
+  /** Whether every stored alert was read by this version, so results may be judged from them. */
+  private alertsAreCurrent(): boolean {
+    return this.tenantState().sync_version === CORTEX_SYNC_VERSION;
+  }
+
+  /** True when the configured polling interval has elapsed since the last attempt. */
+  isDue(now = Date.now()): boolean {
+    if (this.run.inProgress) return false;
+    const settings = this.settingsService().getCortexSettings();
+    if (!settings?.configured) return false;
+    if (!this.run.lastAttemptAt) return true;
+    const intervalMs = Math.max(1, settings.poll_interval_minutes ?? CORTEX_DEFAULT_POLL_INTERVAL_MINUTES) * MINUTE_MS;
+    return now - Date.parse(this.run.lastAttemptAt) >= intervalMs;
+  }
+
+  /** Read the alerts, then judge results from them. A call during a run returns at once. */
+  async syncAll(): Promise<CortexSyncResult> {
+    const timestamp = new Date().toISOString();
+    if (this.run.inProgress) return { timestamp };
+    this.run.inProgress = true;
+    this.run.lastAttemptAt = timestamp;
+    try {
+      const svc = this.settingsService();
+      const settings = svc.getCortexSettings();
+      const creds = svc.getCortexCredentials();
+      if (!settings || !creds) throw new Error('Cortex XDR integration is not configured');
+
+      const client = new CortexClient(creds);
+      const es = this.getEsClient();
+      await ensureCortexIndex();
+
+      const { result: alerts, learned } = await this.syncAlerts(client, es, settings.backfill_days, this.tenantState());
+      const result: CortexSyncResult = { timestamp, alerts };
+      this.run.lastSyncResult = result;
+
+      // The tenant was changed (or disconnected) while this run read the old
+      // one: storing its checkpoint would skip the new tenant's backfill.
+      if (svc.getCortexCredentials()?.api_url !== creds.api_url) {
+        console.log('[Cortex] API URL changed during the sync: checkpoint discarded, re-syncing');
+        this.run.lastAttemptAt = null; // isDue() → true on the next tick
+        result.tenantChanged = true;
+        return result;
+      }
+
+      if (learned) {
+        // Saving merges, so nothing of another tenant's state may be left.
+        if (svc.getCortexSyncState().synced_api_url !== creds.api_url) svc.resetCortexSyncState();
+        svc.saveCortexSyncState({ ...learned, synced_api_url: creds.api_url });
+      }
+      this.run.lastError = alerts.errors.length > 0
+        ? { stage: 'alerts', message: alerts.errors[0], at: new Date().toISOString() }
+        : null;
+
+      // Until every alert was read by this version, no result is judged. The
+      // two reconciliations wait too: they would read the same alerts, and
+      // their one long look back per process would be spent on part of them.
+      // Every other EDR's own sync runs them for its alerts.
+      if (!this.alertsAreCurrent()) {
+        console.log('[Cortex] results are not judged until all alerts were read');
+        return result;
+      }
+      result.enrichment = await this.runEnrichmentPass(es);
+      result.agentKill = await runAgentKillReconciliation().catch(failedAgentKillPass);
+      result.launchBlock = await runLaunchBlockReconciliation().catch(failedLaunchBlockPass);
+      return result;
+    } catch (err) {
+      const message = describeError(err);
+      this.run.lastError = { stage: 'setup', message, at: new Date().toISOString() };
+      console.error(`[Cortex] sync failed: ${message}`);
+      const result: CortexSyncResult = { timestamp, alerts: { fetched: 0, synced: 0, filtered: 0, errors: [message] } };
+      this.run.lastSyncResult = result;
+      return result;
+    } finally {
+      this.run.inProgress = false;
+    }
+  }
+
+  /**
+   * Where a read starts. `backfill` is the start of a first run; `longReread`
+   * asks for the 14-day range of a tenant read by `creation_time`.
+   */
+  private async readFrom(es: Client, state: CortexSyncState, now: number, backfill: number, longReread: boolean): Promise<number> {
+    const checkpoint = Date.parse(state.last_alert_sync ?? '');
+    if (Number.isNaN(checkpoint)) return backfill;
+
+    let from = checkpoint - OVERLAP_MS;
+    if (state.sync_version !== CORTEX_SYNC_VERSION) {
+      const res = await es.search({ index: CORTEX_INDEX, size: 0, aggs: { oldest: { min: { field: 'created_at' } } } });
+      const oldest = (res.aggregations?.oldest as { value?: number | null } | undefined)?.value;
+      from = Math.max(Math.min(from, oldest ? oldest - OVERLAP_MS : backfill), now - CORTEX_MAX_BACKFILL_DAYS * DAY_MS);
+    }
+    if (due(state.last_reread, REREAD_EVERY_MS, now)) from = Math.min(from, now - REREAD_RANGE_MS);
+    if (longReread) from = Math.min(from, now - LONG_REREAD_RANGE_MS);
+    return from;
+  }
+
+  /** `learned` is the state to store: present only when the read was clean. */
+  private async syncAlerts(
+    client: CortexClient,
+    es: Client,
+    backfillDays: number | undefined,
+    state: CortexSyncState,
+  ): Promise<{ result: CortexAlertSyncResult; learned?: CortexSyncState }> {
+    const now = Date.now();
+    const out: CortexAlertSyncResult = { fetched: 0, synced: 0, filtered: 0, errors: [] };
+    let learned: CortexSyncState | undefined;
+
+    try {
+      const days = Math.min(Math.max(backfillDays ?? CORTEX_DEFAULT_BACKFILL_DAYS, 1), CORTEX_MAX_BACKFILL_DAYS);
+      const backfill = now - days * DAY_MS;
+      const byCreation = state.time_field === 'creation_time';
+      const longReread = byCreation && due(state.last_long_reread, LONG_REREAD_EVERY_MS, now);
+      const from = await this.readFrom(es, state, now, backfill, longReread);
+
+      const window = await acceptedWindow(client, {
+        from,
+        to: now,
+        // The daily re-read is also when the better time field gets another try.
+        field: byCreation && !longReread ? 'creation_time' : 'server_creation_time',
+        api: state.alerts_api ?? 'v2',
+      });
+      // Just switched: an alert that arrived since the checkpoint may have been
+      // created long before it, and only the long range finds it now.
+      if (window.field === 'creation_time' && !byCreation && state.last_alert_sync) {
+        window.from = Math.min(window.from, now - LONG_REREAD_RANGE_MS);
+      }
+
+      let retryNeeded = false;
+      await fetchWindow(client, window, async (page) => {
+        out.fetched += page.length;
+        const docs = page.map(transformCortexAlert).filter((d): d is CortexAlertDoc => d !== null);
+        out.filtered += page.length - docs.length;
+        if (docs.length > 0 && await this.storeAlerts(es, docs, out)) retryNeeded = true;
+      });
+
+      if (out.fetched > 0 && out.filtered === out.fetched) {
+        throw new Error(`None of the ${out.fetched} alerts read from Cortex XDR could be used (no alert id, or no host): the reply may have a shape this version does not know`);
+      }
+      if (!retryNeeded) {
+        const at = new Date(now).toISOString();
+        learned = {
+          last_alert_sync: at,
+          sync_version: CORTEX_SYNC_VERSION,
+          time_field: window.field,
+          alerts_api: window.api,
+          ...(window.from <= now - REREAD_RANGE_MS ? { last_reread: at } : {}),
+          ...(window.from <= now - LONG_REREAD_RANGE_MS ? { last_long_reread: at } : {}),
+        };
+      }
+    } catch (err) {
+      out.errors.unshift(describeError(err));
+    }
+
+    if (out.errors.length > 0) console.error(`[Cortex] alert sync: ${out.errors.length} error(s): ${out.errors[0]}`);
+    console.log(`[Cortex] alert sync: fetched=${out.fetched} synced=${out.synced} filtered=${out.filtered} errors=${out.errors.length}`);
+    return { result: out, learned };
+  }
+
+  /** Store one page. True when a document failed in a way worth reading it again. */
+  private async storeAlerts(es: Client, docs: CortexAlertDoc[], out: CortexAlertSyncResult): Promise<boolean> {
+    for (const doc of docs) warnUnknownAction(doc.action_raw);
+    // update + doc_as_upsert keeps the f0rtika.* fields other passes wrote.
+    const operations = docs.flatMap((doc) => [
+      { update: { _index: CORTEX_INDEX, _id: `alert-${doc.alert_id}`, retry_on_conflict: 3 } },
+      { doc, doc_as_upsert: true },
+    ]);
+    const res = await es.bulk({ operations, refresh: 'wait_for' });
+    const failed = res.errors ? res.items.map((item) => item.update).filter((op) => op?.error) : [];
+    out.synced += docs.length - failed.length;
+    let retry = false;
+    for (const op of failed) {
+      // A 4xx other than 429 (mapping, parsing) fails the same way every time:
+      // report it, but don't let one document hold the checkpoint back forever.
+      const status = op?.status ?? 0;
+      if (status === 429 || status >= 500 || status === 0) retry = true;
+      if (out.errors.length < MAX_LISTED_ERRORS) out.errors.push(`${op?._id}: ${op?.error?.reason}`);
+    }
+    return retry;
+  }
+
+  /**
+   * Correlate Cortex alerts with test results (the shared EDR pass, writing
+   * f0rtika.cortex_*). Does nothing until every stored alert was read by this
+   * version. Never throws: failures are returned, and the next poll tries again.
+   */
+  async runEnrichmentPass(es?: Client): Promise<EnrichmentPassResult> {
+    const empty = (errors: string[] = []): EnrichmentPassResult => ({
+      scanned: 0, detected: 0, stageDetected: 0, skipped: 0, batches: 0, alertsMarkedCorrelated: 0, stageDetectionsRemoved: 0, detectionsRemoved: 0, preventionsRemoved: 0, removedFlagDocs: [], noRunEvidenceDocs: [], errors, durationMs: 0,
+    });
+    try {
+      if (!this.alertsAreCurrent()) return empty();
+      const client = es ?? this.getEsClient();
+      const indexPattern = new SettingsService().getSettings().indexPattern;
+      const result = await new CortexEnrichmentService(client, indexPattern).runEnrichmentPass({ lookbackDays: 90 });
+      console.log(
+        `[Cortex-Enrichment] scanned=${result.scanned} detected=${result.detected} ` +
+        `stageDetected=${result.stageDetected} alertsCorrelated=${result.alertsMarkedCorrelated} ` +
+        `durationMs=${result.durationMs} errors=${result.errors.length}`,
+      );
+      for (const e of result.errors.slice(0, 5)) console.warn(`[Cortex-Enrichment-ERROR] ${e}`);
+      return result;
+    } catch (err) {
+      const message = describeError(err);
+      console.error(`[Cortex-Enrichment] pass threw: ${message}`);
+      return empty([message]);
+    }
+  }
+
+  /** Make the next run a backfill. */
+  resetCheckpoints(): void {
+    this.settingsService().resetCortexSyncState();
+  }
+
+  getSyncStatus(): CortexSyncStatus {
+    const state = this.tenantState();
+    return {
+      lastAlertSync: state.last_alert_sync ?? null,
+      late_alerts_limited: state.time_field === 'creation_time',
+      ...this.run,
+    };
+  }
+}

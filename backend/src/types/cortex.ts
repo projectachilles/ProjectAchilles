@@ -1,6 +1,8 @@
 // Palo Alto Cortex XDR public API. Read-only: the integration never writes.
 
-import type { AutoResolveMode } from './edr.js';
+import type { AutoResolveMode, EnrichmentPassResult } from './edr.js';
+import type { AgentKillPassResult } from './agent-kill.js';
+import type { LaunchBlockPassResult } from './launch-block.js';
 
 export type CortexKeyType = 'standard' | 'advanced';
 
@@ -26,6 +28,11 @@ export interface CortexSyncState {
   /** The time field and API version this tenant accepts. */
   time_field?: CortexTimeField;
   alerts_api?: CortexAlertsApi;
+  /**
+   * The normalized API URL everything above belongs to. Not `api_url`: this
+   * state is stored in the section that holds the credentials.
+   */
+  synced_api_url?: string;
   auto_resolve_mode?: AutoResolveMode;
 }
 
@@ -58,3 +65,33 @@ export type CortexTimeField = 'server_creation_time' | 'creation_time';
 
 /** v1 is Palo Alto's legacy alerts API, for tenants without v2. */
 export type CortexAlertsApi = 'v2' | 'v1';
+
+export interface CortexAlertSyncResult {
+  fetched: number;
+  synced: number;
+  /** Alerts the normalizer could not use (no id, or neither a host nor an endpoint). */
+  filtered: number;
+  errors: string[];
+}
+
+export interface CortexSyncResult {
+  timestamp: string;
+  /** The API URL changed mid-run: nothing was checkpointed, a fresh sync follows. */
+  tenantChanged?: boolean;
+  alerts?: CortexAlertSyncResult;
+  /** The passes after the alerts; absent until every stored alert has the current shape. */
+  enrichment?: EnrichmentPassResult;
+  agentKill?: AgentKillPassResult;
+  launchBlock?: LaunchBlockPassResult;
+}
+
+export interface CortexSyncStatus {
+  /** Start of the last clean read of the current tenant (ISO). */
+  lastAlertSync: string | null;
+  /** The tenant refuses `server_creation_time`: an alert arriving more than 14 days after its creation is missed. */
+  late_alerts_limited: boolean;
+  lastSyncResult: CortexSyncResult | null;
+  lastAttemptAt: string | null;
+  lastError: { stage: 'setup' | 'alerts'; message: string; at: string } | null;
+  inProgress: boolean;
+}

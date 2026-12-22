@@ -1,0 +1,596 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { CortexCredentials, CortexIntegrationSettings, CortexRawAlert, CortexSyncState } from '../../../types/cortex.js';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
+const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+const iso = (ms: number) => new Date(ms).toISOString();
+const URL_A = 'https://api-example.xdr.us.paloaltonetworks.com';
+const URL_B = 'https://api-example.xdr.eu.paloaltonetworks.com';
+
+// ── A fake tenant: answers searches from its alerts, 100 a page, count capped ──
+type Query = { from: number; to: number; field: 'server_creation_time' | 'creation_time'; offset: number };
+interface TenantAlert { arrived: number; created: number; raw: CortexRawAlert }
+let tenant: TenantAlert[];
+let calls: Array<Query & { api: string }>;
+/** Runs before each answer; throw to fail the request. */
+let onSearch: (q: Query, api: string) => void;
+let usedCreds: CortexCredentials[];
+
+function search(q: Query, api: string): { alerts: CortexRawAlert[]; total: number } {
+  calls.push({ ...q, api });
+  onSearch(q, api);
+  const hits = tenant
+    .filter((a) => {
+      const t = q.field === 'server_creation_time' ? a.arrived : a.created;
+      return t >= q.from && t <= q.to;
+    })
+    .sort((a, b) => a.created - b.created);
+  return { alerts: hits.slice(q.offset, q.offset + 100).map((a) => a.raw), total: Math.min(hits.length, 9_999) };
+}
+
+vi.mock('../cortex-client.js', async (importActual) => ({
+  ...await importActual<typeof import('../cortex-client.js')>(),
+  CortexClient: class {
+    constructor(creds: CortexCredentials) { usedCreds.push(creds); }
+    searchAlerts = async (q: Query, api = 'v2') => search(q, api);
+  },
+}));
+
+// ── Settings ──
+let settings: Partial<CortexIntegrationSettings> | null;
+let state: CortexSyncState;
+const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url'] as const;
+vi.mock('../../integrations/settings.js', () => ({
+  IntegrationsSettingsService: class {
+    getCortexSettings = () => settings;
+    getCortexCredentials = () => settings && { api_url: settings.api_url, api_key_id: '7', api_key: settings.api_key, key_type: 'advanced', permission_mode: 'read_only' };
+    getCortexSyncState = () => ({ ...state });
+    saveCortexSyncState = (s: CortexSyncState) => { Object.assign(state, JSON.parse(JSON.stringify(s))); };
+    resetCortexSyncState = () => { for (const k of CHECKPOINT_KEYS) delete state[k]; };
+  },
+}));
+
+// ── Elasticsearch: partial updates merge into the stored documents ──
+let store: Map<string, Record<string, unknown>>;
+interface BulkResponse { errors: boolean; items: unknown[] }
+function applyBulk({ operations }: { operations: Array<Record<string, unknown>> }): BulkResponse {
+  for (let i = 0; i < operations.length; i += 2) {
+    const { _index, _id } = operations[i].update as { _index: string; _id: string };
+    expect(_index).toBe('achilles-cortex');
+    expect(operations[i + 1].doc_as_upsert).toBe(true);
+    store.set(_id, { ...store.get(_id), ...(operations[i + 1].doc as object) });
+  }
+  return { errors: false, items: [] };
+}
+const mockBulk = vi.fn(async (req: { operations: Array<Record<string, unknown>> }) => applyBulk(req));
+const mockSearch = vi.fn(async (_req: unknown) => {
+  const dates = [...store.values()].map((d) => Date.parse(String(d.created_at))).filter((n) => !Number.isNaN(n));
+  return { aggregations: { oldest: { value: dates.length ? Math.min(...dates) : null } } };
+});
+vi.mock('../index-management.js', () => ({ CORTEX_INDEX: 'achilles-cortex', ensureCortexIndex: () => mockEnsureIndex() }));
+const mockEnsureIndex = vi.fn(async () => undefined);
+vi.mock('../../analytics/settings.js', () => ({
+  SettingsService: class { getSettings = () => ({ configured: true, indexPattern: 'achilles-results-*' }); },
+}));
+vi.mock('../../analytics/client.js', () => ({ createEsClient: () => ({ bulk: mockBulk, search: mockSearch }) }));
+
+// ── Passes after the alerts ──
+const order: string[] = [];
+const mockEnrichment = vi.fn(async (_opts: unknown) => { order.push('enrichment'); return { scanned: 1, errors: [] as string[] }; });
+const enrichmentCtor = vi.fn();
+vi.mock('../enrichment.service.js', () => ({
+  CortexEnrichmentService: class {
+    constructor(...args: unknown[]) { enrichmentCtor(...args); }
+    runEnrichmentPass = mockEnrichment;
+  },
+}));
+const mockAgentKill = vi.fn(async () => { order.push('agentKill'); return { candidates: 0, reconciled: 0, vendorsAdded: 0, errors: [] as string[] }; });
+vi.mock('../../edr/agent-kill-reconcile.service.js', () => ({
+  runAgentKillReconciliation: () => mockAgentKill(),
+  failedAgentKillPass: (err: Error) => ({ candidates: 0, reconciled: 0, vendorsAdded: 0, errors: [err.message] }),
+}));
+const mockLaunchBlock = vi.fn(async () => { order.push('launchBlock'); return { evidenceAlerts: 0, candidates: 0, resolved: 0, errors: [] as string[] }; });
+vi.mock('../../edr/launch-block-reconcile.service.js', () => ({
+  runLaunchBlockReconciliation: () => mockLaunchBlock(),
+  failedLaunchBlockPass: (err: Error) => ({ evidenceAlerts: 0, candidates: 0, resolved: 0, errors: [err.message] }),
+}));
+
+const { CortexApiError } = await import('../cortex-client.js');
+const { CortexSyncService, CORTEX_SYNC_VERSION, fetchWindow } = await import('../sync.service.js');
+
+const httpError = (status: number, message = `HTTP ${status}`) => new CortexApiError(message, status, '');
+
+/** Add an alert to the tenant: detected at `created`, reaching Cortex at `arrived`. */
+function addAlert(id: string, created: number, extra: CortexRawAlert = {}, arrived = created): TenantAlert {
+  const alert = {
+    arrived, created,
+    raw: { alert_id: id, detection_timestamp: created, host_name: 'WIN-HOST-01', source: 'XDR Agent', action: 'DETECTED', name: 'Example', ...extra },
+  };
+  tenant.push(alert);
+  return alert;
+}
+
+/** The state after a clean sync `ago` ms before now. */
+const synced = (ago: number, extra: CortexSyncState = {}): CortexSyncState => ({
+  last_alert_sync: iso(NOW - ago), last_reread: iso(NOW - ago), sync_version: CORTEX_SYNC_VERSION,
+  time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A, ...extra,
+});
+const earliestRead = () => Math.min(...calls.map((c) => c.from));
+
+let warn: ReturnType<typeof vi.spyOn>;
+let error: ReturnType<typeof vi.spyOn>;
+let log: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  vi.clearAllMocks();
+  tenant = [];
+  calls = [];
+  usedCreds = [];
+  order.length = 0;
+  onSearch = () => {};
+  store = new Map();
+  settings = { configured: true, api_url: URL_A, api_key: 'example-cortex-api-key', backfill_days: 30, poll_interval_minutes: 5 };
+  state = {};
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  log = vi.spyOn(console, 'log').mockImplementation(() => {});
+});
+afterEach(() => {
+  vi.useRealTimers();
+  warn.mockRestore();
+  error.mockRestore();
+  log.mockRestore();
+});
+
+describe('fetchWindow', () => {
+  const client = { searchAlerts: async (q: Query, api = 'v2') => search(q, api) };
+  const read = async (from: number, to: number) => {
+    const ids: string[] = [];
+    const res = await fetchWindow(client, { from, to, field: 'server_creation_time', api: 'v2' }, async (page) => {
+      ids.push(...page.map((a) => String(a.alert_id)));
+    });
+    return { ids, res };
+  };
+
+  it('pages to the end', async () => {
+    for (let i = 0; i < 250; i++) addAlert(`a${i}`, NOW - DAY + i);
+    const { ids, res } = await read(NOW - 2 * DAY, NOW);
+    expect(new Set(ids).size).toBe(250);
+    expect(res.fetched).toBe(250);
+    expect(calls.map((c) => c.offset)).toEqual([0, 100, 200]);
+  });
+
+  it('splits a window that reaches the cap, earlier half first, and misses nothing', async () => {
+    const from = NOW - 2 * HOUR;
+    for (let i = 0; i < 12_000; i++) addAlert(`a${i}`, from + Math.round((i * 2 * HOUR) / 11_999));
+    const { ids } = await read(from, NOW);
+    expect(new Set(ids).size).toBe(12_000);
+    const halves = calls.filter((c) => c.offset === 0).slice(1);
+    expect(halves[0].from).toBe(from);
+    expect(halves[1].to).toBe(NOW);
+    // No instant between the halves is left out.
+    expect(halves[1].from).toBeLessThanOrEqual(halves[0].to + 1);
+  });
+
+  it('splits when the count reaches the cap while paging', async () => {
+    for (let i = 0; i < 9_800; i++) addAlert(`a${i}`, NOW - HOUR + i);
+    onSearch = (q) => {
+      if (q.offset === 300 && tenant.length === 9_800) for (let i = 0; i < 300; i++) addAlert(`b${i}`, NOW - 10 * MIN + i);
+    };
+    const { ids } = await read(NOW - HOUR, NOW);
+    expect(new Set(ids).size).toBe(10_100);
+  });
+
+  it('refuses a one-minute window at the cap', async () => {
+    for (let i = 0; i < 9_999; i++) addAlert(`a${i}`, NOW - 30_000);
+    await expect(read(NOW - MIN, NOW)).rejects.toThrow('Too many alerts in one minute to read completely');
+  });
+
+  it('an empty page before the end is an error, not the end', async () => {
+    const short = { searchAlerts: async (q: Query) => (q.offset === 0 ? { alerts: [{ alert_id: '1' }], total: 5 } : { alerts: [], total: 5 }) };
+    await expect(fetchWindow(short, { from: 0, to: NOW, field: 'creation_time', api: 'v2' }, async () => {})).rejects.toThrow(/before the end/);
+  });
+});
+
+describe('CortexSyncService: ranges and storage', () => {
+  it('backfills backfill_days on the first run, stores by alert id and saves the checkpoint', async () => {
+    addAlert('1', NOW - 29 * DAY);
+    addAlert('old', NOW - 31 * DAY);
+    const result = await new CortexSyncService().syncAll();
+    expect(result.alerts).toEqual({ fetched: 1, synced: 1, filtered: 0, errors: [] });
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+    expect(calls[0]).toMatchObject({ field: 'server_creation_time', api: 'v2', to: NOW });
+    expect([...store.keys()]).toEqual(['alert-1']);
+    expect(state).toEqual({
+      last_alert_sync: iso(NOW), last_reread: iso(NOW), last_long_reread: iso(NOW), sync_version: CORTEX_SYNC_VERSION,
+      time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A,
+    });
+  });
+
+  it('never backfills more than 90 days', async () => {
+    settings = { ...settings, backfill_days: 400 };
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 90 * DAY);
+  });
+
+  it('the next run starts 30 minutes before the checkpoint', async () => {
+    state = synced(5 * MIN);
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 35 * MIN);
+    expect(state.last_alert_sync).toBe(iso(NOW));
+    expect(state.last_reread).toBe(iso(NOW - 5 * MIN));
+  });
+
+  it('reads an alert that reached Cortex late by its arrival, and keeps its detection time', async () => {
+    state = synced(5 * MIN);
+    addAlert('late', NOW - 10 * DAY, {}, NOW - MIN);
+    await new CortexSyncService().syncAll();
+    expect(store.get('alert-late')?.created_at).toBe(iso(NOW - 10 * DAY));
+  });
+
+  it('re-reads the last 72 hours once an hour, not before', async () => {
+    state = synced(5 * MIN, { last_reread: iso(NOW - 59 * MIN) });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 35 * MIN);
+
+    vi.setSystemTime(NOW + MIN);
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW + MIN - 72 * HOUR);
+    expect(state.last_reread).toBe(iso(NOW + MIN));
+  });
+
+  it('a checkpoint older than the re-read is still read from the checkpoint', async () => {
+    state = synced(10 * DAY);
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 10 * DAY - 30 * MIN);
+  });
+
+  it('a re-read replaces a changed action and status, and never writes f0rtika', async () => {
+    const alert = addAlert('1', NOW - DAY, { resolution_status: 'STATUS_010_NEW' });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(store.get('alert-1')).toMatchObject({ prevention_action: null, action_raw: 'DETECTED', status: 'new' });
+    store.get('alert-1')!.f0rtika = { achilles_correlated: true };
+
+    Object.assign(alert.raw, { action: 'BLOCKED', resolution_status: 'STATUS_060_RESOLVED_FALSE_POSITIVE' });
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(store.get('alert-1')).toMatchObject({ prevention_action: 'blocked', action_raw: 'BLOCKED', status: 'resolved', f0rtika: { achilles_correlated: true } });
+    for (const [req] of mockBulk.mock.calls) {
+      for (const op of req.operations) expect(op.doc ?? {}).not.toHaveProperty('f0rtika');
+    }
+
+    // And back: an action that no longer blocks clears the prevention.
+    alert.raw.action = 'REPORTED';
+    vi.setSystemTime(NOW + 2 * HOUR);
+    await svc.syncAll();
+    expect(store.get('alert-1')?.prevention_action).toBeNull();
+  });
+
+  it('a one-minute window at the cap is an error and leaves no checkpoint', async () => {
+    for (let i = 0; i < 9_999; i++) addAlert(`a${i}`, NOW - DAY);
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts?.errors).toEqual(['Too many alerts in one minute to read completely']);
+    expect(state).toEqual({});
+    expect(svc.getSyncStatus().lastError?.message).toMatch(/Too many alerts/);
+  });
+
+  it('a failure on a later page keeps the checkpoint and the re-read time', async () => {
+    for (let i = 0; i < 150; i++) addAlert(`a${i}`, NOW - DAY + i);
+    state = synced(2 * HOUR);
+    const before = { ...state };
+    onSearch = (q) => { if (q.offset === 100) throw httpError(500); };
+    const result = await new CortexSyncService().syncAll();
+    expect(result.alerts?.errors).toEqual(['HTTP 500']);
+    expect(state).toEqual(before);
+  });
+
+  it('a throttled document keeps the checkpoint; a permanently rejected one is reported and does not', async () => {
+    addAlert('1', NOW - DAY);
+    mockBulk.mockResolvedValueOnce({ errors: true, items: [{ update: { _id: 'alert-1', status: 429, error: { reason: 'rejected execution' } } }] });
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0, errors: ['alert-1: rejected execution'] });
+    expect(state).toEqual({});
+
+    mockBulk.mockResolvedValueOnce({ errors: true, items: [{ update: { _id: 'alert-1', status: 400, error: { reason: 'failed to parse' } } }] });
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0, errors: ['alert-1: failed to parse'] });
+    expect(state.last_alert_sync).toBe(iso(NOW));
+    expect(svc.getSyncStatus().lastError?.message).toBe('alert-1: failed to parse');
+  });
+
+  it('an alert it cannot use is counted and skipped', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY, { host_name: null });
+    const result = await new CortexSyncService().syncAll();
+    expect(result.alerts).toEqual({ fetched: 2, synced: 1, filtered: 1, errors: [] });
+    expect(state.last_alert_sync).toBe(iso(NOW));
+  });
+
+  it('a read in which no alert is usable is an error and keeps the checkpoint', async () => {
+    for (let i = 0; i < 3; i++) tenant.push({ arrived: NOW - DAY, created: NOW - DAY, raw: { alertId: i } });
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts).toMatchObject({ fetched: 3, synced: 0, filtered: 3 });
+    expect(result.alerts?.errors[0]).toMatch(/None of the 3 alerts/);
+    expect(state).toEqual({});
+    expect(mockEnrichment).not.toHaveBeenCalled();
+  });
+
+  it('warns once per unknown action value', async () => {
+    addAlert('1', NOW - DAY, { action: 'EXAMPLE_NEW_ACTION' });
+    addAlert('2', NOW - DAY, { action: 'EXAMPLE_NEW_ACTION' });
+    addAlert('3', NOW - DAY, { action: 'BLOCKED' });
+    await new CortexSyncService().syncAll();
+    await new CortexSyncService().syncAll();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('EXAMPLE_NEW_ACTION');
+  });
+});
+
+describe('CortexSyncService: time field and API version', () => {
+  const rejectServerClock = (status: number) => {
+    onSearch = (q) => { if (q.field === 'server_creation_time') throw httpError(status); };
+  };
+
+  it.each([400, 500])('HTTP %i on the server clock repeats the request with creation_time and shows the limit', async (status) => {
+    rejectServerClock(status);
+    addAlert('1', NOW - DAY);
+    const svc = new CortexSyncService();
+    expect(svc.getSyncStatus().late_alerts_limited).toBe(false);
+    const result = await svc.syncAll();
+    expect(result.alerts).toMatchObject({ synced: 1, errors: [] });
+    expect(calls[1]).toEqual({ ...calls[0], field: 'creation_time' });
+    expect(state.time_field).toBe('creation_time');
+    expect(svc.getSyncStatus()).toMatchObject({ late_alerts_limited: true, lastError: null });
+  });
+
+  it('when creation_time fails too, it is an ordinary error: checkpoint and time field stay', async () => {
+    state = synced(5 * MIN);
+    const before = { ...state };
+    onSearch = () => { throw httpError(500); };
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.alerts?.errors).toEqual(['HTTP 500']);
+    expect(state).toEqual(before);
+    expect(svc.getSyncStatus().late_alerts_limited).toBe(false);
+  });
+
+  it.each([401, 403, 429, 503])('HTTP %i does not switch the time field', async (status) => {
+    state = synced(5 * MIN);
+    rejectServerClock(status);
+    await new CortexSyncService().syncAll();
+    expect(calls.every((c) => c.field === 'server_creation_time')).toBe(true);
+    expect(state).toEqual(synced(5 * MIN));
+  });
+
+  it('switching during an incremental sync reads 14 days, so alerts created before the checkpoint are not lost', async () => {
+    state = synced(5 * MIN);
+    rejectServerClock(400);
+    addAlert('late', NOW - 10 * DAY, {}, NOW - MIN);
+    await new CortexSyncService().syncAll();
+    expect(store.has('alert-late')).toBe(true);
+    expect(state).toMatchObject({ time_field: 'creation_time', last_long_reread: iso(NOW) });
+  });
+
+  it('on creation_time, stays on it between the daily 14-day re-reads', async () => {
+    state = synced(5 * MIN, { time_field: 'creation_time', last_long_reread: iso(NOW - 23 * HOUR) });
+    await new CortexSyncService().syncAll();
+    expect(calls.every((c) => c.field === 'creation_time')).toBe(true);
+    expect(earliestRead()).toBe(NOW - 35 * MIN);
+  });
+
+  it('the daily re-read goes back to the server clock when it works', async () => {
+    state = synced(5 * MIN, { time_field: 'creation_time', last_long_reread: iso(NOW - DAY) });
+    const svc = new CortexSyncService();
+    expect(svc.getSyncStatus().late_alerts_limited).toBe(true);
+    addAlert('late', NOW - 20 * DAY, {}, NOW - 5 * DAY);
+    await svc.syncAll();
+    expect(calls.every((c) => c.field === 'server_creation_time' && c.from === NOW - 14 * DAY)).toBe(true);
+    expect(store.has('alert-late')).toBe(true);
+    expect(state.time_field).toBe('server_creation_time');
+    expect(svc.getSyncStatus().late_alerts_limited).toBe(false);
+  });
+
+  it('the daily re-read stays on creation_time while the server clock is refused', async () => {
+    state = synced(5 * MIN, { time_field: 'creation_time', last_long_reread: iso(NOW - DAY) });
+    rejectServerClock(400);
+    await new CortexSyncService().syncAll();
+    expect(calls.at(-1)).toMatchObject({ field: 'creation_time', from: NOW - 14 * DAY });
+    expect(state).toMatchObject({ time_field: 'creation_time', last_long_reread: iso(NOW), last_reread: iso(NOW) });
+  });
+
+  it('v2 answering 404 falls back to v1, which is stored and used next time', async () => {
+    onSearch = (_q, api) => { if (api === 'v2') throw httpError(404); };
+    addAlert('1', NOW - DAY);
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 1, errors: [] });
+    expect(state.alerts_api).toBe('v1');
+    calls = [];
+    await svc.syncAll();
+    expect(calls.every((c) => c.api === 'v1')).toBe(true);
+  });
+
+  it('a tenant with only v1 that also refuses the server clock is read', async () => {
+    onSearch = (q, api) => {
+      if (api === 'v2') throw httpError(404);
+      if (q.field === 'server_creation_time') throw httpError(400);
+    };
+    addAlert('1', NOW - DAY);
+    expect((await new CortexSyncService().syncAll()).alerts).toMatchObject({ synced: 1, errors: [] });
+    expect(state).toMatchObject({ alerts_api: 'v1', time_field: 'creation_time' });
+  });
+});
+
+describe('CortexSyncService: credentials and tenant', () => {
+  it('401 keeps the checkpoint and shows the hint; the run after a new key starts from the old checkpoint', async () => {
+    state = synced(3 * HOUR, { last_reread: iso(NOW) });
+    const before = { ...state };
+    onSearch = () => { throw httpError(401, 'HTTP 401. Check the API key, its ID and its type'); };
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(state).toEqual(before);
+    expect(svc.getSyncStatus().lastError).toMatchObject({ stage: 'alerts', message: expect.stringContaining('Check the API key') });
+
+    onSearch = () => {};
+    settings = { ...settings, api_key: 'another-example-key' };
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 3 * HOUR - 30 * MIN);
+    expect(svc.getSyncStatus().lastError).toBeNull();
+  });
+
+  it('state of another tenant is ignored: a fresh backfill, and only the auto-resolve mode is kept', async () => {
+    state = synced(5 * MIN, { time_field: 'creation_time', alerts_api: 'v1', last_long_reread: iso(NOW - HOUR), auto_resolve_mode: 'dry_run' });
+    settings = { ...settings, api_url: URL_B, backfill_days: 7 };
+    expect(new CortexSyncService().getSyncStatus()).toMatchObject({ lastAlertSync: null, late_alerts_limited: false });
+    await new CortexSyncService().syncAll();
+    expect(calls[0]).toMatchObject({ from: NOW - 7 * DAY, field: 'server_creation_time', api: 'v2' });
+    expect(state).toEqual({
+      last_alert_sync: iso(NOW), last_reread: iso(NOW), sync_version: CORTEX_SYNC_VERSION,
+      time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_B, auto_resolve_mode: 'dry_run',
+    });
+  });
+
+  it('a failed first read of a new tenant is a backfill again next time, and judges nothing', async () => {
+    state = synced(5 * MIN);
+    settings = { ...settings, api_url: URL_B };
+    onSearch = () => { throw httpError(401); };
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(mockEnrichment).not.toHaveBeenCalled();
+    onSearch = () => {};
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+    expect(mockEnrichment).toHaveBeenCalledTimes(1);
+  });
+
+  it('a URL changed while the sync runs discards the checkpoint and is due at once', async () => {
+    onSearch = () => { settings = { ...settings, api_url: URL_B }; };
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.tenantChanged).toBe(true);
+    expect(state).toEqual({});
+    expect(mockEnrichment).not.toHaveBeenCalled();
+    expect(svc.isDue()).toBe(true);
+  });
+
+  it('a disconnect while the sync runs saves nothing', async () => {
+    onSearch = () => { settings = null; };
+    await new CortexSyncService().syncAll();
+    expect(state).toEqual({});
+  });
+});
+
+describe('CortexSyncService: version and the passes after the alerts', () => {
+  it('runs enrichment, killed agents and launch blocks in that order after the alerts', async () => {
+    const result = await new CortexSyncService().syncAll();
+    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock']);
+    expect(enrichmentCtor).toHaveBeenCalledWith(expect.anything(), 'achilles-results-*');
+    expect(mockEnrichment).toHaveBeenCalledWith({ lookbackDays: 90 });
+    expect(result).toMatchObject({ enrichment: { scanned: 1 }, agentKill: { errors: [] }, launchBlock: { errors: [] } });
+  });
+
+  it('a failing pass never fails the sync or the other passes', async () => {
+    mockEnrichment.mockRejectedValueOnce(new Error('a'));
+    mockAgentKill.mockRejectedValueOnce(new Error('b'));
+    mockLaunchBlock.mockRejectedValueOnce(new Error('c'));
+    const result = await new CortexSyncService().syncAll();
+    expect(result.enrichment?.errors).toEqual(['a']);
+    expect(result.agentKill?.errors).toEqual(['b']);
+    expect(result.launchBlock?.errors).toEqual(['c']);
+    expect(result.alerts?.errors).toEqual([]);
+  });
+
+  it('a version change re-reads from the oldest stored alert; until that is clean nothing is judged', async () => {
+    state = synced(5 * MIN, { sync_version: CORTEX_SYNC_VERSION - 1 });
+    store.set('alert-1', { created_at: iso(NOW - 50 * DAY) });
+    onSearch = () => { throw httpError(503); };
+    const svc = new CortexSyncService();
+    const failed = await svc.syncAll();
+    expect(failed.enrichment).toBeUndefined();
+    expect(order).toEqual([]);
+    expect((await svc.runEnrichmentPass()).scanned).toBe(0);
+    expect(mockEnrichment).not.toHaveBeenCalled();
+    expect(state.sync_version).toBe(CORTEX_SYNC_VERSION - 1);
+
+    onSearch = () => {};
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 50 * DAY - 30 * MIN);
+    expect(state.sync_version).toBe(CORTEX_SYNC_VERSION);
+    expect(mockEnrichment).toHaveBeenCalledTimes(1);
+  });
+
+  it('a version re-read goes back 90 days at most, and never starts after the checkpoint', async () => {
+    state = synced(5 * MIN, { sync_version: 0 });
+    store.set('alert-1', { created_at: iso(NOW - 200 * DAY) });
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 90 * DAY);
+
+    state = synced(2 * DAY, { sync_version: 0, last_reread: iso(NOW) });
+    store = new Map([['alert-1', { created_at: iso(NOW - HOUR) }]]);
+    calls = [];
+    await new CortexSyncService().syncAll();
+    expect(earliestRead()).toBe(NOW - 2 * DAY - 30 * MIN);
+  });
+
+  it('still judges stored alerts when an incremental read fails', async () => {
+    state = synced(5 * MIN);
+    onSearch = () => { throw httpError(503); };
+    await new CortexSyncService().syncAll();
+    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock']);
+  });
+});
+
+describe('CortexSyncService: running', () => {
+  it('two concurrent calls run once', async () => {
+    const svc = new CortexSyncService();
+    const [a, b] = await Promise.all([svc.syncAll(), svc.syncAll()]);
+    expect(usedCreds).toHaveLength(1);
+    expect(a.alerts).toBeDefined();
+    expect(b).toEqual({ timestamp: iso(NOW) });
+  });
+
+  it('isDue follows the poll interval and needs the integration', async () => {
+    const svc = new CortexSyncService();
+    expect(svc.isDue()).toBe(true);
+    await svc.syncAll();
+    expect(svc.isDue(NOW + 4 * MIN)).toBe(false);
+    expect(svc.isDue(NOW + 5 * MIN)).toBe(true);
+    settings = null;
+    expect(svc.isDue(NOW + DAY)).toBe(false);
+  });
+
+  it('a failure before the read is reported, and cleared by the next clean run', async () => {
+    mockEnsureIndex.mockRejectedValueOnce(new Error('es unreachable'));
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts?.errors).toEqual(['es unreachable']);
+    expect(svc.getSyncStatus()).toMatchObject({ inProgress: false, lastError: { stage: 'setup', message: 'es unreachable' } });
+    await svc.syncAll();
+    expect(svc.getSyncStatus()).toMatchObject({ lastError: null, lastAlertSync: iso(NOW) });
+  });
+
+  it('resetCheckpoints makes the next run a backfill', async () => {
+    state = synced(5 * MIN);
+    const svc = new CortexSyncService();
+    svc.resetCheckpoints();
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+  });
+
+  it('the API key appears in no log and no status', async () => {
+    onSearch = () => { throw httpError(401); };
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    const seen = JSON.stringify([result, svc.getSyncStatus(), log.mock.calls, warn.mock.calls, error.mock.calls]);
+    expect(seen).toContain('HTTP 401');
+    expect(seen).not.toContain('example-cortex-api-key');
+  });
+});
