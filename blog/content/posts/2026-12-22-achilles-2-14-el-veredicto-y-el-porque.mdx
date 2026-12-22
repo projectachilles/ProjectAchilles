@@ -1,0 +1,139 @@
+---
+title: "Achilles 2.14: el veredicto y el porqué"
+description: "Un modelo ya puede leer la evidencia de cada prueba de ataque terminada y explicarla junto al veredicto, y una persona puede corregir un veredicto en el que las reglas se equivocaron, con su nombre y un motivo. Ambas cosas vienen desactivadas. Además: una página Tasks que dice lo que informó la prueba, repetición en los equipos exactos que fallaron y un correo final que dice qué cambió."
+date: "2026-12-22"
+tags:
+  - release
+  - analytics
+  - ai
+  - continuous-validation
+  - security
+author: james
+lang: es
+translationKey: release-2-14-the-verdict-and-why
+image: "/release-2-14/tasks-verdict-and-reading.png"
+---
+
+## TL;DR
+
+- **Run readings (lecturas de ejecuciones).** Un modelo lee la evidencia de cada prueba de ataque terminada y explica, junto al veredicto, qué pasó. Las reglas siguen decidiendo el veredicto. Desactivado por defecto.
+- **Una persona puede corregir un veredicto**, confirmando lo que propone una lectura o a mano, con un motivo por escrito. Cada cambio lleva un nombre, queda marcado donde se nombra el resultado y se puede revocar. Desactivado por defecto.
+- **La página Tasks dice lo que informó la prueba**, con el veredicto al lado. La misma ejecución ya no aparece como Unprotected en una página y Detected en otra.
+- **Repite lo que falló**, en los equipos exactos donde falló, desde la misma lista que lo muestra.
+- **El correo final dice qué cambió**: qué empeoró, qué sigue abierto y qué se corrigió.
+
+---
+
+## Un veredicto no es una explicación
+
+Esta es una ejecución real, de una instalación en producción, con los nombres sustituidos. La prueba imita cómo usa un intruso `tailcat`, una pequeña herramienta de túneles: la descarga, abre un canal cifrado hacia fuera y envía datos por él.
+
+![La página Tasks: una lista de ejecuciones y el detalle de la seleccionada, con la etiqueta Ran unblocked, el veredicto Detected y su motivo, un enlace Change verdict y una lectura de la ejecución](/release-2-14/tasks-verdict-and-reading.png)
+
+El veredicto es **Detected**: Microsoft Defender generó una alerta y no consta que detuviera nada. Es correcto, y te deja con la pregunta que de verdad tienes. La etapa 1 se ejecutó. La etapa 2 no terminó. ¿Por qué? ¿Algo la detuvo, o simplemente falló?
+
+Hasta ahora, responder a eso era abrir la salida de la prueba, los resultados de cada etapa y las alertas del EDR, uno al lado del otro, y deducirlo. Para una ejecución está bien. Para toda una flota, nadie lo hace.
+
+2.14 trata de esa pregunta.
+
+## Un modelo lee la evidencia
+
+Con las **run readings** activadas, la consola envía a un modelo la evidencia de cada prueba de ataque unos 15 minutos después de que termine: la salida de la prueba, lo que informó cada etapa, el veredicto según las reglas y las alertas del EDR en ese equipo. Lo que vuelve, normalmente en la hora siguiente, son unas pocas frases debajo del veredicto:
+
+![El detalle de una ejecución: el veredicto Detected y, debajo, una tarjeta Reading escrita por un modelo, que cita evidencias y dice que no pudo saber por qué la ejecución no terminó](/release-2-14/run-reading.png)
+
+Fíjate en lo que dice esta. Sigue la ejecución etapa por etapa y señala la evidencia de cada afirmación. Encontró las dos alertas sobre los procesos del túnel y vio que Defender no registró ninguna acción en ellas. Y después dice que no puede saber por qué falló la etapa 2.
+
+Esa última frase es la que más nos gusta. Una herramienta que siempre tiene una explicación es peor que no tener ninguna.
+
+**Una lectura es la nota de un colega, no la medición.** Por sí sola no cambia ningún veredicto, ningún resultado ni la puntuación. La consola añade además lo que comprobó ella misma, y que el texto del modelo no puede cambiar: si cada alerta citada cae dentro de la ejecución, si la acción sobre ella fue de nuestro propio auto-resolve, y un aviso cuando su comprobación no respalda lo que concluye la lectura.
+
+### Qué sale de tu instalación
+
+La evidencia va a la API de Claude, con una clave que pones tú. Antes de enviarla, los nombres de equipos, dominios y usuarios, los identificadores de tenant y las direcciones de correo se sustituyen por nombres ficticios como `HOST-1` y `USER-2`. La tabla que los relaciona con los reales se queda en tu servidor.
+
+No es perfecto, y conviene saber dónde termina. Las direcciones IP se envían tal cual, y también un nombre que solo aparece dentro de un texto libre. Por eso la tarjeta de configuración tiene un botón que muestra el texto exacto de tu ejecución más reciente, antes de activar nada.
+
+![La configuración de Run readings: el interruptor, la opción de mostrar propuestas a los revisores, la clave de API y el modelo](/release-2-14/run-readings-settings.png)
+
+Un límite diario acota el coste, y cada ejecución se lee como máximo cinco veces. En nuestra propia prueba, una lectura costó alrededor de 1,5 centavos de dólar.
+
+### Hasta dónde confiar
+
+Medimos antes de construir el resto. Catorce casos, cada uno con la respuesta esperada escrita antes de que el modelo lo viera, leídos tres veces cada uno. La pregunta que importaba era: ¿cuántas veces le da crédito a una defensa que no hizo nada? La respuesta fue cero.
+
+Es una prueba pequeña, con casos que escribimos nosotros. Bastó para mostrar las lecturas junto al veredicto. No bastó para dejarlas acercarse a la puntuación. El proveedor del modelo también puede negarse a leer una ejecución, porque la salida de una prueba de ataque puede parecer un ataque. Cuando pasa, la tarjeta lo dice y el veredicto se mantiene.
+
+## Cuando las reglas se equivocan
+
+Las reglas leen códigos de salida y campos de alertas. Se les escapan cosas que una persona sabe.
+
+Toma la ejecución de arriba. Esas alertas vienen de un indicador de red personalizado. Quien lo creó sabe si estaba configurado para bloquear o solo para informar. Si bloquea, un control detuvo la etapa 2 y el veredicto correcto es Prevented. La alerta registrada no lo dice, así que las reglas no pueden saberlo.
+
+2.14 le da a esa persona una forma de decirlo:
+
+![El formulario para cambiar un veredicto a mano: el veredicto de las reglas, dos cambios posibles, Prevented o Unprotected, qué hace el cambio y un campo para el motivo](/release-2-14/change-verdict.png)
+
+Hay dos caminos, cada uno con su propio interruptor:
+
+- **A mano.** **Change verdict**, en el detalle de la ejecución. No necesita modelo ni clave de API.
+- **Confirmando una propuesta.** Una lectura puede proponer otro veredicto. Los revisores la ven con toda la evidencia que recibió el modelo, y una persona puede confirmarla.
+
+Se haga como se haga, los límites son los mismos:
+
+- **El formulario solo ofrece lo que encaja con la ejecución.** Una etapa que llegó al final no puede pasar a "detenida". Nada se puede convertir en Protected.
+- **Pide un motivo por escrito y una persona con sesión iniciada.** Una clave de API o un token de la CLI no pueden hacerlo.
+- **Se ve.** La ejecución aparece como *confirmed by a person* en la lista Executions, en el detalle de la ejecución y en el informe, y lleva una marca en la matriz de cobertura y en las campañas. La tarjeta del Defense Score dice cuántas ejecuciones así incluye, para que nadie tenga que preguntarse si alguien empujó el número.
+- **Se puede deshacer.** Cada cambio guarda el nombre, el motivo y lo que se le mostró a la persona, y se puede revocar. Si el resultado de la ejecución cambia después, deja de contar por sí solo.
+
+También funciona hacia abajo. Si la alerta que contaron las reglas era sobre otra cosa en ese equipo, puedes apartarla, y la puntuación baja.
+
+## Dos páginas, una sola historia
+
+La página Tasks llamaba Protected o Unprotected a una ejecución según el código de salida de la prueba. Analytics también tiene en cuenta las alertas del EDR. Así que la ejecución de arriba habría aparecido como *Unprotected* en una página y *Detected* en la otra, y las dos tenían razón sobre cosas distintas.
+
+Tasks dice ahora lo que informó la prueba, con las palabras de la prueba: **Blocked**, **Ran unblocked**, **Did not complete**, **No result**. El veredicto está al lado, con la misma regla que en el resto de la consola y con su motivo.
+
+También corregimos una etiqueta que afirmaba demasiado. El código de salida 999 decía "prerequisites not met" (faltan requisitos previos). Pero un control que detiene una etapa sin que la prueba lo note también termina en 999. Ahora dice lo que sabemos: *did not complete, cause not established* (no terminó, causa no establecida).
+
+## Repite exactamente lo que falló
+
+2.12 añadió una tarjeta que dice qué movió el Defense Score, con los fallos que nadie ha vuelto a probar. Cerrar uno suponía buscar la prueba y elegir los equipos de memoria. Ahora la lista tiene un botón:
+
+![El panel para repetir pruebas sobre el Dashboard: una prueba con los seis equipos donde falló, todos marcados, con Run Now, Schedule, un tiempo límite y una prioridad](/release-2-14/retest-pane.png)
+
+Cada prueba fallida viene solo con los equipos donde falló, ya marcados. Ejecútala ahora o prográmala. Un equipo sin agente activo aparece como excluido, no desaparece en silencio.
+
+## Un correo que vale la pena abrir
+
+El correo final decía cuántas pruebas terminaron con cada resultado. Seis números, y ninguna forma de saber si importaban.
+
+Ahora compara cada prueba en cada equipo con la última vez que se ejecutó ahí. Empieza por lo que empeoró, con las técnicas y los consejos de defensa de la prueba. Después vienen lo que sigue abierto y desde cuándo, las pruebas que pasaron sin ser detenidas en su primera ejecución y lo que se corrigió. Nombra pruebas y equipos, así que revisa quién está en la lista de destinatarios. Un ajuste devuelve la versión corta.
+
+## También en 2.14
+
+- **Los resultados tardíos se conservan.** A un portátil que volvía a conectarse se le podía marcar la tarea nueva como fallida por estar sin conexión, y después se descartaba su resultado real. Ahora gana el resultado real.
+- **Las bibliotecas de pruebas se quedan en su sitio.** Las instalaciones con Docker y en servidor las descargaban otra vez después de cada actualización. Ahora viven en el volumen de datos.
+- **Lecturas en el informe de ejecución**, si marcas la casilla, etiquetadas como escritas por un modelo. La casilla aparece desmarcada cada vez, porque un informe sale de la consola.
+- **Seguridad:** un repositorio de pruebas podía bloquear el backend con un enlace a un archivo de dispositivo, una sesión break-glass podía abrirse justo después de haberla terminado, `achilles logout` podía dejar un archivo de token y las instrucciones para instalar la CLI seguían adelante tras un checksum fallido. Los cuatro están corregidos. Las [notas de la versión](https://github.com/projectachilles/ProjectAchilles/releases/tag/v2.14.0) tienen los detalles y las actualizaciones de dependencias.
+
+## Actualizar a 2.14
+
+- **Nada que lea o cambie un veredicto viene activado.** Sin los nuevos interruptores, los veredictos y el Defense Score se deciden como antes.
+- **Las instalaciones en servidor que activen la confirmación o el cambio de veredictos** deben volver a añadir la variable a `backend/.env` después de cada actualización. El instalador reescribe ese archivo y, sin la variable, esos veredictos dejan de contar hasta que vuelva.
+- **Revisa los destinatarios de los avisos.** El correo final ahora nombra pruebas y equipos.
+- **El primer arranque tarda un poco más** en las instalaciones con Docker y en servidor, mientras las bibliotecas de pruebas se descargan en su nuevo lugar.
+- **¿Compilas el frontend en una máquina virtual?** Su tipo de CPU necesita SSSE3 y SSE4.1. Si la compilación se detiene con `Wasm SIMD unsupported`, cambia el tipo de CPU de la máquina virtual a `host`.
+- **No hay agente nuevo.** La 0.7.7 sigue siendo la versión actual.
+
+Para activar las funciones nuevas, empieza por las guías: [Run readings](https://docs.projectachilles.io/docs/user-guide/integrations/run-readings) y [Changing a verdict by hand](https://docs.projectachilles.io/docs/user-guide/analytics/changing-a-verdict). No funcionan en instalaciones de Vercel.
+
+---
+
+## Lo que aprendimos
+
+**Que la medición sea aburrida.** El camino corto era dejar que el modelo decidiera el veredicto. Pero una puntuación que puede responder distinto ante la misma evidencia no es una puntuación. Así que las reglas miden, el modelo explica y una persona decide cuando no coinciden.
+
+**Comprueba la afirmación, no la redacción.** Lo que imprime una prueba es una entrada que un atacante podría moldear. Por eso la comprobación que hace la consola de una propuesta nunca lee la salida de la prueba ni la prosa del modelo. Solo mira la estructura: códigos de salida, horas y qué alertas se citan.
+
+**Una etiqueta es una afirmación.** "Prerequisites not met" te manda a buscar un requisito que falta, aunque la respuesta esté en el EDR. "Causa no establecida" satisface menos, y es verdad.
