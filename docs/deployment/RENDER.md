@@ -17,6 +17,10 @@ The frontend calls the backend directly via CORS (using `VITE_API_URL`). Elastic
 
 ## Prerequisites
 
+> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
+> earlier, sign-in and sign-up fail on a newly created Clerk application. See
+> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
+
 - Render account ([render.com](https://render.com)). The Blueprint puts the backend on the **Standard** plan (2 GB / 1 CPU) and the frontend on Starter
 - GitHub repo with this project pushed
 - Clerk application keys ([dashboard.clerk.com](https://dashboard.clerk.com)) — create a **separate** Clerk app for Render

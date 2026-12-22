@@ -156,6 +156,12 @@ Droplets and Hetzner Cloud servers (for providers that NAT it, see
   [Active Directory](./oidc-active-directory) guides. The Clerk items above
   then do not apply.
 
+:::warning[New Clerk applications can't sign in yet]
+With ProjectAchilles v2.14.0 and earlier, sign-in and sign-up fail on a newly
+created Clerk application. Read [New Clerk applications](./clerk-setup#new-clerk-apps) before you
+start.
+:::
+
 :::warning[Defender ASR]
 If attack surface reduction rule `01443614` runs in block mode, add a per-rule
 exclusion for `C:\F0`, for that rule only, before rollout. It lets the agent

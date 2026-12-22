@@ -25,6 +25,10 @@ Unlike the Docker-based deployments (Render, Docker Compose), the Vercel backend
 
 ## Prerequisites
 
+> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
+> earlier, sign-in and sign-up fail on a newly created Clerk application. See
+> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
+
 - Vercel account ([vercel.com](https://vercel.com)) — **Pro plan** recommended (required for Cron jobs)
 - Turso database ([turso.tech](https://turso.tech)) — free tier is sufficient
 - GitHub repo with this project pushed
