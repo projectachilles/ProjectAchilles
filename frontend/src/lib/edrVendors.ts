@@ -129,7 +129,7 @@ export function confirmedCountShort(count: ConfirmedCount): string {
 
 export function confirmedCountText(count: ConfirmedCount): string {
   const n = count.overrides;
-  const runs = `${n.toLocaleString('en-US')} ${n === 1 ? 'run' : 'runs'} in this period ${n === 1 ? 'reads' : 'read'} as ${n === 1 ? 'it does' : 'they do'} because a person confirmed a reading's proposal`;
+  const runs = `${n.toLocaleString('en-US')} ${n === 1 ? 'run' : 'runs'} in this period ${n === 1 ? 'reads' : 'read'} as ${n === 1 ? 'it does' : 'they do'} because a person confirmed ${n === 1 ? 'it' : 'them'}`;
   if (count.setAside <= 0) return runs;
   return `${runs} (${count.setAside >= n ? (n === 1 ? 'it lowered the result' : 'all lowered the result') : `${count.setAside.toLocaleString('en-US')} lowered the result`})`;
 }

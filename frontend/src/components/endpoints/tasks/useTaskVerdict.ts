@@ -34,12 +34,13 @@ function canHaveVerdict(task: AgentTask): boolean {
  * and can turn "Unprotected" into "Detected" while the panel is open. A refresh
  * that fails keeps the verdict it had.
  */
-export function useTaskVerdict(task: AgentTask): TaskVerdictState {
+export function useTaskVerdict(task: AgentTask, refreshKey = 0): TaskVerdictState {
   const { taskVerdict: served } = useCapabilities();
   const allowed = useHasPermission('analytics:dashboards:read');
   const wanted = served && allowed && canHaveVerdict(task);
   // The list refreshes with new objects for the same task: ask once per task and state.
-  const key = `${task.id}|${task.status}`;
+  // `refreshKey` changes when the run's override did: the verdict is read again at once.
+  const key = `${task.id}|${task.status}|${refreshKey}`;
   const [answer, setAnswer] = useState<{ key: string; verdict: TaskVerdict | null } | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const [tick, setTick] = useState(0);

@@ -38,6 +38,8 @@ export interface Capabilities {
   taskVerdict: boolean;
   /** Run readings: the Settings card for the model that reads finished runs. Backend-only. */
   runReadings: boolean;
+  /** A person can change a run's verdict by hand on this install (MANUAL_VERDICT_OVERRIDES=true; backend-only). */
+  manualOverrides: boolean;
   /** About dialog (/api/about: running release, notes, official agent version; backend-only) */
   about: boolean;
   /** Per-test version status (/api/browser/tests/versions; backend-only; backend-serverless has none) */
@@ -73,6 +75,7 @@ const DEFAULT_CAPABILITIES: Capabilities = {
   testRunRecency: false,
   taskVerdict: false,
   runReadings: false,
+  manualOverrides: false,
   about: false,
   testVersions: false,
   platform: 'docker',

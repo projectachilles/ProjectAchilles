@@ -20,7 +20,7 @@ describe('posture', () => {
     expect(withConfirmedNote(caption, POSTURE_HELP, { overrides: 0, setAside: 0 })).toEqual({ caption, help: POSTURE_HELP });
     expect(withConfirmedNote(caption, POSTURE_HELP, { overrides: 2, setAside: 1 })).toEqual({
       caption: '8,678 pairs · +2.1 pts over 90d · 2 confirmed by a person',
-      help: `${POSTURE_HELP}\n2 runs in this period read as they do because a person confirmed a reading's proposal (1 lowered the result). Analytics → Proposals lists them.`,
+      help: `${POSTURE_HELP}\n2 runs in this period read as they do because a person confirmed them (1 lowered the result). Analytics lists them on its Proposals or Overrides tab.`,
     });
   });
 

@@ -148,7 +148,10 @@ describe('the switch', () => {
     const res = await change(task, { from: 'detected', to: 'prevented', stage: 2, evidence: {}, reason: REASON });
     expect([res.status, res.body.error]).toEqual([409, MANUAL_OFF]);
     expect(rows()).toEqual([]);
-    expect((await request(app).get(`/admin/tasks/${task}/override`)).body).toEqual({ success: true, data: null });
+    expect((await request(app).get(`/admin/tasks/${task}/override`)).body).toEqual({ success: true, data: null, counted: false });
+    gate.confirm = true;
+    expect((await request(app).get(`/admin/tasks/${task}/override`)).body.counted).toBe(true);
+    gate.confirm = false;
   });
 
   it('writes a row of one source only while that source is switched on', () => {

@@ -16,7 +16,7 @@ describe('HeroMetricsCard (Defense ledger)', () => {
       const row = screen.getByTestId('score-confirmed');
       expect(row).toHaveTextContent('Confirmed by a person');
       expect(within(row).getByText('3 runs · 1 lowered')).toBeInTheDocument();
-      expect(row).toHaveAttribute('title', '3 runs in this period read as they do because a person confirmed a reading\'s proposal (1 lowered the result). Analytics → Proposals lists them.');
+      expect(row).toHaveAttribute('title', '3 runs in this period read as they do because a person confirmed them (1 lowered the result). Analytics lists them on its Proposals or Overrides tab.');
     });
 
     it('is not drawn at all when there is none', () => {

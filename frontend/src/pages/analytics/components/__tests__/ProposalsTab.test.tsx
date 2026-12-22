@@ -27,7 +27,7 @@ vi.mock('@/components/readings/useRunReading', () => ({ useRunReading: () => ({ 
 const { default: ProposalsTab } = await import('../ProposalsTab');
 const { PROPOSALS_NOTE, PROPOSALS_NOTE_CONFIRMING } = await import('@/components/readings/proposalWords');
 // What the page tells the tab about the server; a test names what it changes.
-const SERVER = { review: true, confirming: false, overrides: 0 };
+const SERVER = { review: true, confirming: false, counted: false, overrides: 0 };
 
 const summary = (over: Partial<ProposalSummary> = {}): ProposalSummary => ({
   reading_id: 7, task_id: 'task-1', test: 'Encrypted tunnel C2', host: 'WS-014', read_at: '2026-12-19T10:32:00.000Z',
@@ -291,7 +291,7 @@ describe('confirming a proposal', () => {
     api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
     api.confirmProposal.mockResolvedValue(OVERRIDE);
     const onChanged = vi.fn();
-    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming />);
+    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming counted />);
     await open();
     const section = screen.getByTestId('proposal-confirm');
     expect(section).toHaveTextContent('Confirming changes this run\'s verdict from Detected to Prevented, and the Defense Score can change with it.');
@@ -351,7 +351,7 @@ describe('confirming a proposal', () => {
     api.getProposal.mockResolvedValue(detail({ confirm: CAN }));
     api.confirmProposal.mockRejectedValue({ response: { data: { error: 'The run\'s result no longer matches what the reading was given' } } });
     const onChanged = vi.fn();
-    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming />);
+    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming counted />);
     await open();
     write(REASON);
     fireEvent.click(confirmButton()!);
@@ -533,7 +533,7 @@ describe('the confirmed overrides beside the proposals', () => {
     api.listOverrides.mockResolvedValue({ overrides: [OVERRIDE], total: 1 });
     api.getOverride.mockResolvedValue(OVERRIDE);
     api.revokeOverride.mockResolvedValue({ ...OVERRIDE, revoked: { by: 'Luis Mora', at: '2026-12-20T09:00:00.000Z', reason: 'Another process.' }, effect: 'removed' });
-    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming />);
+    render(<ProposalsTab {...SERVER} counts={COUNTS} onChanged={onChanged} confirming counted />);
     await open();
     write(REASON);
     fireEvent.click(confirmButton()!);

@@ -19,14 +19,14 @@ beforeEach(() => {
 describe('the proposals summary', () => {
   it('reads an answer with no word about confirming as a server that confirms nothing', async () => {
     api.get.mockResolvedValue({ data: { review: true, counts: null } });
-    expect(await runReadingsApi.getProposalsSummary()).toEqual({ review: true, counts: null, confirming: false, overrides: 0 });
+    expect(await runReadingsApi.getProposalsSummary()).toEqual({ review: true, counts: null, confirming: false, counted: false, overrides: 0 });
   });
 
   it('reads what the server says, and nothing that is not a plain true or a number', async () => {
-    api.get.mockResolvedValue({ data: { review: false, counts: null, confirming: true, overrides: 3 } });
-    expect(await runReadingsApi.getProposalsSummary()).toEqual({ review: false, counts: null, confirming: true, overrides: 3 });
-    api.get.mockResolvedValue({ data: { review: true, counts: null, confirming: 'yes', overrides: '3' } });
-    expect(await runReadingsApi.getProposalsSummary()).toMatchObject({ confirming: false, overrides: 0 });
+    api.get.mockResolvedValue({ data: { review: false, counts: null, confirming: true, counted: true, overrides: 3 } });
+    expect(await runReadingsApi.getProposalsSummary()).toEqual({ review: false, counts: null, confirming: true, counted: true, overrides: 3 });
+    api.get.mockResolvedValue({ data: { review: true, counts: null, confirming: 'yes', counted: 1, overrides: '3' } });
+    expect(await runReadingsApi.getProposalsSummary()).toMatchObject({ confirming: false, counted: false, overrides: 0 });
   });
 });
 

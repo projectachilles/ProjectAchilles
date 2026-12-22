@@ -16,6 +16,8 @@ export interface ProposalsSummaryState {
   counts: ProposalCounts | null;
   /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true on that install). */
   confirming: boolean;
+  /** The server's rules read overrides: confirming, or changing a verdict by hand, is switched on. */
+  counted: boolean;
   /** Confirmed overrides on record, revoked ones included. */
   overrides: number;
   /** Read the counts again, after a judgment, a confirmation or a revocation. */
@@ -54,6 +56,7 @@ export function useProposalsSummary(): ProposalsSummaryState {
     review,
     counts: review ? answer?.counts ?? null : null,
     confirming: wanted && answer?.confirming === true,
+    counted: wanted && answer?.counted === true,
     overrides,
     reload,
   };

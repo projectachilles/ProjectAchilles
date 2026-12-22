@@ -253,7 +253,7 @@ function Detail({ readingId, canJudge, canConfirm, overridesKey, onJudged, onCon
                 <p>
                   Confirmed: the run reads as {VERDICT_WORD[done.to]}, where the rules alone gave {VERDICT_WORD[done.from]}. {effectText(done.effect, true)}.
                 </p>
-                <p className="mt-1 text-faint">It is listed under Confirmed overrides, where it can be revoked.</p>
+                <p className="mt-1 text-faint">It is listed under Overrides, where it can be revoked.</p>
               </div>
             ) : detail.confirm && (
               <div data-testid="proposal-confirm" className="border-t border-border pt-3">
@@ -296,7 +296,7 @@ function Detail({ readingId, canJudge, canConfirm, overridesKey, onJudged, onCon
  * confirm. A judgment changes nothing; a confirmation changes what the run
  * reads as, and each place that offers one says so.
  */
-export default function ProposalsTab({ counts, onChanged, review, confirming, overrides }: {
+export default function ProposalsTab({ counts, onChanged, review, confirming, counted, overrides }: {
   counts: ProposalCounts | null;
   /** A judgment, a confirmation or a revocation was recorded: the counts are out of date. */
   onChanged: () => void;
@@ -306,7 +306,9 @@ export default function ProposalsTab({ counts, onChanged, review, confirming, ov
   review: boolean;
   /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true on that install). */
   confirming: boolean;
-  /** Confirmed overrides on record, revoked ones included. */
+  /** The server's rules read overrides (confirming or changing a verdict by hand is switched on): the overrides' words follow it. */
+  counted: boolean;
+  /** Overrides on record, from readings or by hand, revoked ones included. */
   overrides: number;
 }) {
   const mayConfirm = useHasPermission('analytics:proposals:confirm');
@@ -330,7 +332,7 @@ export default function ProposalsTab({ counts, onChanged, review, confirming, ov
       {(confirming || overrides > 0 || confirmedHere > 0) && (
         <OverridesCard
           canRevoke={canConfirm}
-          confirming={confirming}
+          counted={counted}
           reloadKey={confirmedHere}
           onChanged={() => { setRevokedHere((n) => n + 1); onChanged(); }}
         />

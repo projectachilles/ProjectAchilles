@@ -2,13 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { runReadingsApi } from '@/services/api/runReadings';
-import type { OverrideDetail, OverrideListQuery, OverrideSummary } from '@/services/api/runReadings';
+import type { ManualSnapshot, OverrideDetail, OverrideListQuery, OverrideSnapshot, OverrideSummary } from '@/services/api/runReadings';
 import { alertFacts } from '@/components/readings/RunReading';
-import { REASON_MAX, REASON_MIN, VERDICT_WORD, effectText, overridesNote, proposalText, revokeNote } from '@/components/readings/proposalWords';
+import { REASON_MAX, REASON_MIN, SOURCE_TEXT, VERDICT_WORD, effectText, overridesNote, proposalText, revokeNote } from '@/components/readings/proposalWords';
 import { ReasonForm, Segmented, at, errorText } from '@/components/readings/proposalUi';
 import { cn } from '@/lib/utils';
 
 const PAGE_SIZE = 25;
+
+/** A change by hand's snapshot, told apart from a reading's. */
+const isManualSnapshot = (s: OverrideDetail['snapshot']): s is ManualSnapshot =>
+  s !== null && (s as ManualSnapshot).source === 'manual';
 
 type StateFilter = OverrideListQuery['state'];
 const STATE_LABEL: Record<StateFilter, string> = { active: 'Not revoked', revoked: 'Revoked', all: 'All' };
@@ -17,12 +21,87 @@ const STATE_LABEL: Record<StateFilter, string> = { active: 'Not revoked', revoke
 const change = (o: Pick<OverrideSummary, 'from' | 'to'>): string => `${VERDICT_WORD[o.from]} to ${VERDICT_WORD[o.to]}`;
 
 /** An override that is on record and not changing the run's verdict is told apart from one that is. */
-const standingClass = (o: Pick<OverrideSummary, 'effect'>, confirming: boolean): string =>
-  o.effect === 'in_effect' && confirming ? 'text-foreground'
-    : confirming && (o.effect === 'stale' || o.effect === 'pending' || o.effect === 'removing') ? 'text-warning' : 'text-muted-foreground';
+const standingClass = (o: Pick<OverrideSummary, 'effect'>, counted: boolean): string =>
+  o.effect === 'in_effect' && counted ? 'text-foreground'
+    : counted && (o.effect === 'stale' || o.effect === 'pending' || o.effect === 'removing') ? 'text-warning' : 'text-muted-foreground';
 
-function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
-  id: number; canRevoke: boolean; confirming: boolean;
+/** What a person confirming a reading's proposal was shown. */
+function ReadingShown({ snapshot }: { snapshot: OverrideSnapshot }) {
+  return (
+              <div className="space-y-3 rounded-md border border-border p-2.5">
+                <p className="text-[10px] uppercase tracking-wider text-faint">
+                  What the person was shown · reading written by a model · {snapshot.model} · {at(snapshot.read_at)}
+                </p>
+                {snapshot.rule_reason && (
+                  <p className="text-xs text-muted"><span className="text-faint">Verdict by rule: </span>{snapshot.rule_reason}</p>
+                )}
+                {snapshot.proposal.reason && (
+                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted"><span className="text-faint">The model's reason: </span>{snapshot.proposal.reason}</p>
+                )}
+                {snapshot.explanation && (
+                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted"><span className="text-faint">The model's explanation: </span>{snapshot.explanation}</p>
+                )}
+                {snapshot.stages.length > 0 && (
+                  <ul className="space-y-0.5 font-mono text-xs text-muted">
+                    {snapshot.stages.map((stage) => (
+                      <li key={stage.number}>Stage {stage.number}: exit {stage.exit_code} ({stage.report.replace(/_/g, ' ')})</li>
+                    ))}
+                  </ul>
+                )}
+                <ul aria-label="Cited evidence" className="space-y-1">
+                  {snapshot.evidence.map((item) => (
+                    <li key={item.id}>
+                      <details className="rounded border border-border">
+                        <summary className="cursor-pointer px-2.5 py-1.5 text-xs">
+                          <span className="font-mono text-faint">{item.id}</span>{' '}
+                          <span className="text-foreground">{item.title}</span>
+                          {alertFacts(item) && (
+                            <span className={cn(!item.in_run || item.own_mitigation ? 'text-warning' : 'text-faint')}>{' '}· {alertFacts(item)}</span>
+                          )}
+                        </summary>
+                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-border p-2.5 text-[11px] text-muted">{item.text}</pre>
+                      </details>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+  );
+}
+
+/** What a person changing a verdict by hand was shown: the run's stages, the rules' reason, the EDRs' evidence. */
+function ManualShown({ snapshot }: { snapshot: ManualSnapshot }) {
+  const docs = Object.entries(snapshot.evidence);
+  return (
+    <div data-testid="override-manual-shown" className="space-y-3 rounded-md border border-border p-2.5">
+      <p className="text-[10px] uppercase tracking-wider text-faint">What the person was shown</p>
+      {snapshot.rule_reason && (
+        <p className="text-xs text-muted"><span className="text-faint">Verdict by rule: </span>{snapshot.rule_reason}</p>
+      )}
+      {snapshot.stages.length > 0 && (
+        <ul className="space-y-0.5 font-mono text-xs text-muted">
+          {snapshot.stages.map((stage) => (
+            <li key={stage.number}>Stage {stage.number} ({stage.control_id}): exit {stage.exit_code} ({stage.report.replace(/_/g, ' ')})</li>
+          ))}
+        </ul>
+      )}
+      <div>
+        <p className="text-[11px] text-faint">What the EDRs had reported on the run's results</p>
+        {docs.every(([, entries]) => entries.length === 0) ? (
+          <p className="text-xs text-muted">Nothing.</p>
+        ) : (
+          <ul aria-label="EDR evidence" className="mt-1 space-y-0.5 font-mono text-[11px] text-muted">
+            {docs.map(([id, entries]) => (
+              <li key={id} className="break-words">{id}: {entries.length > 0 ? entries.join(', ') : 'nothing'}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Detail({ id, canRevoke, counted, onRevoked, onRefused, onClose }: {
+  id: number; canRevoke: boolean; counted: boolean;
   onRevoked: () => void;
   /** The server refused the revocation: what the list shows may be what was wrong. */
   onRefused: () => void;
@@ -79,7 +158,7 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
     <Card data-testid="override-detail">
       <CardHeader>
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <CardTitle className="text-base font-semibold">{detail ? `${detail.test} on ${detail.host}` : 'Confirmed override'}</CardTitle>
+          <CardTitle className="text-base font-semibold">{detail ? `${detail.test} on ${detail.host}` : 'Override'}</CardTitle>
           <button type="button" onClick={onClose} className="text-xs text-muted-foreground hover:text-foreground">Close</button>
         </div>
       </CardHeader>
@@ -92,18 +171,20 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
           <div className="space-y-4 text-sm">
             <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
               <div>
-                <dt className="text-[10px] uppercase tracking-wider text-faint">What was confirmed</dt>
+                <dt className="text-[10px] uppercase tracking-wider text-faint">{detail.source === 'manual' ? 'What was changed by hand' : 'What was confirmed'}</dt>
                 <dd className="text-foreground">{proposalText(detail.kind, detail.stage)}</dd>
                 <dd className="text-xs text-muted-foreground">The run reads as {VERDICT_WORD[detail.to]}, where the rules alone gave {VERDICT_WORD[detail.from]}.</dd>
               </div>
               <div>
                 <dt className="text-[10px] uppercase tracking-wider text-faint">Standing</dt>
-                <dd data-testid="override-standing" className={standingClass(detail, confirming)}>{effectText(detail.effect, confirming)}</dd>
+                <dd data-testid="override-standing" className={standingClass(detail, counted)}>{effectText(detail.effect, counted)}</dd>
               </div>
             </dl>
 
             <div>
-              <p className="text-[10px] uppercase tracking-wider text-faint">Confirmed by {detail.confirmed.by || 'a person'} · {at(detail.confirmed.at)}</p>
+              <p className="text-[10px] uppercase tracking-wider text-faint">
+                {detail.source === 'manual' ? 'Set' : 'Confirmed'} by {detail.confirmed.by || 'a person'} {SOURCE_TEXT[detail.source]} · {at(detail.confirmed.at)}
+              </p>
               <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-foreground">{detail.reason}</p>
             </div>
 
@@ -115,45 +196,11 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
             )}
 
             {!snapshot ? (
-              <p className="text-xs text-muted-foreground">What the person was shown when confirming cannot be read back.</p>
+              <p className="text-xs text-muted-foreground">What the person was shown cannot be read back.</p>
+            ) : isManualSnapshot(snapshot) ? (
+              <ManualShown snapshot={snapshot} />
             ) : (
-              <div className="space-y-3 rounded-md border border-border p-2.5">
-                <p className="text-[10px] uppercase tracking-wider text-faint">
-                  What the person was shown · reading written by a model · {snapshot.model} · {at(snapshot.read_at)}
-                </p>
-                {snapshot.rule_reason && (
-                  <p className="text-xs text-muted"><span className="text-faint">Verdict by rule: </span>{snapshot.rule_reason}</p>
-                )}
-                {snapshot.proposal.reason && (
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted"><span className="text-faint">The model's reason: </span>{snapshot.proposal.reason}</p>
-                )}
-                {snapshot.explanation && (
-                  <p className="whitespace-pre-line text-xs leading-relaxed text-muted"><span className="text-faint">The model's explanation: </span>{snapshot.explanation}</p>
-                )}
-                {snapshot.stages.length > 0 && (
-                  <ul className="space-y-0.5 font-mono text-xs text-muted">
-                    {snapshot.stages.map((stage) => (
-                      <li key={stage.number}>Stage {stage.number}: exit {stage.exit_code} ({stage.report.replace(/_/g, ' ')})</li>
-                    ))}
-                  </ul>
-                )}
-                <ul aria-label="Cited evidence" className="space-y-1">
-                  {snapshot.evidence.map((item) => (
-                    <li key={item.id}>
-                      <details className="rounded border border-border">
-                        <summary className="cursor-pointer px-2.5 py-1.5 text-xs">
-                          <span className="font-mono text-faint">{item.id}</span>{' '}
-                          <span className="text-foreground">{item.title}</span>
-                          {alertFacts(item) && (
-                            <span className={cn(!item.in_run || item.own_mitigation ? 'text-warning' : 'text-faint')}>{' '}· {alertFacts(item)}</span>
-                          )}
-                        </summary>
-                        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-border p-2.5 text-[11px] text-muted">{item.text}</pre>
-                      </details>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              <ReadingShown snapshot={snapshot} />
             )}
 
             {!detail.revoked && canRevoke && (
@@ -168,7 +215,7 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
                   busy={saving}
                   onSubmit={revoke}
                 />
-                <p className="mt-2 text-[11px] text-faint">{revokeNote(confirming)}</p>
+                <p className="mt-2 text-[11px] text-faint">{revokeNote(counted)}</p>
               </div>
             )}
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
@@ -186,11 +233,11 @@ function Detail({ id, canRevoke, confirming, onRevoked, onRefused, onClose }: {
  * the install still shows proposals or lets anyone confirm: an override that
  * exists stays findable and revocable.
  */
-export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
+export function OverridesCard({ canRevoke, counted, reloadKey, onChanged }: {
   /** A signed-in user with the permission to confirm; a break-glass session is not one. */
   canRevoke: boolean;
-  /** The server lets a person confirm a proposal (RUN_READINGS_CONFIRM=true), and so reads overrides: else they are a record only. */
-  confirming: boolean;
+  /** The server's rules read overrides (confirming or changing by hand is switched on): else they are a record only. */
+  counted: boolean;
   /** Changes when something outside the card confirmed a proposal: the list is read again. */
   reloadKey: number;
   /** An override was revoked: the page's counts are out of date. */
@@ -234,7 +281,7 @@ export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
       <Card data-testid="overrides-card">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base font-semibold">Confirmed overrides</CardTitle>
+            <CardTitle className="text-base font-semibold">Overrides</CardTitle>
             <Segmented
               label="Overrides shown"
               value={state}
@@ -243,7 +290,7 @@ export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
               onChange={(next) => { setState(next); setPage(1); setSelected(null); }}
             />
           </div>
-          <p className="mt-2 text-xs text-muted-foreground">{overridesNote(confirming)}</p>
+          <p className="mt-2 text-xs text-muted-foreground">{overridesNote(counted)}</p>
         </CardHeader>
         <CardContent>
           {unreadable ? (
@@ -263,7 +310,7 @@ export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
                       <th className="pb-2 pr-3 font-medium text-muted-foreground">Test</th>
                       <th className="pb-2 pr-3 font-medium text-muted-foreground">Host</th>
                       <th className="pb-2 pr-3 font-medium text-muted-foreground">Change</th>
-                      <th className="pb-2 pr-3 font-medium text-muted-foreground">Confirmed</th>
+                      <th className="pb-2 pr-3 font-medium text-muted-foreground">By</th>
                       <th className="pb-2 font-medium text-muted-foreground">Standing</th>
                     </tr>
                   </thead>
@@ -282,8 +329,8 @@ export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
                         </td>
                         <td className="py-2.5 pr-3 font-mono text-xs text-muted">{o.host}</td>
                         <td className="py-2.5 pr-3 text-xs text-foreground">{change(o)}</td>
-                        <td className="py-2.5 pr-3 text-xs text-muted-foreground">{o.confirmed.by || 'a person'} · {at(o.confirmed.at)}</td>
-                        <td className={cn('py-2.5 text-xs', standingClass(o, confirming))}>{effectText(o.effect, confirming)}</td>
+                        <td className="py-2.5 pr-3 text-xs text-muted-foreground">{o.confirmed.by || 'a person'} {SOURCE_TEXT[o.source]} · {at(o.confirmed.at)}</td>
+                        <td className={cn('py-2.5 text-xs', standingClass(o, counted))}>{effectText(o.effect, counted)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -309,7 +356,7 @@ export function OverridesCard({ canRevoke, confirming, reloadKey, onChanged }: {
           key={selected}
           id={selected}
           canRevoke={canRevoke}
-          confirming={confirming}
+          counted={counted}
           onRevoked={() => { setTick((t) => t + 1); onChanged(); }}
           onRefused={() => setTick((t) => t + 1)}
           onClose={() => setSelected(null)}

@@ -1,4 +1,4 @@
-import type { OverrideEffect, ProposalCheck, ProposalCounts, RuleState } from '@/services/api/runReadings';
+import type { ManualTarget, OverrideEffect, OverrideSource, ProposalCheck, ProposalCounts, RuleState } from '@/services/api/runReadings';
 
 /** Says what the Proposals tab is and is not, wherever a proposal is shown. */
 export const PROPOSALS_NOTE =
@@ -58,15 +58,22 @@ export const PROPOSALS_NOTE_CONFIRMING =
 
 export const proposalsNote = (confirming: boolean): string => (confirming ? PROPOSALS_NOTE_CONFIRMING : PROPOSALS_NOTE);
 
-/** Says what a confirmed override is, wherever one is listed. */
+/** Says what an override is, wherever one is listed. */
 export const OVERRIDES_NOTE =
-  'A confirmed override changes a run\'s verdict, and the score can change with it. Each was confirmed by a person from a run\'s reading, with a written reason, and can be revoked.';
+  'An override changes a run\'s verdict, and the score can change with it. Each was made by a person with a written reason, either by confirming a run\'s reading or by hand, and can be revoked.';
 
-/** The same list on a server where confirming is off: overrides are a record, and count for nothing. */
+/** The same list on a server whose rules read no override: they are a record, and count for nothing. */
 export const OVERRIDES_NOTE_OFF =
-  'These overrides are on record. Confirming is not switched on for this install, and its rules read no override, so none of them changes a verdict or the score. Each can still be revoked.';
+  'These overrides are on record. Neither confirming nor changing a verdict by hand is switched on for this install, and its rules read no override, so none of them changes a verdict or the score. Each can still be revoked.';
 
-export const overridesNote = (confirming: boolean): string => (confirming ? OVERRIDES_NOTE : OVERRIDES_NOTE_OFF);
+/** `counted`: the rules of this install read an override (confirming or changing by hand is switched on). */
+export const overridesNote = (counted: boolean): string => (counted ? OVERRIDES_NOTE : OVERRIDES_NOTE_OFF);
+
+/** Where an override came from, after "Confirmed" or "Set". */
+export const SOURCE_TEXT: Record<OverrideSource, string> = {
+  reading: 'from the run\'s reading',
+  manual: 'by hand',
+};
 
 /** What a confirmation does, said before the button. Nothing it says may be more than the server does. */
 export function confirmText(from: RuleState, to: RuleState): string {
@@ -75,28 +82,48 @@ export function confirmText(from: RuleState, to: RuleState): string {
     + 'It is recorded with your name and your reason, and can be revoked.';
 }
 
-/** What a lowering covers, and what it does not notice. Nothing here may be more than the server does. */
-export const SET_ASIDE_COVERS = 'The EDR\'s own records are not changed. It covers what the EDRs had reported when the reading was made: '
+/** What a lowering covers, and what it does not notice, from the moment named. Nothing here may be more than the server does. */
+const coversText = (since: string, after: string): string => `The EDR's own records are not changed. It covers what the EDRs had reported ${since}: `
   + 'when one of them later reports something of a new kind on this run (a first alert from another EDR, a first action, an alert naming another stage), '
-  + 'the override stops being in effect at the next check: about every half hour in the 4 days after the confirmation, every 6 hours after that. '
+  + `the override stops being in effect at the next check: about every half hour in the 4 days after ${after}, every 6 hours after that. `
   + 'A further alert of a kind already reported is not noticed.';
+
+export const SET_ASIDE_COVERS = coversText('when the reading was made', 'the confirmation');
+
+/** The same for a change by hand, which covers what the person was shown. */
+export const SET_ASIDE_COVERS_MANUAL = coversText('when you opened this', 'the change');
 
 /**
  * What a confirmation that takes protection away does, beyond the verdict: it
  * adds nothing, it sets an EDR's evidence aside, and only the evidence that is
  * there now. Empty for a confirmation that adds evidence.
  */
-function setAsideText(from: RuleState, to: RuleState): string {
+function setAsideText(from: RuleState, to: RuleState, covers = SET_ASIDE_COVERS): string {
   // Detected is reached from below (an alert confirmed) and from above (an action set aside).
   if (to === 'prevented' || to === 'protected' || (to === 'detected' && from !== 'prevented')) return '';
   const what = to === 'detected'
     ? 'It sets the action an EDR recorded on this run aside: the alert still counts, the action does not.'
     : 'It sets the EDR alerts matched to this run aside: none of them counts as evidence of it.';
-  return `${what} ${SET_ASIDE_COVERS} `;
+  return `${what} ${covers} `;
+}
+
+/** A change the rules allow, as the form offers it: the verdict, then what it says about the run. */
+export function targetText(t: ManualTarget): string {
+  if (t.kind === 'stopped_by_control') return `Prevented: a security control stopped ${of(t.stage)}`;
+  if (t.kind === 'alert_detected') return 'Detected: an EDR alert detected the run';
+  if (t.to === 'detected') return 'Detected: the action an EDR recorded did not stop the test';
+  return `${VERDICT_WORD[t.to]}: the EDR alerts matched to this run are not evidence of it`;
+}
+
+/** What a change by hand does, said before the button. Nothing it says may be more than the server does. */
+export function changeText(from: RuleState, to: RuleState): string {
+  return `This changes the run's verdict from ${VERDICT_WORD[from]} to ${VERDICT_WORD[to]}, and the Defense Score can change with it. `
+    + setAsideText(from, to, SET_ASIDE_COVERS_MANUAL)
+    + 'It is recorded with your name and your reason, marked as confirmed by a person, and can be revoked.';
 }
 
 /** What a revocation does, said before the button. */
-export const revokeNote = (confirming: boolean): string => (confirming
+export const revokeNote = (counted: boolean): string => (counted
   ? 'Revoking takes the override out of effect: the run reads as the rules give it again, and the score can change with it. The record stays, with your name and your reason.'
   : 'Revoking marks the override as revoked and takes its fields off the run\'s results. The record stays, with your name and your reason.');
 
@@ -110,12 +137,12 @@ const EFFECT_TEXT: Record<OverrideEffect, string> = {
 };
 
 /**
- * Where an override stands on the run's results. On a server where confirming is
- * off, no rule reads an override: one written on the results is counted by
+ * Where an override stands on the run's results. On a server whose rules read
+ * no override (`counted` false), one written on the results is counted by
  * nothing, and is not called in effect.
  */
-export function effectText(effect: OverrideEffect, confirming: boolean): string {
-  if (!confirming && (effect === 'in_effect' || effect === 'pending')) return 'On record, not counted on this install';
+export function effectText(effect: OverrideEffect, counted: boolean): string {
+  if (!counted && (effect === 'in_effect' || effect === 'pending')) return 'On record, not counted on this install';
   return EFFECT_TEXT[effect];
 }
 

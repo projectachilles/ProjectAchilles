@@ -1024,7 +1024,7 @@ function AnalyticsDashboard() {
             { id: 'dashboard' as const, label: 'Dashboard', icon: LayoutDashboard, badge: null },
             { id: 'executions' as const, label: 'All Executions', icon: Table, badge: executionsData?.pagination ? executionsData.pagination.totalDocuments.toLocaleString() : null },
             { id: 'risk-acceptances' as const, label: 'Risk Acceptances', icon: ShieldOff, badge: activeRiskCount > 0 ? String(activeRiskCount) : null },
-            ...(proposals.shown ? [{ id: 'proposals' as const, label: 'Proposals', icon: MessageSquareText, badge: proposalsWaiting > 0 ? String(proposalsWaiting) : null }] : []),
+            ...(proposals.shown ? [{ id: 'proposals' as const, label: proposals.review ? 'Proposals' : 'Overrides', icon: MessageSquareText, badge: proposalsWaiting > 0 ? String(proposalsWaiting) : null }] : []),
             ...(defenderConfigured ? [{ id: 'defender' as const, label: 'Defender', icon: DefenderLogo, badge: null }] : []),
             ...(crowdstrikeConfigured ? [{ id: 'crowdstrike' as const, label: 'CrowdStrike', icon: CrowdStrikeLogo, badge: null }] : []),
             ...(sentineloneConfigured ? [{ id: 'sentinelone' as const, label: 'SentinelOne', icon: SentinelOneLogo, badge: null }] : []),
@@ -1087,6 +1087,7 @@ function AnalyticsDashboard() {
             onChanged={proposals.reload}
             review={proposals.review}
             confirming={proposals.confirming}
+            counted={proposals.counted}
             overrides={proposals.overrides}
           />
         ) : activeTab === 'dashboard' ? (

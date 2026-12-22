@@ -34,8 +34,8 @@ const rowOf = (hostname: string) => screen.getByText(hostname).closest('tr') as 
 
 describe('the count in words', () => {
   it('says runs in the period, and how many lowered a result', () => {
-    expect(confirmedCountText({ overrides: 1, setAside: 0 })).toBe('1 run in this period reads as it does because a person confirmed a reading\'s proposal');
-    expect(confirmedCountText({ overrides: 3, setAside: 1 })).toBe('3 runs in this period read as they do because a person confirmed a reading\'s proposal (1 lowered the result)');
+    expect(confirmedCountText({ overrides: 1, setAside: 0 })).toBe('1 run in this period reads as it does because a person confirmed it');
+    expect(confirmedCountText({ overrides: 3, setAside: 1 })).toBe('3 runs in this period read as they do because a person confirmed them (1 lowered the result)');
     expect(confirmedCountText({ overrides: 2, setAside: 2 })).toMatch(/\(all lowered the result\)$/);
     expect(confirmedCountText({ overrides: 1, setAside: 1 })).toMatch(/\(it lowered the result\)$/);
     expect(confirmedCountText({ overrides: 1200, setAside: 0 })).toMatch(/^1,200 runs /);
@@ -82,7 +82,7 @@ describe('the report with a person\'s confirmation in it', () => {
   it('says the count on the summary page', () => {
     render(<ExecutiveSummary report={withConfirmed()} head={head} />);
     expect(screen.getByTestId('rp-confirmed-count')).toHaveTextContent(
-      '2 runs in this period read as they do because a person confirmed a reading\'s proposal (1 lowered the result). See Method.',
+      '2 runs in this period read as they do because a person confirmed them (1 lowered the result). See Method.',
     );
   });
 
@@ -118,7 +118,7 @@ describe('the report with a person\'s confirmation in it', () => {
     render(<Method head={head} confirmed={{ overrides: 2, setAside: 1 }} />);
     const text = screen.getByTestId('rp-method-confirmed').textContent ?? '';
     expect(text).toContain('Confirmed by a person.');
-    expect(text).toContain('a proposal counts only once a person has confirmed it');
+    expect(text).toContain('by confirming what a model\'s reading of the run proposes, or by hand, within the same limits');
     expect(text).toContain('2 runs in this period read as they do');
     expect(text).toContain('which is not changed');
     expect(text).toContain('Totals and rates in this report include confirmed stages without marking them.');

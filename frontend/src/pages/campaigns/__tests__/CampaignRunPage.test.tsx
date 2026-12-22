@@ -214,7 +214,7 @@ describe('CampaignRunPage', () => {
     expect(within(table).getByRole('button', { name: 'Prevented: Test One on host2' })).toBeInTheDocument();
     // On the page and on paper: the line is not hidden in print.
     const legend = screen.getByTestId('confirmed-legend');
-    expect(legend).toHaveTextContent('† confirmed by a person from the run\'s reading, not by the rules alone.');
+    expect(legend).toHaveTextContent('† confirmed by a person, not by the rules alone.');
     expect(legend.className).not.toMatch(/print:hidden/);
 
     await userEvent.click(within(table).getByRole('button', { name: /Test One on host0/ }));

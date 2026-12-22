@@ -14,7 +14,7 @@ export function withConfirmedNote(caption: string, help: string, confirmed: Conf
   if (!confirmed || confirmed.overrides <= 0) return { caption, help };
   return {
     caption: `${caption} · ${confirmed.overrides.toLocaleString('en-US')} ${CONFIRMED_MARK}`,
-    help: `${help}\n${confirmedCountText(confirmed)}. Analytics → Proposals lists them.`,
+    help: `${help}\n${confirmedCountText(confirmed)}. Analytics lists them on its Proposals or Overrides tab.`,
   };
 }
 
