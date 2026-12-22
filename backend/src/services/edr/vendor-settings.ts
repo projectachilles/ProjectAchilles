@@ -17,6 +17,13 @@ export interface VendorSettingsAdapter {
    * prevalence/app-control block (what 260 was built for) must say false.
    */
   launchBlockEvidence: boolean;
+  /**
+   * May this vendor's alert prove that the EDR killed the agent mid-test, so
+   * the run is rewritten as Protected (edr/agent-kill-reconcile.service.ts) and
+   * the Finished email waits for that? Required, so a new vendor has to decide.
+   * A newly added vendor says false until its alerts for this have been seen live.
+   */
+  agentKillEvidence: boolean;
 }
 
 export const VENDOR_SETTINGS: Record<EdrVendorKey, VendorSettingsAdapter> = {
@@ -27,21 +34,37 @@ export const VENDOR_SETTINGS: Record<EdrVendorKey, VendorSettingsAdapter> = {
     // counted as protection), and telling an ASR block from an AV block on a
     // Defender alert needs fields we haven't verified on live data.
     launchBlockEvidence: false,
+    agentKillEvidence: true,
   },
   crowdstrike: {
     isConfigured: (s) => s.isCrowdStrikeConfigured(),
     autoResolveMode: (s) => s.getCrowdStrikeAutoResolveMode(),
     launchBlockEvidence: true,
+    agentKillEvidence: true,
   },
   sentinelone: {
     isConfigured: (s) => s.isSentinelOneConfigured(),
     autoResolveMode: (s) => s.getSentinelOneAutoResolveMode(),
     launchBlockEvidence: true,
+    agentKillEvidence: true,
   },
   sophos: {
     isConfigured: (s) => s.isSophosConfigured(),
     autoResolveMode: (s) => s.getSophosAutoResolveMode(),
     launchBlockEvidence: true,
+    agentKillEvidence: true,
+  },
+  cortex: {
+    isConfigured: (s) => s.isCortexConfigured(),
+    autoResolveMode: (s) => s.getCortexAutoResolveMode(),
+    // Cortex can name the orchestrator (causality_actor) on an alert about
+    // something it started, which would read as a block of the orchestrator.
+    // Turn on once a real launch block has been captured from a tenant.
+    launchBlockEvidence: false,
+    // The kill rule ignores file names, and a run it rewrote as Protected
+    // stays that way. Turn on once a real alert for an agent Cortex killed
+    // mid-test has been captured from a tenant.
+    agentKillEvidence: false,
   },
 };
 

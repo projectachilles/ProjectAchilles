@@ -1,10 +1,11 @@
 // Reconciliation pass for test runs whose agent the EDR killed mid-test. The
 // watchdog fails such a task and no result ever reaches Elasticsearch; this
-// pass looks for proof of the kill in EVERY configured vendor's alert index
-// (Defender, CrowdStrike, SentinelOne) and, when the evidence rule in
-// agent-kill-evidence.ts holds, writes the run's Protected whole-test doc,
-// links the proving alerts, and stamps the task. Runs after each vendor's
-// enrichment pass; the result doesn't depend on which vendor synced first.
+// pass looks for proof of the kill in the alert index of EVERY configured vendor
+// that supplies kill evidence (`agentKillEvidence` in vendor-settings.ts) and,
+// when the evidence rule in agent-kill-evidence.ts holds, writes the run's
+// Protected whole-test doc, links the proving alerts, and stamps the task. Runs
+// after each vendor's enrichment pass; the result doesn't depend on which vendor
+// synced first.
 //
 // The alert-side link is `f0rtika.achilles_agent_kill_*`, never
 // `f0rtika.achilles_correlated`, so auto-resolve and automatic mitigation
@@ -16,7 +17,7 @@ import { listAgentKillCandidates, recordEdrTermination, requeueResultIngestion }
 import type { AgentKillCandidateRow } from '../agent/tasks.service.js';
 import { ingestEdrTerminatedResult, withdrawEdrTerminatedResult } from '../agent/results.service.js';
 import { resolveBundleNames } from './bundle-identity.js';
-import { VENDOR_INDICES, configuredVendorIndices, isAnyEdrConfigured } from './edr-configured.js';
+import { VENDOR_INDICES, agentKillVendorIndices } from './edr-configured.js';
 import type { VendorIndex } from './edr-configured.js';
 import { isAchillesMitigated, ACHILLES_MITIGATION_FIELDS, ACHILLES_MITIGATED_QUERY } from '../shared/achillesMitigation.js';
 import {
@@ -43,7 +44,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const NEXT_TASK_GRACE_MS = 60 * 1000;
 /** Hits per candidate x vendor sub-search, earliest first; a kill raises a handful of alerts at most. */
 const ALERT_HITS_PER_SEARCH = 50;
-/** Candidates per msearch (one sub-search per configured vendor each). */
+/** Candidates per msearch (one sub-search per searched vendor each). */
 const CANDIDATES_PER_MSEARCH = 50;
 
 const INDEX_OF_VENDOR = new Map(VENDOR_INDICES.map((v) => [v.vendor, v.index]));
@@ -181,7 +182,7 @@ export class EdrAgentKillReconciler {
     const nowIso = now.toISOString();
     const since = new Date(now.getTime() - (opts.lookbackDays ?? DEFAULT_LOOKBACK_DAYS) * DAY_MS).toISOString();
 
-    const vendors = configuredVendorIndices();
+    const vendors = agentKillVendorIndices();
     if (vendors.length === 0) return result;
 
     const candidates = listAgentKillCandidates(since)
@@ -367,7 +368,7 @@ export function failedAgentKillPass(err: unknown): AgentKillPassResult {
 
 let current: Promise<AgentKillPassResult> | null = null;
 let trailing: Promise<AgentKillPassResult> | null = null;
-/** Set once this process has run a clean 30-day pass with an EDR configured. */
+/** Set once this process has run a clean 30-day pass with a kill-evidence EDR configured. */
 let fullLookbackDone = false;
 
 /** Test hook: forget that the first full-lookback pass ran. */
@@ -407,10 +408,11 @@ async function runOnce(): Promise<AgentKillPassResult> {
     const reconciler = new EdrAgentKillReconciler(createEsClient(settings), settings.indexPattern);
     // The first pass per process looks back 30 days (kills from before a
     // restart or deploy); later passes only 2. A pass that hit errors, or had
-    // no EDR to search, doesn't count, so the next one still looks back 30.
+    // no kill-evidence EDR to search, doesn't count, so the next one still looks
+    // back 30.
     const lookbackDays = fullLookbackDone ? RECENT_LOOKBACK_DAYS : DEFAULT_LOOKBACK_DAYS;
     const result = await reconciler.runPass({ lookbackDays });
-    if (result.errors.length === 0 && isAnyEdrConfigured()) fullLookbackDone = true;
+    if (result.errors.length === 0 && agentKillVendorIndices().length > 0) fullLookbackDone = true;
     if (result.reconciled || result.vendorsAdded || result.errors.length) {
       console.log(
         `[EDR-AgentKill] candidates=${result.candidates} reconciled=${result.reconciled} ` +

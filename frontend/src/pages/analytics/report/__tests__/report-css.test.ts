@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
+import { EDR_VENDOR_KEYS } from '@/lib/edrVendors';
 
 // Read from disk, as styles/__tests__/chartTokens.css.test.ts does. A `?raw` import of a
 // .css file returns '' under this Vitest setup, which would make the checks below pass vacuously.
@@ -123,5 +124,18 @@ describe('report.css glyph rows', () => {
     expect(more).toMatch(/display:\s*block/);
     expect(more).toMatch(/white-space:\s*nowrap/);
     expect(declarationsFor('.report-print .rp-glyph-row')).toMatch(/display:\s*inline-flex/);
+  });
+});
+
+describe('report.css EDR marks', () => {
+  // RunStrip and LatencyDotPlot build these class names from the vendor key; without a
+  // rule the mark prints as a plain black shape, the same as Defender's.
+  it.each(['rp-al', 'rp-dot'])('%s: every EDR of the registry has a mark of its own', (kind) => {
+    const marks = EDR_VENDOR_KEYS.map((key) => {
+      const rule = declarationsFor(`.report-print .${kind}-${key}`).replace(/\s+/g, ' ').trim();
+      expect(rule, `.${kind}-${key}`).toMatch(/fill:/);
+      return rule;
+    });
+    expect(new Set(marks).size).toBe(EDR_VENDOR_KEYS.length);
   });
 });

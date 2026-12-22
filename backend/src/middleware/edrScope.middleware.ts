@@ -9,6 +9,7 @@ export const EDR_ENV_PREFIX: Record<EdrVendorKey, string> = {
   crowdstrike: 'CROWDSTRIKE',
   sentinelone: 'SENTINELONE',
   sophos: 'SOPHOS',
+  cortex: 'CORTEX',
 };
 
 /** "A, B or C". */

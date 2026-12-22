@@ -43,6 +43,12 @@ export interface TestEvidenceInput {
   bundle_name?: string;
   /** The result's `routing.run_started_at`. Only the Defender builders use it; these builders ignore it. */
   run_started_at?: string;
+  /**
+   * Also accept alerts created from this time on, when it is earlier than the
+   * window's start (PRE_WINDOW_MS). Set only when a rule revision re-checks a
+   * result (alert-enrichment.service.ts); the last-update clause never widens.
+   */
+  created_from?: string;
 }
 
 /** How long before / after a result's routing.event_time an alert still correlates with it. */
@@ -73,6 +79,7 @@ const MIN_BUNDLE_TOKEN_LEN = 6;
 export function buildAlertTimeWindowQuery(
   fromIso: string,
   toIso: string,
+  createdFromIso: string = fromIso,
 ): Record<string, unknown> {
   // Two paths into the window:
   //   - created_at: the alert fired in the window — always a valid match.
@@ -87,7 +94,7 @@ export function buildAlertTimeWindowQuery(
   return {
     bool: {
       should: [
-        { range: { created_at: { gte: fromIso, lte: toIso } } },
+        { range: { created_at: { gte: createdFromIso, lte: toIso } } },
         {
           bool: {
             filter: [{ range: { timestamp: { gte: fromIso, lte: toIso } } }],
@@ -98,6 +105,13 @@ export function buildAlertTimeWindowQuery(
       minimum_should_match: 1,
     },
   };
+}
+
+/** The created_at lower bound: the window's start, or `created_from` when that is earlier. */
+function createdFrom(testTime: number, input: TestEvidenceInput): string {
+  const windowStart = testTime - PRE_WINDOW_MS;
+  const widened = input.created_from ? Date.parse(input.created_from) : NaN;
+  return new Date(widened < windowStart ? widened : windowStart).toISOString();
 }
 
 /**
@@ -197,7 +211,7 @@ export function buildStageCrowdStrikeEvidenceQuery(
     bool: {
       must: [
         { term: { doc_type: 'alert' } },
-        buildAlertTimeWindowQuery(from, to),
+        buildAlertTimeWindowQuery(from, to, createdFrom(testTime, input)),
         shouldWildcardEither('evidence_hostnames', hostnamePrefix),
         {
           bool: {
@@ -256,7 +270,7 @@ export function buildCrowdStrikeEvidenceQuery(
     bool: {
       must: [
         { term: { doc_type: 'alert' } },
-        buildAlertTimeWindowQuery(from, to),
+        buildAlertTimeWindowQuery(from, to, createdFrom(testTime, input)),
         shouldWildcardEither('evidence_hostnames', hostnamePrefix),
         {
           bool: {

@@ -11,6 +11,9 @@ This project uses two version streams:
 
 ## [Unreleased]
 
+### Added
+- **Palo Alto Cortex XDR (verdicts in validation).** Achilles can read the alerts of a Cortex XDR tenant and judge test runs from them, stage by stage, as with the other EDRs: Prevented when the Cortex agent blocked the stage, Detected when Cortex only raised an alert. It needs an API key with the Viewer role and never writes to Cortex. The integration was built from Palo Alto's public documentation and has not been checked against a real tenant yet, so compare its verdicts with the Cortex console before you rely on them; they count in the Defense Score, reports and emails from the start. When in doubt a run reads Detected or lower, and a verdict that turns out wrong is taken back after a correction. The console has no settings card for it yet: save the settings through the API (`POST /api/integrations/cortex`, administrators only) or set the `CORTEX_*` variables of `backend/.env.example`. On a server installed with `deploy-server.sh` or `achilles-installer`, use the API: every deploy rewrites `backend/.env` without these variables, and what the API saves is kept. With `REQUIRE_ORG_ISOLATION=true` the API refuses the save, so only the variables work. The steps are in `docs/cortex-live-runbook.md`. Not on Vercel.
+
 ## [2.14.1] - 2026-12-22
 
 **Sign-In on New Clerk Applications.** Clerk now refuses its older SDK on newly created applications, so a new install that signs people in with Clerk locked everyone out, its first admin included. This release moves the console and both backends to Clerk's current SDK.

@@ -65,6 +65,8 @@ import sentinelOneAnalyticsRoutes from './api/sentinelone-analytics.routes.js';
 import sentinelOneRoutes, { sentinelOneSyncService } from './api/sentinelone.routes.js';
 import sophosAnalyticsRoutes from './api/sophos-analytics.routes.js';
 import sophosRoutes, { sophosSyncService } from './api/sophos.routes.js';
+import cortexAnalyticsRoutes from './api/cortex-analytics.routes.js';
+import cortexRoutes, { cortexSyncService } from './api/cortex.routes.js';
 import readingsRoutes from './api/readings.routes.js';
 import { reconcileOverrideProjections } from './services/readings/overrideProjection.js';
 import { PASS_INTERVAL_MS, runReadingsPass } from './services/readings/pass.js';
@@ -363,6 +365,7 @@ async function startServer() {
       outcomeBreakdown: true,
       sentinelone: true,
       sophos: true,
+      cortex: true,
       alerting: true,
       randomizedOnce: true,
       testFleet: true,
@@ -467,6 +470,8 @@ async function startServer() {
   app.use('/api/integrations/sentinelone', sentinelOneRoutes);
   // Sophos Central integration (settings, background sync, auto-resolve)
   app.use('/api/integrations/sophos', sophosRoutes);
+  // Palo Alto Cortex XDR integration (settings, background sync)
+  app.use('/api/integrations/cortex', cortexRoutes);
   // Run readings: the model provider's key and switches (deployment-wide)
   app.use('/api/integrations/run-readings', readingsRoutes);
 
@@ -484,6 +489,9 @@ async function startServer() {
 
   // Sophos analytics - alerts, SIEM events, XDR detections, correlation, Health Check posture
   app.use('/api/analytics/sophos', sophosAnalyticsRoutes);
+
+  // Cortex XDR analytics - alerts, correlation, technique coverage
+  app.use('/api/analytics/cortex', cortexAnalyticsRoutes);
 
   // Risk acceptance - formal risk acceptance for security controls
   app.use('/api/risk-acceptances', riskAcceptanceRoutes);
@@ -787,6 +795,27 @@ function startBackgroundJobs(httpServer?: http.Server) {
     sophosSyncService.syncAll().catch(logSophosError);
   }, 60_000);
 
+  // --- Cortex XDR sync: same tick/interval pattern as SentinelOne ---
+  const logCortexError = (err: unknown) => {
+    console.warn('⚠ Cortex XDR sync failed:', err instanceof Error ? err.message : err);
+  };
+  const isCortexDue = () => {
+    try {
+      return cortexSyncService.isDue();
+    } catch (err) {
+      logCortexError(err);
+      return false;
+    }
+  };
+  if (isCortexDue()) {
+    console.log('🛡  Cortex XDR integration configured — starting background sync');
+    cortexSyncService.syncAll().catch(logCortexError);
+  }
+  const cortexInterval = setInterval(() => {
+    if (!isCortexDue()) return;
+    cortexSyncService.syncAll().catch(logCortexError);
+  }, 60_000);
+
   // --- Run readings: a model's reading of finished attack-test runs ---
   // Off unless switched on in Settings (or RUN_READINGS_ENABLED=true): the pass
   // returns at once then, and loads no provider SDK. It never throws.
@@ -804,6 +833,7 @@ function startBackgroundJobs(httpServer?: http.Server) {
     getTestVersionsService()?.stop();
     clearInterval(sentinelOneInterval);
     clearInterval(sophosInterval);
+    clearInterval(cortexInterval);
     clearInterval(autoRotationInterval);
     clearInterval(heartbeatPruneInterval);
     clearInterval(retentionInterval);

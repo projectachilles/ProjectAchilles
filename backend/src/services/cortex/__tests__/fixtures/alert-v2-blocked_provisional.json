@@ -1,0 +1,62 @@
+{
+  "_comment": "Built from public documentation, not captured from a tenant. Replace with a real capture.",
+  "alert_id": "1001",
+  "detection_timestamp": 1798000000000,
+  "local_insert_ts": 1798000060000,
+  "last_modified_ts": 1798000120000,
+  "name": "Behavioral Threat",
+  "description": "Behavioral threat detected",
+  "category": "Malware",
+  "severity": "SEV_040_HIGH",
+  "source": "XDR Agent",
+  "action": "BLOCKED",
+  "action_pretty": "Prevented (Blocked)",
+  "resolution_status": "STATUS_010_NEW",
+  "case_id": 42,
+  "host_name": "win-host-01.corp.example",
+  "endpoint_id": "ep-example-01",
+  "mitre_technique_id_and_name": [
+    "T1059.001 - PowerShell"
+  ],
+  "actor_process_image_name": [
+    "PowerShell.exe"
+  ],
+  "actor_process_image_path": [
+    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+  ],
+  "actor_process_command_line": [
+    "cmd.exe /c EXAMPLE-SECRET"
+  ],
+  "causality_actor_process_image_name": [
+    "11111111-2222-4333-8444-555555555555-T1059.001.exe"
+  ],
+  "causality_actor_process_image_path": [
+    "C:\\F0\\11111111-2222-4333-8444-555555555555-T1059.001.exe"
+  ],
+  "causality_actor_process_command_line": [
+    "cmd.exe /c EXAMPLE-SECRET"
+  ],
+  "os_actor_process_image_name": [
+    "11111111-2222-4333-8444-555555555555.exe"
+  ],
+  "os_actor_process_image_path": [
+    "C:\\F0\\11111111-2222-4333-8444-555555555555.exe"
+  ],
+  "os_actor_process_command_line": [
+    "cmd.exe /c EXAMPLE-SECRET"
+  ],
+  "action_process_image_name": null,
+  "action_process_image_path": null,
+  "action_process_image_command_line": [
+    "cmd.exe /c EXAMPLE-SECRET"
+  ],
+  "action_file_name": [
+    "payload.bin"
+  ],
+  "action_file_path": [
+    "C:\\F0\\payload.bin"
+  ],
+  "action_file_sha256": [
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  ]
+}

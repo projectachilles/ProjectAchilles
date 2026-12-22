@@ -13,12 +13,12 @@ describe('EDR vendor registry', () => {
   });
 
   it('lists keys in registry order', () => {
-    expect(EDR_VENDOR_KEYS).toEqual(['defender', 'crowdstrike', 'sentinelone', 'sophos']);
+    expect(EDR_VENDOR_KEYS).toEqual(['defender', 'crowdstrike', 'sentinelone', 'sophos', 'cortex']);
   });
 
   it('prevention-action precedence is a permutation of the keys', () => {
     expect([...PREVENTION_ACTION_PRECEDENCE].sort()).toEqual([...EDR_VENDOR_KEYS].sort());
-    expect(PREVENTION_ACTION_PRECEDENCE).toEqual(['crowdstrike', 'sentinelone', 'sophos', 'defender']);
+    expect(PREVENTION_ACTION_PRECEDENCE).toEqual(['crowdstrike', 'sentinelone', 'sophos', 'cortex', 'defender']);
   });
 
   it('builds result-doc flag fields', () => {
@@ -32,6 +32,7 @@ describe('EDR vendor registry', () => {
       ['crowdstrike', 'CrowdStrike', 'CrowdStrike Falcon', 'CrowdStrike Falcon', 'CS', 'Falcon'],
       ['sentinelone', 'SentinelOne', 'SentinelOne Singularity', 'SentinelOne Singularity', 'S1', 'SentinelOne'],
       ['sophos', 'Sophos', 'Sophos Intercept X', 'Sophos Intercept X', 'SX', 'Sophos'],
+      ['cortex', 'Cortex XDR', 'Palo Alto Cortex XDR', 'Palo Alto Networks Cortex XDR', 'CX', 'Cortex XDR'],
     ]);
     expect(edrVendor('crowdstrike').reportName).toBe('Falcon');
   });
@@ -46,6 +47,7 @@ describe('registry-derived ES helpers', () => {
       'f0rtika.crowdstrike_detected',
       'f0rtika.sentinelone_detected',
       'f0rtika.sophos_detected',
+      'f0rtika.cortex_detected',
     ]);
   });
 
@@ -56,6 +58,7 @@ describe('registry-derived ES helpers', () => {
       { term: { 'f0rtika.crowdstrike_detected': true } },
       { term: { 'f0rtika.sentinelone_detected': true } },
       { term: { 'f0rtika.sophos_detected': true } },
+      { term: { 'f0rtika.cortex_detected': true } },
     ]);
   });
 });

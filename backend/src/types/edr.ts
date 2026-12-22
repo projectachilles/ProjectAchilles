@@ -32,7 +32,8 @@ export interface EnrichmentPassResult {
   /**
    * Run-evidence re-check (Defender `runScopedEvidence`, marker
    * `<vendor>_run_rule: 'run_own_evidence'`): docs whose `<vendor>_stage_detected`
-   * went from true to false in this pass. 0 for every other vendor.
+   * went from true to false in this pass. A vendor's rule-revision re-check
+   * (`ruleRevision` above 1) counts here too. 0 for every other vendor.
    */
   stageDetectionsRemoved: number;
   /** As `stageDetectionsRemoved`, for `<vendor>_detected`. */
@@ -40,10 +41,10 @@ export interface EnrichmentPassResult {
   /** As `stageDetectionsRemoved`: docs whose `<vendor>_prevented` or `<vendor>_stage_prevented` went from true to false. */
   preventionsRemoved: number;
   /**
-   * The `_id`s of the results on which the run-evidence re-check removed a
+   * The `_id`s of the results on which one of those re-checks removed a
    * flag, counted as the three counters above are (a bulk item answered
    * `updated`); at most REMOVED_FLAG_DOCS_LISTED per pass. `[]` when none,
-   * and always for every other vendor.
+   * and always for a vendor with neither re-check.
    */
   removedFlagDocs: string[];
   /** Results with a removed flag past the ones `removedFlagDocs` lists; absent when none. */

@@ -1,4 +1,4 @@
-// Evidence-based technique coverage for the Defender, CrowdStrike, SentinelOne and Sophos tabs.
+// Evidence-based technique coverage for the Defender, CrowdStrike, SentinelOne, Sophos and Cortex XDR tabs.
 //
 // One response drives both the Detection hero tile and the Technique Coverage
 // table, so they can never disagree. Detection comes from the flags the
@@ -19,7 +19,7 @@ import { ENRICHMENT_ELIGIBLE_ERROR_CODES } from './enrichment-eligibility.js';
 import { windowRange } from './integration-window.js';
 import type { TimeWindow } from './integration-window.js';
 
-export type CoverageVendor = 'crowdstrike' | 'defender' | 'sentinelone' | 'sophos';
+export type CoverageVendor = 'crowdstrike' | 'defender' | 'sentinelone' | 'sophos' | 'cortex';
 
 /**
  * The hosts a vendor covers, so its tab is not divided by hosts it never saw.

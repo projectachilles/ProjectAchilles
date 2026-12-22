@@ -9,6 +9,7 @@ import {
   buildCrowdStrikeEvidenceQuery,
   buildStageCrowdStrikeEvidenceQuery,
   extractBundleUuid,
+  PRE_WINDOW_MS,
 } from './evidence-correlation.js';
 import type { EnrichmentPassOptions, EnrichmentPassResult } from '../../types/edr.js';
 import { isAchillesMitigated, ACHILLES_MITIGATION_FIELDS, ACHILLES_MITIGATED_QUERY } from '../shared/achillesMitigation.js';
@@ -169,7 +170,22 @@ export interface EvidenceQueryBuilders {
    * builders define none, so the other vendors keep today's queries.
    */
   alertTime?: (routingEventTime: string) => Record<string, unknown> | null;
+  /**
+   * Both builders take `created_from` and then find alerts created during the
+   * whole run. Not declared = no: a rule-revision re-check (ruleRevision) then
+   * removes nothing because a query found nothing.
+   */
+  takesCreatedFrom?: boolean;
 }
+
+const SHARED_EVIDENCE_QUERIES: EvidenceQueryBuilders = {
+  wide: buildCrowdStrikeEvidenceQuery,
+  stage: buildStageCrowdStrikeEvidenceQuery,
+  takesCreatedFrom: true,
+};
+
+/** Elasticsearch answered with only what the shards it reached in time had. */
+const isPartialAnswer = (res: any): boolean => (res?._shards?.failed ?? 0) > 0 || res?.timed_out === true;
 
 /**
  * Which vendor's alert index to read and which `f0rtika.<vendor>_*` flags to
@@ -212,6 +228,25 @@ export interface EnrichmentVendorTarget {
    * it once its v9 re-sync has completed; off (default), nothing changes.
    */
   runScopedEvidence?: boolean;
+  /**
+   * Revision of this vendor's own alert parsing (default 1). Raise it when a
+   * parsing change makes the stored flags doubtful: every result flagged under
+   * another revision is then re-checked once, for this vendor only, and gets
+   * `<vendor>_rule_revision`. Unlike the other one-time checks, "no alert
+   * matches" removes flags too, when the result has a usable run start and the
+   * alert index reaches back to the start of the time searched; the re-check
+   * then looks for alerts created during the whole run, since a closed alert
+   * is found only by its creation time. That needs query builders that declare
+   * `takesCreatedFrom`: the shared ones do, Defender's own don't, so there "no
+   * alert matches" removes nothing. At 1 nothing is read or written for it.
+   *
+   * Raise it only together with a full re-sync of the alerts: the re-check
+   * trusts the index to be complete from its oldest alert on.
+   *
+   * Known limit: an alert created before the run, matched only through its
+   * last update and closed since, is not found, so its flags go.
+   */
+  ruleRevision?: number;
 }
 
 export class EdrAlertEnrichmentService {
@@ -251,6 +286,7 @@ export class EdrAlertEnrichmentService {
       durationMs: 0,
     };
 
+    const oldestAlertMs = this.ruleRevision > 1 ? await this.oldestAlertMs(result.errors) : null;
     let searchAfter: unknown[] | undefined;
 
     while (Date.now() - startedAt < maxDurationMs) {
@@ -310,12 +346,16 @@ export class EdrAlertEnrichmentService {
           : null;
         const spanForm = alertTimeClause !== null;
         const runStart = spanForm ? { run_started_at: routing.run_started_at } : {};
+        // Rule-revision re-check: alerts created during the whole run.
+        const searchedFrom = this.wholeRunSearchedFrom(hit);
+        const createdFrom = searchedFrom !== null ? { created_from: new Date(searchedFrom).toISOString() } : {};
         const wideQuery = this.evidenceQueries.wide({
           test_uuid: testUuid,
           routing_event_time: routing.event_time ?? '',
           routing_hostname: routing.hostname ?? '',
           bundle_name: src.bundle_name,
           ...runStart,
+          ...createdFrom,
         });
         const stageQuery = this.evidenceQueries.stage({
           test_uuid: testUuid,
@@ -323,6 +363,7 @@ export class EdrAlertEnrichmentService {
           routing_hostname: routing.hostname ?? '',
           control_id: src.control_id ?? '',
           ...runStart,
+          ...createdFrom,
         });
         if (!wideQuery && !stageQuery) {
           // No usable query at all (probably malformed input).
@@ -347,8 +388,9 @@ export class EdrAlertEnrichmentService {
       //    evidence items and alert times when crediting by run, the times
       //    for a `<vendor>_no_run_evidence` note). Crediting by run, a batch
       //    with no usable query still reaches the update step, so a result the
-      //    run clause selected can get its marker (step 5).
-      if (queries.length > 0 || this.target.runScopedEvidence) {
+      //    run clause selected can get its marker (step 5); the same for the
+      //    revision clause.
+      if (queries.length > 0 || this.target.runScopedEvidence || this.ruleRevision > 1) {
         const searches: unknown[] = [];
         const runFields = this.target.runScopedEvidence ? [EVIDENCE_ITEMS_FIELD, ...NOTE_ALERT_TIME_FIELDS] : [];
         for (const q of queries) {
@@ -455,6 +497,12 @@ export class EdrAlertEnrichmentService {
           if (!resp) continue;
           if (resp.error) {
             result.errors.push(`msearch[${i}/${q.kind}]: ${JSON.stringify(resp.error).slice(0, 200)}`);
+            continue;
+          }
+          // Above revision 1 finding nothing can remove flags, so an answer
+          // from part of the index is no answer.
+          if (this.ruleRevision > 1 && isPartialAnswer(resp)) {
+            result.errors.push(`msearch[${i}/${q.kind}]: partial answer (failed shards or timeout)`);
             continue;
           }
           const total = typeof resp.hits?.total === 'number'
@@ -604,7 +652,7 @@ export class EdrAlertEnrichmentService {
           const operations: unknown[] = [];
           const testOpMeta: Array<{
             kind: 'test' | 'alert'; alertId?: string; docId?: string; wide: boolean; stage: boolean;
-            /** Run view only: the flags this update turns from true to false. */
+            /** Run view or revision re-check only: the flags this update turns from true to false. */
             removed?: { stage: boolean; wide: boolean; prevention: boolean };
             /** The update carries a `<vendor>_no_run_evidence` note. */
             note?: boolean;
@@ -629,17 +677,34 @@ export class EdrAlertEnrichmentService {
             const window = this.runWindowOf(u.hit);
             const runView = window !== null;
             const runRecheck = runView && existing[`${v}_run_rule`] !== RUN_RULE;
-            // During the run re-check a result with a sub-query that did not
+            // Rule revision (ruleRevision): a flagged result judged under
+            // another revision re-runs the same one-time checks once. In that
+            // pass alone, a sub-query that found nothing also counts as "no
+            // alert qualifies" (`noneLeft`), when the queries covered the
+            // whole run and the alert index reaches back to where they
+            // started (`searchedFrom`); otherwise its alerts may be closed or
+            // aged out.
+            const revisionRecheck = this.isRevisionRecheck(existing);
+            const searchedFrom = this.wholeRunSearchedFrom(u.hit);
+            const noneLeft = searchedFrom !== null && oldestAlertMs !== null && oldestAlertMs <= searchedFrom;
+            const stageJudgeable = u.stageQueried && (u.stageHitsAll > 0 || noneLeft);
+            const wideJudgeable = u.wideQueried && (u.wideHitsAll > 0 || noneLeft);
+            const recheckAll = runRecheck || revisionRecheck;
+            // During either re-check a result with a sub-query that did not
             // answer this pass is held back whole: the kind that answered,
             // judged alone, could remove what the other kind would have kept.
             // The marker waits, and the re-check re-arms every one-time check
-            // on the next pass. Off a run re-check nothing re-arms them, so
+            // on the next pass. Off a re-check nothing re-arms them, so
             // each kind is judged from its own answer, as before.
             const queued = queuedByHitId.get(u.hit._id) ?? 0;
-            if (runRecheck && u.answered < queued) {
+            if (recheckAll && u.answered < queued) {
               u.stageUnjudged = true;
               u.wideUnjudged = true;
             }
+            // A revision re-check that could not judge the stage's own alerts:
+            // while a stage flag stays, the test-level flag it implies stays
+            // too, since it may come from those same alerts.
+            const stageNotJudged = revisionRecheck && (!stageJudgeable || u.stageUnjudged);
             if (wide)  f0rtika[`${v}_detected`]       = true;
             if (stage) f0rtika[`${v}_stage_detected`] = true;
             // Vendor-confirmed prevention — rides alongside the detected flags.
@@ -698,11 +763,12 @@ export class EdrAlertEnrichmentService {
             // only ever credited by alerts listing leftover binaries, so its
             // stage flags go (and, on a conclusive exit, its prevention, which
             // there can only have come from the stage match). No visible
-            // stage alerts (aged out): nothing is downgraded. The run rule
-            // re-arms it (then "counts" means: from this run's evidence).
-            if (u.stageQueried && (existing[`${v}_stage_rule`] !== STAGE_RULE || runRecheck)) {
+            // stage alerts (aged out): nothing is downgraded, except by
+            // `noneLeft`. The run rule re-arms it (then "counts" means: from
+            // this run's evidence), and so does a new rule revision.
+            if (u.stageQueried && (existing[`${v}_stage_rule`] !== STAGE_RULE || recheckAll)) {
               const wasStage = existing[`${v}_stage_detected`] === true;
-              if (wasStage && !u.stageUnjudged && u.stageHitsAll > 0 && u.stageHitsSingle === 0) {
+              if (wasStage && !u.stageUnjudged && stageJudgeable && u.stageHitsSingle === 0) {
                 f0rtika[`${v}_stage_detected`] = false;
                 f0rtika[`${v}_stage_prevented`] = false;
                 const code = u.hit._source?.event?.ERROR as number | undefined;
@@ -718,12 +784,13 @@ export class EdrAlertEnrichmentService {
             // still in the index and none counts for this test (each one a
             // multi-test listing), it loses `_detected`, and its prevention
             // too unless the stage itself stays detected. No visible alerts
-            // (aged out): nothing is downgraded. The run rule re-arms it.
-            if (u.wideQueried && (existing[`${v}_evidence_rule`] !== EVIDENCE_RULE || runRecheck)) {
+            // (aged out): nothing is downgraded, except by `noneLeft`. The run
+            // rule and a new rule revision re-arm it.
+            if (u.wideQueried && (existing[`${v}_evidence_rule`] !== EVIDENCE_RULE || recheckAll)) {
               const wasWide = existing[`${v}_detected`] === true;
-              if (wasWide && !u.wideUnjudged && u.wideHitsAll > 0 && u.wideHitsCounting === 0) {
+              const stageAfter = (f0rtika[`${v}_stage_detected`] ?? existing[`${v}_stage_detected`]) === true;
+              if (wasWide && !u.wideUnjudged && wideJudgeable && u.wideHitsCounting === 0 && !(stageNotJudged && stageAfter)) {
                 f0rtika[`${v}_detected`] = false;
-                const stageAfter = (f0rtika[`${v}_stage_detected`] ?? existing[`${v}_stage_detected`]) === true;
                 if (!stageAfter) {
                   f0rtika[`${v}_prevented`] = false;
                   f0rtika[`${v}_prevention_action`] = null;
@@ -735,16 +802,17 @@ export class EdrAlertEnrichmentService {
             // older rules is checked once: when its alerts are still in the
             // index and no action now qualifies (the result exited 101, or the
             // action was on another file), the prevention flags go; detection
-            // stays. No visible alerts (aged out): nothing is downgraded. The
-            // run rule re-arms it.
-            if ((u.stageQueried || u.wideQueried) && (existing[`${v}_prevention_rule`] !== PREVENTION_RULE || runRecheck)) {
+            // stays. No visible alerts (aged out): nothing is downgraded,
+            // except by `noneLeft`. The run rule and a new rule revision
+            // re-arm it.
+            if ((u.stageQueried || u.wideQueried) && (existing[`${v}_prevention_rule`] !== PREVENTION_RULE || recheckAll)) {
               const now = (k: string) => (k in f0rtika ? f0rtika[k] : existing[k]);
               const wasPrevented = now(`${v}_prevented`) === true;
               const wasStagePrevented = now(`${v}_stage_prevented`) === true;
               const qualifying = [...u.stageActions, ...u.wideActions];
               const recheckable = existing[`${v}_prevented`] === true || existing[`${v}_stage_prevented`] === true;
               if (recheckable) {
-                if (wasStagePrevented && u.stageQueried && !u.stageUnjudged && u.stageHitsAll > 0 && u.stageActions.length === 0) {
+                if (wasStagePrevented && !u.stageUnjudged && stageJudgeable && u.stageActions.length === 0) {
                   f0rtika[`${v}_stage_prevented`] = false;
                 }
                 // `_prevented` comes from the stage's alerts on a conclusive
@@ -752,8 +820,10 @@ export class EdrAlertEnrichmentService {
                 // (and none left unjudged).
                 const code = u.hit._source?.event?.ERROR as number | undefined;
                 const conclusive = code !== undefined && CONCLUSIVE_OUTCOME_CODES.has(code);
-                const sourceVisible = conclusive ? u.stageHitsAll > 0 && !u.stageUnjudged : u.wideHitsAll > 0 && !u.wideUnjudged;
-                if (wasPrevented && sourceVisible) {
+                const sourceVisible = conclusive ? stageJudgeable && !u.stageUnjudged : wideJudgeable && !u.wideUnjudged;
+                // Kept with its action while the stage stays prevented unjudged.
+                const heldByStage = stageNotJudged && now(`${v}_stage_prevented`) === true;
+                if (wasPrevented && sourceVisible && !heldByStage) {
                   if (qualifying.length === 0) {
                     f0rtika[`${v}_prevented`] = false;
                     f0rtika[`${v}_prevention_action`] = null;
@@ -787,6 +857,20 @@ export class EdrAlertEnrichmentService {
               // built for it. Today's rule decides it on every pass alike, so
               // it gets the marker alone instead of being selected forever.
               f0rtika[`${v}_run_rule`] = RUN_RULE;
+            }
+            // The revision, in the same update too, once every sub-query
+            // answered: on a re-checked result and on a newly flagged one. Not
+            // while the oldest alert is unknown and a sub-query found nothing
+            // that knowing it could settle: the next pass tries again.
+            const foundNothing = (u.stageQueried && u.stageHitsAll === 0) || (u.wideQueried && u.wideHitsAll === 0);
+            if (
+              this.ruleRevision > 1
+              && existing[`${v}_rule_revision`] !== this.ruleRevision
+              && u.answered === queued
+              && (flagged(`${v}_detected`) || flagged(`${v}_stage_detected`))
+              && !(searchedFrom !== null && oldestAlertMs === null && foundNothing)
+            ) {
+              f0rtika[`${v}_rule_revision`] = this.ruleRevision;
             }
             // A pass without a run view that sets a detection or prevention
             // flag on a marked result (the late-prevention clause can bring an
@@ -829,10 +913,10 @@ export class EdrAlertEnrichmentService {
             if (Object.keys(f0rtika).length > 0) {
               operations.push({ update: { _index: u.hit._index, _id: u.hit._id } });
               operations.push({ doc: { f0rtika } });
-              // With a run view every true -> false counts, whichever one-time
-              // check armed the downgrade.
+              // With a run view, or in a revision re-check, every true ->
+              // false counts, whichever one-time check armed the downgrade.
               const gone = (k: string) => existing[k] === true && f0rtika[k] === false;
-              const removed = runView
+              const removed = runView || revisionRecheck
                 ? {
                   stage: gone(`${v}_stage_detected`),
                   wide: gone(`${v}_detected`),
@@ -989,6 +1073,20 @@ export class EdrAlertEnrichmentService {
         },
       });
     }
+    // Rule revision (ruleRevision): a result flagged under another one is
+    // checked once.
+    if (this.ruleRevision > 1) {
+      eligible.push({
+        bool: {
+          should: [
+            { term: { [`f0rtika.${v}_detected`]: true } },
+            { term: { [`f0rtika.${v}_stage_detected`]: true } },
+          ],
+          minimum_should_match: 1,
+          must_not: [{ term: { [`f0rtika.${v}_rule_revision`]: this.ruleRevision } }],
+        },
+      });
+    }
     // Provenance backfill: a stage flagged before `_stage_prevented` existed
     // is evaluated once (it also picks up actions that arrived late).
     eligible.push({
@@ -1065,12 +1163,58 @@ export class EdrAlertEnrichmentService {
     return ready;
   }
 
+  /**
+   * When the oldest alert still in the vendor's index was created; null when
+   * the index holds none, or the read failed or was partial (reported in
+   * `errors`).
+   */
+  private async oldestAlertMs(errors: string[]): Promise<number | null> {
+    try {
+      const response = await this.client.search({
+        index: this.target.alertIndex,
+        size: 0,
+        query: { term: { doc_type: 'alert' } },
+        aggs: { oldest: { min: { field: 'created_at' } } },
+      });
+      if (isPartialAnswer(response)) throw new Error('partial answer (failed shards or timeout)');
+      const value = (response.aggregations as any)?.oldest?.value;
+      return typeof value === 'number' ? value : null;
+    } catch (err) {
+      errors.push(`oldest alert: ${this.errMsg(err)}`);
+      return null;
+    }
+  }
+
+  private get ruleRevision(): number {
+    return this.target.ruleRevision ?? 1;
+  }
+
+  /** The result (its `f0rtika` fields) is flagged under another rule revision than the current one. */
+  private isRevisionRecheck(f0rtika: Record<string, unknown>): boolean {
+    const v = this.target.flagPrefix;
+    return this.ruleRevision > 1
+      && f0rtika[`${v}_rule_revision`] !== this.ruleRevision
+      && (f0rtika[`${v}_detected`] === true || f0rtika[`${v}_stage_detected`] === true);
+  }
+
+  /**
+   * Where the created_at window of the result's alert queries starts when they
+   * cover its whole run: only in a revision re-check, with builders that widen
+   * and a usable run start. null otherwise.
+   */
+  private wholeRunSearchedFrom(hit: any): number | null {
+    if (!this.evidenceQueries.takesCreatedFrom || !this.isRevisionRecheck(hit._source?.f0rtika ?? {})) return null;
+    const routing = hit._source?.routing ?? {};
+    const run = runWindow(routing.run_started_at, routing.event_time);
+    return run && Math.min(run.startMs, run.eventTimeMs - PRE_WINDOW_MS);
+  }
+
   private get recheckHours(): number {
     return this.target.recheckUnpreventedHours ?? DEFAULT_RECHECK_UNPREVENTED_HOURS;
   }
 
   private get evidenceQueries(): EvidenceQueryBuilders {
-    return this.target.evidenceQueries ?? { wide: buildCrowdStrikeEvidenceQuery, stage: buildStageCrowdStrikeEvidenceQuery };
+    return this.target.evidenceQueries ?? SHARED_EVIDENCE_QUERIES;
   }
 
   private errMsg(err: unknown): string {

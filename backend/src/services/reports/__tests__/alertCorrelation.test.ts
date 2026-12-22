@@ -6,6 +6,7 @@ import {
   CROWDSTRIKE_ADAPTER,
   SENTINELONE_ADAPTER,
   SOPHOS_ADAPTER,
+  CORTEX_ADAPTER,
   type CorrelationRun,
 } from '../alertCorrelation.js';
 
@@ -354,8 +355,8 @@ describe('correlateRuns with a run window', () => {
       expect(JSON.stringify(msearch.mock.calls[0][0].searches[1].query)).not.toContain('activity_span');
     });
 
-    it('the other three adapters produce the same tier-1 query with and without startedAt', async () => {
-      for (const adapter of [CROWDSTRIKE_ADAPTER, SENTINELONE_ADAPTER, SOPHOS_ADAPTER]) {
+    it('the other four adapters produce the same tier-1 query with and without startedAt', async () => {
+      for (const adapter of [CROWDSTRIKE_ADAPTER, SENTINELONE_ADAPTER, SOPHOS_ADAPTER, CORTEX_ADAPTER]) {
         msearch.mockReset();
         answer([]);
         await correlateRuns(client, adapter, [windowRun()], { deadline: far() });

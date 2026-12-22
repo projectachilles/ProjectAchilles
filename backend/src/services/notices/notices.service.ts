@@ -31,7 +31,7 @@ import { controlsOf, edrTerminatedReason, resultDocIds } from '../outcomes/verdi
 import { judgeTask } from './finishedFindings.js';
 import { buildRunFindings } from './finishedRun.js';
 import type { FindingsBudget, LatestAttempt, RunFindings, RunFindingsProgress } from './finishedRun.js';
-import { isAnyEdrConfigured } from '../edr/edr-configured.js';
+import { agentKillVendorIndices, isAnyEdrConfigured } from '../edr/edr-configured.js';
 import type { NoticeRow, NoticeScope, NoticeSourceType, NoticeState } from './types.js';
 import type { TaskPayload, TaskResult } from '../../types/agent.js';
 import type { EdrVendorKey } from '../edr/agent-kill-evidence.js';
@@ -940,6 +940,7 @@ async function finishedPass(now: Date): Promise<number> {
   const candidates = repo.listFinishedCandidates(now.toISOString(), since, MAX_FINISHED_ATTEMPTS);
   // EDR integrations are deployment-wide; read their settings once per pass.
   const edrConfigured = candidates.length > 0 && isAnyEdrConfigured();
+  const killEvidenceAvailable = candidates.length > 0 && agentKillVendorIndices().length > 0;
   for (const n of candidates) {
     // send_finished and finished_include_findings are the owning org's settings.
     const settings = noticeSettings(n).getPreExecutionNoticeSettings();
@@ -951,7 +952,7 @@ async function finishedPass(now: Date): Promise<number> {
     const rows = repo.getLinkedTaskOutcomes(n.id);
     // A run cut off by a watchdog may yet be proved EDR-killed (Protected):
     // wait for reconciliation, up to 15 minutes. Not an attempt.
-    if (repo.finishedHoldActive(rows, now, edrConfigured)) continue;
+    if (repo.finishedHoldActive(rows, now, killEvidenceAvailable)) continue;
     // Findings compare results, so they wait 10 minutes for the EDR's alerts to land. Not an attempt.
     if (includeFindings && repo.finishedSettleHoldActive(rows, now, edrConfigured)) continue;
     if (includeFindings) withFindings++;

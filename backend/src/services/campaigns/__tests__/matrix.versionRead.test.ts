@@ -23,6 +23,7 @@ vi.mock('../../integrations/settings.js', () => ({
     isCrowdStrikeConfigured() { return false; }
     isSentinelOneConfigured() { return false; }
     isSophosConfigured() { return false; }
+    isCortexConfigured() { return false; }
   },
 }));
 vi.mock('../../notices/userLabel.js', () => ({ isUserId: () => false, resolveUserLabel: async (id: string) => id }));
