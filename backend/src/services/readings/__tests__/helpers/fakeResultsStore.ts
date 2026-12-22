@@ -21,6 +21,8 @@ function read(source: Record<string, unknown>, path: string): unknown {
 
 function merge(into: Record<string, unknown>, from: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(from)) {
+    // Never a field of a result document, and writing one would reach Object.prototype.
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
     const existing = into[key];
     if (isRecord(value) && isRecord(existing)) merge(existing, value);
     else into[key] = isRecord(value) ? structuredClone(value) : value;
