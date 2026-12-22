@@ -1,6 +1,7 @@
 // Lightweight Cortex XDR public API client using fetch — no SDK.
 // Auth: a Standard key is sent as it is; an Advanced key is sent as a SHA-256
-// hash over key, nonce and timestamp. Handles pacing and 429/5xx back-off.
+// hash over key, nonce and timestamp. Handles pacing, and retries 429, 5xx and
+// network errors (safe, because every call is a read).
 //
 // SECURITY: every Cortex call is a POST, reads included, so the method cannot
 // tell a read from a write. What protects the tenant is the closed list of read
@@ -28,6 +29,8 @@ const READ_PATHS: ReadonlySet<string> = new Set([...Object.values(ALERT_PATHS), 
 const PAGE_SIZE = 100;
 const MAX_RETRIES = 3;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** The longest a Retry-After is followed. */
+const MAX_RETRY_AFTER_MS = 60_000;
 // Cortex allows 10 requests a second per tenant, shared with the organization's other tools.
 const REQUESTS_PER_SECOND = 3;
 
@@ -100,7 +103,15 @@ function secretVariants(secret: string): string[] {
   return [...new Set(variants)].filter((v) => v.length > 0).sort((a, b) => b.length - a.length);
 }
 
-// Send times of the last second's requests, per tenant: the sync and a route
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Before the next attempt: Retry-After, capped, or 1, 2 and 4 seconds. */
+function backOffMs(attempt: number, retryAfter: string | null = null): number {
+  const seconds = parseInt(retryAfter ?? '', 10);
+  return Number.isFinite(seconds) ? Math.min(Math.max(seconds, 0) * 1000, MAX_RETRY_AFTER_MS) : 2 ** attempt * 1000;
+}
+
+// Send times (monotonic clock) of the last second's requests, per tenant: the sync and a route
 // each build their own client, and the limit is the tenant's.
 const sendTimes = new Map<string, number[]>();
 const sendQueues = new Map<string, Promise<void>>();
@@ -110,11 +121,11 @@ function acquireSlot(baseUrl: string): Promise<void> {
   const slot = (sendQueues.get(baseUrl) ?? Promise.resolve()).then(async () => {
     const recent = sendTimes.get(baseUrl) ?? [];
     if (recent.length >= REQUESTS_PER_SECOND) {
-      const waitMs = recent[0] + 1000 - Date.now();
-      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      const waitMs = Math.ceil(recent[0] + 1000 - performance.now());
+      if (waitMs > 0) await sleep(waitMs);
       recent.shift();
     }
-    recent.push(Date.now());
+    recent.push(performance.now());
     sendTimes.set(baseUrl, recent);
   });
   sendQueues.set(baseUrl, slot);
@@ -125,6 +136,50 @@ function acquireSlot(baseUrl: string): Promise<void> {
 export function __resetCortexRateLimitersForTests(): void {
   sendTimes.clear();
   sendQueues.clear();
+}
+
+/** `from` and `to` are epoch milliseconds, both included. */
+export interface CortexWindow {
+  from: number;
+  to: number;
+  field: CortexTimeField;
+  api: CortexAlertsApi;
+}
+
+export type CortexAlertReader = Pick<CortexClient, 'searchAlerts'>;
+
+const hasStatus = (err: unknown, ...statuses: number[]): boolean =>
+  err instanceof CortexApiError && statuses.includes(err.statusCode);
+
+/** The first page's count, by the given alerts API version, or by the other one when it answers 404. */
+async function answeringApi(client: CortexAlertReader, q: CortexWindow): Promise<{ window: CortexWindow; total: number }> {
+  const request = { from: q.from, to: q.to, field: q.field, offset: 0 };
+  try {
+    return { window: q, total: (await client.searchAlerts(request, q.api)).total };
+  } catch (err) {
+    if (!hasStatus(err, 404)) throw err;
+  }
+  const api = q.api === 'v2' ? 'v1' : 'v2';
+  try {
+    return { window: { ...q, api }, total: (await client.searchAlerts(request, api)).total };
+  } catch (err) {
+    throw hasStatus(err, 404) ? new CortexApiError(NO_ALERTS_API, 404, '') : err;
+  }
+}
+
+/**
+ * The window with the time field and API version the tenant accepts, for the
+ * sync and Test Connection alike. `creation_time` replaces
+ * `server_creation_time` only when the same request works with it: a passing
+ * server error fails both, and changes nothing.
+ */
+export async function acceptedWindow(client: CortexAlertReader, q: CortexWindow): Promise<{ window: CortexWindow; total: number }> {
+  try {
+    return await answeringApi(client, q);
+  } catch (err) {
+    if (q.field !== 'server_creation_time' || !hasStatus(err, 400, 500)) throw err;
+    return answeringApi(client, { ...q, field: 'creation_time' });
+  }
 }
 
 export class CortexClient {
@@ -164,6 +219,16 @@ export class CortexClient {
     };
   }
 
+  /** The text without anything this request sent as a credential. */
+  private redact(text: string, auth: Record<string, string>): string {
+    let out = text;
+    for (const secret of [this.apiKey, auth.Authorization, auth['x-xdr-nonce']]) {
+      if (!secret) continue;
+      for (const variant of secretVariants(secret)) out = out.split(variant).join('[REDACTED]');
+    }
+    return out;
+  }
+
   /** POST `{ request_data }` to a read path and return the `reply` object. */
   private async request(path: string, requestData: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (!READ_PATHS.has(path)) {
@@ -176,18 +241,34 @@ export class CortexClient {
       await acquireSlot(this.baseUrl);
       // Signed per attempt: the nonce and timestamp must be fresh.
       const auth = this.authHeaders();
-      const res = await fetch(`${this.baseUrl}${path}`, {
-        method: 'POST',
-        headers: { ...auth, Accept: 'application/json', 'Content-Type': 'application/json' },
-        body,
-        // Never follow redirects: a 3xx would replay the auth headers to a
-        // host the allowlist never saw.
-        redirect: 'manual',
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
+      let res: Response;
+      let text: string;
+      try {
+        res = await fetch(`${this.baseUrl}${path}`, {
+          method: 'POST',
+          headers: { ...auth, Accept: 'application/json', 'Content-Type': 'application/json' },
+          body,
+          // Never follow redirects: a 3xx would replay the auth headers to a
+          // host the allowlist never saw.
+          redirect: 'manual',
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+        // The body can break off or time out too. Of an error, the status is enough.
+        text = res.ok ? await res.text() : await res.text().catch(() => '');
+      } catch (err) {
+        if (attempt < MAX_RETRIES) {
+          await sleep(backOffMs(attempt));
+          attempt++;
+          continue;
+        }
+        const reason = err instanceof Error && err.name === 'TimeoutError'
+          ? `no complete answer within ${REQUEST_TIMEOUT_MS / 1000} seconds`
+          : describeError(err);
+        // A new error without `cause`: the original could carry the headers.
+        throw new Error(`Cortex XDR POST ${path} failed: ${this.redact(reason, auth)}`);
+      }
 
       if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
-        await res.text().catch(() => undefined);
         // The Location value is not echoed: it is attacker-influenced and could carry secrets.
         throw new CortexApiError(
           `Cortex XDR POST ${path} answered with a redirect (HTTP ${res.status}); refusing to follow it`,
@@ -198,23 +279,14 @@ export class CortexClient {
 
       // 429 / 5xx — back off (Retry-After or exponential) up to MAX_RETRIES.
       if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
-        await res.text().catch(() => undefined);
-        const retryAfter = parseInt(res.headers.get('Retry-After') || '', 10);
-        const delayMs = Number.isFinite(retryAfter) ? retryAfter * 1000 : 2 ** attempt * 1000;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await sleep(backOffMs(attempt, res.headers.get('Retry-After')));
         attempt++;
         continue;
       }
 
       if (!res.ok) {
         // Redact the whole body first, then truncate, so a secret straddling the cut can't leak a prefix.
-        let text = await res.text().catch(() => '');
-        const secrets = [this.apiKey, auth.Authorization, auth['x-xdr-nonce']];
-        for (const secret of secrets) {
-          if (!secret) continue;
-          for (const variant of secretVariants(secret)) text = text.split(variant).join('[REDACTED]');
-        }
-        const bodySnippet = text.slice(0, 300);
+        const bodySnippet = this.redact(text, auth).slice(0, 300);
         throw new CortexApiError(
           `Cortex XDR POST ${path} failed: HTTP ${res.status}.${STATUS_HINTS[res.status] ?? ''} ${bodySnippet}`.trim(),
           res.status,
@@ -224,7 +296,7 @@ export class CortexClient {
 
       let json: { reply?: Record<string, unknown> } | null;
       try {
-        json = (await res.json()) as { reply?: Record<string, unknown> } | null;
+        json = JSON.parse(text) as { reply?: Record<string, unknown> } | null;
       } catch {
         // The parser's message quotes the body, so it is not passed on.
         throw new CortexApiError(`Cortex XDR POST ${path} answered with a body that is not JSON`, 502, '');
@@ -306,16 +378,15 @@ export class CortexClient {
 
   private async probeAlerts(): Promise<CortexProbe> {
     const to = Date.now();
-    const window = { from: to - 24 * 60 * 60 * 1000, to, field: 'server_creation_time' as const, offset: 0 };
-    for (const api of ['v2', 'v1'] as const) {
-      try {
-        const { total } = await this.searchAlerts(window, api);
-        return { ok: true, detail: `Alerts API ${api}: ${total} alert(s) in the last 24 hours` };
-      } catch (err) {
-        if (!(err instanceof CortexApiError && err.statusCode === 404)) return { ok: false, detail: describeError(err) };
-      }
+    try {
+      const { window, total } = await acceptedWindow(this, {
+        from: to - 24 * 60 * 60 * 1000, to, field: 'server_creation_time', api: 'v2',
+      });
+      const limit = window.field === 'creation_time' ? ' (read by creation_time: the tenant refuses server_creation_time)' : '';
+      return { ok: true, detail: `Alerts API ${window.api}: ${total} alert(s) in the last 24 hours${limit}` };
+    } catch (err) {
+      return { ok: false, detail: describeError(err) };
     }
-    return { ok: false, detail: NO_ALERTS_API };
   }
 
   private async probeEndpoints(): Promise<CortexProbe> {
@@ -329,8 +400,8 @@ export class CortexClient {
 
   /** Reads alerts and endpoints for the "Test Connection" button; alerts decide success. */
   async testConnection(): Promise<{ success: boolean; message: string; alerts: CortexProbe; endpoints: CortexProbe }> {
-    const alerts = await this.probeAlerts();
-    const endpoints = await this.probeEndpoints();
+    // Together: with an unreachable host each takes all its retries.
+    const [alerts, endpoints] = await Promise.all([this.probeAlerts(), this.probeEndpoints()]);
     let message = alerts.detail;
     if (alerts.ok) {
       message = `Connected to Cortex XDR. ${alerts.detail}`;

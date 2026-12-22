@@ -13,8 +13,8 @@ import { stripSecrets } from '../src/services/cortex/capture/secrets.js';
 import type { CaptureSecrets } from '../src/services/cortex/capture/secrets.js';
 import { summarizeCortexCapture } from '../src/services/cortex/capture/summary.js';
 import { CortexApiError, CortexClient } from '../src/services/cortex/cortex-client.js';
+import type { CortexWindow } from '../src/services/cortex/cortex-client.js';
 import { fetchWindow } from '../src/services/cortex/sync.service.js';
-import type { CortexWindow } from '../src/services/cortex/sync.service.js';
 import { describeError } from '../src/services/shared/networkError.js';
 import type { CortexAlertsApi, CortexRawAlert, CortexTimeField } from '../src/types/cortex.js';
 

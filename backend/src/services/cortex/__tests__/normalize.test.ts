@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { KNOWN_ACTIONS, isAgentSource, preventionAction, transformCortexAlert } from '../normalize.js';
+import { cortexDocId, KNOWN_ACTIONS, isAgentSource, preventionAction, transformCortexAlert } from '../normalize.js';
 
 const dir = dirname(fileURLToPath(import.meta.url));
 const fx = (n: string): Record<string, unknown> =>
@@ -26,7 +26,7 @@ describe('fixtures', () => {
       doc_type: 'alert',
       source_type: 'agent',
       service_source: 'Cortex XDR',
-      timestamp: updated,
+      timestamp: DETECTED_AT,
       alert_id: '1001',
       alert_title: 'Behavioral Threat',
       description: 'Behavioral threat detected',
@@ -92,7 +92,7 @@ describe('fixtures', () => {
       doc_type: 'alert',
       source_type: 'agent',
       service_source: 'Cortex XDR',
-      timestamp: updated,
+      timestamp: DETECTED_AT,
       alert_id: '1003',
       alert_title: 'WildFire Malware',
       description: 'Suspicious executable',
@@ -234,6 +234,14 @@ describe('fields', () => {
       .toEqual(['T1059.001']);
   });
 
+  it('correlates by the detection time alone: a later change moves updated_at, not timestamp', () => {
+    expect(doc({ detection_timestamp: 1798000000000, local_insert_ts: 1798000500000, last_modified_ts: 1798900000000 })).toMatchObject({
+      timestamp: DETECTED_AT, created_at: DETECTED_AT, updated_at: new Date(1798900000000).toISOString(),
+    });
+    // No detection time, no correlation: the other dates don't stand in for it.
+    expect(doc({ local_insert_ts: 1798000500000 })).toMatchObject({ timestamp: null, created_at: null });
+  });
+
   it('takes the latest date there is for updated_at, in ms or seconds', () => {
     const d = doc({ detection_timestamp: '1798000000000', local_insert_ts: 1798000500, last_modified_ts: 'soon' });
     expect(d.created_at).toBe(DETECTED_AT);
@@ -289,5 +297,16 @@ describe('fields', () => {
       evidence_filenames: ['a.exe'], sha256: null, case_id: null,
     });
     expect(doc({ events: [null, 'x', 4] }).prevention_action).toBe('blocked');
+  });
+});
+
+describe('cortexDocId', () => {
+  const A = 'https://api-example.xdr.us.paloaltonetworks.com';
+  it('is stable, tells tenants apart, and reads the URL normalized', () => {
+    expect(cortexDocId(A, '42')).toMatch(/^alert-[0-9a-f]{12}-42$/);
+    // Pinned: another value would store every alert a second time.
+    expect(cortexDocId(A, '42')).toBe('alert-0eaf069e4b3a-42');
+    expect(cortexDocId('https://EXAMPLE.xdr.us.paloaltonetworks.com/', '42')).toBe(cortexDocId(A, '42'));
+    expect(cortexDocId('https://api-example.xdr.eu.paloaltonetworks.com', '42')).not.toBe(cortexDocId(A, '42'));
   });
 });

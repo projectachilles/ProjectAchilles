@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
+import { errors } from '@elastic/elasticsearch';
 
 const auth = vi.hoisted(() => ({ signedIn: true, permissions: new Set<string>() }));
 vi.mock('../../middleware/clerk.middleware.js', async () => {
@@ -93,6 +94,17 @@ describe('Cortex XDR analytics routes', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('Cortex XDR integration is not configured');
     expect(mocks[service]).not.toHaveBeenCalled();
+  });
+
+  // A 401 of the console's own would sign the user out.
+  it.each(ROUTES)('%s %s answers 502 when Elasticsearch refuses its key', async (method, path, service) => {
+    mocks[service].mockRejectedValue(new errors.ResponseError({
+      statusCode: 401, body: { error: { type: 'security_exception', reason: 'unable to authenticate' } }, headers: {}, warnings: null,
+      meta: {} as ConstructorParameters<typeof errors.ResponseError>[0]['meta'],
+    }));
+    const res = await send(method, path);
+    expect(res.status).toBe(502);
+    expect(res.body.success).toBe(false);
   });
 
   it('passes the alert filters through', async () => {

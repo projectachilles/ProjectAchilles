@@ -12,14 +12,15 @@
 // Everything a run learns (checkpoint, time field, API version, sync version)
 // is stored together, and only after a clean read. A run that fails anywhere
 // leaves the stored state as it was, and the next one reads the same range
-// again; documents are keyed by alert id, so reading twice is harmless.
+// again; documents are keyed by tenant and alert id, so reading twice is harmless.
 
 import type { Client } from '@elastic/elasticsearch';
-import { CortexApiError, CortexClient } from './cortex-client.js';
+import { acceptedWindow, CortexClient } from './cortex-client.js';
+import type { CortexAlertReader, CortexWindow } from './cortex-client.js';
 import { CORTEX_DEFAULT_BACKFILL_DAYS, CORTEX_DEFAULT_POLL_INTERVAL_MINUTES, CORTEX_MAX_BACKFILL_DAYS } from './defaults.js';
 import { CortexEnrichmentService } from './enrichment.service.js';
 import { CORTEX_INDEX, ensureCortexIndex } from './index-management.js';
-import { cortexAlertId, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
+import { cortexAlertId, cortexDocId, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
 import type { CortexAlertDoc } from './normalize.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { SettingsService } from '../analytics/settings.js';
@@ -29,16 +30,17 @@ import { runLaunchBlockReconciliation, failedLaunchBlockPass } from '../edr/laun
 import { describeError } from '../shared/networkError.js';
 import type { EnrichmentPassResult } from '../../types/edr.js';
 import type {
-  CortexAlertsApi,
   CortexAlertSyncResult,
   CortexRawAlert,
   CortexSyncResult,
   CortexSyncState,
   CortexSyncStatus,
-  CortexTimeField,
 } from '../../types/cortex.js';
 
-/** Raise when the alert document changes: every stored alert is then read again. */
+/**
+ * Raise when the alert document changes: every stored alert is then read again.
+ * A new CORTEX_RULE_REVISION (defaults.ts) always needs a new version here too.
+ */
 export const CORTEX_SYNC_VERSION = 1;
 
 const MINUTE_MS = 60_000;
@@ -58,16 +60,6 @@ const MIN_SPLIT_MS = MINUTE_MS;
 
 const MAX_LISTED_ERRORS = 20;
 
-type AlertReader = Pick<CortexClient, 'searchAlerts'>;
-
-/** `from` and `to` are epoch milliseconds, both included. */
-export interface CortexWindow {
-  from: number;
-  to: number;
-  field: CortexTimeField;
-  api: CortexAlertsApi;
-}
-
 /**
  * Read every alert of a window, page by page. A window with more alerts than
  * the API can count is split in half, earlier half first; the halves share an
@@ -76,7 +68,7 @@ export interface CortexWindow {
  * shifts between two pages repeats some and may leave others out.
  */
 export async function fetchWindow(
-  client: AlertReader,
+  client: CortexAlertReader,
   q: CortexWindow,
   onPage: (alerts: CortexRawAlert[]) => Promise<void>,
 ): Promise<{ fetched: number; duplicates: number }> {
@@ -105,38 +97,6 @@ export async function fetchWindow(
     fetched += page.alerts.length;
     if (fetched >= page.total) return { fetched, duplicates };
     if (page.alerts.length === 0) throw new Error(`Cortex XDR sent an empty page before the end of the list (${fetched} of ${page.total} alerts)`);
-  }
-}
-
-const hasStatus = (err: unknown, ...statuses: number[]): boolean =>
-  err instanceof CortexApiError && statuses.includes(err.statusCode);
-
-/** The alerts API version that answers this request: the given one, or the other when it answers 404. */
-async function answeringApi(client: AlertReader, q: CortexWindow): Promise<CortexAlertsApi> {
-  const request = { from: q.from, to: q.to, field: q.field, offset: 0 };
-  try {
-    await client.searchAlerts(request, q.api);
-    return q.api;
-  } catch (err) {
-    if (!hasStatus(err, 404)) throw err;
-    const other = q.api === 'v2' ? 'v1' : 'v2';
-    await client.searchAlerts(request, other);
-    return other;
-  }
-}
-
-/**
- * The window with the time field and API version the tenant accepts.
- * `creation_time` replaces `server_creation_time` only when the same request
- * works with it: a passing server error fails both, and changes nothing.
- */
-async function acceptedWindow(client: AlertReader, q: CortexWindow): Promise<CortexWindow> {
-  try {
-    return { ...q, api: await answeringApi(client, q) };
-  } catch (err) {
-    if (q.field !== 'server_creation_time' || !hasStatus(err, 400, 500)) throw err;
-    const byCreation: CortexWindow = { ...q, field: 'creation_time' };
-    return { ...byCreation, api: await answeringApi(client, byCreation) };
   }
 }
 
@@ -232,7 +192,7 @@ export class CortexSyncService {
       const es = this.getEsClient();
       await ensureCortexIndex();
 
-      const { result: alerts, learned } = await this.syncAlerts(client, es, settings.backfill_days, this.tenantState());
+      const { result: alerts, learned } = await this.syncAlerts(client, es, creds.api_url, settings.backfill_days, this.tenantState());
       const result: CortexSyncResult = { timestamp, alerts };
       this.run.lastSyncResult = result;
 
@@ -314,6 +274,7 @@ export class CortexSyncService {
   private async syncAlerts(
     client: CortexClient,
     es: Client,
+    apiUrl: string,
     backfillDays: number | undefined,
     state: CortexSyncState,
   ): Promise<{ result: CortexAlertSyncResult; learned?: CortexSyncState }> {
@@ -328,7 +289,7 @@ export class CortexSyncService {
       const longReread = byCreation && due(state.last_long_reread, LONG_REREAD_EVERY_MS, now);
       const from = await this.readFrom(es, state, now, backfill, longReread);
 
-      const window = await acceptedWindow(client, {
+      const { window } = await acceptedWindow(client, {
         from,
         to: now,
         // The daily re-read is also when the better time field gets another try.
@@ -348,7 +309,7 @@ export class CortexSyncService {
         const docs = page.map(transformCortexAlert).filter((d): d is CortexAlertDoc => d !== null);
         out.filtered += page.length - docs.length;
         anyId ||= docs.length > 0 || page.some((alert) => cortexAlertId(alert) !== undefined);
-        if (docs.length > 0 && await this.storeAlerts(es, docs, out)) retryNeeded = true;
+        if (docs.length > 0 && await this.storeAlerts(es, apiUrl, docs, out)) retryNeeded = true;
       });
 
       if (out.fetched > 0 && !anyId) {
@@ -376,6 +337,8 @@ export class CortexSyncService {
           alerts_api: window.api,
           ...(window.from <= now - REREAD_RANGE_MS ? { last_reread: at } : {}),
           ...(window.from <= now - LONG_REREAD_RANGE_MS ? { last_long_reread: at } : {}),
+          // Only when there were some: saving merges, so the last ones seen stay.
+          ...(read.duplicates > 0 ? { duplicate_alerts: read.duplicates, duplicate_alerts_at: at } : {}),
         };
       }
     } catch (err) {
@@ -388,11 +351,11 @@ export class CortexSyncService {
   }
 
   /** Store one page. True when a document failed in a way worth reading it again. */
-  private async storeAlerts(es: Client, docs: CortexAlertDoc[], out: CortexAlertSyncResult): Promise<boolean> {
+  private async storeAlerts(es: Client, apiUrl: string, docs: CortexAlertDoc[], out: CortexAlertSyncResult): Promise<boolean> {
     for (const doc of docs) warnUnknownAction(doc.action_raw);
     // update + doc_as_upsert keeps the f0rtika.* fields other passes wrote.
     const operations = docs.flatMap((doc) => [
-      { update: { _index: CORTEX_INDEX, _id: `alert-${doc.alert_id}`, retry_on_conflict: 3 } },
+      { update: { _index: CORTEX_INDEX, _id: cortexDocId(apiUrl, doc.alert_id), retry_on_conflict: 3 } },
       { doc, doc_as_upsert: true },
     ]);
     const res = await es.bulk({ operations, refresh: 'wait_for' });
@@ -449,7 +412,8 @@ export class CortexSyncService {
       lastAlertSync: state.last_alert_sync ?? null,
       late_alerts_limited: state.time_field === 'creation_time',
       skippedAlerts: this.run.lastSyncResult?.alerts?.filtered ?? 0,
-      duplicateAlerts: this.run.lastSyncResult?.alerts?.duplicates ?? 0,
+      duplicateAlerts: state.duplicate_alerts ?? 0,
+      duplicateAlertsAt: state.duplicate_alerts_at ?? null,
       ...this.run,
     };
   }

@@ -9,6 +9,12 @@ const indices = { exists: vi.fn(), create: vi.fn(), putMapping: vi.fn() };
 vi.mock('../../analytics/settings.js', () => ({ SettingsService: class { getSettings = mockGetSettings; } }));
 vi.mock('../../analytics/client.js', () => ({ createEsClient: () => ({ search: mockSearch, indices }) }));
 
+const revision = vi.hoisted(() => ({ value: undefined as number | undefined }));
+vi.mock('../defaults.js', async (importActual) => {
+  const actual = await importActual<typeof import('../defaults.js')>();
+  return { ...actual, get CORTEX_RULE_REVISION() { return revision.value ?? actual.CORTEX_RULE_REVISION; } };
+});
+
 const { CORTEX_INDEX, CORTEX_INDEX_MAPPING, ensureCortexIndex } = await import('../index-management.js');
 const { SENTINELONE_INDEX_MAPPING } = await import('../../sentinelone/index-management.js');
 const { transformCortexAlert } = await import('../normalize.js');
@@ -19,6 +25,7 @@ const props: Record<string, object> = CORTEX_INDEX_MAPPING.mappings.properties;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  revision.value = undefined;
   mockGetSettings.mockReturnValue({ configured: true, connectionType: 'direct', node: 'http://localhost:9200', indexPattern: 'achilles-results-*' });
 });
 
@@ -74,6 +81,20 @@ describe('Cortex services', () => {
     const query = JSON.stringify(search.mock.calls[0][0].query);
     expect(query).toContain('f0rtika.cortex_detected');
     expect(query).not.toContain('rule_revision');
+  });
+
+  it('a raised CORTEX_RULE_REVISION reaches the pass: Cortex results flagged under another one are selected', async () => {
+    revision.value = 2;
+    const search = vi.fn().mockResolvedValue({ hits: { hits: [] }, aggregations: { oldest: { value: 1 } } });
+    await new CortexEnrichmentService({ search } as never, 'achilles-results-*').runEnrichmentPass();
+    const scan = search.mock.calls.map(([req]) => req).find((req) => req.index === 'achilles-results-*');
+    expect(scan.query.bool.filter.at(-1).bool.should).toContainEqual({
+      bool: {
+        should: [{ term: { 'f0rtika.cortex_detected': true } }, { term: { 'f0rtika.cortex_stage_detected': true } }],
+        minimum_should_match: 1,
+        must_not: [{ term: { 'f0rtika.cortex_rule_revision': 2 } }],
+      },
+    });
   });
 
   it('analytics read alerts from achilles-cortex', async () => {

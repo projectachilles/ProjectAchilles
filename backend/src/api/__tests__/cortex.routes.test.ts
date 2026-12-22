@@ -4,6 +4,7 @@ import request from 'supertest';
 import * as realFs from 'fs';
 import * as realPath from 'path';
 import * as realOs from 'os';
+import { inspect } from 'util';
 
 // Real settings, client and sync service against a temp HOME; only sign-in,
 // DNS, Elasticsearch and the Cortex HTTP API (fetch) are mocked.
@@ -84,7 +85,7 @@ const cortexAnswers = () => mockFetch.mockImplementation(async (url: unknown) =>
     ? json({ reply: { total_count: 4, alerts: [] } })
     : json({ reply: { total_count: 9, endpoints: [] } }));
 
-/** Everything printed during a test, to look for the key in. */
+/** Everything printed during a test, objects in full, to look for the keys in. */
 let printed: string[];
 
 describe('Cortex XDR routes', () => {
@@ -105,16 +106,19 @@ describe('Cortex XDR routes', () => {
     mockPrepareEdrEs.mockReset().mockResolvedValue(ES_READY);
     __resetCortexRateLimitersForTests();
     printed = [];
-    for (const method of ['log', 'warn', 'error'] as const) {
-      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => { printed.push(args.map(String).join(' ')); });
+    for (const method of ['log', 'info', 'debug', 'warn', 'error'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
+        printed.push(args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: null, breakLength: Infinity, showHidden: true }))).join(' '));
+      });
     }
     syncAll = stubSync();
   });
 
   afterEach(() => {
-    expect(printed.join('\n')).not.toContain(KEY);
+    // Undone first, so that a key found here does not fail the next tests too.
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    for (const key of [KEY, OTHER_KEY]) expect(printed.join('\n')).not.toContain(key);
   });
 
   describe('access', () => {
@@ -358,6 +362,7 @@ describe('Cortex XDR routes', () => {
     it('returns the status as the sync service gives it', async () => {
       const status = {
         lastAlertSync: '2026-12-22T00:00:00.000Z', late_alerts_limited: true, skippedAlerts: 3, duplicateAlerts: 2,
+        duplicateAlertsAt: '2026-12-21T00:00:00.000Z',
         lastSyncResult: null, lastAttemptAt: '2026-12-22T00:05:00.000Z',
         lastError: { stage: 'alerts' as const, message: 'x', at: '2026-12-22T00:05:01.000Z' }, inProgress: false,
       };

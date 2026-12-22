@@ -262,6 +262,10 @@ describe('finishedPass and EDR-killed runs', () => {
     insertSentNotice('n1');
     linkTask('k1', 'n1', { status: 'completed', result: { exit_code: 101 }, completedAt: ago(5 * MIN) });
     expect((await processNotices(NOW)).finished).toBe(0);
+    expect(finishedMails()).toHaveLength(0);
+    // The wait is all that held it back: 10 minutes after the run it is sent.
+    expect((await processNotices(new Date(NOW.getTime() + 5 * MIN))).finished).toBe(1);
+    expect(finishedMails()).toHaveLength(1);
   });
 
   it('Finished counts a reconciled kill as protected', async () => {

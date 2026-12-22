@@ -29,6 +29,13 @@ export interface CortexSyncState {
   time_field?: CortexTimeField;
   alerts_api?: CortexAlertsApi;
   /**
+   * Repeated alerts in the last clean read that had any, and its time (ISO).
+   * Kept until a reset or another tenant: later reads can't find an alert that
+   * one left out.
+   */
+  duplicate_alerts?: number;
+  duplicate_alerts_at?: string;
+  /**
    * The normalized API URL everything above belongs to. Not `api_url`: this
    * state is stored in the section that holds the credentials.
    */
@@ -96,8 +103,10 @@ export interface CortexSyncStatus {
   late_alerts_limited: boolean;
   /** Alerts the last sync skipped (CortexAlertSyncResult.filtered). */
   skippedAlerts: number;
-  /** Repeated alerts in the last sync (CortexAlertSyncResult.duplicates). */
+  /** Repeated alerts in the last read that had any, since the last reset (CortexSyncState.duplicate_alerts). */
   duplicateAlerts: number;
+  /** When that read was made (ISO); null when no read had any. */
+  duplicateAlertsAt: string | null;
   lastSyncResult: CortexSyncResult | null;
   lastAttemptAt: string | null;
   lastError: { stage: 'setup' | 'alerts'; message: string; at: string } | null;

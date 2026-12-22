@@ -9,9 +9,11 @@
 // field is collected from both. Command lines are never read (they can hold
 // secrets).
 
+import { createHash } from 'node:crypto';
 import { normalizeTechniqueId } from '../../data/techniqueAliases.js';
 import { shortHostname } from '../edr/agent-kill-evidence.js';
 import { testOfFile } from '../edr/multiTestEvidence.js';
+import { normalizeCortexApiUrl } from './cortex-client.js';
 import type { CortexRawAlert } from '../../types/cortex.js';
 import type { SentinelOneAlertDoc, SentinelOneSeverity } from '../../types/sentinelone.js';
 
@@ -147,6 +149,16 @@ export function cortexAlertId(raw: CortexRawAlert): string | undefined {
 }
 
 /**
+ * The `_id` an alert is stored under. Alert ids are numbered per tenant, so the
+ * id holds a short hash of the tenant's API URL. Changing this stores every
+ * alert a second time.
+ */
+export function cortexDocId(apiUrl: string, alertId: string): string {
+  const tenant = createHash('sha256').update(normalizeCortexApiUrl(apiUrl)).digest('hex').slice(0, 12);
+  return `alert-${tenant}-${alertId}`;
+}
+
+/**
  * Null when the list item is not an object, has no alert id, or names neither a
  * host nor an endpoint.
  */
@@ -193,7 +205,10 @@ export function transformCortexAlert(raw: CortexRawAlert): CortexAlertDoc | null
     doc_type: 'alert',
     source_type: alertSource !== null && isAgentSource(alertSource) ? 'agent' : 'other',
     service_source: 'Cortex XDR',
-    timestamp: updatedAt,
+    // The shared time window also looks for open alerts by `timestamp`. The last
+    // change must not count: it would credit an old alert, touched during a
+    // later run of the same test, to that run.
+    timestamp: createdAt,
     alert_id: alertId,
     alert_title: first('name') ?? 'Cortex XDR alert',
     description: first('description') ?? '',

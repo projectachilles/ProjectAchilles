@@ -41,7 +41,7 @@ vi.mock('../cortex-client.js', async (importActual) => ({
 // ── Settings ──
 let settings: Partial<CortexIntegrationSettings> | null;
 let state: CortexSyncState;
-const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url'] as const;
+const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at'] as const;
 vi.mock('../../integrations/settings.js', () => ({
   IntegrationsSettingsService: class {
     getCortexSettings = () => settings;
@@ -99,6 +99,11 @@ vi.mock('../../edr/launch-block-reconcile.service.js', () => ({
 
 const { CortexApiError } = await import('../cortex-client.js');
 const { CortexSyncService, CORTEX_SYNC_VERSION, fetchWindow } = await import('../sync.service.js');
+const { cortexDocId } = await import('../normalize.js');
+const { CORTEX_RULE_REVISION } = await import('../defaults.js');
+
+/** The `_id` an alert is stored under. */
+const docId = (alertId: string, url = URL_A) => cortexDocId(url, alertId);
 
 const httpError = (status: number, message = `HTTP ${status}`) => new CortexApiError(message, status, '');
 
@@ -205,7 +210,7 @@ describe('CortexSyncService: ranges and storage', () => {
     expect(result.alerts).toEqual({ fetched: 1, synced: 1, filtered: 0, duplicates: 0, errors: [] });
     expect(earliestRead()).toBe(NOW - 30 * DAY);
     expect(calls[0]).toMatchObject({ field: 'server_creation_time', api: 'v2', to: NOW });
-    expect([...store.keys()]).toEqual(['alert-1']);
+    expect([...store.keys()]).toEqual([docId('1')]);
     expect(state).toEqual({
       last_alert_sync: iso(NOW), last_reread: iso(NOW), last_long_reread: iso(NOW), sync_version: CORTEX_SYNC_VERSION,
       time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A,
@@ -230,7 +235,7 @@ describe('CortexSyncService: ranges and storage', () => {
     state = synced(5 * MIN);
     addAlert('late', NOW - 10 * DAY, {}, NOW - MIN);
     await new CortexSyncService().syncAll();
-    expect(store.get('alert-late')?.created_at).toBe(iso(NOW - 10 * DAY));
+    expect(store.get(docId('late'))?.created_at).toBe(iso(NOW - 10 * DAY));
   });
 
   it('re-reads the last 72 hours once an hour, not before', async () => {
@@ -257,14 +262,14 @@ describe('CortexSyncService: ranges and storage', () => {
     vi.setSystemTime(NOW - 4 * DAY);
     const svc = new CortexSyncService();
     await svc.syncAll();
-    expect(store.get('alert-1')?.prevention_action).toBeNull();
+    expect(store.get(docId('1'))?.prevention_action).toBeNull();
 
     alert.raw.action = 'BLOCKED';
     vi.setSystemTime(NOW);
     calls = [];
     await svc.syncAll();
     expect(earliestRead()).toBe(NOW - 7 * DAY);
-    expect(store.get('alert-1')?.prevention_action).toBe('blocked');
+    expect(store.get(docId('1'))?.prevention_action).toBe('blocked');
   });
 
   it('a re-read goes back 90 days at most, and one dated in the future counts as now', async () => {
@@ -279,18 +284,18 @@ describe('CortexSyncService: ranges and storage', () => {
   });
 
   it('a backfill without a checkpoint also covers the oldest stored alert, 90 days back at most', async () => {
-    store.set('alert-1', { created_at: iso(NOW - 50 * DAY) });
+    store.set(docId('1'), { created_at: iso(NOW - 50 * DAY) });
     await new CortexSyncService().syncAll();
     expect(earliestRead()).toBe(NOW - 50 * DAY - 30 * MIN);
 
     state = {};
-    store.set('alert-2', { created_at: iso(NOW - 200 * DAY) });
+    store.set(docId('2'), { created_at: iso(NOW - 200 * DAY) });
     calls = [];
     await new CortexSyncService().syncAll();
     expect(earliestRead()).toBe(NOW - 90 * DAY);
 
     state = {};
-    store = new Map([['alert-3', { created_at: iso(NOW - DAY) }]]);
+    store = new Map([[docId('3'), { created_at: iso(NOW - DAY) }]]);
     calls = [];
     await new CortexSyncService().syncAll();
     expect(earliestRead()).toBe(NOW - 30 * DAY);
@@ -300,13 +305,13 @@ describe('CortexSyncService: ranges and storage', () => {
     const alert = addAlert('1', NOW - DAY, { resolution_status: 'STATUS_010_NEW' });
     const svc = new CortexSyncService();
     await svc.syncAll();
-    expect(store.get('alert-1')).toMatchObject({ prevention_action: null, action_raw: 'DETECTED', status: 'new' });
-    store.get('alert-1')!.f0rtika = { achilles_correlated: true };
+    expect(store.get(docId('1'))).toMatchObject({ prevention_action: null, action_raw: 'DETECTED', status: 'new' });
+    store.get(docId('1'))!.f0rtika = { achilles_correlated: true };
 
     Object.assign(alert.raw, { action: 'BLOCKED', resolution_status: 'STATUS_060_RESOLVED_FALSE_POSITIVE' });
     vi.setSystemTime(NOW + HOUR);
     await svc.syncAll();
-    expect(store.get('alert-1')).toMatchObject({ prevention_action: 'blocked', action_raw: 'BLOCKED', status: 'resolved', f0rtika: { achilles_correlated: true } });
+    expect(store.get(docId('1'))).toMatchObject({ prevention_action: 'blocked', action_raw: 'BLOCKED', status: 'resolved', f0rtika: { achilles_correlated: true } });
     for (const [req] of mockBulk.mock.calls) {
       for (const op of req.operations) expect(op.doc ?? {}).not.toHaveProperty('f0rtika');
     }
@@ -315,7 +320,7 @@ describe('CortexSyncService: ranges and storage', () => {
     alert.raw.action = 'REPORTED';
     vi.setSystemTime(NOW + 2 * HOUR);
     await svc.syncAll();
-    expect(store.get('alert-1')?.prevention_action).toBeNull();
+    expect(store.get(docId('1'))?.prevention_action).toBeNull();
   });
 
   it('a one-minute window at the cap is an error and leaves no checkpoint', async () => {
@@ -355,7 +360,7 @@ describe('CortexSyncService: ranges and storage', () => {
   it.each([403, 404, 429, 503, undefined])('alerts refused with status %s keep the checkpoint: nothing saved or judged, and a backfill again', async (status) => {
     addAlert('1', NOW - DAY);
     addAlert('2', NOW - DAY);
-    refuseOnce(status, ['alert-1', 'alert-2']);
+    refuseOnce(status, [docId('1'), docId('2')]);
     const svc = new CortexSyncService();
     expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0 });
     expect(state).toEqual({});
@@ -373,31 +378,31 @@ describe('CortexSyncService: ranges and storage', () => {
     addAlert('2', NOW - DAY);
     state = synced(2 * HOUR);
     const before = { ...state };
-    refuseOnce(403, ['alert-2']);
-    expect((await new CortexSyncService().syncAll()).alerts).toMatchObject({ synced: 1, errors: ['alert-2: refused'] });
-    expect([...store.keys()]).toEqual(['alert-1']);
+    refuseOnce(403, [docId('2')]);
+    expect((await new CortexSyncService().syncAll()).alerts).toMatchObject({ synced: 1, errors: [`${docId('2')}: refused`] });
+    expect([...store.keys()]).toEqual([docId('1')]);
     expect(state).toEqual(before);
   });
 
   it('one alert refused with 400 is reported and does not hold the checkpoint', async () => {
     addAlert('1', NOW - DAY);
     addAlert('2', NOW - DAY);
-    refuseOnce(400, ['alert-2']);
+    refuseOnce(400, [docId('2')]);
     const svc = new CortexSyncService();
-    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 1, errors: ['alert-2: refused'] });
+    expect((await svc.syncAll()).alerts).toMatchObject({ synced: 1, errors: [`${docId('2')}: refused`] });
     expect(state.last_alert_sync).toBe(iso(NOW));
-    expect(svc.getSyncStatus().lastError?.message).toBe('alert-2: refused');
+    expect(svc.getSyncStatus().lastError?.message).toBe(`${docId('2')}: refused`);
   });
 
   it('every alert of a run refused with 400 is an error that keeps the checkpoint', async () => {
     addAlert('1', NOW - DAY);
     addAlert('2', NOW - DAY);
     addAlert('fw', NOW - DAY, { host_name: null });
-    refuseOnce(400, ['alert-1', 'alert-2']);
+    refuseOnce(400, [docId('1'), docId('2')]);
     const svc = new CortexSyncService();
     const result = await svc.syncAll();
     expect(result.alerts?.errors[0]).toMatch(/refused all 2 alerts/);
-    expect(result.alerts?.errors).toContain('alert-1: refused');
+    expect(result.alerts?.errors).toContain(`${docId('1')}: refused`);
     expect(state).toEqual({});
     expect(order).toEqual([]);
   });
@@ -423,7 +428,47 @@ describe('CortexSyncService: ranges and storage', () => {
     vi.setSystemTime(NOW + HOUR);
     await svc.syncAll();
     expect(store.size).toBe(290);
-    expect(svc.getSyncStatus().duplicateAlerts).toBe(0);
+    // The next clean poll says nothing about an alert the shifted read left out.
+    expect(svc.getSyncStatus().lastSyncResult?.alerts?.duplicates).toBe(0);
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 40, duplicateAlertsAt: iso(NOW) });
+    // Nor does a restart.
+    expect(new CortexSyncService().getSyncStatus()).toMatchObject({ duplicateAlerts: 40, duplicateAlertsAt: iso(NOW) });
+  });
+
+  it('repeated alerts are shown until a reset, or until the tenant changes', async () => {
+    state = synced(5 * MIN, { duplicate_alerts: 40, duplicate_alerts_at: iso(NOW - DAY) });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 40, duplicateAlertsAt: iso(NOW - DAY) });
+
+    settings = { ...settings, api_url: URL_B };
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 0, duplicateAlertsAt: null });
+    await svc.syncAll();
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 0, duplicateAlertsAt: null });
+
+    state = synced(5 * MIN, { synced_api_url: URL_B, duplicate_alerts: 3, duplicate_alerts_at: iso(NOW - DAY) });
+    svc.resetCheckpoints();
+    await svc.syncAll();
+    expect(svc.getSyncStatus()).toMatchObject({ duplicateAlerts: 0, duplicateAlertsAt: null });
+  });
+
+  it('the same alert id from two tenants is two documents; a re-read of one tenant updates its own', async () => {
+    const alert = addAlert('1', NOW - HOUR, { name: 'First tenant' });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    settings = { ...settings, api_url: URL_B };
+    alert.raw.name = 'Second tenant';
+    await svc.syncAll();
+    expect([...store.keys()]).toEqual([docId('1', URL_A), docId('1', URL_B)]);
+    expect(store.size).toBe(2);
+    expect([...store.values()].map((d) => [d.alert_id, d.alert_title])).toEqual([['1', 'First tenant'], ['1', 'Second tenant']]);
+
+    alert.raw.name = 'Second tenant, changed';
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(store.size).toBe(2);
+    expect(store.get(docId('1', URL_B))?.alert_title).toBe('Second tenant, changed');
+    expect(store.get(docId('1', URL_A))?.alert_title).toBe('First tenant');
   });
 
   it('an alert it cannot use is counted and skipped', async () => {
@@ -523,7 +568,7 @@ describe('CortexSyncService: time field and API version', () => {
     rejectServerClock(400);
     addAlert('late', NOW - 10 * DAY, {}, NOW - MIN);
     await new CortexSyncService().syncAll();
-    expect(store.has('alert-late')).toBe(true);
+    expect(store.has(docId('late'))).toBe(true);
     expect(state).toMatchObject({ time_field: 'creation_time', last_long_reread: iso(NOW) });
   });
 
@@ -541,7 +586,7 @@ describe('CortexSyncService: time field and API version', () => {
     addAlert('late', NOW - 20 * DAY, {}, NOW - 5 * DAY);
     await svc.syncAll();
     expect(calls.every((c) => c.field === 'server_creation_time' && c.from === NOW - 15 * DAY)).toBe(true);
-    expect(store.has('alert-late')).toBe(true);
+    expect(store.has(docId('late'))).toBe(true);
     expect(state.time_field).toBe('server_creation_time');
     expect(svc.getSyncStatus().late_alerts_limited).toBe(false);
   });
@@ -559,7 +604,7 @@ describe('CortexSyncService: time field and API version', () => {
     rejectServerClock(400);
     addAlert('late', NOW - 23 * DAY, {}, NOW - 9 * DAY - 12 * HOUR);
     await new CortexSyncService().syncAll();
-    expect(store.has('alert-late')).toBe(true);
+    expect(store.has(docId('late'))).toBe(true);
     expect(earliestRead()).toBe(NOW - 24 * DAY);
   });
 
@@ -568,7 +613,7 @@ describe('CortexSyncService: time field and API version', () => {
     rejectServerClock(400);
     addAlert('late', NOW - 23 * DAY, {}, NOW - 9 * DAY - 12 * HOUR);
     await new CortexSyncService().syncAll();
-    expect(store.has('alert-late')).toBe(true);
+    expect(store.has(docId('late'))).toBe(true);
   });
 
   it('v2 answering 404 falls back to v1, which is stored and used next time', async () => {
@@ -580,6 +625,14 @@ describe('CortexSyncService: time field and API version', () => {
     calls = [];
     await svc.syncAll();
     expect(calls.every((c) => c.api === 'v1')).toBe(true);
+  });
+
+  it('404 from both versions says that the tenant has no Alerts API, as Test Connection does', async () => {
+    onSearch = () => { throw httpError(404); };
+    const svc = new CortexSyncService();
+    expect((await svc.syncAll()).alerts?.errors).toEqual(['This tenant does not offer the Alerts API.']);
+    expect(svc.getSyncStatus().lastError?.message).toBe('This tenant does not offer the Alerts API.');
+    expect(state).toEqual({});
   });
 
   it('a tenant with only v1 that also refuses the server clock is read', async () => {
@@ -676,7 +729,7 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
 
   it('a version change re-reads from the oldest stored alert; until that is clean nothing is judged', async () => {
     state = synced(5 * MIN, { sync_version: CORTEX_SYNC_VERSION - 1 });
-    store.set('alert-1', { created_at: iso(NOW - 50 * DAY) });
+    store.set(docId('1'), { created_at: iso(NOW - 50 * DAY) });
     onSearch = () => { throw httpError(503); };
     const svc = new CortexSyncService();
     const failed = await svc.syncAll();
@@ -694,14 +747,29 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
     expect(mockEnrichment).toHaveBeenCalledTimes(1);
   });
 
+  // Raising the rule revision re-judges every flagged result from the stored
+  // alerts, so those must have been read again first (`edr-shared.md`, "Rule
+  // revision"). Append a pair for every change; never edit an old one.
+  it('the rule revision is raised only together with the sync version', () => {
+    const released: Array<{ rule: number; sync: number }> = [{ rule: 1, sync: 1 }];
+    expect(
+      { rule: CORTEX_RULE_REVISION, sync: CORTEX_SYNC_VERSION },
+      'CORTEX_RULE_REVISION or CORTEX_SYNC_VERSION changed. A new rule revision needs a higher CORTEX_SYNC_VERSION '
+      + '(sync.service.ts) in the same change, or results are re-judged from alerts parsed the old way. Raise it, then append the new pair to `released`.',
+    ).toEqual(released.at(-1));
+    released.slice(1).forEach((pair, i) => {
+      expect(pair.sync, `pair ${i + 2}: raise CORTEX_SYNC_VERSION (sync.service.ts) too`).toBeGreaterThan(released[i].sync);
+    });
+  });
+
   it('a version re-read goes back 90 days at most, and never starts after the checkpoint', async () => {
     state = synced(5 * MIN, { sync_version: 0 });
-    store.set('alert-1', { created_at: iso(NOW - 200 * DAY) });
+    store.set(docId('1'), { created_at: iso(NOW - 200 * DAY) });
     await new CortexSyncService().syncAll();
     expect(earliestRead()).toBe(NOW - 90 * DAY);
 
     state = synced(2 * DAY, { sync_version: 0, last_reread: iso(NOW) });
-    store = new Map([['alert-1', { created_at: iso(NOW - HOUR) }]]);
+    store = new Map([[docId('1'), { created_at: iso(NOW - HOUR) }]]);
     calls = [];
     await new CortexSyncService().syncAll();
     expect(earliestRead()).toBe(NOW - 2 * DAY - 30 * MIN);

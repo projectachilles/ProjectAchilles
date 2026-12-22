@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inspect } from 'node:util';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   CortexClient,
@@ -274,6 +275,82 @@ describe('CortexClient', () => {
       expect(at).toEqual([0, 1_000, 3_000, 7_000]);
     });
 
+    it('waits 60 seconds at most, however long Retry-After asks for', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({}, 429, { 'Retry-After': '86400' })).mockResolvedValueOnce(alertsReply());
+      const pending = new CortexClient(creds()).searchAlerts(WINDOW);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      await pending;
+    });
+
+    const networkError = () => new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    const timeoutError = () => new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+
+    it.each([['a network error', networkError], ['a timeout', timeoutError]])('retries %s, signed again', async (_name, error) => {
+      mockFetch.mockRejectedValueOnce(error()).mockResolvedValueOnce(alertsReply([], 3));
+      await expect(settle(new CortexClient(creds()).searchAlerts(WINDOW))).resolves.toEqual({ alerts: [], total: 3 });
+      expect(sentHeaders(1)['x-xdr-nonce']).not.toBe(sentHeaders(0)['x-xdr-nonce']);
+    });
+
+    it('gives up on a network error after three retries, 1, 2 and 4 seconds apart', async () => {
+      const at: number[] = [];
+      const start = Date.now();
+      mockFetch.mockImplementation(async () => {
+        at.push(Date.now() - start);
+        throw networkError();
+      });
+      const err = await failure(new CortexClient(creds()).searchAlerts(WINDOW));
+
+      expect(at).toEqual([0, 1_000, 3_000, 7_000]);
+      expect(err.message).toContain('ECONNRESET');
+    });
+
+    it('network errors and HTTP errors share one retry limit', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({}, 503)).mockRejectedValueOnce(networkError())
+        .mockResolvedValueOnce(jsonResponse({}, 429)).mockRejectedValueOnce(networkError()).mockResolvedValue(alertsReply());
+      await failure(new CortexClient(creds()).searchAlerts(WINDOW));
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+    });
+
+    it('says that a request timed out', async () => {
+      mockFetch.mockImplementation(async () => { throw timeoutError(); });
+      const err = await failure(new CortexClient(creds()).searchAlerts(WINDOW));
+      expect(err.message).toMatch(/no complete answer within 30 seconds/);
+    });
+
+    /** A 200 whose body breaks off. */
+    const brokenBody = () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } })); } }), { status: 200 });
+
+    it('a body that breaks off is retried, and is not reported as "not JSON"', async () => {
+      mockFetch.mockImplementationOnce(async () => brokenBody()).mockResolvedValueOnce(alertsReply([], 3));
+      await expect(settle(new CortexClient(creds()).searchAlerts(WINDOW))).resolves.toEqual({ alerts: [], total: 3 });
+
+      mockFetch.mockImplementation(async () => brokenBody());
+      const err = await failure(new CortexClient(creds()).searchAlerts(WINDOW));
+      expect(err.message).toContain('UND_ERR_SOCKET');
+      expect(err.message).not.toMatch(/not JSON/);
+    });
+
+    it('pacing does not follow the wall clock', async () => {
+      mockFetch.mockImplementation(async () => alertsReply());
+      const client = new CortexClient(creds());
+      await settle(Promise.all([1, 2, 3].map(() => client.searchAlerts(WINDOW))));
+      __resetCortexRateLimitersForTests();
+      mockFetch.mockClear();
+
+      const pending = Promise.all([1, 2, 3].map(() => client.searchAlerts(WINDOW)));
+      await vi.advanceTimersByTimeAsync(0);
+      // The clock is set back an hour: the fourth request still waits one second.
+      vi.setSystemTime(Date.now() - 3_600_000);
+      const fourth = client.searchAlerts(WINDOW);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+      await Promise.all([pending, fourth]);
+    });
+
     it('does not retry another 4xx', async () => {
       mockFetch.mockResolvedValue(new Response('bad', { status: 400 }));
       await failure(new CortexClient(creds()).searchAlerts(WINDOW));
@@ -343,6 +420,19 @@ describe('CortexClient', () => {
       expect(whole.bodySnippet).toBe(sent.map(() => '[REDACTED]').join(' '));
     });
 
+    it.each(['standard', 'advanced'] as const)('a final network error quotes nothing a %s request sent', async (keyType) => {
+      let sent: string[] = [];
+      mockFetch.mockImplementation(async (_url: string, init: { headers: Record<string, string> }) => {
+        sent = [KEY, encodeURIComponent(KEY), init.headers.Authorization, init.headers['x-xdr-nonce']].filter(Boolean);
+        throw new TypeError(`bad header ${sent[0]}`, { cause: { code: 'ECONNRESET', message: `while sending ${sent.join(' ')}` } });
+      });
+      const err = await failure(new CortexClient(creds({ key_type: keyType })).searchAlerts(WINDOW));
+      expect(err.message).toContain('[REDACTED]');
+      // Nor anything a logger would print with it.
+      const printed = inspect(err);
+      for (const secret of sent) expect(printed).not.toContain(secret.slice(0, 8));
+    });
+
     it.each([
       [401, 'Check the API key, its ID and its type (Standard or Advanced); the key may have expired.'],
       [403, "The API key's role does not allow this. The Viewer role is enough for reading."],
@@ -389,6 +479,27 @@ describe('CortexClient', () => {
 
       expect(res.success).toBe(true);
       expect(res.alerts.detail).toContain('v1');
+    });
+
+    it.each([400, 500])('reads alerts by creation_time when the tenant answers %i to server_creation_time, as the sync does', async (status) => {
+      mockFetch.mockImplementation(async (url: string, init: { body: string }) => {
+        if (url.endsWith(ENDPOINTS)) return endpointsReply();
+        return init.body.includes('server_creation_time') ? jsonResponse({}, status) : alertsReply([], 5);
+      });
+      const res = await settle(new CortexClient(creds()).testConnection());
+
+      expect(res.success).toBe(true);
+      expect(res.alerts.detail).toContain('5 alert(s)');
+      expect(res.alerts.detail).toContain('creation_time');
+    });
+
+    it('does not try the other time field for a refused key', async () => {
+      mockFetch.mockImplementation(async (url: string) => (url.endsWith(ENDPOINTS) ? endpointsReply() : jsonResponse({}, 403)));
+      const res = await settle(new CortexClient(creds()).testConnection());
+
+      expect(res.success).toBe(false);
+      const fields = mockFetch.mock.calls.flatMap((_c, i) => (sentBody(i).request_data.filters ?? []).map((f: { field: string }) => f.field));
+      expect(new Set(fields)).toEqual(new Set(['server_creation_time']));
     });
 
     it('says so when neither alerts path exists', async () => {
