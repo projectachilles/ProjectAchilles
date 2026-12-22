@@ -14,6 +14,12 @@ All deployment targets require [Clerk](https://clerk.com) for user authenticatio
 
 Step by step, with screenshots: [Clerk Setup](./clerk-setup).
 
+:::warning[New Clerk applications can't sign in yet]
+With ProjectAchilles v2.14.0 and earlier, sign-in and sign-up fail on a newly
+created Clerk application. Read [New Clerk applications](./clerk-setup#new-clerk-apps) before you
+start.
+:::
+
 ### 1. Create a Clerk Application
 
 1. Sign up at [clerk.com](https://clerk.com)

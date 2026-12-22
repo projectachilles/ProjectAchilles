@@ -128,6 +128,10 @@ Collect these from IT before running the installer.
 
 The server's own package mirrors (for `git`, `curl`, `make`) come on top.
 
+> **New Clerk applications can't sign in yet.** With ProjectAchilles v2.14.0 and
+> earlier, sign-in and sign-up fail on a newly created Clerk application. See
+> [New Clerk applications](https://docs.projectachilles.io/docs/deployment/clerk-setup#new-clerk-apps) for the options.
+
 > **Defender ASR:** if attack surface reduction rule `01443614` runs in block
 > mode, add a per-rule exclusion for `C:\F0` (the folder the bootstrap installs
 > the agent to and locks to SYSTEM + Administrators), for that rule only, before
