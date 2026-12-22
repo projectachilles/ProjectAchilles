@@ -9,7 +9,33 @@ The capture script (`backend/scripts/cortex-capture.ts`) is read-only: its clien
 - A Cortex XDR API key with the predefined **Viewer** role, type **Advanced**, with an expiry date. Delete the key when the validation is over.
 - A Windows endpoint with the Cortex XDR agent and an Achilles agent, both online. Don't exempt the tests, their certificate or `C:\F0` in Cortex: that would hide every test from it.
 - Node 22, and `npm ci` already run in `backend/`.
-- For steps 5 and 6, an Achilles install connected to Cortex with the `CORTEX_*` variables of `backend/.env.example`, and permission to use its API.
+- For steps 5 and 6, an Achilles install [connected to Cortex](#connecting-an-install), and permission to use its API.
+
+## Connecting an install
+
+The console has no settings card for Cortex yet. There are two ways, and the install decides which:
+
+| Install | How |
+|---------|-----|
+| A server set up with `scripts/deploy-server.sh` or `achilles-installer` | **Through the API.** Every deploy and upgrade rewrites `backend/.env` from a fixed list that has no `CORTEX_*`, so variables added there are lost at the next one, and the sync then stops without an error. What the API saves is in the settings volume (`/root/.projectachilles`, the key encrypted) and stays. |
+| Any other install | Through the API, or with the `CORTEX_*` variables of `backend/.env.example` in the environment of the backend. |
+| `REQUIRE_ORG_ISOLATION=true` | **Only the variables.** The API answers 403 to every change there (save, test, disconnect, manual sync), because the EDR settings belong to the whole deployment; reading the settings and the sync status still works. `deploy-server.sh` doesn't write this variable either. If you added it to `backend/.env` by hand on such a server, add it and `CORTEX_*` again after every deploy, and recreate the backend container. |
+
+The API needs an Achilles API key with the `admin` scope. Test first, then save; `read -rs` keeps both keys off the screen, and the body goes through standard input so that they are not in the process list:
+
+```bash
+export ACHILLES_URL='https://<your-console>'
+read -rs ACHILLES_KEY                            # pa_...
+read -rs CORTEX_API_KEY && export CORTEX_API_KEY
+body() { jq -n '{api_url: "https://api-<tenant>.xdr.<region>.paloaltonetworks.com", api_key_id: "<key-id>", api_key: env.CORTEX_API_KEY, key_type: "advanced"}'; }
+call() { curl -sS -H @<(printf 'Authorization: Bearer %s' "$ACHILLES_KEY") -H 'Content-Type: application/json' "$@"; }
+body | call -d @- "$ACHILLES_URL/api/integrations/cortex/test"
+body | call -d @- "$ACHILLES_URL/api/integrations/cortex"
+call "$ACHILLES_URL/api/integrations/cortex/sync/status"
+unset ACHILLES_KEY CORTEX_API_KEY
+```
+
+Saved settings win over the variables, and a save is refused (400) while `CORTEX_API_URL`, `CORTEX_API_KEY_ID` and `CORTEX_API_KEY` are set: remove them and restart the backend first.
 
 ## Running the capture
 
@@ -63,6 +89,16 @@ File names are in `backend/src/services/cortex/` unless a path is given. "Correc
 | 8 | Which role may resolve alerts, and what happens to the incident? | Not by this version: it has no write path. Ask the organization's Cortex administrator which role allows it, and in step 4 note what closing an alert did to its incident. | Input for auto-resolve. |
 | 9 | Which posture reads answer? | `endpoints_without_filters` in `checks.json` for the endpoint list. This version makes no other posture read; note the Cortex version (question 1). | Input for posture. |
 
+## Three more questions, about time
+
+A run gets only the alerts **detected** from 5 minutes before its end to 30 minutes after it. Achilles reads that time from `detection_timestamp`; the time an alert last changed credits nothing, because an old alert that is touched during a later run would then count for that run.
+
+| Question | Answered by | What to change |
+|----------|-------------|----------------|
+| Does `last_modified_ts` move, and when: when Cortex blocks something, when an analyst changes the status, with each new event? Does Cortex add a later run's block to an alert that is already open? | Steps 3 and 4: compare `detection_timestamp`, `last_modified_ts` and `action` of the same alert. For the second question, run the same blocked test again an hour later, and look whether a new alert appears. | A second block always gives a new alert: nothing. It lands on the old alert: the second run reads Detected or lower although Cortex stopped it. Ask the owner; don't put the last change back into `timestamp`. |
+| Do long tests lose their first stages? A stage's alert detected more than 5 minutes before the time of its result is missed by a normal pass (a rule-revision re-check looks at the whole run). | Step 2: include a multi-stage test that runs longer than 10 minutes. Compare each stage's alert in Cortex with the stage's verdict in Achilles. | None missed: nothing. Missed: those stages read lower than they should. The window is shared by all EDRs, so ask the owner before changing it. |
+| Are alerts removed or changed in Cortex: merged into another, deleted after a retention time, given another id, host or detection time? | Steps 3 and 4: is every alert of step 3 still in step 4, with the same `detection_timestamp`, host and files? Compare the alert ids in the Cortex console: in a capture they are stand-ins. | Nothing removes a stored alert here: one that is gone from Cortex keeps vouching for its run, and one under a new id is stored a second time. If that happens to alerts of tests, ask the owner. |
+
 ## Checks of the API's small print
 
 | Check | Where | If it is not as assumed |
@@ -71,15 +107,15 @@ File names are in `backend/src/services/cortex/` unless a path is given. "Correc
 | `get_endpoint` accepts a request without filters | `endpoints_without_filters`: `ok` | A 400 or 500: `listEndpoints` needs a filter that matches every endpoint. |
 | `gte` and `lte` are inclusive | `at_one_instant`: a count of 1 or more in any row proves it. All 0 proves nothing: neither time may be the one the filter uses. | Exclusive: overlap the halves of a split window by a millisecond (`fetchWindow` in `sync.service.ts`); they share one instant now. |
 | `total_count` stops at 9,999 | Only on a tenant with more alerts than that in the window: `count` in `alerts_api` with `--days 90` | It stops lower: lower `TOTAL_CAP` (`sync.service.ts`), or alerts are lost silently. It doesn't stop: nothing. |
-| Paging is stable when alerts share a `creation_time` | `duplicates` in `checks.json` (step 7), `duplicateAlerts` in the sync status after a backfill | Above 0, the list shifted while it was read and an older alert may be missing. Reset the checkpoint and read again: `POST /api/integrations/cortex/sync` with `{"reset": true}`. If it keeps happening, the sort in `alertPage` needs a second look. |
+| Paging is stable when alerts share a `creation_time` | `duplicates` in `checks.json` (step 7); `duplicateAlerts` and `duplicateAlertsAt` in the sync status: the count and time of the last read that saw repeats, kept over later polls and restarts until a reset or another tenant | Above 0, the list shifted while it was read and an older alert may be missing. Reset the checkpoint and read again: `POST /api/integrations/cortex/sync` with `{"reset": true}`. That also clears the two fields, so a count that comes back is from the new read. If it keeps happening, the sort in `alertPage` needs a second look. |
 | Which `action` values appear | `by_source_and_action`, and the log: `[Cortex] unknown alert action …`, once per value and process | Look the alert up in Cortex, then see question 2. Until then the value reads as detected, never prevented. |
 | Alerts skipped because they name neither a host nor an endpoint | `skipped` in `summary.json`, `skippedAlerts` in the sync status | Normal for firewall and identity alerts. If alerts of the endpoint agent are skipped, the host field has another name: question 4. |
 
 ## After a correction
 
-1. Change the parsing, and replace the matching file in `backend/src/services/cortex/__tests__/fixtures/` with an alert from a capture that has been read by a person. Drop `_provisional` from its name.
+1. Change the parsing. **Don't make it skip a kind of alert it stored before**: the sync only updates what it stores and deletes nothing, so the old document stays, its old action included, and still vouches in the re-check. Keep storing such an alert, with what was wrong about it corrected (no action, no evidence files). Then replace the matching file in `backend/src/services/cortex/__tests__/fixtures/` with an alert from a capture that has been read by a person. Drop `_provisional` from its name.
 2. Raise `CORTEX_SYNC_VERSION` (`sync.service.ts`): every stored alert of the last 90 days is read again.
-3. If verdicts already given may be wrong, raise `CORTEX_RULE_REVISION` (`defaults.ts`) **in the same change**: every result flagged from Cortex alerts is then judged once more. Never raise it alone.
+3. If verdicts already given may be wrong, raise `CORTEX_RULE_REVISION` (`defaults.ts`) **in the same change**: every result flagged from Cortex alerts is then judged once more. Never raise it alone. A test in `sync.service.test.ts` holds the pair and fails until you append the new one.
 4. After the upgrade, wait for a sync status without `lastError`, and compare the runs of step 2 again.
 
 When questions 2 and 3 are answered and the verdicts match, remove "in validation" from the changelog's next entry, the docs and `.claude/rules/cortex.md`.
