@@ -20,7 +20,7 @@ The console has no settings card for Cortex yet. There are two ways, and the ins
 |---------|-----|
 | A server set up with `scripts/deploy-server.sh` or `achilles-installer` | **Through the API.** Every deploy and upgrade rewrites `backend/.env` from a fixed list that has no `CORTEX_*`, so variables added there are lost at the next one, and the sync then stops without an error. What the API saves is in the settings volume (`/root/.projectachilles`, the key encrypted) and stays. |
 | Any other install | Through the API, or with the `CORTEX_*` variables of `backend/.env.example` in the environment of the backend. |
-| `REQUIRE_ORG_ISOLATION=true` | **Only the variables.** The API answers 403 to every change there (save, test, disconnect, manual sync), because the EDR settings belong to the whole deployment; reading the settings and the sync status still works. The auto-resolve mode has no variable, so auto-resolve can't be switched on there. `deploy-server.sh` doesn't write this variable either. If you added it to `backend/.env` by hand on such a server, add it and `CORTEX_*` again after every deploy, and recreate the backend container. |
+| `REQUIRE_ORG_ISOLATION=true` | **Only the variables.** The API answers 403 to every change there (save, test, disconnect, manual sync), because the EDR settings belong to the whole deployment; reading the settings and the sync status still works. The auto-resolve mode has no variable, so auto-resolve can't be switched on there, and one that was already `enabled` keeps running: see [Stopping auto-resolve](#stopping-auto-resolve). `deploy-server.sh` doesn't write this variable either. If you added it to `backend/.env` by hand on such a server, add it and `CORTEX_*` again after every deploy, and recreate the backend container. |
 
 The API needs an Achilles API key with the `admin` scope. Test first, then save; `read -rs` keeps both keys off the screen, and the body goes through standard input so that they are not in the process list:
 
@@ -75,13 +75,18 @@ unset CORTEX_API_KEY                    # when you are done
 6. **Launch block and killed agent.** Only if one happens, or can be provoked safely with a policy on the test endpoint: capture into `cortex-capture-4-launch-block`, and note whether Cortex stopped the orchestrator (`<uuid>.exe`), a stage (`<uuid>-<technique>.exe`) or the agent.
 7. **A longer window.** Capture with `--days 30` into `cortex-capture-5-month`, for the paging checks.
 8. **Posture.** Every capture has `posture.json`; the one of step 1 is enough. Before it, if you may: leave one test endpoint without a prevention policy, and create a disabled prevention rule and a legacy exception, each for one harmless path in a folder of its own, such as `C:\Example\tool.exe`. Then let Achilles sync and read its posture (first block of commands below). Compare the counts, the score's checks and the findings with the Cortex console, by eye. The posture pass runs every 6 hours; `{"reset": true}` in a manual sync runs it at once, and reads the alerts of the whole backfill again. Remove the policy change, the rule and the exception afterwards.
-9. **Auto-resolve, dry run.** Set the mode to `dry_run`, which works in read-only mode and writes nothing to Cortex. Start a sync, wait for `inProgress: false` in its status, and read the receipts: they name the alerts that `enabled` would close now, 30 per sync. Repeat the sync until it adds none.
-10. **Auto-resolve, enabled, on one test.** There is no switch for one test: `enabled` closes **every** alert that is matched to an Achilles test, still new, and detected in the last 30 days, 30 per sync. So go on only when the receipts of step 9 name nothing you want to keep open; set the other alerts to another status in Cortex first, so that those of one test are left. Then:
-    1. Save the second key with `permission_mode` `response`. Saving starts a sync by itself: wait until it is over, then set the mode to `enabled`.
-    2. Start one sync, and when it is over set the mode back to `disabled`. The next poll comes within 5 minutes by default.
-    3. Read the auto-resolve status at once: the next poll replaces its `lastAutoResolve`. The receipts stay, and so do the log lines that start with `[Cortex-AutoResolve`.
-    4. Capture straight away into `cortex-capture-6-resolved`: `resolution_status` in `alerts.json` shows whether a read already has the change.
-    5. Open the alert **and its incident** in the Cortex console. The alert should be resolved as security testing, with a comment that names the test. Note what happened to the incident: its status, and whether it closed with its last alert.
+9. **Auto-resolve, dry run.** Set the mode to `dry_run`, which works in read-only mode and writes nothing to Cortex. Start a sync, wait for `inProgress: false` in its status, and read the receipts: they name the alerts that `enabled` would close now, 30 per sync. Repeat the sync until `lastAutoResolve` in the auto-resolve status has `wouldPatch` 0, no `errors` and no `leftForNextPass`. The route gives at most 100 receipts at a time: compare with `total`, and go on with `offset`. The list also holds alerts that have been closed since.
+10. **Auto-resolve, enabled, on one test.** There is no switch for one test: `enabled` closes **every** alert that is matched to an Achilles test, still new, and detected in the last 30 days, 30 per sync. **One enabled sync reads new alerts, matches them and closes them in the same run, so an alert first matched in that sync is closed without anybody having seen it.** The steps below make that unlikely, not impossible.
+    1. Pause the schedules, let nobody start a test or a campaign, and wait until the running tests have ended and their alerts have arrived: at least 30 minutes, or longer if question 6 showed a longer delay.
+    2. Save the second key with `permission_mode` `response`, the mode still being `dry_run`. Saving starts a sync by itself (with variables, the restart does): wait until it is over.
+    3. Run one more dry-run sync, repeated as in step 9, and read **all** receipts again. If one names an alert you want to keep open, set that alert to another status in Cortex, and do this step again.
+    4. Directly afterwards set the mode to `enabled` and start one sync. `started: false` means that a poll is running already: wait for it, and look at `lastAutoResolve.mode`. Only when that is not `enabled`, start one more sync.
+    5. **Whatever happened, errors included, set the mode to `disabled`** as soon as the sync is over. You can also do it earlier: the pass then stops before its next write. The next poll comes within 5 minutes by default, and would go on closing.
+    6. Read the auto-resolve status at once: the next poll replaces its `lastAutoResolve`. The receipts stay, and so do the log lines that start with `[Cortex-AutoResolve`. An alert named in `errors` whose write had no clear outcome (a timeout, for example) may be closed in Cortex or not. It keeps its mark and has no receipt until a later **enabled** pass, so look it up in the Cortex console.
+    7. Go back to read-only with the Viewer key (commands below).
+    8. Capture straight away into `cortex-capture-6-resolved`: `resolution_status` in `alerts.json` shows whether a read already has the change. Until step 7 the shell held the second key, so set `CORTEX_API_KEY_ID` and `CORTEX_API_KEY` to those of the Viewer key first.
+    9. Open the alert **and its incident** in the Cortex console. The alert should be resolved as security testing, with a comment that names the test. Note what happened to the incident: its status, and whether it closed with its last alert.
+    10. Start the schedules again.
 
 The commands use `call` from [Connecting an install](#connecting-an-install); read `ACHILLES_KEY` again first, since the block there ends by forgetting it.
 
@@ -95,15 +100,36 @@ call -X PUT -d '{"mode":"dry_run"}' "$CORTEX/auto-resolve/mode"      # or enable
 call -d '{}' "$CORTEX/sync"; call "$CORTEX/sync/status"
 call "$CORTEX/auto-resolve/status"; call "$CORTEX/auto-resolve/receipts?limit=100"
 
-# Step 10: the second key and Response mode. With CORTEX_* variables, change
-# CORTEX_API_KEY_ID, CORTEX_API_KEY and CORTEX_PERMISSION_MODE instead and restart.
+# The next 100 receipts, when `total` is above 100:
+call "$CORTEX/auto-resolve/receipts?limit=100&offset=100"
+
+# Step 10.2: the second key and Response mode.
 read -rs CORTEX_API_KEY && export CORTEX_API_KEY
 jq -n '{api_key_id: "<second-key-id>", api_key: env.CORTEX_API_KEY, permission_mode: "response"}' | call -d @- "$CORTEX"
-# At the very end:
+
+# Step 10.5, whatever happened:
+call -X PUT -d '{"mode":"disabled"}' "$CORTEX/auto-resolve/mode"; call "$CORTEX/auto-resolve/status"
+
+# Step 10.7: back to read-only, with the Viewer key.
+export CORTEX_API_KEY_ID='<viewer-key-id>'
+read -rs CORTEX_API_KEY && export CORTEX_API_KEY
+jq -n '{api_key_id: env.CORTEX_API_KEY_ID, api_key: env.CORTEX_API_KEY, permission_mode: "read_only"}' | call -d @- "$CORTEX"
+
+# At the very end, after the capture:
 unset ACHILLES_KEY CORTEX_API_KEY
 ```
 
-When you are done, save `"permission_mode": "read_only"` with the Viewer key, or delete both keys.
+**An install configured with `CORTEX_*` variables** answers 400 to these saves. For step 10.2 set `CORTEX_API_KEY_ID`, `CORTEX_API_KEY` and `CORTEX_PERMISSION_MODE=response` in the backend's environment and restart it. For step 10.7 set the Viewer key and its id there again, with `CORTEX_PERMISSION_MODE=read_only`, and restart. The mode is set through the API in both cases.
+
+When the validation is over, delete both keys in Cortex.
+
+### Stopping auto-resolve
+
+Normally: set the mode to `disabled`. With `REQUIRE_ORG_ISOLATION=true` that route answers 403, but a mode stored as `enabled` before isolation was switched on **keeps running**. What stops it depends on where the credentials are:
+
+- **In variables:** set `CORTEX_PERMISSION_MODE=read_only`, or remove it, and restart the backend. This only masks the stored mode: with `response` it runs again.
+- **Saved through the API:** the variables change nothing, since saved settings win. Set `REQUIRE_ORG_ISOLATION` to `false`, restart, set the mode to `disabled`, then switch isolation on again and restart. Better, set the mode to `disabled` before you switch isolation on.
+- **Either way, at once:** take the right to change alerts from the key in Cortex, or delete the key. Deleting it also stops the sync.
 
 ## The nine questions
 
@@ -136,10 +162,10 @@ File names are in `backend/src/services/cortex/` unless a path is given. "Correc
 | How does Cortex write paths in disabled prevention rules and legacy exceptions: `\Device\HarddiskVolumeN\…`, doubled separators, quotes, `%HOMEDRIVE%`, wildcards? Does `*` cross folders, and does a folder cover what is below it? | By eye, in the Cortex console and its help for these rules; for the stored text of a rule, the `prevention_rule` documents in `achilles-cortex-posture`. The capture shows no path. Don't create a rule for `C:\F0` on a production tenant: it hides tests. | The first four forms are **not recognized** today, so such a rule gives no finding: normalize them in `pathCovers` (`posture-findings.ts`), not in the helper it shares with SentinelOne. For exceptions: `TEST_FOLDER` in `posture.service.ts`. |
 | How does Cortex write signers: the plain name, `CN=…`, with wildcards? Which hash is a thumbprint? | The same way | `certificateMatch` in `posture-findings.ts`. The plain name and `CN=…` are read, a wildcard is not. Only a SHA-256 thumbprint is compared; for another one `notes` says `cert_thumbprint_unchecked`. |
 | A tenant without a feature: does its read answer 404, 403 or something else? | Step 8: `status` in `posture.json` (the HTTP status), and the message in the terminal | 404: nothing, the part reads "not available". 403: it reads "refused", which can't be told from a missing right; compare with a key of a higher role. Another status: `runPart` in `posture.service.ts` decides which one means `not_available`. |
-| Which rights does the key's role need, for each read and for the write? | Capture with the Viewer key: every read with 403 is one it may not make. Ask the administrator which right that is. The write: question 8. | The docs, `.env.example` and `backend/.env.example`, and `STATUS_HINTS` in `cortex-client.ts`, which says that Viewer is enough for reading. |
-| Which shape has the reply of `update_alerts`: the list of ids, or `{ alerts_ids }`? | Step 10. `patched` above 0 in `lastAutoResolve` proves that one of the two came, not which; the difference changes nothing. | An error "unexpected reply" in `lastAutoResolve.errors`: read the new shape in `resolveAlertsAsSecurityTesting` (`cortex-client.ts`). Until then each pass closes one alert in Cortex, and the next pass confirms it by reading. |
+| Which rights does the key's role need, for each read and for the write? | Capture with the Viewer key: every read with 403 is one it may not make. Ask the administrator which right that is. The write: question 8. | The docs, `.env.example` and `backend/.env.example`, and `STATUS_HINTS` in `cortex-client.ts`, which quotes the documentation: Viewer can read. |
+| Which shape has the reply of `update_alerts`: the list of ids, or `{ alerts_ids }`? | Step 10. `patched` above 0 in `lastAutoResolve` proves that one of the two came, not which; the difference changes nothing. | An error "unexpected reply" in `lastAutoResolve.errors`: read the new shape in `resolveAlertsAsSecurityTesting` (`cortex-client.ts`). Until then each `enabled` pass closes one alert in Cortex, and the next enabled pass confirms it by reading. |
 | May alert ids be sent as strings? | For the read, `alert_by_string_id` in `checks.json`. For the write, step 10. | A 400, or receipts with `not_applied`: send numbers, in `getAlertsByIds` or `resolveAlertsAsSecurityTesting`. |
-| Does a read show a write at once? | Step 10: `resolution_status` in the capture made straight after | It still reads as new for a while: nothing is closed twice, the receipt prevents it. But an alert whose write had no clear outcome is settled by the next pass; if Cortex takes longer than one poll, it ends as `unconfirmed` although it was closed. Then wait longer before `settle` in `auto-resolve.service.ts`. |
+| Does a read show a write at once? | Step 10: `resolution_status` in the capture made straight after | It still reads as new for a while: nothing is closed twice, the receipt prevents it. But an alert whose write had no clear outcome is settled by the next enabled pass; if Cortex takes longer than one poll, it ends as `unconfirmed` although it was closed. Then wait longer before `settle` in `auto-resolve.service.ts`. |
 
 ## Three more questions, about time
 

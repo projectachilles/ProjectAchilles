@@ -68,7 +68,7 @@ const NO_ALERTS_API = 'This tenant does not offer the Alerts API.';
 
 const STATUS_HINTS: Readonly<Record<number, string>> = {
   401: ' Check the API key, its ID and its type (Standard or Advanced); the key may have expired.',
-  403: " The API key's role does not allow this. The Viewer role is enough for reading.",
+  403: " The API key's role does not allow this. By Palo Alto's documentation, the Viewer role can read.",
 };
 // Which roles may change alerts is not documented.
 const WRITE_FORBIDDEN_HINT = " The API key's role may not change alerts.";

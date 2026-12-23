@@ -32,6 +32,7 @@ Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared no
 
 ## Settings
 - In `IntegrationsSettingsService`, deployment-wide (`requireDeploymentScopeForEdrWrite` on every write route, manual sync included). With `REQUIRE_ORG_ISOLATION=true` every write route answers 403, so only `CORTEX_*` works, and auto-resolve can't be switched on (its mode has no variable); `POST /` answers 400 while they are set.
+- **Isolation doesn't stop auto-resolve**: a mode stored as `enabled` before keeps running, and the route refuses to switch it off (403). With env credentials, `CORTEX_PERMISSION_MODE=read_only` and a restart stop it (masked only). With saved ones no variable does, since saved settings win: switch isolation off, set `disabled`, switch it on again. Taking the right from the key in Cortex stops the writes in both cases.
 - The saved key goes only to the saved host with the saved key id; another host or id needs the key again (`CORTEX_KEY_FOR_NEW_TENANT`), for `POST /test` too.
 
 ## Sync (`sync.service.ts`)

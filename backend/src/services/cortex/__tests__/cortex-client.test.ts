@@ -517,7 +517,7 @@ describe('CortexClient', () => {
 
     it.each([
       [401, 'Check the API key, its ID and its type (Standard or Advanced); the key may have expired.'],
-      [403, "The API key's role does not allow this. The Viewer role is enough for reading."],
+      [403, "The API key's role does not allow this. By Palo Alto's documentation, the Viewer role can read."],
     ])('explains HTTP %i', async (status, hint) => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { err_code: status } }, status));
       const err = await failure(new CortexClient(creds()).searchAlerts(WINDOW));
