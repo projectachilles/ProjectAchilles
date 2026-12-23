@@ -20,6 +20,7 @@ import { CORTEX_KEY_FOR_NEW_TENANT, IntegrationsSettingsService } from '../servi
 import { CortexClient, normalizeCortexApiUrl } from '../services/cortex/cortex-client.js';
 import { CortexSyncService } from '../services/cortex/sync.service.js';
 import { CORTEX_INDEX } from '../services/cortex/index-management.js';
+import { cortexTenantKey } from '../services/cortex/normalize.js';
 import { SettingsService as AnalyticsSettingsService } from '../services/analytics/settings.js';
 import { getSharedEsClient } from '../services/analytics/sharedClient.js';
 import { prepareEdrEs } from '../services/edr/es-readiness.js';
@@ -185,6 +186,12 @@ function esClientOrNull() {
   return settings.configured ? getSharedEsClient(settings) : null;
 }
 
+/** This tenant's alerts, or null while none is configured. Alert ids are numbered per tenant, so receipts of an earlier one would mislead. */
+function tenantAlerts(): object[] | null {
+  const creds = settingsService().getCortexCredentials();
+  return creds && [{ term: { doc_type: 'alert' } }, { term: { tenant: cortexTenantKey(creds.api_url) } }];
+}
+
 const WINDOWS = [['last24h', 'now-24h'], ['last7d', 'now-7d'], ['last30d', 'now-30d']] as const;
 
 /**
@@ -195,14 +202,15 @@ async function receiptCounts() {
   const counts = { last24h: 0, last7d: 0, last30d: 0 };
   const dryRun = { last24h: 0, last7d: 0, last30d: 0 };
   const es = esClientOrNull();
-  if (!es) return { counts, dryRun };
+  const alerts = tenantAlerts();
+  if (!es || !alerts) return { counts, dryRun };
   const failed = { exists: { field: 'f0rtika.auto_resolve_error' } };
   const resolved = { term: { 'f0rtika.auto_resolved': true } };
   const count = async (filter: object[], mustNot: object[]): Promise<number> => {
     try {
       const res = await es.count({
         index: CORTEX_INDEX,
-        query: { bool: { filter: [{ term: { doc_type: 'alert' } }, ...filter], must_not: mustNot } },
+        query: { bool: { filter: [...alerts, ...filter], must_not: mustNot } },
       });
       return res.count;
     } catch {
@@ -231,14 +239,15 @@ async function receiptList(req: Request) {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '20'), 10) || 20, 1), 100);
   const offset = Math.max(parseInt(String(req.query.offset ?? '0'), 10) || 0, 0);
   const es = esClientOrNull();
-  if (!es) return { items: [], total: 0, limit, offset };
+  const alerts = tenantAlerts();
+  if (!es || !alerts) return { items: [], total: 0, limit, offset };
   try {
     const res = await es.search<ReceiptSource>({
       index: CORTEX_INDEX,
       size: limit,
       from: offset,
       query: { bool: {
-        filter: [{ term: { doc_type: 'alert' } }],
+        filter: alerts,
         should: [{ term: { 'f0rtika.auto_resolved': true } }, { exists: { field: 'f0rtika.auto_resolve_dry_run_at' } }],
         minimum_should_match: 1,
       } },

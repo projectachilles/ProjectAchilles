@@ -69,7 +69,7 @@ The only code that changes anything in the organization's Cortex XDR. Modes: `di
 
 - **Settling** reads the alert and never writes to Cortex: `resolved_security_testing` gives a normal receipt, any other status one with `unconfirmed`, a missing alert `not_found`. The last two are left to a person. Marks wait while the mode is not `enabled`.
 - A real receipt, also one with an error, is final: an alert that an analyst reopens is not closed again. A dry-run receipt (`auto_resolve_dry_run_at`) never sets `auto_resolved`, so it doesn't stop a later real pass.
-- **Marks and receipts live only on the alert document.** Deleting `achilles-cortex` deletes the memory of what was already closed, and an alert that an analyst reopened could be closed again. Receipts never go on test results.
+- **Marks and receipts live only on the alert document.** Deleting `achilles-cortex` deletes the memory of what was already closed, and an alert that an analyst reopened could be closed again. Receipts never go on test results. The status and receipts routes show those of the configured tenant only.
 - Known gap: an alert that alone is refused with 400 stays first in the queue, and each pass stops at it, until it is no longer `new` or is 30 days old. Each pass reports the error.
 - The update reply is read as a list of ids or as `{ alerts_ids }`: the documentation and Palo Alto's own connector disagree.
 
@@ -79,6 +79,7 @@ The only code that changes anything in the organization's Cortex XDR. Modes: `di
 - Every read and delete is limited to `tenant`; the index can hold two tenants.
 - **A list is stored whole or not at all**: an empty page before the end or more than 50,000 items is an error. An id that comes twice means that the list shifted between pages, so others may be missing: it is read once more, and a second repeat is an error. Not noticed: an item removed during the read, which leaves another out without a repeat, until the next pass.
 - **After a pass in which every part was refused or failed, the next try waits an hour**, not one poll: a tenant that hangs would hold the sync for minutes each time. The wait is in memory; a reset, another tenant or a restart ends it, a new key doesn't.
+- **The pass holds the sync, so it ends after 5 minutes**: the part being read and those not read yet are `error`, and keep what they had. It also ends, and stores nothing more, when the tenant changes or a reset is asked. Both are asked before each request to Cortex (`guarded`), so one request with its retries can still run over.
 - Never stored: commands (only `has_command`), the text of a legacy exception (only what of Achilles it `mentions`), user names and e-mail addresses in their own fields, Cortex's reply in an error text. Rule paths are stored as sent, and a home folder in one can name a person; findings mask it.
 - **Score (`protection-score.ts`)**: ours, always labelled an Achilles score. The share of endpoints that pass every check: seen within 7 days, `protected`, content `up_to_date`, prevention policy assigned. An absent or unknown value is skipped, not failed, and an unknown status is logged once. So a policy of `null` is skipped and an empty one fails. Isolation is no check, and uninstalled endpoints are left out everywhere. It is the `ztaScore` series.
 - `latest` of score and health is null while `endpoints` is `not_available`. After a refused or failed read it is the last good one, with its own time.
@@ -87,6 +88,7 @@ The only code that changes anything in the organization's Cortex XDR. Modes: `di
 ## Findings (`posture-findings.ts`)
 Rules and exceptions that blind Cortex to Achilles. Agent and Windows tests share one certificate, so trusting it hides every Windows test.
 - `critical` lists rules that cover our certificate, working folders or agent. `narrowed_by` names what else the rule asks for, unreadable conditions included. A legacy exception is only a *mention*, for a person to check.
+- Paths are matched by `globMatches`, never as a regular expression: a rule with many `*` would block the server for minutes.
 - `gaps` lists missed tests only for rules with nothing in `narrowed_by`: a rule that needs more may not explain the miss. Certificate rules count for Windows only, since other builds are not signed with our certificate.
 - A disabled rule and one for a platform we have no tests for are left out; a missing or unrecognized platform counts for all.
 - A thumbprint is compared only as SHA-256; otherwise `notes` has `cert_thumbprint_unchecked`, and without an active certificate `cert_unavailable`.

@@ -42,6 +42,8 @@ import type {
 } from '../../types/cortex.js';
 
 export const CORTEX_POSTURE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** The pass holds the sync. Asked between requests, so one that hangs can take longer. */
+const MAX_PASS_MS = 5 * 60 * 1000;
 /** A longer list is an error: stored in part, it would read as complete. */
 const MAX_ITEMS = 50_000;
 const BULK_CHUNK = 500;
@@ -58,6 +60,9 @@ const DOC_TYPES = {
   prevention_rules: 'prevention_rule',
   legacy_exceptions: 'legacy_exception',
 } as const satisfies Record<CortexPosturePart, SnapshotDoc['doc_type']>;
+
+/** Ends the whole pass, not only the part being read. */
+class PassEndedError extends Error {}
 
 // ---------------------------------------------------------------------------
 // Reading the raw items
@@ -262,13 +267,39 @@ export class CortexPostureService {
     this.tenant = cortexTenantKey(apiUrl);
   }
 
-  /** Read and store every part. Never throws. */
-  async runPosturePass(): Promise<CortexPosturePassResult> {
+  /**
+   * Read and store every part. Never throws. `stillWanted` turns false when the
+   * tenant changed or a reset was asked: the pass then stores nothing more, but
+   * for a part whose storing has begun, so that none is left half replaced.
+   */
+  async runPosturePass(stillWanted: () => boolean = () => true): Promise<CortexPosturePassResult> {
     const startedAt = Date.now();
+    const checkWanted = (): void => {
+      if (!stillWanted()) throw new PassEndedError('The tenant was changed or a reset was asked during the posture pass: ended');
+    };
+    /** Every request to Cortex goes through here, so both are asked between pages and between parts. */
+    const guarded = <A extends unknown[], R>(call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+      checkWanted();
+      if (Date.now() - startedAt > MAX_PASS_MS) {
+        throw new Error('Reading the posture took longer than 5 minutes, so this part was not read, or not to its end');
+      }
+      try {
+        return await call(...args);
+      } finally {
+        // Before anything is stored, or after a 404 deleted.
+        checkWanted();
+      }
+    };
     const result: CortexPosturePassResult = { parts: null, protectionScore: null, durationMs: 0 };
     try {
-      const client = this.client;
-      if (!client) throw new Error('Cortex XDR integration is not configured');
+      const cortex = this.client;
+      if (!cortex) throw new Error('Cortex XDR integration is not configured');
+      const client: PostureClient = {
+        listEndpoints: guarded((offset) => cortex.listEndpoints(offset)),
+        listPreventionProfiles: guarded(() => cortex.listPreventionProfiles()),
+        listDisabledPreventionRules: guarded((offset) => cortex.listDisabledPreventionRules(offset)),
+        listLegacyExceptions: guarded((offset) => cortex.listLegacyExceptions(offset)),
+      };
       await ensureCortexPostureIndex();
       const at = new Date(startedAt).toISOString();
       const meta: CortexPostureDocMeta = { tenant: this.tenant, snapshot_id: at, timestamp: at };
@@ -299,8 +330,10 @@ export class CortexPostureService {
           return this.replaceSnapshot('legacy_exceptions', meta, Array.from(items, ([id, x]) => ({ id, doc: toLegacyExceptionDoc(id, x, certName) })));
         }),
       };
+      checkWanted();
       await this.store({ doc_type: 'posture_status', parts: result.parts }, meta, `posture_status-${this.tenant}`);
     } catch (err) {
+      if (err instanceof PassEndedError) result.parts = null;
       result.error = describeError(err);
     }
     result.durationMs = Date.now() - startedAt;
@@ -313,6 +346,7 @@ export class CortexPostureService {
     try {
       return { state: 'ok', count: await work(), at };
     } catch (err) {
+      if (err instanceof PassEndedError) throw err;
       const status = err instanceof CortexApiError ? err.statusCode : undefined;
       if (status !== 404) {
         // The log may quote Cortex's reply; the stored text does not.

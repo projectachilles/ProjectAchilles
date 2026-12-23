@@ -93,7 +93,7 @@ const client = {
   listDisabledPreventionRules: async (o: number) => { const p = page('prevention_rules', o); return { rules: p.items, total: p.total }; },
   listLegacyExceptions: async (o: number) => { const p = page('legacy_exceptions', o); return { exceptions: p.items, total: p.total }; },
 };
-const pass = (url = URL_A) => new CortexPostureService(es as never, client, url).runPosturePass();
+const pass = (url = URL_A, stillWanted?: () => boolean) => new CortexPostureService(es as never, client, url).runPosturePass(stillWanted);
 const http = (status: number, body = '') => new CortexApiError(`Cortex XDR failed: HTTP ${status}. ${body}`.trim(), status, body);
 
 let warn: ReturnType<typeof vi.spyOn>;
@@ -364,6 +364,66 @@ describe('CortexPostureService.runPosturePass: parts that fail', () => {
   it('without a client the pass reports it', async () => {
     const result = await new CortexPostureService(es as never, null, URL_A).runPosturePass();
     expect(result).toMatchObject({ parts: null, error: expect.stringContaining('not configured') });
+  });
+});
+
+describe('CortexPostureService.runPosturePass: when it has to end', () => {
+  const MIN = 60_000;
+  const endpoints = (n: number) => Array.from({ length: n }, (_, i) => ({ ...ENDPOINT, endpoint_id: `e${i}` }));
+  const read: string[] = [];
+  const recording = (then: (part: CortexPosturePart, offset: number) => void) => {
+    read.length = 0;
+    onPage = (part, offset) => { read.push(`${part} ${offset}`); then(part, offset); };
+  };
+  const TOO_LONG = { state: 'error', count: null, error: expect.stringMatching(/longer than 5 minutes/) };
+
+  it('after 5 minutes the part being read and the ones not read are errors, and nothing is replaced', async () => {
+    await pass();
+    const before = [...store].filter(([, d]) => d.doc_type !== 'posture_status');
+    vi.setSystemTime(NOW + 6 * HOUR);
+    lists.endpoints = endpoints(350);
+    recording(() => vi.setSystemTime(Date.now() + 2 * MIN));
+    const result = await pass();
+    expect(read).toEqual(['endpoints 0', 'endpoints 100', 'endpoints 200']);
+    expect(result.parts).toMatchObject({ endpoints: TOO_LONG, profiles: TOO_LONG, prevention_rules: TOO_LONG, legacy_exceptions: TOO_LONG });
+    expect(result.error).toBeUndefined();
+    expect([...store].filter(([, d]) => d.doc_type !== 'posture_status')).toEqual(before);
+    expect(stored('posture_status')).toMatchObject([{ parts: result.parts }]);
+  });
+
+  it('what other parts stored before the time was over stays', async () => {
+    lists.prevention_rules = Array.from({ length: 150 }, (_, i) => ({ ...RULE, rule_id: i + 1 }));
+    recording((part) => { if (part === 'prevention_rules') vi.setSystemTime(Date.now() + 6 * MIN); });
+    const result = await pass();
+    expect(read).toEqual(['endpoints 0', 'profiles 0', 'prevention_rules 0']);
+    expect(result.parts).toMatchObject({ endpoints: { state: 'ok' }, profiles: { state: 'ok' }, prevention_rules: TOO_LONG, legacy_exceptions: TOO_LONG });
+    expect(['endpoint', 'profile', 'prevention_rule', 'legacy_exception'].map((t) => stored(t).length)).toEqual([1, 1, 0, 0]);
+  });
+
+  it.each<[string, CortexPosturePart, number, string[]]>([
+    ['between two pages', 'endpoints', 0, []],
+    ['on the last page of a part', 'endpoints', 100, []],
+    ['in a later part', 'profiles', 0, ['endpoint', 'endpoint_health', 'protection_score']],
+    ['in the last part', 'legacy_exceptions', 0, ['endpoint', 'endpoint_health', 'protection_score', 'profile', 'prevention_rule']],
+  ])('no longer wanted %s: it reads and stores nothing more, its status included', async (_name, at, offset, kept) => {
+    lists.endpoints = endpoints(150);
+    let wanted = true;
+    recording((part, o) => { if (part === at && o === offset) wanted = false; });
+    const result = await pass(URL_A, () => wanted);
+    expect(read.at(-1)).toBe(`${at} ${offset}`);
+    expect(result).toMatchObject({ parts: null, error: expect.stringMatching(/tenant.*reset/) });
+    expect(new Set([...store.values()].map((d) => d.doc_type))).toEqual(new Set(kept));
+  });
+
+  it('no longer wanted: a 404 deletes nothing', async () => {
+    await pass();
+    const before = [...store];
+    let wanted = true;
+    recording(() => { wanted = false; });
+    fail.endpoints = http(404);
+    await pass(URL_A, () => wanted);
+    expect(read).toEqual(['endpoints 0']);
+    expect([...store]).toEqual(before);
   });
 });
 

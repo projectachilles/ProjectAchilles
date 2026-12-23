@@ -259,7 +259,6 @@ async function receiptCounts() {
   return { counts, dryRun };
 }
 
-export { RECEIPT_TIME_SORT };
 
 async function receiptList(req: Request) {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '20'), 10) || 20, 1), 100);

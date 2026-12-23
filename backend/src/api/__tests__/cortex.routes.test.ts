@@ -55,6 +55,7 @@ vi.stubGlobal('fetch', mockFetch);
 const { default: routes, cortexSyncService } = await import('../cortex.routes.js');
 const { errorHandler } = await import('../../middleware/error.middleware.js');
 const { __resetCortexRateLimitersForTests } = await import('../../services/cortex/cortex-client.js');
+const { cortexTenantKey } = await import('../../services/cortex/normalize.js');
 const { IntegrationsSettingsService } = await import('../../services/integrations/settings.js');
 
 const BASE = '/api/integrations/cortex';
@@ -364,7 +365,7 @@ describe('Cortex XDR routes', () => {
     const NONE = { last24h: 0, last7d: 0, last30d: 0 };
     const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
     const alert = (id: string, f0rtika: Record<string, unknown>) => ({
-      doc_type: 'alert', alert_id: id, alert_title: `Alert ${id}`, severity: 'high', source_type: 'agent',
+      doc_type: 'alert', tenant: cortexTenantKey(URL_STORED), alert_id: id, alert_title: `Alert ${id}`, severity: 'high', source_type: 'agent',
       f0rtika: { achilles_test_uuid: `uuid-${id}`, ...f0rtika } as Record<string, unknown>,
     });
     const real = (id: string, days: number, extra = {}) =>
@@ -417,6 +418,7 @@ describe('Cortex XDR routes', () => {
     });
 
     it('receipts list dry-run ones too', async () => {
+      await save();
       const [resolved, planned] = [real('1', 2), dryRun('2', 1)];
       alertDocs = [resolved, planned, alert('3', {})];
       const res = await receipts();
@@ -438,6 +440,7 @@ describe('Cortex XDR routes', () => {
     });
 
     it('receipts are paged, 100 at most', async () => {
+      await save();
       alertDocs = [real('1', 1), real('2', 2), real('3', 3)];
       const { data } = (await receipts('?limit=1&offset=1')).body;
       expect(data).toMatchObject({ total: 3, limit: 1, offset: 1 });
@@ -445,7 +448,19 @@ describe('Cortex XDR routes', () => {
       expect((await receipts('?limit=5000&offset=-1')).body.data).toMatchObject({ limit: 100, offset: 0 });
     });
 
+    it('receipts and counts of another tenant are left out, and so are all without a tenant', async () => {
+      await save();
+      const ofOther = (doc: object) => ({ ...doc, tenant: cortexTenantKey(URL_OTHER) });
+      alertDocs = [real('1', 0.5), ofOther(real('1', 0.5)), ofOther(dryRun('2', 0.5))];
+      expect((await receipts()).body.data).toMatchObject({ total: 1, items: [{ alert_id: '1' }] });
+      expect((await status()).data).toMatchObject({ counts: { last24h: 1, last7d: 1, last30d: 1 }, dry_run_counts: NONE });
+      await request(app()).delete(BASE);
+      expect((await receipts()).body.data).toEqual({ items: [], total: 0, limit: 20, offset: 0 });
+      expect((await status()).data).toMatchObject({ counts: NONE, dry_run_counts: NONE });
+    });
+
     it('counts what was resolved apart from dry runs, and neither with an error', async () => {
+      await save();
       alertDocs = [
         real('1', 0.5), real('2', 3), real('3', 20), real('4', 0.5, { auto_resolve_error: 'not_applied' }),
         dryRun('5', 0.5), real('6', 0.5, { auto_resolve_dry_run_at: daysAgo(0.6) }),
@@ -456,6 +471,7 @@ describe('Cortex XDR routes', () => {
     });
 
     it('a failed receipts query is an error, a missing index an empty list', async () => {
+      await save();
       mockSearch.mockRejectedValueOnce(Object.assign(new Error('security_exception'), { statusCode: 403 }));
       expect((await receipts()).status).toBe(502);
       mockSearch.mockRejectedValueOnce(Object.assign(new Error('index_not_found_exception'), { statusCode: 404 }));

@@ -216,6 +216,20 @@ describe('findings', () => {
     expect(await critical(rule({ path: [path] }))).toEqual([]);
   });
 
+  // A regular expression with these wildcards needs from seconds to longer than anyone waits.
+  it.each([['adjacent', `${'*'.repeat(40)}|`], ['separated', `${'*?'.repeat(10)}|`]])(
+    'many %s wildcards that match nothing are answered at once', async (_name, path) => {
+      docs = [rule({ path: [path], platform: null }), endpoint('WIN-HOST-01')];
+      results = [result('WIN-HOST-01')];
+      const start = performance.now();
+      expect(await report()).toMatchObject({ critical: [], gaps: [] });
+      expect(performance.now() - start).toBeLessThan(2_000);
+    });
+
+  it.each([['********F0**\\********'], ['C:\\F?\\*'], ['*?:\\*?0\\*'], ['*\\tasks\\*\\*.exe']])('a rule for %s still covers the folder', async (path) => {
+    expect((await critical(rule({ path: [path] }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
+  });
+
   it('one matching value of several is enough, and only that one is shown', async () => {
     const [found] = await critical(rule({ path: ['C:\\Users\\someuser\\*', 'C:\\F0\\*'] }));
     expect(found.value).toBe('C:\\F0\\*');

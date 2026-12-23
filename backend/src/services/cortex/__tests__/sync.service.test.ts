@@ -118,7 +118,7 @@ const posturePass = (state: CortexPosturePartStatus['state'], over: Partial<Cort
   const part = { state, count: null, at: iso(NOW) };
   return { parts: { endpoints: part, profiles: part, prevention_rules: part, legacy_exceptions: part }, protectionScore: null, durationMs: 0, ...over };
 };
-const mockPosture = vi.fn(async () => { order.push('posture'); return posturePass('ok'); });
+const mockPosture = vi.fn(async (_stillWanted: () => boolean) => { order.push('posture'); return posturePass('ok'); });
 const postureCtor = vi.fn();
 vi.mock('../posture.service.js', () => ({
   CORTEX_POSTURE_INTERVAL_MS: 6 * 60 * 60 * 1000,
@@ -1001,6 +1001,22 @@ describe('CortexSyncService: posture', () => {
     mockPosture.mockImplementationOnce(async () => { svc.resetCheckpoints(); return posturePass('ok'); });
     await svc.syncAll();
     expect(state).toEqual({});
+  });
+
+  it('the pass is told at once of a tenant change and of a reset', async () => {
+    const svc = new CortexSyncService();
+    const asked: boolean[] = [];
+    mockPosture.mockImplementation(async (stillWanted) => {
+      asked.push(stillWanted());
+      if (asked.length === 1) svc.resetCheckpoints();
+      else settings = { ...settings, api_url: URL_B };
+      asked.push(stillWanted());
+      return posturePass('ok', { parts: null, error: 'ended' });
+    });
+    await svc.syncAll();
+    await svc.syncAll();
+    expect(asked).toEqual([true, false, true, false]);
+    expect(state.last_posture_sync).toBeUndefined();
   });
 
   it('posture does not run after a tenant change or a reset in the same run', async () => {

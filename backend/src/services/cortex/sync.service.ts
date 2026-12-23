@@ -273,7 +273,7 @@ export class CortexSyncService {
         && due(this.tenantState().last_posture_sync, CORTEX_POSTURE_INTERVAL_MS, Date.now())
         && due(this.failedPosture?.at, POSTURE_RETRY_MS, Date.now())
       ) {
-        result.posture = await this.runPosturePass(client, es, creds.api_url);
+        result.posture = await this.runPosturePass(client, es, creds.api_url, sameTenant);
         const worked = Object.values(result.posture.parts ?? {}).some((p) => p.state === 'ok' || p.state === 'not_available');
         const at = new Date().toISOString();
         if (sameTenant()) {
@@ -481,8 +481,8 @@ export class CortexSyncService {
     }
   }
 
-  private async runPosturePass(client: CortexClient, es: Client, apiUrl: string): Promise<CortexPosturePassResult> {
-    const result = await new CortexPostureService(es, client, apiUrl).runPosturePass();
+  private async runPosturePass(client: CortexClient, es: Client, apiUrl: string, stillWanted: () => boolean): Promise<CortexPosturePassResult> {
+    const result = await new CortexPostureService(es, client, apiUrl).runPosturePass(stillWanted);
     const parts = Object.entries(result.parts ?? {});
     console.log(`[Cortex-Posture] ${parts.map(([name, p]) => `${name}=${p.count ?? p.state}`).join(' ')} score=${result.protectionScore} durationMs=${result.durationMs}`);
     if (result.error) console.warn(`[Cortex-Posture-ERROR] ${result.error}`);

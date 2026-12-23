@@ -18,7 +18,7 @@ import { allPostureDocs, missingIndex, newestPostureDocs, sourcesOf } from './po
 import { attackSimulationExclusions } from '../analytics/attack-simulation-filter.js';
 import { windowRange, type TimeWindow } from '../analytics/integration-window.js';
 import { shortHostname } from '../edr/agent-kill-evidence.js';
-import { achillesTestPaths, normalizeOs, pathExclusionCovers, type TestOs } from '../sentinelone/posture.service.js';
+import { achillesTestPaths, normalizeOs, normalizePath, type TestOs } from '../sentinelone/posture.service.js';
 import { certificateAllowMatches, type ActiveAchillesCert } from '../sophos/posture.service.js';
 import type {
   CortexExceptionMention,
@@ -50,13 +50,49 @@ function testPaths(os: TestOs, name: string): string[] {
   return paths;
 }
 
-/** The value may be a file, a folder or a pattern, and nothing says which: it is tried as each. */
+/**
+ * Whether a pattern with * and ? matches the whole text. Not as a regular
+ * expression: with many `*` that can take minutes, and it would block the
+ * server. Here only the last `*` is ever tried again.
+ */
+function globMatches(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let starEnd = 0;
+  while (t < text.length) {
+    if (pattern[p] === '*') {
+      star = p++;
+      starEnd = t;
+    } else if (pattern[p] === '?' || pattern[p] === text[t]) {
+      p++;
+      t++;
+    } else if (star >= 0) {
+      p = star + 1;
+      t = ++starEnd;
+    } else {
+      return false;
+    }
+  }
+  while (pattern[p] === '*') p++;
+  return p === pattern.length;
+}
+
+/**
+ * The value may be a file, a folder or a pattern, and nothing says which: it is
+ * tried as each. The same answers as the shared pathExclusionCovers() gives for
+ * 'file' and 'subfolders'.
+ */
 function pathCovers(value: string, filePath: string, os: TestOs): boolean {
   // The shared helper strips trailing separators, which leaves nothing of the root folder.
   if (os !== 'windows' && /^\/+$/.test(value.trim())) return true;
   // The default file system of macOS ignores case.
-  const [rule, file] = os === 'macos' ? [value.toLowerCase(), filePath.toLowerCase()] : [value, filePath];
-  return ['file', 'subfolders'].some((kind) => pathExclusionCovers({ value: rule, path_exclusion_type: kind }, file, os));
+  const [rule, file] = [value, filePath].map((path) => normalizePath(os === 'macos' ? path.toLowerCase() : path, os));
+  if (!rule) return false;
+  // The file itself, then each folder it is in.
+  const sep = os === 'windows' ? '\\' : '/';
+  const parts = file.split(sep);
+  return parts.some((_part, i) => globMatches(rule, parts.slice(0, i + 1).join(sep)));
 }
 
 /** A rule with no platform, or one we don't recognize, counts for every platform. */
