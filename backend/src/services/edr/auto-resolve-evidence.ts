@@ -1,9 +1,10 @@
-// Which alerts the auto-resolve of any EDR may close: only those whose own
-// evidence names their test. The enrichment pass also matches an alert by the
-// first word of the bundle's name in a path (evidence-correlation.ts), and that
-// word can be the name of a real product: a bundle "Tailscale Remote Access" is
-// matched to any alert about `C:\Program Files\Tailscale\`. That will do for a
-// verdict, but such an alert may be a real one, so it stays open for a person.
+// Which alerts Achilles may act on in an EDR (auto-resolve of every EDR, and
+// SentinelOne's automatic mitigation): only those whose own evidence names their
+// test. The enrichment pass also matches an alert by the first word of the
+// bundle's name in a path (evidence-correlation.ts), and that word can be the
+// name of a real product: a bundle "Tailscale Remote Access" is matched to any
+// alert about `C:\Program Files\Tailscale\`. That will do for a verdict, but such
+// an alert may be a real one, so it is left to a person.
 //
 // The orchestrator and every stage binary of a test have its UUID in their
 // names. Every vendor's sync puts all the files it matches by, parent and

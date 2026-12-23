@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SentinelOneAutoResolveService } from '../auto-resolve.service.js';
 import { SentinelOneAutoMitigationService, AUTO_MITIGATION_ACTOR } from '../auto-mitigation.service.js';
+import { matchesQuery } from '../../../__tests__/helpers/esQuery.js';
 import { SentinelOneApiError, SentinelOnePermissionError } from '../s1-client.js';
 
 const hit = (id: string, src: Record<string, unknown>) => ({ _id: `doc-${id}`, _index: 'achilles-sentinelone', _source: src });
@@ -211,6 +212,66 @@ describe('SentinelOneAutoMitigationService', () => {
     expect(ex.execute).not.toHaveBeenCalled();
   });
 
+  // Enrichment also matches a threat by the first word of the bundle's name,
+  // which can be the name of a real product: killing that would stop a real program.
+  describe('only a threat that names its test', () => {
+    const uuid = (n: number) => `${String(n).padStart(8, '0')}-2222-3333-4444-555555555555`;
+    const MODES = ['enabled', 'dry_run'] as const;
+    const byNameOnly: Record<string, unknown> = { evidence_filenames: ['tailscaled.exe'], evidence_filepaths: ['c:\\program files\\tailscale\\tailscaled.exe'] };
+    /** An index that evaluates the query, holding open threats in the order of their match. */
+    const index = (threats: Array<[number, Record<string, unknown>]>) => {
+      const docs = threats.map(([n, evidence]) => ({
+        doc_type: 'alert', alert_id: String(n), source_type: 'threats', status: 'unresolved', mitigation_status: 'not_mitigated', ...evidence,
+        f0rtika: { achilles_correlated: true, achilles_test_uuid: uuid(n) },
+      }));
+      return {
+        search: vi.fn(async (req: { size: number; query: Record<string, unknown> }) => ({
+          hits: { hits: docs.filter((d) => matchesQuery(d, req.query)).slice(0, req.size).map((d) => hit(d.alert_id, d)) },
+        })),
+        update: vi.fn(async (_req: { id: string }) => ({})),
+      };
+    };
+
+    it.each(MODES)('%s: a match by name only gets no action, no receipt and no error', async (mode) => {
+      const es = index([
+        [1, byNameOnly],
+        [2, {}],
+        [3, { evidence_filenames: [`${uuid(99)}.exe`], evidence_filepaths: [`c:\\package cache\\{${uuid(98)}}\\tailscale.exe`] }],
+      ]);
+      for (const action of ['kill', 'quarantine']) {
+        const ex = exec();
+        const reader = openReader();
+        const r = await svc(es, ex, { mode, action }, reader).runAutoMitigationPass();
+        expect(r).toMatchObject({ candidates: 0, mitigated: 0, wouldMitigate: 0, skipped: 0, errors: [] });
+        expect(ex.execute).not.toHaveBeenCalled();
+        expect(es.update).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each<[string, Record<string, unknown>]>([
+      ['a file name', { evidence_filenames: ['cmd.exe', `${uuid(1)}-t1059.001.exe`] }],
+      ['a path', { evidence_filenames: ['tool.exe'], evidence_filepaths: [`c:\\f0\\${uuid(1)}\\tool.exe`] }],
+    ])('the test is named in %s: mitigated, and listed in a dry run', async (_name, evidence) => {
+      const dry = exec();
+      expect(await svc(index([[1, evidence]]), dry, { mode: 'dry_run' }).runAutoMitigationPass()).toMatchObject({ candidates: 1, wouldMitigate: 1 });
+      expect(dry.execute).not.toHaveBeenCalled();
+      const ex = exec();
+      expect(await svc(index([[1, evidence]]), ex).runAutoMitigationPass()).toMatchObject({ candidates: 1, mitigated: 1 });
+      expect(ex.execute.mock.calls.map((c) => c[0].threatIds)).toEqual([['1']]);
+    });
+
+    it.each(MODES)('%s: older matches by name only take no place in the queue, and a pass still takes 10', async (mode) => {
+      const threats: Array<[number, Record<string, unknown>]> = [];
+      for (let n = 1; n <= 600; n++) threats.push([n, byNameOnly]);
+      for (let n = 601; n <= 660; n++) threats.push([n, { evidence_filepaths: [`c:\\package cache\\{${uuid(9999)}}\\tailscale.exe`] }]);
+      for (let n = 701; n <= 712; n++) threats.push([n, { evidence_filenames: [`${uuid(n)}.exe`] }]);
+      const es = index(threats);
+      const r = await svc(es, exec(), { mode }).runAutoMitigationPass();
+      expect(r).toMatchObject({ candidates: 10, errors: [] });
+      expect(es.update.mock.calls.map(([u]) => u.id)).toEqual(Array.from({ length: 10 }, (_, i) => `doc-${701 + i}`));
+    });
+  });
+
   it('dry_run logs + receipts without calling the response service', async () => {
     const es = mockEs([threatHit('1')]);
     const ex = exec();
@@ -264,7 +325,7 @@ describe('SentinelOneAutoMitigationService', () => {
   });
 
   it('re-reads the console first: a threat S1 mitigated, or an analyst resolved, since the last poll is left alone', async () => {
-    const hits = ['1', '2', '3'].map((id) => hit(id, { alert_id: id, source_type: 'threats', f0rtika: { achilles_test_uuid: 'uuid-1' } }));
+    const hits = ['1', '2', '3'].map((id) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } }));
     const es = mockEs(hits);
     const ex = exec();
     const reader = { listThreats: vi.fn().mockResolvedValue({ data: [
@@ -280,7 +341,7 @@ describe('SentinelOneAutoMitigationService', () => {
   });
 
   it('fails closed when the live lookup fails: nothing is killed', async () => {
-    const es = mockEs([hit('1', { alert_id: '1', source_type: 'threats', f0rtika: { achilles_test_uuid: 'uuid-1' } })]);
+    const es = mockEs([hit('1', { alert_id: '1', source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } })]);
     const ex = exec();
     const reader = { listThreats: vi.fn().mockRejectedValue(new Error('HTTP 503')) };
     const r = await svc(es, ex, {}, reader).runAutoMitigationPass();

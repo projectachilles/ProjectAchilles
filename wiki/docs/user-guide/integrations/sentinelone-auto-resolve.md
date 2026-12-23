@@ -212,11 +212,20 @@ A threat is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | It is a threat (`source_type: threats`) | Detection alerts have no mitigation endpoint and are never touched. |
-| `f0rtika.achilles_correlated == true` and `f0rtika.achilles_test_uuid` is set | The enrichment pass matched it to an Achilles test, so the file is the Achilles test binary, not something found in the wild. |
+| `f0rtika.achilles_correlated == true` and `f0rtika.achilles_test_uuid` is set | The enrichment pass matched it to an Achilles test. |
+| The test's UUID is in one of the threat's own file names or paths | The threat is about a test binary, or about a file that a test binary started. |
 | `mitigation_status == "not_mitigated"` and no `prevention_action` | SentinelOne itself did not stop it. |
 | Incident status `unresolved` | Nobody is working on it. |
 | Inside the configured account / site / group scope | Never outside your scope. |
 | No receipt from the current mode | Not handled before. |
+
+:::note[Matched threats that are left alone]
+A threat matched only because a path contains the first word of the test
+bundle's name is never killed or quarantined, and gets no receipt, also not in
+a dry run: that word can be the name of a real product, and the threat may be
+about a real program. Some threats of tests are left alone for the same reason,
+for example one about a file in a folder named after the bundle.
+:::
 
 :::info[Live check before acting (fails closed)]
 The local copy is only as fresh as the last poll, so before acting the pass
