@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CortexAutoResolveService } from '../auto-resolve.service.js';
 import { CortexClient, __resetCortexRateLimitersForTests } from '../cortex-client.js';
 import { cortexDocId, cortexTenantKey } from '../normalize.js';
-import { field, matchesQuery } from '../../../__tests__/helpers/esQuery.js';
+import { field, matchesQuery, pickSource } from '../../../__tests__/helpers/esQuery.js';
 import type { AutoResolveMode, AutoResolvePassOptions } from '../../../types/edr.js';
 import type { CortexAlertsApi, CortexPermissionMode, CortexRawAlert } from '../../../types/cortex.js';
 
@@ -67,13 +67,13 @@ const merge = (into: Doc, from: Doc): Doc => {
   return out;
 };
 const es = {
-  search: vi.fn(async (req: { index: string; size: number; query: Doc; sort: Array<Record<string, { order: string }>> }) => {
+  search: vi.fn(async (req: { index: string; size: number; query: Doc; sort: Array<Record<string, { order: string }>>; _source?: string[] }) => {
     expect(req.index).toBe('achilles-cortex');
     const [path, { order }] = Object.entries(req.sort[0])[0];
     expect(order).toBe('asc');
     const hits = [...store].filter(([, doc]) => matchesQuery(doc, req.query))
       .sort(([, a], [, b]) => String(field(a, path)).localeCompare(String(field(b, path))))
-      .slice(0, req.size).map(([_id, _source]) => ({ _id, _index: 'achilles-cortex', _source }));
+      .slice(0, req.size).map(([_id, doc]) => ({ _id, _index: 'achilles-cortex', _source: pickSource(doc, req._source) }));
     return { hits: { hits } };
   }),
   get: vi.fn(async ({ id }: { index: string; id: string }) => (

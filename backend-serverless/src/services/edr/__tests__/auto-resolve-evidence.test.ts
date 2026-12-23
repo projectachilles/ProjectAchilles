@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CrowdStrikeAutoResolveService } from '../../crowdstrike/auto-resolve.service.js';
 import { DefenderAutoResolveService } from '../../defender/auto-resolve.service.js';
+import { alertNamesTest, EVIDENCE_HOLDS_UUID } from '../auto-resolve-evidence.js';
 
 // Auto-resolve closes an alert only when the alert's own evidence names its
 // test. Mirrors backend/'s auto-resolve-evidence.vendors.test.ts.
@@ -35,13 +36,16 @@ const VENDORS = [
 describe.each(VENDORS)('auto-resolve closes only an alert that names its test: $name', (vendor) => {
   /** In the order of their match, oldest first. */
   let store: Doc[];
+  /** Only the fields the search asked for; `f0rtika.*` is always asked for whole here. */
+  const returned = (doc: Doc, fields?: string[]) =>
+    Object.fromEntries(Object.entries(doc).filter(([key]) => fields === undefined || fields.some((f) => f.split('.')[0] === key)));
   /** Applies the evidence clause of the query as Elasticsearch does: a whole-value match on `.keyword`. */
-  const search = vi.fn(async (req: { size: number; query: { bool: { filter: Clause[] } } }) => {
+  const search = vi.fn(async (req: { size: number; query: { bool: { filter: Clause[] } }; _source?: string[] }) => {
     const patterns = req.query.bool.filter.flatMap((c) => c.bool?.should ?? []).flatMap((c) => Object.entries(c.regexp ?? {}))
       .filter(([path]) => path.endsWith('.keyword'));
     const selected = (doc: Doc) => patterns.length === 0 || patterns.some(([path, { value }]) =>
       (doc[path.slice(0, -'.keyword'.length) as keyof Evidence] ?? []).some((v) => new RegExp(`^(?:${value})$`).test(v)));
-    return { hits: { hits: store.filter(selected).slice(0, req.size).map((d) => ({ _id: `doc-${d.alert_id}`, _index: 'alerts', _source: d })) } };
+    return { hits: { hits: store.filter(selected).slice(0, req.size).map((d) => ({ _id: `doc-${d.alert_id}`, _index: 'alerts', _source: returned(d, req._source) })) } };
   });
   const update = vi.fn(async (_req: { id: string }) => ({}));
   const add = (n: number, evidence: Evidence) => {
@@ -87,5 +91,29 @@ describe.each(VENDORS)('auto-resolve closes only an alert that names its test: $
     const { result, receipts } = await run(mode);
     expect(result).toMatchObject({ candidates: 1, errors: [] });
     expect(receipts).toEqual(['doc-a700']);
+  });
+});
+
+describe('the rule', () => {
+  const ID = 'abcdefab-2222-4333-8444-555555555555';
+
+  it('the search covers a field mapped as text with .keyword, and one mapped as a keyword itself', () => {
+    const should = (EVIDENCE_HOLDS_UUID.bool?.should ?? []) as Array<{ regexp: Record<string, { value: string }> }>;
+    expect(should.map((c) => Object.keys(c.regexp)[0]).sort()).toEqual([
+      'evidence_filenames', 'evidence_filenames.keyword', 'evidence_filepaths', 'evidence_filepaths.keyword',
+    ]);
+    for (const { regexp } of should) {
+      const whole = new RegExp(`^(?:${Object.values(regexp)[0].value})$`);
+      expect(whole.test(`c:\\f0\\${ID}-t1059.exe`)).toBe(true);
+      expect(whole.test('c:\\program files\\tailscale\\tailscaled.exe')).toBe(false);
+    }
+    expect(EVIDENCE_HOLDS_UUID.bool?.minimum_should_match).toBe(1);
+  });
+
+  it('only a whole UUID can be named, in any case', () => {
+    const source = { evidence_filenames: [`${ID}.exe`], evidence_filepaths: ['c:\\f0\\bundle-a.exe'] };
+    expect(alertNamesTest(source, ID)).toBe(true);
+    expect(alertNamesTest(source, ID.toUpperCase())).toBe(true);
+    for (const id of ['', 'a', 'bundle-a', ID.slice(0, 13), `${ID}.exe`, ID.replaceAll('-', '')]) expect(alertNamesTest(source, id)).toBe(false);
   });
 });

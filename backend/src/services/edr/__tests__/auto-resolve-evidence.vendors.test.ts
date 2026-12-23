@@ -3,7 +3,7 @@ import { CrowdStrikeAutoResolveService } from '../../crowdstrike/auto-resolve.se
 import { DefenderAutoResolveService } from '../../defender/auto-resolve.service.js';
 import { SentinelOneAutoResolveService } from '../../sentinelone/auto-resolve.service.js';
 import { SophosAutoResolveService } from '../../sophos/auto-resolve.service.js';
-import { field, matchesQuery } from '../../../__tests__/helpers/esQuery.js';
+import { field, matchesQuery, pickSource } from '../../../__tests__/helpers/esQuery.js';
 import type { AutoResolvePassResult } from '../../../types/edr.js';
 
 // One rule for every vendor: auto-resolve closes an alert only when the alert's
@@ -86,11 +86,11 @@ const idFor = (vendor: Vendor, n: number) => (vendor.name.startsWith('sentinelon
 describe.each(VENDORS)('auto-resolve closes only an alert that names its test: $name', (vendor) => {
   let store: Map<string, Doc>;
   const es = {
-    search: vi.fn(async (req: { size: number; query: Doc; sort: Array<Record<string, unknown>> }) => {
+    search: vi.fn(async (req: { size: number; query: Doc; sort: Array<Record<string, unknown>>; _source?: string[] }) => {
       const [path] = Object.keys(req.sort[0]);
       const hits = [...store].filter(([, doc]) => matchesQuery(doc, req.query))
         .sort(([, a], [, b]) => String(field(a, path)).localeCompare(String(field(b, path))))
-        .slice(0, req.size).map(([_id, _source]) => ({ _id, _index: 'alerts', _source }));
+        .slice(0, req.size).map(([_id, doc]) => ({ _id, _index: 'alerts', _source: pickSource(doc, req._source) }));
       return { hits: { hits } };
     }),
     update: vi.fn(async (_req: { id: string }) => ({})),
@@ -146,6 +146,16 @@ describe.each(VENDORS)('auto-resolve closes only an alert that names its test: $
       expect(closed).toEqual(mode === 'enabled' ? [idFor(vendor, 1)] : []);
       expect(receipts).toEqual(['doc-1']);
     }
+  });
+
+  it('a test id that is not a UUID is never proof, however it is stored', async () => {
+    for (const [i, id] of ['e', 'tailscale', uuid(1).slice(0, 13), `${uuid(1)}::T1059`].entries()) {
+      add(i + 1, { evidence_filenames: [`${uuid(1)}.exe`, `${id}.exe`], evidence_filepaths: ['c:\\program files\\tailscale\\tailscaled.exe'] }, { achilles_test_uuid: id });
+    }
+    const { result, closed, receipts } = await run('enabled');
+    expect(result).toMatchObject(acted('enabled', 0));
+    expect(closed).toEqual([]);
+    expect(receipts).toEqual([]);
   });
 
   it('the case of the stored test id does not matter', async () => {

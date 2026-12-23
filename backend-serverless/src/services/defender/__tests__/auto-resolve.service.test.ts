@@ -10,6 +10,9 @@ vi.mock('../index-management.js', () => ({
 const { DefenderAutoResolveService } = await import('../auto-resolve.service.js');
 const { GraphPatchError } = await import('../graph-client.js');
 
+const BUNDLE_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+const BUNDLE_B = 'bbbbbbbb-1111-4111-8111-111111111111';
+
 describe('DefenderAutoResolveService (serverless)', () => {
   const mockSearch = vi.fn();
   const mockUpdate = vi.fn();
@@ -59,8 +62,8 @@ describe('DefenderAutoResolveService (serverless)', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);
@@ -86,14 +89,14 @@ describe('DefenderAutoResolveService (serverless)', () => {
     expect(mockAddAlertComment).toHaveBeenCalledTimes(2);
     expect(mockAddAlertComment.mock.calls[0][0]).toBe('alert-1');
     expect(mockAddAlertComment.mock.calls[0][1]).toContain('Achilles test');
-    expect(mockAddAlertComment.mock.calls[0][1]).toContain('bundle-A');
+    expect(mockAddAlertComment.mock.calls[0][1]).toContain(BUNDLE_A);
   });
 
   // Comment failure must not undo the resolve or block the receipt — see
   // backend/ for full rationale.
   it('comment post failure is non-fatal (resolve and receipt still succeed)', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockAddAlertComment.mockRejectedValue(new Error('Graph 503'));
     mockUpdate.mockResolvedValue({});
@@ -108,7 +111,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
 
   it('dry_run mode writes receipts but does not call Graph', async () => {
     const service = createService('dry_run');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdate.mockResolvedValue({});
 
     const result = await service.runAutoResolvePass();
@@ -137,8 +140,8 @@ describe('DefenderAutoResolveService (serverless)', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert.mockRejectedValueOnce(
@@ -156,8 +159,8 @@ describe('DefenderAutoResolveService (serverless)', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-deleted', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-deleted', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert
@@ -172,7 +175,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
 
   it('transient error writes NO receipt (next pass retries)', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockRejectedValueOnce(new GraphPatchError('server error', 500, ''));
 
     const result = await service.runAutoResolvePass();
@@ -184,7 +187,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
   it('maxPerPass caps the alerts taken, not the search', async () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(searchResponse(
-      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, 'bundle-A')),
+      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, BUNDLE_A)),
     ));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
@@ -201,7 +204,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
     mockSearch.mockResolvedValueOnce(
       searchResponse([
         candidateHit('doc-1', 'alert-1', ''),
-        candidateHit('doc-2', 'alert-2', 'bundle-A'),
+        candidateHit('doc-2', 'alert-2', BUNDLE_A),
       ]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);
@@ -214,7 +217,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
 
   it('modeOverride takes precedence over constructor mode', async () => {
     const service = createService('disabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
 
@@ -233,7 +236,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
 
   it('idempotent: second pass with auto_resolved filter finds 0 candidates', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
     await service.runAutoResolvePass();

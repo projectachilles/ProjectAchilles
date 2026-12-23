@@ -89,9 +89,10 @@ export function SophosAutoResolveSection({ permissionMode }: SectionProps) {
           {loading && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading…</div>}
           {error && <Alert variant="destructive">{error}</Alert>}
           <p className="text-xs text-muted-foreground">
-            For alerts and XDR detections matched to an Achilles test, Achilles acknowledges the alert in Sophos Central and
-            resolves the detection as <span className="font-mono">TRUE_POSITIVE_BENIGN</span>, with a note naming the test. It does not
-            isolate, scan, clean or remediate anything, and never touches test results.
+            For alerts and XDR detections that name an Achilles test in their own files, Achilles acknowledges the alert in
+            Sophos Central and resolves the detection as <span className="font-mono">TRUE_POSITIVE_BENIGN</span>, with a note naming the test. It does not
+            isolate, scan, clean or remediate anything, and never touches test results. An alert matched only by the name of the
+            test's bundle stays open.
           </p>
           {status && (
             <>
@@ -104,7 +105,7 @@ export function SophosAutoResolveSection({ permissionMode }: SectionProps) {
                 descriptions={{
                   disabled: 'Nothing is resolved. Default.',
                   dry_run: 'Log and record what would be resolved without calling Sophos Central.',
-                  enabled: 'Acknowledge matched alerts and resolve matched XDR detections in Sophos Central.',
+                  enabled: 'In Sophos Central, acknowledge alerts and resolve XDR detections that name their test.',
                 }}
               />
               {!responseMode && (

@@ -7,6 +7,11 @@ vi.mock('../index-management.js', () => ({
 const { DefenderAutoResolveService } = await import('../auto-resolve.service.js');
 const { GraphPatchError } = await import('../graph-client.js');
 
+const BUNDLE_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+const BUNDLE_B = 'bbbbbbbb-1111-4111-8111-111111111111';
+const BUNDLE_C = 'cccccccc-1111-4111-8111-111111111111';
+const BUNDLE_X = 'eeeeeeee-1111-4111-8111-111111111111';
+
 describe('DefenderAutoResolveService', () => {
   const mockSearch = vi.fn();
   const mockUpdate = vi.fn();
@@ -68,8 +73,8 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);
@@ -100,7 +105,7 @@ describe('DefenderAutoResolveService', () => {
     expect(mockAddAlertComment).toHaveBeenCalledTimes(2);
     const firstCommentArgs = mockAddAlertComment.mock.calls[0];
     expect(firstCommentArgs[0]).toBe('alert-1');
-    expect(firstCommentArgs[1]).toContain('bundle-A');
+    expect(firstCommentArgs[1]).toContain(BUNDLE_A);
     expect(firstCommentArgs[1]).toContain('Achilles test');
 
     // Receipt written for each
@@ -129,7 +134,7 @@ describe('DefenderAutoResolveService', () => {
   it('comment post failure does NOT undo the resolve or block the receipt', async () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
-      searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]),
+      searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);   // PATCH succeeds
     mockAddAlertComment.mockRejectedValue(new Error('Graph 503: service unavailable')); // comment fails
@@ -157,8 +162,8 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('dry_run');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdate.mockResolvedValue({ result: 'updated' });
@@ -185,7 +190,7 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
 
     // Pass 1: one candidate
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
     await service.runAutoResolvePass();
@@ -240,9 +245,9 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
-        candidateHit('doc-3', 'alert-3', 'bundle-C'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
+        candidateHit('doc-3', 'alert-3', BUNDLE_C),
       ]),
     );
     // First PATCH fails with 403 — should short-circuit
@@ -267,8 +272,8 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-deleted', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-deleted', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert
@@ -293,7 +298,7 @@ describe('DefenderAutoResolveService', () => {
 
   it('transient error (500) is recorded but writes NO receipt, so next pass retries', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockRejectedValueOnce(new GraphPatchError('server error', 500, 'err'));
 
     const result = await service.runAutoResolvePass();
@@ -309,7 +314,7 @@ describe('DefenderAutoResolveService', () => {
   it('maxPerPass caps the alerts taken, not the search', async () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(searchResponse(
-      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, 'bundle-A')),
+      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, BUNDLE_A)),
     ));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
@@ -331,12 +336,12 @@ describe('DefenderAutoResolveService', () => {
         {
           _id: 'doc-bad',
           _index: 'achilles-defender',
-          _source: { doc_type: 'alert', f0rtika: { achilles_correlated: true, achilles_test_uuid: 'bundle-X' } },
+          _source: { doc_type: 'alert', f0rtika: { achilles_correlated: true, achilles_test_uuid: BUNDLE_X } },
         },
         // Missing test_uuid in f0rtika
         candidateHit('doc-2', 'alert-2', ''),
         // Good one
-        candidateHit('doc-3', 'alert-3', 'bundle-A'),
+        candidateHit('doc-3', 'alert-3', BUNDLE_A),
       ]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);
@@ -354,7 +359,7 @@ describe('DefenderAutoResolveService', () => {
 
   it('modeOverride takes precedence over constructor mode', async () => {
     const service = createService('disabled'); // would be a no-op
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlert.mockResolvedValue(undefined);
     mockUpdate.mockResolvedValue({});
 
@@ -383,8 +388,8 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlert.mockResolvedValue(undefined);
@@ -403,8 +408,8 @@ describe('DefenderAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'), // → patched
-        candidateHit('doc-2', 'alert-2', 'bundle-B'), // → error (transient, no receipt)
+        candidateHit('doc-1', 'alert-1', BUNDLE_A), // → patched
+        candidateHit('doc-2', 'alert-2', BUNDLE_B), // → error (transient, no receipt)
         candidateHit('doc-3', 'alert-3', ''),         // → skipped (missing testUuid)
       ]),
     );

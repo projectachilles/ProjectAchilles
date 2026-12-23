@@ -14,6 +14,21 @@ export function field(doc: Doc, path: string): unknown {
   return path.split('.').reduce<unknown>((o, key) => (o as Doc | undefined | null)?.[key], doc);
 }
 
+/** What a search with this `_source` list returns of a document; all of it without a list. */
+export function pickSource(doc: Doc, paths: string[] | undefined): Doc {
+  if (paths === undefined) return doc;
+  const out: Doc = {};
+  for (const path of paths) {
+    const value = field(doc, path);
+    if (value === undefined) continue;
+    const keys = path.split('.');
+    const last = keys.pop()!;
+    const parent = keys.reduce<Doc>((o, key) => (o[key] ??= {}) as Doc, out);
+    parent[last] = value;
+  }
+  return out;
+}
+
 function boundary(value: unknown): number {
   const ago = /^now-(\d+)([hd])$/.exec(String(value));
   return ago ? Date.now() - Number(ago[1]) * AGE_MS[ago[2]] : Date.parse(String(value));

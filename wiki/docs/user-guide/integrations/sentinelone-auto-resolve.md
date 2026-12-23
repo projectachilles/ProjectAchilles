@@ -76,7 +76,7 @@ An alert is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | `f0rtika.achilles_correlated == true` and `f0rtika.achilles_test_uuid` is set | The enrichment pass tied the alert to an Achilles test. |
-| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name, so the alert is about the test. |
+| The test's UUID is in one of the alert's own file names or paths | A test's main program and every stage program have it in their names, so the alert is about the test. |
 | Local `status == "unresolved"` | Nobody has started working on it. |
 | Inside the configured account / site / group scope | Achilles never writes outside the scope you configured. An alert without the scoped id doesn't match. |
 | No receipt from the current mode | It hasn't been handled already. |
@@ -91,6 +91,8 @@ word of the test bundle's name, for example a file in a folder named after the
 bundle. That word can also be the name of a real product, so such an alert may
 be a real one. It counts for the test's result, but auto-resolve leaves it open
 in SentinelOne for a person to check, and it gets no receipt, also not in a dry run.
+The same goes for an alert that names one test but was matched to another: it
+stays open.
 :::
 
 :::info[Live status check (fails closed)]
@@ -213,7 +215,7 @@ A threat is a candidate only when **all** of these hold:
 |-----------|-----|
 | It is a threat (`source_type: threats`) | Detection alerts have no mitigation endpoint and are never touched. |
 | `f0rtika.achilles_correlated == true` and `f0rtika.achilles_test_uuid` is set | The enrichment pass matched it to an Achilles test. |
-| The test's UUID is in one of the threat's own file names or paths | The threat is about a test binary, or about a file that a test binary started. |
+| The test's UUID is in one of the threat's own file names or paths | A test's main program and every stage program have it in their names, so the threat is about one of them or about something they started. |
 | `mitigation_status == "not_mitigated"` and no `prevention_action` | SentinelOne itself did not stop it. |
 | Incident status `unresolved` | Nobody is working on it. |
 | Inside the configured account / site / group scope | Never outside your scope. |
@@ -224,7 +226,8 @@ A threat matched only because a path contains the first word of the test
 bundle's name is never killed or quarantined, and gets no receipt, also not in
 a dry run: that word can be the name of a real product, and the threat may be
 about a real program. Some threats of tests are left alone for the same reason,
-for example one about a file in a folder named after the bundle.
+for example one about a file in a folder named after the bundle. A threat that
+names one test but was matched to another is left alone too.
 :::
 
 :::info[Live check before acting (fails closed)]

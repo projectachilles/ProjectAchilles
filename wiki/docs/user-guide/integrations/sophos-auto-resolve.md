@@ -85,7 +85,7 @@ An alert or detection is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | It is a Common Alert or an XDR detection, and `f0rtika.achilles_correlated` is true with an Achilles test UUID | The correlation pass tied it to a test. |
-| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name, so the alert is about the test. |
+| The test's UUID is in one of the alert's own file names or paths | A test's main program and every stage program have it in their names, so the alert is about the test. |
 | It is still open locally | Not acknowledged or resolved already. |
 | It isn't an EDR-killed-agent alert | Those stay open for your SOC. |
 | No receipt for the current mode | It hasn't been handled already. |
@@ -100,6 +100,8 @@ word of the test bundle's name, for example a file in a folder named after the
 bundle. That word can also be the name of a real product, so such an alert may
 be a real one. It counts for the test's result, but auto-resolve leaves it open
 in Sophos for a person to check, and it gets no receipt, also not in a dry run.
+The same goes for an alert that names one test but was matched to another: it
+stays open.
 :::
 
 :::info[Live status check (fails closed)]

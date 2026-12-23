@@ -1,12 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SentinelOneAutoResolveService } from '../auto-resolve.service.js';
 import { SentinelOneAutoMitigationService, AUTO_MITIGATION_ACTOR } from '../auto-mitigation.service.js';
-import { matchesQuery } from '../../../__tests__/helpers/esQuery.js';
+import { matchesQuery, pickSource } from '../../../__tests__/helpers/esQuery.js';
 import { SentinelOneApiError, SentinelOnePermissionError } from '../s1-client.js';
 
+const TEST_1 = 'aaaaaaaa-1111-4111-8111-111111111111';
+const TEST_2 = 'bbbbbbbb-1111-4111-8111-111111111111';
 const hit = (id: string, src: Record<string, unknown>) => ({ _id: `doc-${id}`, _index: 'achilles-sentinelone', _source: src });
-const threatHit = (id: string) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } });
-const alertHit = (id: string) => hit(id, { alert_id: id, source_type: 'cloud_detection_alerts', evidence_filenames: ['uuid-2.exe'], f0rtika: { achilles_test_uuid: 'uuid-2' } });
+const threatHit = (id: string) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: [`${TEST_1}.exe`], f0rtika: { achilles_test_uuid: TEST_1 } });
+const alertHit = (id: string) => hit(id, { alert_id: id, source_type: 'cloud_detection_alerts', evidence_filenames: [`${TEST_2}.exe`], f0rtika: { achilles_test_uuid: TEST_2 } });
 
 function mockEs(hits: unknown[]) {
   return { search: vi.fn().mockResolvedValue({ hits: { hits } }), update: vi.fn().mockResolvedValue({}) };
@@ -74,7 +76,7 @@ describe('SentinelOneAutoResolveService', () => {
     const r = await new SentinelOneAutoResolveService(es as never, s1 as never, 'enabled', {}).runAutoResolvePass();
     expect(r).toMatchObject({ candidates: 2, patched: 2, errors: [] });
     expect(s1.updateThreatIncidentStatus).toHaveBeenCalledWith(['1'], 'resolved');
-    expect(s1.addThreatNote).toHaveBeenCalledWith(['1'], expect.stringContaining('uuid-1'));
+    expect(s1.addThreatNote).toHaveBeenCalledWith(['1'], expect.stringContaining(TEST_1));
     expect(s1.updateAlertIncidentStatus).toHaveBeenCalledWith(['2'], 'resolved');
     expect(Object.keys(s1)).not.toContain('mitigateThreats');
     expect(es.update.mock.calls[0][0].doc).toMatchObject({ status: 'resolved', f0rtika: { auto_resolve_mode: 'enabled' } });
@@ -225,8 +227,8 @@ describe('SentinelOneAutoMitigationService', () => {
         f0rtika: { achilles_correlated: true, achilles_test_uuid: uuid(n) },
       }));
       return {
-        search: vi.fn(async (req: { size: number; query: Record<string, unknown> }) => ({
-          hits: { hits: docs.filter((d) => matchesQuery(d, req.query)).slice(0, req.size).map((d) => hit(d.alert_id, d)) },
+        search: vi.fn(async (req: { size: number; query: Record<string, unknown>; _source?: string[] }) => ({
+          hits: { hits: docs.filter((d) => matchesQuery(d, req.query)).slice(0, req.size).map((d) => hit(d.alert_id, pickSource(d, req._source))) },
         })),
         update: vi.fn(async (_req: { id: string }) => ({})),
       };
@@ -325,7 +327,7 @@ describe('SentinelOneAutoMitigationService', () => {
   });
 
   it('re-reads the console first: a threat S1 mitigated, or an analyst resolved, since the last poll is left alone', async () => {
-    const hits = ['1', '2', '3'].map((id) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } }));
+    const hits = ['1', '2', '3'].map((id) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: [`${TEST_1}.exe`], f0rtika: { achilles_test_uuid: TEST_1 } }));
     const es = mockEs(hits);
     const ex = exec();
     const reader = { listThreats: vi.fn().mockResolvedValue({ data: [
@@ -341,7 +343,7 @@ describe('SentinelOneAutoMitigationService', () => {
   });
 
   it('fails closed when the live lookup fails: nothing is killed', async () => {
-    const es = mockEs([hit('1', { alert_id: '1', source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } })]);
+    const es = mockEs([hit('1', { alert_id: '1', source_type: 'threats', evidence_filenames: [`${TEST_1}.exe`], f0rtika: { achilles_test_uuid: TEST_1 } })]);
     const ex = exec();
     const reader = { listThreats: vi.fn().mockRejectedValue(new Error('HTTP 503')) };
     const r = await svc(es, ex, {}, reader).runAutoMitigationPass();

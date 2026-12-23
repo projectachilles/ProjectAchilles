@@ -5,7 +5,7 @@
 // matched to any alert about `C:\Program Files\Tailscale\`. That will do for a
 // verdict, but such an alert may be a real one, so it stays open for a person.
 //
-// The orchestrator and every stage binary of a test have its UUID in their
+// The main program and every stage program of a test have its UUID in their
 // names. Every vendor's sync puts all the files it matches by, parent and
 // originating processes included, into the two fields below, in lower case.
 
@@ -32,6 +32,8 @@ export const EVIDENCE_HOLDS_UUID: QueryDslQueryContainer = {
   },
 };
 
+const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
 const CANDIDATES_READ = 500;
 
 /**
@@ -41,12 +43,15 @@ const CANDIDATES_READ = 500;
  */
 export const candidatesToRead = (maxPerPass: number): number => Math.max(maxPerPass, CANDIDATES_READ);
 
-/** Whether a file name or path of the alert holds the UUID of its test. */
+/**
+ * Whether a file name or path of the alert holds the UUID of its test. A test id
+ * that is no UUID proves nothing: a short word could be part of any path.
+ */
 export function alertNamesTest(
   source: { evidence_filenames?: unknown; evidence_filepaths?: unknown } | undefined,
   testUuid: string,
 ): boolean {
-  if (testUuid === '') return false;
+  if (!UUID_RE.test(testUuid)) return false;
   const wanted = testUuid.toLowerCase();
   return AUTO_RESOLVE_EVIDENCE_FIELDS.flatMap((f) => source?.[f])
     .some((v) => typeof v === 'string' && v.toLowerCase().includes(wanted));

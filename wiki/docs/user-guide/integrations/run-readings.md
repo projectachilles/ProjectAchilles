@@ -448,7 +448,7 @@ It covers what the EDRs had reported when the reading was made, and nothing late
 - A lowering is also refused when an EDR has reported something on the run since the reading was made.
 - In both cases only a later reading of the run can be confirmed, and one is made only when the run's evidence changes while the run is still being read (72 hours, 5 readings). After that the refusal stays.
 
-**Nothing tells the EDR.** The alerts that are set aside stay matched to the test on the alert side. If auto-resolve closed them as security testing, they stay closed, and one that is still open is closed by the next auto-resolve pass all the same. When you confirm that an alert is not about the run, look at that alert in the EDR yourself.
+**Nothing tells the EDR.** The alerts that are set aside stay matched to the test on the alert side. If auto-resolve closed them as security testing, they stay closed, and one that is still open is closed by the next auto-resolve pass all the same, if its own file names or paths contain the test's UUID. When you confirm that an alert is not about the run, look at that alert in the EDR yourself.
 
 ### Where an override stands
 

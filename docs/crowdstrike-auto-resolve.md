@@ -44,8 +44,8 @@ An alert is a candidate for auto-resolve only when **all** of these hold:
 
 | Condition | Why |
 |---|---|
-| `f0rtika.achilles_correlated == true` | The enrichment pass tied the alert to an Achilles test execution (bundle-UUID match in evidence within the time window). |
-| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name. An alert matched only by the first word of the bundle's name may be about a real product, so it stays open in Falcon for a person, without a receipt. |
+| `f0rtika.achilles_correlated == true` | The enrichment pass tied the alert to an Achilles test execution (same host and time window, with the test's UUID in the evidence, or only the first word of the bundle's name in a path). |
+| The test's UUID is in one of the alert's own file names or paths | A test's main program and every stage program have it in their names. An alert matched only by the first word of the bundle's name may be about a real product, so it stays open in Falcon for a person, without a receipt. So does an alert that names one test but was matched to another. |
 | `status == "new"` | Falcon hasn't acted on the alert yet, and no human has acknowledged it. |
 | `f0rtika.auto_resolved != true` | The alert hasn't already been processed by a previous pass (idempotency). |
 
@@ -184,7 +184,7 @@ Fix: none needed. The receipt prevents Achilles from retrying the same alert. Th
 Check upstream:
 
 1. `[CrowdStrike-Enrichment] alertsMarkedCorrelated=N` — is N > 0 on recent cycles? If 0, correlation isn't tagging alerts; check that tests are running and that their bundle UUIDs appear in the CrowdStrike alert `evidence_filenames`.
-2. If correlation IS tagging alerts but no auto-resolve receipts appear, open an issue — something's off between the correlation pass and the auto-resolve candidate query.
+2. If correlation IS tagging alerts but no auto-resolve receipts appear, check whether their file names or paths contain the test's UUID. Alerts without it stay open on purpose (see [Which alerts are eligible](#which-alerts-are-eligible)). If they do contain it, open an issue.
 
 ### Mode stuck after a restart
 
