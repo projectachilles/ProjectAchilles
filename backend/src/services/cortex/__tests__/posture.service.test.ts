@@ -71,12 +71,12 @@ const PROFILE = {
 };
 const RULE = {
   rule_id: 21, rule_name: 'Example rule', description: 'asked by someone@example.com', platform: 'windows', status: 'ENABLED', scope: 'GLOBAL',
-  conditions: { path: 'C:\\F0\\*', hash: 'aa11', signer: 'Example Signer', sign_thumbprint: 'bb22', command: 'tool.exe --password hunter2' },
+  conditions: { path: 'C:\\F0\\*', hash: 'aa11', signer: 'Example Signer', sign_thumbprint: 'bb22', command: 'tool.exe run planted-command' },
   created_by: 'Some Person', user_email: 'someone@example.com',
 };
 const EXCEPTION = {
   id: 31, rule_name: 'Example exception', platform: 'AGENT_OS_WINDOWS', status: 'enabled', module_name: 'Example module', profile_ids: [],
-  conditions: 'path = C:\\F0\\tool.exe AND cmd = --secret hunter2', user_email: 'someone@example.com',
+  conditions: 'path = C:\\F0\\tool.exe AND cmd = run planted-command', user_email: 'someone@example.com',
 };
 let lists: Record<CortexPosturePart, unknown[]>;
 let fail: Partial<Record<CortexPosturePart, Error>>;
@@ -157,7 +157,7 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
   it('no command text, no e-mail address and no person is stored', async () => {
     await pass();
     const all = JSON.stringify([...store.values()]);
-    for (const text of ['hunter2', '@example.com', 'Some Person', 'someuser', '192.0.2.1', 'EXAMPLEDOMAIN', 'somealias']) {
+    for (const text of ['planted-command', '@example.com', 'Some Person', 'someuser', '192.0.2.1', 'EXAMPLEDOMAIN', 'somealias']) {
       expect(all).not.toContain(text);
     }
   });

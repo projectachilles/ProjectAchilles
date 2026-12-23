@@ -9,7 +9,7 @@ const KEY = 'EXAMPLE-api-KEY-0123456789';
 
 /** Every planted identifier; none may appear anywhere in the output, whatever its case. */
 const PLANTED = [
-  'WIN-HOST-01', 'EXAMPLECORP', 'jane', 'someone@example.com', '192.0.2.10', '02:00:5e', 'ep-secret', 'Payroll', 'C:\\', 'tool.exe', 'hunter2',
+  'WIN-HOST-01', 'EXAMPLECORP', 'jane', 'someone@example.com', '192.0.2.10', '02:00:5e', 'ep-secret', 'Payroll', 'C:\\', 'tool.exe', 'planted-command',
   'Example Signer', 'aa11bb22', 'Example policy', 'Example profile', 'Example rule', 'Example exception', 'Example module', 'Example group', KEY,
 ];
 
@@ -23,12 +23,12 @@ const ENDPOINT: Raw = {
 const PROFILE: Raw = { id: 11, name: 'Example profile', type: 'AGENT_OS_WINDOWS', is_default: true, usage_count: 3, created_by: 'someone@example.com' };
 const RULE: Raw = {
   rule_id: 21, rule_name: 'Example rule', description: 'Payroll, asked by jane', platform: 'windows', status: 'ENABLED', scope: 'GLOBAL',
-  conditions: { path: 'C:\\Users\\jane\\Payroll\\*', hash: ['aa11bb22'], signer: 'Example Signer', command: 'tool.exe --password hunter2', jane: KEY },
+  conditions: { path: 'C:\\Users\\jane\\Payroll\\*', hash: ['aa11bb22'], signer: 'Example Signer', command: 'tool.exe run planted-command', jane: KEY },
   user_email: 'someone@example.com',
 };
 const EXCEPTION: Raw = {
   id: 31, rule_name: 'Example exception', platform: 'AGENT_OS_WINDOWS', status: 'enabled', module_name: 'Example module', profile_ids: [],
-  conditions: 'path = C:\\Payroll\\tool.exe AND cmd = --secret hunter2', user_email: 'someone@example.com',
+  conditions: 'path = C:\\Payroll\\tool.exe AND cmd = run planted-command', user_email: 'someone@example.com',
 };
 
 type Lists = { endpoints: unknown[]; profiles: unknown[]; rules: unknown[]; exceptions: unknown[] };
