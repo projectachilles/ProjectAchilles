@@ -1,4 +1,4 @@
-// Palo Alto Cortex XDR public API. Read-only: the integration never writes.
+// Palo Alto Cortex XDR public API. The integration reads, and in Response mode it can resolve test alerts.
 
 import type { AutoResolveMode, EnrichmentPassResult } from './edr.js';
 import type { AgentKillPassResult } from './agent-kill.js';
@@ -41,6 +41,8 @@ export interface CortexSyncState {
    */
   synced_api_url?: string;
   auto_resolve_mode?: AutoResolveMode;
+  /** The normalized API URL of the tenant the mode was chosen for; for any other the mode reads as disabled. */
+  auto_resolve_api_url?: string;
 }
 
 /** Persisted settings (api_key stored AES-256-GCM encrypted as `enc:...`). */

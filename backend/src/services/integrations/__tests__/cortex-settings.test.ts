@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from 'vites
 import * as realFs from 'fs';
 import * as realPath from 'path';
 import * as realOs from 'os';
+import { CortexAutoResolveModeSchema } from '../../../schemas/cortex.schemas.js';
 
 const tmpHome = realFs.mkdtempSync(realPath.join(realOs.tmpdir(), 'cortex-settings-'));
 
@@ -159,7 +160,6 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
     expect(parsed.cortex).toBeUndefined();
     expect(parsed.cortex_sync).toEqual({ ...SYNC, auto_resolve_mode: 'dry_run' });
     expect(svc.getCortexSyncState()).toEqual({ ...SYNC, auto_resolve_mode: 'dry_run' });
-    expect(svc.getCortexAutoResolveMode()).toBe('dry_run');
     expect(readFile()).not.toContain(KEY);
   });
 
@@ -219,7 +219,7 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
     svc.saveCortexSettings(CREDS);
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
-    svc.saveCortexSyncState({ auto_resolve_mode: 'dry_run' });
+    svc.saveCortexSyncState({ auto_resolve_mode: 'dry_run', auto_resolve_api_url: URL_A });
     expect(svc.getCortexAutoResolveMode()).toBe('dry_run');
     svc.saveCortexSyncState({ auto_resolve_mode: 'bogus' as never });
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
@@ -228,15 +228,100 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
   it('going back to read-only turns enabled auto-resolve off; dry_run survives', () => {
     const svc = new IntegrationsSettingsService();
     svc.saveCortexSettings({ ...CREDS, permission_mode: 'response' });
-    svc.saveCortexSyncState({ auto_resolve_mode: 'enabled' });
+    svc.setCortexAutoResolveMode('enabled');
     svc.saveCortexSettings({ label: 'x' });
     expect(svc.getCortexAutoResolveMode()).toBe('enabled');
     svc.saveCortexSettings({ permission_mode: 'read_only' });
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
 
-    svc.saveCortexSyncState({ auto_resolve_mode: 'dry_run' });
+    svc.setCortexAutoResolveMode('dry_run');
     svc.saveCortexSettings({ permission_mode: 'read_only' });
     expect(svc.getCortexAutoResolveMode()).toBe('dry_run');
+  });
+
+  it('setting the mode refuses an unknown mode and an unconfigured integration', () => {
+    const svc = new IntegrationsSettingsService();
+    expect(() => svc.setCortexAutoResolveMode('dry_run')).toThrow(/not configured/);
+    expect(realFs.existsSync(FILE)).toBe(false);
+    svc.saveCortexSettings({ ...CREDS, permission_mode: 'response' });
+    expect(() => svc.setCortexAutoResolveMode('bogus' as never)).toThrow(/Invalid auto_resolve_mode/);
+    expect(svc.getCortexSyncState()).toEqual({});
+  });
+
+  it('enabled needs Response mode; dry_run works in read-only mode', () => {
+    const svc = new IntegrationsSettingsService();
+    svc.saveCortexSettings(CREDS);
+    expect(() => svc.setCortexAutoResolveMode('enabled')).toThrow(/Response mode/);
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+    svc.setCortexAutoResolveMode('dry_run');
+    expect(svc.getCortexAutoResolveMode()).toBe('dry_run');
+    expect(svc.getCortexSyncState()).toEqual({ auto_resolve_mode: 'dry_run', auto_resolve_api_url: URL_A });
+
+    svc.saveCortexSettings({ permission_mode: 'response' });
+    svc.setCortexAutoResolveMode('enabled');
+    expect(svc.getCortexAutoResolveMode()).toBe('enabled');
+    svc.setCortexAutoResolveMode('disabled');
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+  });
+
+  it('a stored mode that names no tenant, or is enabled without Response mode, reads as disabled', () => {
+    const svc = new IntegrationsSettingsService();
+    svc.saveCortexSettings(CREDS);
+    svc.saveCortexSyncState({ auto_resolve_mode: 'dry_run' });
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+    svc.saveCortexSyncState({ auto_resolve_mode: 'enabled', auto_resolve_api_url: URL_A });
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+  });
+
+  it('a mode chosen for another tenant reads as disabled: a new URL is saved', () => {
+    const svc = new IntegrationsSettingsService();
+    svc.saveCortexSettings({ ...CREDS, permission_mode: 'response' });
+    svc.setCortexAutoResolveMode('enabled');
+    svc.saveCortexSettings({ api_url: URL_B, api_key: NEW_KEY });
+    expect(svc.getCortexPermissionMode()).toBe('response');
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+    expect(svc.getCortexSettingsMasked().auto_resolve_mode).toBe('disabled');
+
+    svc.setCortexAutoResolveMode('enabled');
+    expect(svc.getCortexAutoResolveMode()).toBe('enabled');
+  });
+
+  it('a mode chosen for another tenant reads as disabled: CORTEX_API_URL changes', () => {
+    setEnv();
+    process.env.CORTEX_PERMISSION_MODE = 'response';
+    const svc = new IntegrationsSettingsService();
+    svc.setCortexAutoResolveMode('enabled');
+    expect(svc.getCortexAutoResolveMode()).toBe('enabled');
+    expect(JSON.parse(readFile())).toEqual({ cortex_sync: { auto_resolve_mode: 'enabled', auto_resolve_api_url: URL_A } });
+
+    process.env.CORTEX_API_URL = URL_B;
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+  });
+
+  it('going back to read-only switches enabled off with env credentials too', () => {
+    setEnv();
+    process.env.CORTEX_PERMISSION_MODE = 'response';
+    const svc = new IntegrationsSettingsService();
+    svc.setCortexAutoResolveMode('enabled');
+    process.env.CORTEX_PERMISSION_MODE = 'read_only';
+    expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+  });
+
+  it('a checkpoint reset keeps the mode', () => {
+    const svc = new IntegrationsSettingsService();
+    svc.saveCortexSettings(CREDS);
+    svc.saveCortexSyncState(SYNC);
+    svc.setCortexAutoResolveMode('dry_run');
+    expect(svc.getCortexSyncState()).toMatchObject(SYNC);
+    svc.resetCortexSyncState();
+    expect(svc.getCortexSyncState()).toEqual({ auto_resolve_mode: 'dry_run', auto_resolve_api_url: URL_A });
+    expect(svc.getCortexAutoResolveMode()).toBe('dry_run');
+  });
+
+  it('the schema accepts the three modes only', () => {
+    for (const mode of ['disabled', 'dry_run', 'enabled']) expect(CortexAutoResolveModeSchema.parse({ mode })).toEqual({ mode });
+    expect(CortexAutoResolveModeSchema.safeParse({ mode: 'on' }).success).toBe(false);
+    expect(CortexAutoResolveModeSchema.safeParse({}).success).toBe(false);
   });
 
   it('saving sync state leaves the keys it does not name; reset clears all but the mode', () => {

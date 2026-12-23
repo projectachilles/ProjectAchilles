@@ -1,11 +1,12 @@
 // Lightweight Cortex XDR public API client using fetch — no SDK.
 // Auth: a Standard key is sent as it is; an Advanced key is sent as a SHA-256
-// hash over key, nonce and timestamp. Handles pacing, and retries 429, 5xx and
-// network errors (safe, because every call is a read).
+// hash over key, nonce and timestamp. Handles pacing. Reads are retried on 429,
+// 5xx and network errors, the one write only on 429.
 //
 // SECURITY: every Cortex call is a POST, reads included, so the method cannot
-// tell a read from a write. What protects the tenant is the closed list of read
-// paths, checked in request() before anything reaches the network.
+// tell a read from a write. What protects the tenant is two closed lists, the
+// read paths and the one write path, checked in request() before anything
+// reaches the network. The write also needs Response mode.
 
 import { createHash, randomInt } from 'node:crypto';
 import { describeError } from '../shared/networkError.js';
@@ -13,6 +14,7 @@ import type {
   CortexAlertsApi,
   CortexCredentials,
   CortexKeyType,
+  CortexPermissionMode,
   CortexRawAlert,
   CortexTimeField,
 } from '../../types/cortex.js';
@@ -26,7 +28,9 @@ const PROFILES_PATH = '/public_api/v1/endpoints/get_profiles';
 const DISABLED_RULES_PATH = '/public_api/v1/disable_prevention/fetch';
 const EXCEPTIONS_PATH = '/public_api/v1/legacy_exceptions/fetch';
 
-/** Every path the client may call. There is no write path. */
+const UPDATE_ALERTS_PATH = '/public_api/v1/alerts/update_alerts';
+
+/** Every path the client may read from. */
 const READ_PATHS: ReadonlySet<string> = new Set([
   ...Object.values(ALERT_PATHS),
   ENDPOINTS_PATH,
@@ -34,6 +38,13 @@ const READ_PATHS: ReadonlySet<string> = new Set([
   DISABLED_RULES_PATH,
   EXCEPTIONS_PATH,
 ]);
+
+/** Every path that changes something in the tenant; refused unless the integration is in Response mode. */
+const WRITE_PATHS: ReadonlySet<string> = new Set([UPDATE_ALERTS_PATH]);
+
+/** The only status the client sets. */
+const RESOLVED_STATUS = 'resolved_security_testing';
+const ALERT_ID_RE = /^\d{1,20}$/;
 
 const PAGE_SIZE = 100;
 const MAX_RETRIES = 3;
@@ -58,12 +69,22 @@ const STATUS_HINTS: Readonly<Record<number, string>> = {
   401: ' Check the API key, its ID and its type (Standard or Advanced); the key may have expired.',
   403: " The API key's role does not allow this. The Viewer role is enough for reading.",
 };
+// Which roles may change alerts is not documented.
+const WRITE_FORBIDDEN_HINT = " The API key's role may not change alerts.";
 
 /** Distinguishable error for Cortex XDR API failures (branch on statusCode). */
 export class CortexApiError extends Error {
   constructor(message: string, readonly statusCode: number, readonly bodySnippet: string) {
     super(message);
     this.name = 'CortexApiError';
+  }
+}
+
+/** Raised when a write is attempted by a read-only integration. */
+export class CortexPermissionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CortexPermissionError';
   }
 }
 
@@ -193,6 +214,7 @@ export async function acceptedWindow(client: CortexAlertReader, q: CortexWindow)
 
 export class CortexClient {
   readonly baseUrl: string;
+  readonly permissionMode: CortexPermissionMode;
   private readonly apiKeyId: string;
   private readonly apiKey: string;
   private readonly keyType: CortexKeyType;
@@ -207,6 +229,7 @@ export class CortexClient {
     this.apiKey = creds.api_key;
     // Anything but an explicit 'standard' signs, so the key itself is not sent.
     this.keyType = creds.key_type === 'standard' ? 'standard' : 'advanced';
+    this.permissionMode = creds.permission_mode === 'response' ? 'response' : 'read_only';
   }
 
   // ---------------------------------------------------------------------------
@@ -238,10 +261,14 @@ export class CortexClient {
     return out;
   }
 
-  /** POST `{ request_data }` to a read path and return `reply` (an object or an array), `{}` without one. */
-  private async request(path: string, requestData: Record<string, unknown>): Promise<unknown> {
-    if (!READ_PATHS.has(path)) {
-      throw new Error(`Refusing Cortex XDR request to a path that is not a read path: ${path}`);
+  /** POST `{ request_data }` to a path of that kind and return `reply` (an object or an array), `{}` without one. */
+  private async request(path: string, requestData: Record<string, unknown>, kind: 'read' | 'write' = 'read'): Promise<unknown> {
+    const isWrite = kind === 'write';
+    if (!(isWrite ? WRITE_PATHS : READ_PATHS).has(path)) {
+      throw new Error(`Refusing Cortex XDR request to a path that is not a ${kind} path: ${path}`);
+    }
+    if (isWrite && this.permissionMode !== 'response') {
+      throw new CortexPermissionError('Cortex XDR integration is in read-only mode. Switch to Response mode in Settings to change alerts.');
     }
     const body = JSON.stringify({ request_data: requestData });
     let attempt = 0;
@@ -265,7 +292,8 @@ export class CortexClient {
         // The body can break off or time out too. Of an error, the status is enough.
         text = res.ok ? await res.text() : await res.text().catch(() => '');
       } catch (err) {
-        if (attempt < MAX_RETRIES) {
+        // A write may have been applied, so it is not sent again.
+        if (!isWrite && attempt < MAX_RETRIES) {
           await sleep(backOffMs(attempt));
           attempt++;
           continue;
@@ -287,7 +315,8 @@ export class CortexClient {
       }
 
       // 429 / 5xx — back off (Retry-After or exponential) up to MAX_RETRIES.
-      if ((res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
+      // A write only on 429, which Cortex refused: after a 5xx it may have been applied.
+      if ((res.status === 429 || (!isWrite && res.status >= 500)) && attempt < MAX_RETRIES) {
         await sleep(backOffMs(attempt, res.headers.get('Retry-After')));
         attempt++;
         continue;
@@ -296,8 +325,9 @@ export class CortexClient {
       if (!res.ok) {
         // Redact the whole body first, then truncate, so a secret straddling the cut can't leak a prefix.
         const bodySnippet = this.redact(text, auth).slice(0, 300);
+        const hint = isWrite && res.status === 403 ? WRITE_FORBIDDEN_HINT : STATUS_HINTS[res.status] ?? '';
         throw new CortexApiError(
-          `Cortex XDR POST ${path} failed: HTTP ${res.status}.${STATUS_HINTS[res.status] ?? ''} ${bodySnippet}`.trim(),
+          `Cortex XDR POST ${path} failed: HTTP ${res.status}.${hint} ${bodySnippet}`.trim(),
           res.status,
           bodySnippet,
         );
@@ -385,7 +415,11 @@ export class CortexClient {
     return res.alerts;
   }
 
-  /** One page of the endpoint inventory, in a fixed order so that pages don't shift. */
+  /**
+   * One page of the endpoint inventory, in a fixed order so that pages don't
+   * shift. The sort field and keyword come from the documentation; not
+   * validated live.
+   */
   async listEndpoints(offset: number): Promise<{ endpoints: Record<string, unknown>[]; total: number }> {
     const { items, total } = await this.requestList(ENDPOINTS_PATH, 'endpoints', {
       search_from: offset,
@@ -417,9 +451,33 @@ export class CortexClient {
   async listLegacyExceptions(offset: number): Promise<{ exceptions: Record<string, unknown>[]; total: number }> {
     const reply = await this.request(EXCEPTIONS_PATH, { search_from: offset, search_to: offset + PAGE_SIZE });
     // Documented as DATA and TOTAL_COUNT; the lower-case spelling is read too.
-    const upper = Array.isArray((reply as { DATA?: unknown } | null)?.DATA);
-    const { items, total } = this.listIn(EXCEPTIONS_PATH, reply, upper ? 'DATA' : 'data', upper ? 'TOTAL_COUNT' : 'total_count');
+    const lower = Array.isArray((reply as { data?: unknown } | null)?.data);
+    const { items, total } = this.listIn(EXCEPTIONS_PATH, reply, lower ? 'data' : 'DATA', lower ? 'total_count' : 'TOTAL_COUNT');
     return { exceptions: items, total };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Write API
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Resolve alerts as security testing, with a comment: the only change this
+   * client makes. Returns the ids Cortex says it updated, which may be fewer.
+   * Follows the public documentation; not validated live.
+   */
+  async resolveAlertsAsSecurityTesting(ids: string[], comment: string): Promise<string[]> {
+    if (ids.length < 1 || ids.length > PAGE_SIZE || !ids.every((id) => ALERT_ID_RE.test(id))) {
+      throw new Error(`Refusing the Cortex XDR alert update: it takes 1 to ${PAGE_SIZE} numeric alert ids`);
+    }
+    const reply = await this.request(
+      UPDATE_ALERTS_PATH,
+      { alert_id_list: ids, update_data: { status: RESOLVED_STATUS, comment } },
+      'write',
+    );
+    if (!Array.isArray(reply) || !reply.every((id) => typeof id === 'string' || typeof id === 'number')) {
+      throw this.unexpectedReply(UPDATE_ALERTS_PATH, 'reply is not a list of alert ids');
+    }
+    return reply.map(String);
   }
 
   // ---------------------------------------------------------------------------
