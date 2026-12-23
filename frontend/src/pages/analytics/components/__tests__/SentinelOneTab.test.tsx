@@ -186,6 +186,13 @@ describe('SentinelOneTab', () => {
     expect(screen.queryByLabelText('Agent health counts')).toBeNull();
   });
 
+  it('a failed alert summary never reads as "no alerts"', async () => {
+    s1.getAlertSummary.mockRejectedValue(new Error('502'));
+    renderTab();
+    expect(await screen.findAllByText('Alert summary unavailable')).toHaveLength(2);
+    expect(screen.queryByText(/No SentinelOne alerts in/)).toBeNull();
+  });
+
   it('Sync now starts a background sync and reloads the cards only once it has finished', async () => {
     renderTab();
     await waitFor(() => expect(s1.getAlertSummary).toHaveBeenCalled());

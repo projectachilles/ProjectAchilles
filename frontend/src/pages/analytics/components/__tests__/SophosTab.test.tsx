@@ -152,6 +152,13 @@ describe('SophosTab', () => {
     expect(await screen.findByText(/were not collected \(Sophos keeps 24 hours\)/)).toBeInTheDocument();
   });
 
+  it('a failed alert summary never reads as "no alerts"', async () => {
+    sx.getAlertSummary.mockRejectedValue(new Error('502'));
+    renderTab();
+    expect(await screen.findAllByText('Alert summary unavailable')).toHaveLength(2);
+    expect(screen.queryByText(/No Sophos alerts in/)).toBeNull();
+  });
+
   it('shows the Sophos response split', async () => {
     renderTab();
     expect((await screen.findAllByText('Sophos response')).length).toBeGreaterThan(0);

@@ -208,6 +208,7 @@ export default function SentinelOneTab({ dateRange }: SentinelOneTabProps) {
                 : undefined
             }
             loading={loading}
+            error={data?.summaryFailed ? 'Alert summary unavailable' : undefined}
             emptyState={!loading && (!prevention || responseTotal === 0) ? `No SentinelOne alerts in ${windowLabel}` : undefined}
           />
         </div>

@@ -258,6 +258,7 @@ export default function SophosTab({ dateRange }: SophosTabProps) {
                 : undefined
             }
             loading={loading}
+            error={data?.summaryFailed ? 'Alert summary unavailable' : undefined}
             emptyState={!loading && (!prevention || responseTotal === 0) ? `No Sophos alerts in ${windowLabel}` : undefined}
           />
         </div>
