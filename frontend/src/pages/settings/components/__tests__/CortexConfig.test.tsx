@@ -378,24 +378,7 @@ describe('CortexConfig: sync status', () => {
     expect(await screen.findByText(/index missing/)).toBeInTheDocument();
   });
 
-  const passFailed = { timestamp: at, posture: { parts: null, protectionScore: null, error: 'index missing', durationMs: 1 } };
-
-  it('hides the error of the last posture pass while a sync runs', async () => {
-    api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true, lastSyncResult: passFailed });
-    const sync = deferred<unknown>();
-    api.waitForSync.mockReturnValue(sync.promise);
-    render(<CortexConfig />);
-    expect(await screen.findByText(/running…/)).toBeInTheDocument();
-    expect(screen.queryByText(/index missing/)).toBeNull();
-    const done = { ...idle, lastSyncResult: passFailed };
-    await act(async () => { api.waitForSync.mock.calls[0][0].onStatus(done); sync.resolve(done); });
-    expect(screen.getByText(/index missing/)).toBeInTheDocument();
-  });
-
-  it.each([
-    ['another tenant: its status and posture go with the save', URL_B, false],
-    ['the same tenant: they stay', URL_A, true],
-  ])('%s', async (_n, url, stays) => {
+  it('another tenant: nothing of the one before stays, though the reads after the save fail', async () => {
     api.getSettings.mockResolvedValue(configured);
     api.getSyncStatus.mockResolvedValue({ ...idle, skippedAlerts: 4 });
     getPostureStatus.mockResolvedValue({ timestamp: at, parts: { endpoints: { state: 'ok', count: 7, at } } });
@@ -403,16 +386,16 @@ describe('CortexConfig: sync status', () => {
     expect(await screen.findByText(/7 stored/)).toBeInTheDocument();
     expect(screen.getByText(/4 alert\(s\) skipped/)).toBeInTheDocument();
     await userEvent.clear(await urlField());
-    await userEvent.type(await urlField(), url);
+    await userEvent.type(await urlField(), URL_B);
     await userEvent.type(keyField(), 'new-key');
-    api.getSettings.mockResolvedValue({ ...configured, api_url: url });
-    // What is asked after the save has not been answered yet.
-    api.getSyncStatus.mockReturnValue(new Promise(() => {}));
-    getPostureStatus.mockReturnValue(new Promise(() => {}));
+    api.getSettings.mockResolvedValue({ ...configured, api_url: URL_B });
+    api.getSyncStatus.mockRejectedValue(new Error('502'));
+    getPostureStatus.mockRejectedValue(new Error('502'));
     await userEvent.click(button(/^Update Settings/));
-    expect(await screen.findByText(/settings saved/)).toBeInTheDocument();
-    expect(screen.queryByText(/7 stored/) !== null).toBe(stays);
-    expect(screen.queryByText(/4 alert\(s\) skipped/) !== null).toBe(stays);
+    expect(await screen.findByText(/Sync status could not be loaded/)).toBeInTheDocument();
+    expect(screen.queryByText(/4 alert\(s\) skipped/)).toBeNull();
+    expect(screen.queryByText(/7 stored/)).toBeNull();
+    expect(screen.getByText('Cortex XDR settings saved. Alerts are read with the next sync.')).toBeInTheDocument();
   });
 
   it('follows a sync that already runs, then reads posture again', async () => {

@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { apiClient } from '@/hooks/useAuthenticatedApi';
+import { cortexApi } from '../cortex';
+import { sentinelOneApi } from '../sentinelone';
+import { sophosApi } from '../sophos';
 import { waitForSync } from '../waitForSync';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -65,4 +69,13 @@ describe('waitForSync', () => {
     expect(await done).toEqual({ inProgress: true });
     expect(getStatus).toHaveBeenCalledTimes(3);
   });
+});
+
+it.each([['Cortex XDR', cortexApi], ['SentinelOne', sentinelOneApi], ['Sophos', sophosApi]])('%s goes on after a failed read', async (_n, api) => {
+  const get = vi.spyOn(apiClient, 'get').mockRejectedValueOnce(new Error('502')).mockResolvedValue({ data: { inProgress: false } });
+  const done = api.waitForSync({ intervalMs: 1000 });
+  done.catch(() => {});
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(await done).toEqual({ inProgress: false });
+  get.mockRestore();
 });

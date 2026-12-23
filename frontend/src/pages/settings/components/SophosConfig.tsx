@@ -78,7 +78,11 @@ export function SophosConfig({ onStatusChange }: SophosConfigProps) {
   const [syncStatus, setSyncStatus] = useState<SophosSyncStatus | null>(null);
   const [indexedAlerts, setIndexedAlerts] = useState<number | null>(null);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // StrictMode runs the cleanup once before the real mount.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const refreshRuntime = useCallback(async () => {
     const [status, total, settings] = await Promise.all([

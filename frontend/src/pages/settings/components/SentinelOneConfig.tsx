@@ -74,7 +74,11 @@ export function SentinelOneConfig({ onStatusChange }: SentinelOneConfigProps) {
   const [indexedAlerts, setIndexedAlerts] = useState<number | null>(null);
   const [history, setHistory] = useState<SentinelOneAuditRecord[]>([]);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // StrictMode runs the cleanup once before the real mount.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   const refreshRuntime = useCallback(async () => {
     const [status, latest, audit] = await Promise.all([
