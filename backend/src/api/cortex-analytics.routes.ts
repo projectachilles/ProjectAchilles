@@ -8,6 +8,7 @@ import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { CortexAnalyticsService } from '../services/cortex/analytics.service.js';
 import { CortexPostureService } from '../services/cortex/posture.service.js';
+import { unreadPartNotes } from '../services/cortex/posture-findings.js';
 import { resolveActiveAchillesCert } from '../services/sophos/posture.service.js';
 import { SettingsService as AnalyticsSettingsService } from '../services/analytics/settings.js';
 import { getSharedEsClient } from '../services/analytics/sharedClient.js';
@@ -158,17 +159,17 @@ router.get('/posture/protection-score', READ, asyncHandler(async (req, res) => {
   res.json(svc ? await svc.getProtectionScore(parseDays(req.query.days)) : { latest: null, trend: [] });
 }));
 
-/** GET /api/analytics/cortex/posture/profiles — prevention profiles */
+/** GET /api/analytics/cortex/posture/profiles — prevention profiles, and how their last read went */
 router.get('/posture/profiles', READ, asyncHandler(async (_req, res) => {
   const svc = postureService();
-  res.json({ items: svc ? await svc.getProfiles() : [] });
+  res.json(svc ? await svc.getProfiles() : { state: 'not_read', items: [] });
 }));
 
 /** GET /api/analytics/cortex/posture/exclusion-gaps — rules that blind Cortex XDR to Achilles, and the missed tests they cover */
 router.get('/posture/exclusion-gaps', READ, asyncHandler(async (req, res) => {
   const svc = postureService();
   if (!svc) {
-    res.json({ critical: [], gaps: [], notes: [] });
+    res.json({ critical: [], gaps: [], notes: unreadPartNotes(null) });
     return;
   }
   const indexPattern = new AnalyticsSettingsService().getSettings().indexPattern;

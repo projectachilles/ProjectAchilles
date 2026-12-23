@@ -90,6 +90,16 @@ const endpoint = (hostname: string | null, fields: Raw = {}) => ({
 const status = (state: string, fields: Raw = {}) => ({
   ...META, doc_type: 'posture_status', parts: { endpoints: { state, count: null, at: ago(0) } }, ...fields,
 });
+const PARTS = ['endpoints', 'profiles', 'prevention_rules', 'legacy_exceptions'];
+/** A status in which every part is `ok`, but for the ones given. */
+const allRead = (but: Record<string, Raw> = {}) => status('ok', {
+  parts: Object.fromEntries(PARTS.map((p) => [p, but[p] ?? { state: 'ok', count: 1, at: ago(0) }])),
+});
+const NOT_READ = [
+  expect.stringMatching(/^Prevention rules: not read yet/),
+  expect.stringMatching(/^Legacy exceptions: not read yet/),
+  expect.stringMatching(/^Endpoints: not read yet/),
+];
 const result = (hostname: string, uuid = TEST, at = ago(1)) => ({
   routing: { hostname, event_time: at }, f0rtika: { test_uuid: uuid },
 });
@@ -116,8 +126,8 @@ describe('status, health, score and profiles', () => {
     expect(await service().getStatus()).toEqual({ timestamp: null, parts: null });
     expect(await service().getEndpointHealth()).toEqual({ latest: null, trend: [] });
     expect(await service().getProtectionScore()).toEqual({ latest: null, trend: [] });
-    expect(await service().getProfiles()).toEqual([]);
-    expect(await report()).toEqual({ critical: [], gaps: [], notes: [] });
+    expect(await service().getProfiles()).toEqual({ state: 'not_read', items: [] });
+    expect(await report()).toEqual({ critical: [], gaps: [], notes: NOT_READ });
   });
 
   it('the status is the stored one, without the stored tenant', async () => {
@@ -154,9 +164,19 @@ describe('status, health, score and profiles', () => {
       ...META, doc_type: 'profile', profile_id, name, platform, is_default: false, usage_count: 1, modified_at: ago(3),
     });
     docs = [profile('1', 'windows', 'b'), profile('2', 'windows', 'a'), profile('3', 'linux', 'c')];
-    const items = await service().getProfiles();
+    const { items } = await service().getProfiles();
     expect(items.map((p) => p.profile_id)).toEqual(['3', '2', '1']);
     expect(items[0]).toEqual({ profile_id: '3', name: 'c', platform: 'linux', is_default: false, usage_count: 1, modified_at: ago(3) });
+  });
+
+  it.each([
+    ['ok', {}],
+    ['not_available', {}],
+    ['refused', { error: 'HTTP 403' }],
+    ['error', { error: 'HTTP 500' }],
+  ])('profiles say how their last read went: %s', async (state, reason) => {
+    docs = [allRead({ profiles: { state, count: null, at: ago(0), ...reason } })];
+    expect(await service().getProfiles()).toEqual({ state, ...reason, items: [] });
   });
 
   it('documents of another tenant are not read', async () => {
@@ -169,8 +189,8 @@ describe('status, health, score and profiles', () => {
     expect(await service().getStatus()).toEqual({ timestamp: null, parts: null });
     expect(await service().getEndpointHealth()).toEqual({ latest: null, trend: [] });
     expect(await service().getProtectionScore()).toEqual({ latest: null, trend: [] });
-    expect(await service().getProfiles()).toEqual([]);
-    expect(await report()).toEqual({ critical: [], gaps: [], notes: [] });
+    expect(await service().getProfiles()).toEqual({ state: 'not_read', items: [] });
+    expect(await report()).toEqual({ critical: [], gaps: [], notes: NOT_READ });
     // Nor its hosts, for a rule of ours.
     docs.push(rule({ path: ['C:\\F0\\*'] }));
     expect((await report()).gaps).toEqual([]);
@@ -185,11 +205,14 @@ describe('findings', () => {
     }]);
   });
 
-  it.each([['C:\\F0'], ['c:\\f0\\'], ['C:\\F0\\tasks\\*'], ['*\\F0\\*.exe'], ['*']])('so is one for %s', async (path) => {
+  it.each([
+    ['C:\\F0'], ['c:\\f0\\'], ['C:\\F0\\tasks\\*'], ['*\\F0\\*.exe'], ['*'], ['C:\\'], ['C:'], ['c:/'], ['C:\\*'],
+    ['%SystemDrive%\\'], ['%SystemDrive%\\F0\\*'],
+  ])('so is one for %s', async (path) => {
     expect((await critical(rule({ path: [path] }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
   });
 
-  it.each([['C:\\F0x\\*'], ['C:\\Program Files\\Example\\*'], ['D:\\F0\\*'], [`C:\\F0\\${TEST}.exe`]])('a rule for %s is not', async (path) => {
+  it.each([['C:\\F0x\\*'], ['C:\\Program Files\\Example\\*'], ['D:\\F0\\*'], ['D:\\'], ['/'], [`C:\\F0\\${TEST}.exe`]])('a rule for %s is not', async (path) => {
     expect(await critical(rule({ path: [path] }))).toEqual([]);
   });
 
@@ -198,10 +221,23 @@ describe('findings', () => {
     expect(found.value).toBe('C:\\F0\\*');
   });
 
-  it.each([['/tmp/F0/*', 'linux'], ['/tmp/F0', 'linux'], ['/opt/f0/*', 'linux'], ['/opt/f0/', 'macos'], ['/private/tmp/F0/*', 'macos']])(
+  it.each([['/tmp/F0/*', 'linux'], ['/tmp/F0', 'linux'], ['/opt/f0/*', 'linux'], ['/opt/f0/', 'macos'], ['/private/tmp/F0/*', 'macos'],
+    ['/', 'linux'], ['/', 'macos'], ['/', null], ['/*', 'linux'], ['/TMP/f0/*', 'macos'], ['/Opt/F0', 'macos']])(
     '%s on %s is critical', async (path, platform) => {
       expect((await critical(rule({ path: [path], platform }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
     });
+
+  it.each(['/tmp/f0/*', '/OPT/f0'])('on linux, %s is another folder', async (path) => {
+    expect(await critical(rule({ path: [path], platform: 'linux' }))).toEqual([]);
+  });
+
+  it('a platform we have no tests for gives no finding; one we don\'t recognize counts for every platform', async () => {
+    const fields = { path: ['*', 'achilles-agent'], signer: ['Example Signing'] };
+    for (const platform of ['android', 'ios']) {
+      expect(await critical(rule({ ...fields, platform }), exception({ mentions: ['folder'], platform })), platform).toEqual([]);
+    }
+    expect(await critical(rule({ path: ['/opt/f0/*'], platform: 'something_new' }), rule({ rule_id: 'r2', path: ['C:\\F0\\*'], platform: 'something_new' }))).toHaveLength(2);
+  });
 
   it('a rule counts for its own platform, or for every one when it names none', async () => {
     expect(await critical(rule({ path: ['/opt/f0/*'], platform: 'windows' }))).toEqual([]);
@@ -219,6 +255,32 @@ describe('findings', () => {
     const [found, ...rest] = await critical(rule({ path: ['C:\\Users\\someuser\\achilles-agent.exe'] }));
     expect(found).toMatchObject({ kind: 'agent_exclusion', narrowed_by: [], value: 'C:\\Users\\…\\achilles-agent.exe' });
     expect(rest).toEqual([]);
+  });
+
+  it.each([
+    ['*achilles-agent.exe', 'windows'], ['*achilles-agent*', 'windows'], ['C:\\F0\\achilles-*', 'windows'], ['C:\\F0\\achilles*.exe', 'windows'],
+    ['*achilles-agent*', 'linux'], ['/opt/f0/achilles-*', 'linux'], ['/opt/f0/achilles-*', 'macos'], ['achilles-agent.exe', null],
+  ])('%s on %s covers the agent', async (path, platform) => {
+    expect((await critical(rule({ path: [path], platform }))).map((c) => [c.kind, c.value])).toEqual([['agent_exclusion', path]]);
+  });
+
+  it('a rule for the folder is not reported for the agent in it as well', async () => {
+    expect((await critical(rule({ path: ['C:\\F0\\*', 'C:\\F0\\achilles-*'] }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
+  });
+
+  it.each([
+    ['C:\\Users\\*someuser*\\achilles-agent.exe', 'C:\\Users\\…\\achilles-agent.exe'],
+    ['C:\\Users\\a*someuser\\achilles-agent.exe', 'C:\\Users\\…\\achilles-agent.exe'],
+    ['C:/Users/someuser/achilles-agent.exe', 'C:/Users/…/achilles-agent.exe'],
+    ['C:\\Documents and Settings\\someuser\\achilles-agent.exe', 'C:\\Documents and Settings\\…\\achilles-agent.exe'],
+    ['*\\users\\someuser\\achilles-agent.exe', '*\\users\\…\\achilles-agent.exe'],
+    ['*Users\\someuser\\achilles-agent.exe', '*Users\\…\\achilles-agent.exe'],
+    ['/home/some?user/achilles-agent', '/home/…/achilles-agent'],
+    ['/Users/someuser/achilles-agent', '/Users/…/achilles-agent'],
+  ])('%s is shown without the user', async (path, shown) => {
+    const found = await critical(rule({ path: [path], platform: null }));
+    expect(found.map((c) => c.value)).toEqual([shown]);
+    expect(JSON.stringify(found)).not.toContain('someuser');
   });
 
   it('our certificate as signer is critical, by name or by SHA-256 thumbprint', async () => {
@@ -250,15 +312,29 @@ describe('findings', () => {
     expect((await critical(rule(fields))).map((c) => [c.kind, c.narrowed_by])).toEqual(expected);
   });
 
+  it.each(['linux', 'macos'])('our certificate in a rule for %s is no finding, and narrows its path', async (platform) => {
+    const certificates = [{ signer: ['Example Signing'] }, { thumbprint: ['ab'.repeat(32)] }];
+    expect(await critical(...certificates.map((c, i) => rule({ rule_id: `r${i}`, ...c, platform })))).toEqual([]);
+    const found = await critical(...certificates.map((c, i) => rule({ rule_id: `r${i}`, ...c, platform, path: ['/opt/f0/*'] })));
+    expect(found.map((c) => [c.kind, c.narrowed_by])).toEqual([['folder_exclusion', ['signer']], ['folder_exclusion', ['thumbprint']]]);
+    docs = [allRead(), rule({ thumbprint: ['ab'.repeat(20)], platform })];
+    expect((await report()).notes).toEqual([]);
+  });
+
+  it.each(['/', '/*', 'C:\\'])('our signer with the path %s is not narrowed by it', async (path) => {
+    const found = await critical(rule({ path: [path], signer: ['Example Signing'], platform: null }));
+    expect(found.map((c) => [c.kind, c.narrowed_by])).toEqual([['certificate_trust', []], ['folder_exclusion', []]]);
+  });
+
   it('a SHA-1 thumbprint gives a note, not a finding', async () => {
-    docs = [rule({ thumbprint: ['ab'.repeat(20)] })];
+    docs = [allRead(), rule({ thumbprint: ['ab'.repeat(20)] })];
     expect(await report()).toEqual({ critical: [], gaps: [], notes: ['cert_thumbprint_unchecked'] });
-    docs = [rule({ thumbprint: ['ab'.repeat(20)], status: 'disabled' })];
+    docs = [allRead(), rule({ thumbprint: ['ab'.repeat(20)], status: 'disabled' })];
     expect((await report()).notes).toEqual([]);
   });
 
   it('without an active certificate, signers are not checked, and a note says so', async () => {
-    docs = [rule({ signer: ['Example Signing'] }), rule({ rule_id: 'r2', path: ['C:\\F0\\*'] })];
+    docs = [allRead(), rule({ signer: ['Example Signing'] }), rule({ rule_id: 'r2', path: ['C:\\F0\\*'] })];
     const { critical: found, notes } = await report(null);
     expect(notes).toEqual(['cert_unavailable']);
     expect(found.map((c) => c.kind)).toEqual(['folder_exclusion']);
@@ -271,6 +347,25 @@ describe('findings', () => {
       expect(c).toMatchObject({ source: 'legacy_exception', name: 'Example exception', value: null, scope: 'global', narrowed_by: [] });
       expect(c.detail).toMatch(/mentions .* in its text/);
     }
+  });
+});
+
+describe('notes on what was not read', () => {
+  const PART_NAMES = [['prevention_rules', 'Prevention rules'], ['legacy_exceptions', 'Legacy exceptions'], ['endpoints', 'Endpoints']];
+  it.each(PART_NAMES)('%s: each state has words of its own', async (part, name) => {
+    const words = { not_available: 'not available', refused: 'refused', error: 'failed' };
+    for (const [state, word] of Object.entries(words)) {
+      docs = [allRead({ [part]: { state, count: null, at: ago(0) } })];
+      const { notes } = await report();
+      expect(notes).toHaveLength(1);
+      expect(notes[0].startsWith(`${name}: `)).toBe(true);
+      for (const w of [...Object.values(words), 'not read yet']) expect(notes[0].includes(w), `${state}: ${w}`).toBe(w === word);
+    }
+  });
+
+  it('nothing is noted when all three were read; profiles don\'t matter here', async () => {
+    docs = [allRead({ profiles: { state: 'refused', count: null, at: ago(0) } })];
+    expect((await report()).notes).toEqual([]);
   });
 });
 

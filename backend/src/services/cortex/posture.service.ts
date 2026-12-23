@@ -37,7 +37,7 @@ import type {
   CortexPostureStatus,
   CortexPreventionRuleDoc,
   CortexProfileDoc,
-  CortexProfileRow,
+  CortexProfileList,
   CortexProtectionScore,
 } from '../../types/cortex.js';
 
@@ -412,12 +412,15 @@ export class CortexPostureService {
     };
   }
 
-  async getProfiles(): Promise<CortexProfileRow[]> {
-    const docs = await allPostureDocs(this.es, this.tenant, 'profile');
-    return docs
+  /** With the state of the part: an empty list alone would not say that the tenant lacks it. */
+  async getProfiles(): Promise<CortexProfileList> {
+    const [status, docs] = await Promise.all([this.getStatus(), allPostureDocs(this.es, this.tenant, 'profile')]);
+    const part = status.parts?.profiles;
+    const items = docs
       .map(({ profile_id, name, platform: os, is_default, usage_count, modified_at }) => (
         { profile_id, name, platform: os, is_default, usage_count, modified_at }))
       .sort((a, b) => (a.platform ?? '').localeCompare(b.platform ?? '') || (a.name ?? '').localeCompare(b.name ?? ''));
+    return { state: part?.state ?? 'not_read', ...(part?.error ? { error: part.error } : {}), items };
   }
 
   /** Rules and exceptions that blind Cortex XDR to Achilles, and the missed tests a rule covers. */

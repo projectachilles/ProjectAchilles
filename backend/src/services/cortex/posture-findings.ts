@@ -6,10 +6,15 @@
 // any of its values. That, and that a path condition may be a folder, a file or
 // a pattern with * and ? (where * also crosses folders), is assumed from the
 // public documentation; not validated live.
+//
+// Not recognized, so a rule written that way is missed: device paths
+// (`\Device\HarddiskVolumeN\…`), doubled separators, quoted paths,
+// `%HOMEDRIVE%`, and signers with wildcards. The live check must show which
+// forms Cortex XDR uses.
 
 import type { Client } from '@elastic/elasticsearch';
 import type { QueryDslQueryContainer } from '@elastic/elasticsearch/lib/api/types.js';
-import { allPostureDocs, missingIndex, sourcesOf } from './posture-docs.js';
+import { allPostureDocs, missingIndex, newestPostureDocs, sourcesOf } from './posture-docs.js';
 import { attackSimulationExclusions } from '../analytics/attack-simulation-filter.js';
 import { windowRange, type TimeWindow } from '../analytics/integration-window.js';
 import { shortHostname } from '../edr/agent-kill-evidence.js';
@@ -20,12 +25,22 @@ import type {
   CortexExclusionFinding,
   CortexExclusionGapReport,
   CortexLegacyExceptionDoc,
+  CortexPosturePart,
+  CortexPosturePartStatus,
   CortexPreventionRuleDoc,
 } from '../../types/cortex.js';
 
 const MAX_RESULTS = 2000;
 const OSES: TestOs[] = ['windows', 'linux', 'macos'];
 const SHA256_HEX_LENGTH = 64;
+/** Platforms Cortex XDR protects and Achilles has no tests for. */
+const UNTESTED_PLATFORMS = new Set(['android', 'ios', 'chromeos', 'chrome_os']);
+/** Where the agent is installed (DefaultBinaryPath in agent/internal/config/config.go). */
+const AGENT_PATHS: Record<TestOs, string> = {
+  windows: 'c:\\f0\\achilles-agent.exe',
+  linux: '/opt/f0/achilles-agent',
+  macos: '/opt/f0/achilles-agent',
+};
 
 /** Where a test's files lie. achillesTestPaths() does not know /tmp/F0, on macOS really /private/tmp/F0. */
 function testPaths(os: TestOs, name: string): string[] {
@@ -37,10 +52,14 @@ function testPaths(os: TestOs, name: string): string[] {
 
 /** The value may be a file, a folder or a pattern, and nothing says which: it is tried as each. */
 function pathCovers(value: string, filePath: string, os: TestOs): boolean {
-  return ['file', 'subfolders'].some((kind) => pathExclusionCovers({ value, path_exclusion_type: kind }, filePath, os));
+  // The shared helper strips trailing separators, which leaves nothing of the root folder.
+  if (os !== 'windows' && /^\/+$/.test(value.trim())) return true;
+  // The default file system of macOS ignores case.
+  const [rule, file] = os === 'macos' ? [value.toLowerCase(), filePath.toLowerCase()] : [value, filePath];
+  return ['file', 'subfolders'].some((kind) => pathExclusionCovers({ value: rule, path_exclusion_type: kind }, file, os));
 }
 
-/** A rule with no platform, or one we don't know, counts for every platform. */
+/** A rule with no platform, or one we don't recognize, counts for every platform. */
 function appliesTo(rule: CortexPreventionRuleDoc, os: TestOs): boolean {
   const platform = normalizeOs(rule.platform ?? undefined);
   return platform === undefined || platform === os;
@@ -52,13 +71,19 @@ const coversTestFolder = (rule: CortexPreventionRuleDoc, value: string): boolean
 const namesAgent = (value: string): boolean =>
   value.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase().startsWith('achilles-agent') ?? false;
 
-/** A path without the user whose home folder it is in. */
-const withoutUser = (value: string): string => value.replace(/([\\/](?:users|home)[\\/])[^\\/*]+/gi, '$1…');
+const coversAgent = (rule: CortexPreventionRuleDoc, value: string): boolean =>
+  OSES.some((os) => appliesTo(rule, os) && pathCovers(value, AGENT_PATHS[os], os));
+
+/** A path without the user whose home folder it is in: the whole folder name, which may hold wildcards. */
+const withoutUser = (value: string): string =>
+  value.replace(/((?:^|[\\/*?])(?:users|home|documents and settings)[*?]*[\\/]+)[^\\/]+/gi, '$1…');
 
 /** What of the active certificate a rule names. */
 interface CertificateMatch { signer: boolean; thumbprint: string | null }
 
-function certificateMatch(rule: CortexPreventionRuleDoc, cert: ActiveAchillesCert | null): CertificateMatch {
+/** Only the Windows builds of the tests carry the certificate, so a rule for another platform can't match it. */
+function certificateMatch(rule: CortexPreventionRuleDoc, activeCert: ActiveAchillesCert | null): CertificateMatch {
+  const cert = appliesTo(rule, 'windows') ? activeCert : null;
   return {
     signer: cert !== null && (rule.signer ?? []).some((value) => certificateAllowMatches({ value }, cert)),
     thumbprint: (cert && rule.thumbprint?.find((sha256) => certificateAllowMatches({ sha256 }, cert))) ?? null,
@@ -67,18 +92,19 @@ function certificateMatch(rule: CortexPreventionRuleDoc, cert: ActiveAchillesCer
 
 /** A thumbprint can only be compared as SHA-256, and only when the certificate's own is known. */
 function thumbprintUnchecked(rule: CortexPreventionRuleDoc, cert: ActiveAchillesCert): boolean {
-  return (rule.thumbprint ?? []).some((t) => !cert.sha256 || t.replace(/[:\s]/g, '').length !== SHA256_HEX_LENGTH);
+  return appliesTo(rule, 'windows') && (rule.thumbprint ?? []).some((t) => !cert.sha256 || t.replace(/[:\s]/g, '').length !== SHA256_HEX_LENGTH);
 }
 
 const EFFECTS: Record<CortexExclusionFinding['kind'], { covers: string; effect: string }> = {
   certificate_trust: { covers: 'trusts the Achilles signing certificate', effect: 'the Achilles tests signed with it' },
   folder_exclusion: { covers: 'covers the Achilles working folder', effect: 'the Achilles tests that run there' },
-  agent_exclusion: { covers: 'names the Achilles agent', effect: 'what the agent does' },
+  agent_exclusion: { covers: 'covers the Achilles agent', effect: 'what the agent does' },
 };
 
 function ruleFindings(rule: CortexPreventionRuleDoc, cert: CertificateMatch, certName: string | null): CortexExclusionFinding[] {
   const folders = (rule.path ?? []).filter((value) => coversTestFolder(rule, value));
-  const agents = (rule.path ?? []).filter(namesAgent);
+  // A folder rule covers the agent in it too: that is one finding, not two.
+  const agents = (rule.path ?? []).filter((value) => namesAgent(value) || (folders.length === 0 && coversAgent(rule, value)));
 
   const finding = (kind: CortexExclusionFinding['kind'], value: string | null): CortexExclusionFinding => {
     const narrowed = new Set<string>();
@@ -124,11 +150,34 @@ function exceptionFindings(x: CortexLegacyExceptionDoc): CortexExclusionFinding[
   }));
 }
 
+const PART_LABELS = { prevention_rules: 'Prevention rules', legacy_exceptions: 'Legacy exceptions', endpoints: 'Endpoints' } as const;
+const PART_USES: Record<keyof typeof PART_LABELS, string> = {
+  prevention_rules: 'rules that keep Cortex XDR from preventing Achilles tests',
+  legacy_exceptions: 'exceptions that mention Achilles',
+  endpoints: 'missed tests that a rule covers',
+};
+
+/** One sentence for each part the findings rest on that was not read well, so that an empty list is not taken for "nothing found". */
+export function unreadPartNotes(parts: Partial<Record<CortexPosturePart, CortexPosturePartStatus>> | null): string[] {
+  return (Object.keys(PART_LABELS) as Array<keyof typeof PART_LABELS>).flatMap((part) => {
+    const uses = PART_USES[part];
+    const last = `What is shown rests on the last good read, if there was one, and may lack ${uses}.`;
+    const text = {
+      ok: null,
+      not_available: `not available in this Cortex XDR tenant, so ${uses} can't be shown.`,
+      refused: `Cortex XDR refused the last read. ${last}`,
+      error: `the last read failed. ${last}`,
+      not_read: `not read yet, so ${uses} can't be shown.`,
+    }[parts?.[part]?.state ?? 'not_read'];
+    return text === null ? [] : [`${PART_LABELS[part]}: ${text}`];
+  });
+}
+
 /** The path of a test on a host that a rule covers with nothing left to doubt, or null. */
 function coveredPath(rule: CortexPreventionRuleDoc, cert: CertificateMatch, os: TestOs, paths: string[]): string | null {
   if (!appliesTo(rule, os) || rule.hash || rule.has_command || rule.unreadable_conditions.length > 0) return null;
   if (rule.signer || rule.thumbprint) {
-    // Only the Windows builds of the tests carry the certificate.
+    // On the hosts of other platforms the tests are not signed with it, whatever the rule's platform.
     if (os !== 'windows' || (rule.signer && !cert.signer) || (rule.thumbprint && cert.thumbprint === null)) return null;
     if (!rule.path) return paths[0];
   }
@@ -158,7 +207,9 @@ export async function cortexExclusionGaps(
   window: TimeWindow | null,
   activeCert: ActiveAchillesCert | null,
 ): Promise<CortexExclusionGapReport> {
-  const isActive = (d: { status: string | null }) => d.status !== 'disabled';
+  const isActive = (d: { status: string | null; platform: string | null }) => (
+    d.status !== 'disabled' && !UNTESTED_PLATFORMS.has(d.platform ?? ''));
+  const [status] = await newestPostureDocs(es, tenant, 'posture_status', 1);
   const rules = (await allPostureDocs(es, tenant, 'prevention_rule')).filter(isActive)
     .map((rule) => ({ rule, cert: certificateMatch(rule, activeCert) }));
   const exceptions = (await allPostureDocs(es, tenant, 'legacy_exception')).filter(isActive);
@@ -169,7 +220,7 @@ export async function cortexExclusionGaps(
       ...exceptions.flatMap(exceptionFindings),
     ],
     gaps: [],
-    notes: [],
+    notes: unreadPartNotes(status?.parts ?? null),
   };
   if (!activeCert) report.notes.push('cert_unavailable');
   else if (rules.some(({ rule, cert }) => cert.thumbprint === null && thumbprintUnchecked(rule, activeCert))) {

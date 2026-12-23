@@ -245,7 +245,12 @@ export interface CortexPostureStatus {
   parts: Record<CortexPosturePart, CortexPosturePartStatus> | null;
 }
 
-export type CortexProfileRow = Omit<CortexProfileDoc, 'doc_type'>;
+export interface CortexProfileList {
+  /** How the last read went; `not_read` before the first pass. */
+  state: CortexPosturePartStatus['state'] | 'not_read';
+  error?: string;
+  items: Array<Omit<CortexProfileDoc, 'doc_type'>>;
+}
 
 /** A rule or exception that blinds Cortex XDR to Achilles. */
 export interface CortexExclusionFinding {
@@ -265,7 +270,10 @@ export interface CortexExclusionGapReport {
   critical: CortexExclusionFinding[];
   /** The newest missed run per test and host that a rule covers without `narrowed_by`. */
   gaps: Array<{ testUuid: string; hostname: string; path: string; rule: string; lastRunAt: string }>;
-  /** `cert_unavailable`, `cert_thumbprint_unchecked` */
+  /**
+   * A sentence for each part the report rests on that was not read well, then
+   * the codes `cert_unavailable` and `cert_thumbprint_unchecked`.
+   */
   notes: string[];
 }
 

@@ -176,17 +176,21 @@ describe('Cortex XDR analytics routes', () => {
     );
   });
 
-  it('profiles are listed as items', async () => {
-    mocks.getProfiles.mockResolvedValue([{ profile_id: '1' }]);
-    expect((await send('get', '/posture/profiles')).body).toEqual({ items: [{ profile_id: '1' }] });
+  it('profiles come with the state of their part', async () => {
+    const body = { state: 'refused', error: 'HTTP 403', items: [{ profile_id: '1' }] };
+    mocks.getProfiles.mockResolvedValue(body);
+    expect((await send('get', '/posture/profiles')).body).toEqual(body);
   });
 
   it.each([
     ['/posture/status', { timestamp: null, parts: null }],
     ['/posture/endpoint-health', { latest: null, trend: [] }],
     ['/posture/protection-score', { latest: null, trend: [] }],
-    ['/posture/profiles', { items: [] }],
-    ['/posture/exclusion-gaps', { critical: [], gaps: [], notes: [] }],
+    ['/posture/profiles', { state: 'not_read', items: [] }],
+    ['/posture/exclusion-gaps', {
+      critical: [], gaps: [],
+      notes: ['Prevention rules', 'Legacy exceptions', 'Endpoints'].map((part) => expect.stringContaining(`${part}: not read yet`)),
+    }],
   ])('%s answers its empty shape without Elasticsearch', async (path, empty) => {
     esConfigured = false;
     const res = await send('get', path);
