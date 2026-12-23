@@ -363,6 +363,21 @@ describe('CortexAutoResolveService: the write', () => {
     expect(await pass('enabled')).toMatchObject({ candidates: 2, patched: 2 });
   });
 
+  it('a 400 clears the mark, stops the pass and shelves nothing', async () => {
+    const docs = [addAlert(1), addAlert(2)];
+    onWrite = () => json({ reply: { err_msg: 'bad request' } }, 400);
+    expect(await pass('enabled')).toMatchObject({ patched: 0, leftForNextPass: 2, errors: [expect.stringMatching(/^1: .*HTTP 400/)] });
+    expect(writes).toHaveLength(1);
+    expect(f0(docs[0]).auto_resolve_attempted_at).toBeNull();
+    for (const docId of docs) {
+      expect(store.get(docId)!.status).toBe('new');
+      expect(f0(docId)).not.toHaveProperty('auto_resolved');
+      expect(f0(docId)).not.toHaveProperty('auto_resolve_error');
+    }
+    onWrite = () => null;
+    expect(await pass('enabled')).toMatchObject({ candidates: 2, patched: 2, errors: [] });
+  });
+
   it('an id not in the reply is not_applied, not resolved', async () => {
     const [first, second] = [addAlert(1), addAlert(2)];
     onWrite = (id) => (id === '1' ? json({ reply: [] }) : null);
@@ -495,7 +510,7 @@ describe('CortexAutoResolveService: never twice', () => {
     ['a network error', () => { throw new TypeError('fetch failed'); }],
     ['a body that breaks off', () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')); } }))],
     ['a 503', () => json({}, 503)],
-    ['a 400', () => json({}, 400)],
+    ['a redirect', () => new Response(null, { status: 302 })],
     ['a reply of another shape', () => json({ reply: true })],
   ])('an unclear outcome stops the pass: %s', async (_name, answer) => {
     const docs = [addAlert(1), addAlert(2)];

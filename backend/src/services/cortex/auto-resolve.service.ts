@@ -44,8 +44,8 @@ const OPEN_STATUS = 'new';
 /** What our own write leaves in Cortex (cortexResolution()). */
 const OUR_RESOLUTION = 'resolved_security_testing';
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-/** Refused by Cortex before anything was applied: the key or its role, no such API, too many requests. */
-const NOT_APPLIED_STATUSES = [401, 403, 404, 429];
+/** Refused by Cortex before anything was applied: a bad request, the key or its role, no such API, too many requests. */
+const NOT_APPLIED_STATUSES = [400, 401, 403, 404, 429];
 
 type ActiveMode = 'enabled' | 'dry_run';
 
