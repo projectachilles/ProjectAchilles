@@ -61,8 +61,11 @@ These stay open for a person, without a receipt or an error:
 - An alert that is matched only by a folder, or by the first word of the test
   bundle's name. That word can also be the name of a real product, so the alert
   may be a real one.
-- An alert that arrives after its test result already has its evidence. Achilles
-  no longer looks for alerts of such a result, so the alert isn't matched to it.
+- Some alerts that arrive late. Once a stage has its own Cortex alert, Achilles
+  looks for more alerts of that result only while the stage isn't Prevented, and
+  for 72 hours after the test. An alert that arrives later isn't matched, so it
+  stays open. Don't count on this: a late alert that is still matched can be
+  resolved.
 - An alert that an analyst already took.
 - An alert older than 30 days.
 
@@ -116,8 +119,9 @@ controlled first run, follow step 10 of the
 ## Receipts
 
 The section shows how many alerts were resolved, and how many a dry run would
-have resolved, over 24 hours, 7 days and 30 days. Below are the errors of the
-last pass, if there were any, and the latest 20 receipts.
+have resolved, over 24 hours, 7 days and 30 days. If the
+last pass had errors, their number and the first one follow; the rest are in the
+backend log. Below are the latest 20 receipts.
 
 Receipts are stored on the alert in `achilles-cortex`:
 

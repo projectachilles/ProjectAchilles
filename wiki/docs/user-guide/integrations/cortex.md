@@ -174,7 +174,7 @@ never reads or stores command lines, which can hold secrets.
 
 | Cortex alert | Achilles verdict |
 |--------------|------------------|
-| Raised by the **endpoint agent** (`XDR Agent`), action `BLOCKED` or `PROMPT_BLOCK`, naming one stage of one test | **Prevented** |
+| Raised by the **endpoint agent** (`XDR Agent`), action `BLOCKED` or `PROMPT_BLOCK`, naming one test and at most one of its stages | **Prevented** |
 | Raised by the endpoint agent, with any other action, unknown ones included | **Detected** |
 | Raised by any other source: firewall, analytics, correlation rule, third party | **Detected** at most, whatever its action says |
 | A block that names several stages of one test | **Detected** for each: the block can't be given to one of them |

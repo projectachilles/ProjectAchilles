@@ -58,7 +58,7 @@ Alert docs also carry `portal_url` — the exact per-alert console deep link
 drawers and execution detail panels.
 
 For Cortex XDR the only prevention is `blocked`, and only from an alert of the
-Cortex endpoint agent that names one stage of one test. See
+Cortex endpoint agent that names one test and at most one of its stages. See
 [How Cortex evidence becomes a verdict](../integrations/cortex#how-cortex-evidence-becomes-a-verdict).
 
 **Alerts that name several tests.** An alert can name the binaries of two or
@@ -371,7 +371,7 @@ per stage, not per technique.
 
 ## 6. Agent terminated by the EDR
 
-An EDR can kill the agent process itself in the middle of a test. The agent then never reports a result, and the server's watchdog fails the task as `Agent went offline during execution` or `Task exceeded execution timeout` (exit `-1`, no Elasticsearch document). When an EDR alert proves the kill, ProjectAchilles turns that failure into a **Protected** result. It does this after every Microsoft Defender, CrowdStrike, SentinelOne and Sophos poll, and only against EDRs that are configured. A Cortex XDR alert is not accepted as proof yet, because none for a killed agent has been seen: such a run stays an error.
+An EDR can kill the agent process itself in the middle of a test. The agent then never reports a result, and the server's watchdog fails the task as `Agent went offline during execution` or `Task exceeded execution timeout` (exit `-1`, no Elasticsearch document). When an EDR alert proves the kill, ProjectAchilles turns that failure into a **Protected** result. It does this after every EDR poll, and only against EDRs that are configured. A Cortex XDR alert is not accepted as proof yet, because none for a killed agent has been seen: such a run stays an error.
 
 A watchdog failure becomes a result only when **all** of these hold:
 
@@ -408,8 +408,7 @@ it starts, Windows refuses to create the process. The agent reports exit `260`
 (`BlockedPreExecution`): it cannot tell that apart from Defender ASR rule
 `01443614`, which refuses fresh, low-prevalence binaries and which the platform
 deliberately does not count as protection. The EDR's own alert can tell them
-apart. After every Microsoft Defender, CrowdStrike, SentinelOne and Sophos poll,
-ProjectAchilles looks for that alert and, when it proves the block, rewrites the
+apart. After every EDR poll, ProjectAchilles looks for that alert and, when it proves the block, rewrites the
 `260` result in place as a **Protected** result credited to that EDR.
 
 A `260` result becomes Protected only when **all** of these hold:

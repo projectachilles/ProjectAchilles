@@ -84,7 +84,7 @@ The body has:
 - Who or what triggered the run: the user's name and email for Run Now or a manual retry, or the schedule name. The name is looked up when the email is sent. If the lookup fails, the email shows the user ID instead.
 - A table of tests: each test's name with its UUID underneath, its number of **stages**, and its MITRE ATT&CK techniques and tactics. A single-binary test counts as 1 stage. A cyber-hygiene bundle shows its number of **controls**, taken from its most recent completed run on your deployment. Before a bundle has run once, it shows `bundle`. A test no longer in the library shows `—`.
 - A table of hosts: hostname, operating system, and whether each is online. Offline hosts run only if they reconnect before the window ends. Past 50 hosts, the first 50 are listed and the full list is attached as a CSV file.
-- An EDR section for the integrations you have configured (Microsoft Defender, CrowdStrike Falcon, SentinelOne, Sophos Intercept X, Palo Alto Networks Cortex XDR). It says which alerts to expect and whether auto-resolve is on, in dry-run, or off. With none configured, it lists techniques and hosts in vendor-neutral wording.
+- An EDR section for the integrations you have configured (Microsoft Defender, CrowdStrike Falcon, SentinelOne, Sophos Intercept X, Palo Alto Cortex XDR). It says which alerts to expect and whether auto-resolve is on, in dry-run, or off. With none configured, it lists techniques and hosts in vendor-neutral wording.
 - A link to the Tasks page.
 
 A calendar file (`.ics`) is attached so the window shows up in the engineers' calendars.

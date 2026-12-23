@@ -46,7 +46,7 @@ whatever the range.
 ## Protection score \{#protection-score}
 
 **The score is calculated by Achilles, not by Palo Alto Networks.** It is the
-share of endpoints that pass every one of these checks:
+share of scored endpoints that pass every one of these checks that they report:
 
 | Check | Passes when |
 |-------|-------------|
@@ -140,7 +140,8 @@ Achilles doesn't recognize every way to write a path or a signer in Cortex, and
 it doesn't read the file allow list.
 
 A note names active prevention rules with conditions that Achilles can't read, and
-legacy exceptions whose text it can't read. While such a note is shown, the card
+legacy exceptions whose text it can't read. A rule whose readable path covers neither
+the test folders nor the agent isn't named. While such a note is shown, the card
 doesn't say that nothing was found. Check those rules and exceptions in Cortex XDR.
 :::
 

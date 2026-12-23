@@ -9,7 +9,7 @@ This adds a native **Palo Alto Cortex XDR** integration to ProjectAchilles, comp
 The integration runs on the Docker-style backends (`backend/`). Vercel deployments (`backend-serverless/`) don't include it, and `GET /api/capabilities` reports `cortex: false` there, which hides it in the UI.
 
 - **Data sources:** alerts (Alerts API v2, v1 as fallback), endpoints, prevention profiles, disabled prevention rules and legacy exceptions.
-- **Verdicts:** Prevented only when the Cortex endpoint agent (`XDR Agent`) reports `BLOCKED` or `PROMPT_BLOCK` in an alert that names one stage of one test. Every other matched alert is Detected at most. A killed agent and a launch block are not credited to Cortex yet.
+- **Verdicts:** Prevented only when the Cortex endpoint agent (`XDR Agent`) reports `BLOCKED` or `PROMPT_BLOCK` in an alert that names one test and at most one of its stages. Every other matched alert is Detected at most. A killed agent and a launch block are not credited to Cortex yet.
 - **Posture, every 6 hours:** endpoint health, a protection score (computed by Achilles, not a Palo Alto score), prevention profiles, and the rules and exceptions that would exempt the tests.
 - **One tenant per install.**
 - **Permission modes:**
@@ -39,7 +39,7 @@ Saving or testing the integration needs `integrations:write`, which the **admin*
 ## Security notes
 
 - **Least privilege:** use a Viewer key unless you use auto-resolve; give the admin role only to users who manage integrations.
-- **Never exempt the tests in Cortex.** Don't trust the Achilles signing certificate, exempt `C:\F0`, `/tmp/F0` or `/opt/f0`, or exempt what the agent starts. The agent and all tests share one certificate, so such a rule blinds Cortex to every test. If Cortex blocks the agent itself, allow that one file by its SHA-256. The Cortex XDR tab flags the rules it recognizes and names those it can't read: check these in Cortex XDR. See the endpoint guide.
+- **Never exempt the tests in Cortex.** Don't trust the Achilles signing certificate, exempt `C:\F0`, `/tmp/F0` or `/opt/f0`, or exempt what the agent starts. The agent and all tests share one certificate, so such a rule blinds Cortex to every test. If Cortex blocks the agent itself, allow that one file by its SHA-256. The Cortex XDR tab flags the rules it recognizes and names those that may cover the tests and that it can't read: check these in Cortex XDR. See the endpoint guide.
 - **Command lines are never read or stored**, because they can hold secrets.
 - **Response mode lets ProjectAchilles write to your Cortex XDR tenant.** Keep it read-only unless you use auto-resolve.
 

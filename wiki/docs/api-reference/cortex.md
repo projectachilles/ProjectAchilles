@@ -138,7 +138,7 @@ Fields of `/posture/exclusion-gaps`:
 |-------|---------|
 | `critical[]` | `kind` (`certificate_trust`, `folder_exclusion`, `agent_exclusion`), `source` (`prevention_rule`, `legacy_exception`), `name`, `value`, `scope`, `narrowed_by`, `detail`. A `narrowed_by` that isn't empty names further conditions, so the rule covers less than `kind` says. A legacy exception is only a mention, with `value: null`. |
 | `gaps[]` | Unprotected runs that a rule without further conditions covers: `testUuid`, `hostname`, `path`, `rule`, `lastRunAt` |
-| `notes[]` | What the report could not check. Sentences: one per part that wasn't read well, one that names active prevention rules with conditions Achilles can't read, and one that names legacy exceptions whose text it can't read. Then the codes `cert_unavailable` (Achilles has no active signing certificate to compare) and `cert_thumbprint_unchecked` (a rule names a certificate by a thumbprint that Achilles can't compare). With any of the sentences, an empty `critical` doesn't mean that nothing covers Achilles: check in Cortex XDR. |
+| `notes[]` | What the report could not check. Sentences: one per part that wasn't read well, one that names active prevention rules with conditions Achilles can't read (not those whose readable path covers neither the test folders nor the agent), and one that names legacy exceptions whose text it can't read. Then the codes `cert_unavailable` (Achilles has no active signing certificate to compare) and `cert_thumbprint_unchecked` (a rule names a certificate by a thumbprint that Achilles can't compare). With any of the sentences, an empty `critical` doesn't mean that nothing covers Achilles: check in Cortex XDR. |
 
 ## Integration Endpoints
 
@@ -258,9 +258,9 @@ GET /api/integrations/cortex/auto-resolve/receipts?limit=<n>&offset=<n>
   permission_mode, counts, dry_run_counts, lastAutoResolve } }`. `counts` are
   resolved alerts and `dry_run_counts` those a dry run would have resolved, both
   without errors, per `last24h` / `last7d` / `last30d`. `lastAutoResolve` is the
-  last pass (`mode`, `candidates`, `patched`, `wouldPatch`, `skipped`, `errors`,
-  `leftForNextPass?`, `durationMs`), or `null` before the first pass since the
-  backend started.
+  pass of the last sync (`mode`, `candidates`, `patched`, `wouldPatch`, `skipped`, `errors`,
+  `leftForNextPass?`, `durationMs`), or `null` when there was no
+  sync since the backend started or the last one didn't reach auto-resolve.
 - **`/auto-resolve/mode`** (`integrations:write`): body `{ "mode": "disabled" |
   "dry_run" | "enabled" }`; returns `{ success, data: { mode } }`. The mode holds
   for the configured tenant only. `400` when not configured, or for `enabled`

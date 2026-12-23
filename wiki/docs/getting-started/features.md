@@ -131,7 +131,7 @@ Deploy a lightweight Go agent to endpoints for remote test execution with full l
 - **Remote Uninstall** — Two-phase agent removal (stop service + cleanup) initiated from admin UI
 - **Agent Diagnostics** — Enhanced `--status` flag showing service state, connection health, and config validation
 - **Stale Task Detection** — Tasks auto-fail when agent goes offline during execution
-- **EDR-Aware Results** — When a connected EDR killed the agent mid-test or blocked the test before it started, and its alert proves it, the run counts as Protected instead of an error (not on Vercel)
+- **EDR-Aware Results** — When a connected EDR killed the agent mid-test or blocked the test before it started, and its alert proves it, the run counts as Protected instead of an error (not yet with Cortex XDR alerts; not on Vercel)
 - **Disconnect Reason Reporting** — Agents report why they went offline (service restart, machine reboot, network recovery, update restart) on reconnection
 - **Automatic Task Retry** — Tasks that fail due to agent offline are automatically retried (up to 2x) when the agent reconnects
 - **Agent Health Score** — Per-agent reliability score (0–100) based on heartbeat consistency, task success rate, and connection stability
