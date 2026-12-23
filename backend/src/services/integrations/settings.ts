@@ -89,7 +89,7 @@ const DEPLOYMENT_WIDE_CORTEX = 'Cortex XDR is configured for the whole deploymen
 export const CORTEX_KEY_FOR_NEW_TENANT = 'Enter the API key for the new API URL or key ID (the saved key is only used with the saved URL and key ID)';
 
 /** What the Cortex sync learned from the tenant; dropped when the tenant changes. */
-const CORTEX_CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at'] as const;
+const CORTEX_CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at', 'last_posture_sync'] as const;
 const CORTEX_SYNC_STATE_KEYS = [...CORTEX_CHECKPOINT_KEYS, 'auto_resolve_mode', 'auto_resolve_api_url'] as const;
 
 /** The named keys of a Cortex sync state that have a value. */

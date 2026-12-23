@@ -29,6 +29,7 @@ const SYNC = {
   synced_api_url: URL_A,
   duplicate_alerts: 4,
   duplicate_alerts_at: '2026-01-01T00:00:00.000Z',
+  last_posture_sync: '2026-01-04T00:00:00.000Z',
 } as const;
 const ENV_VARS = ['CORTEX_API_URL', 'CORTEX_API_KEY_ID', 'CORTEX_API_KEY', 'CORTEX_API_KEY_TYPE', 'CORTEX_PERMISSION_MODE', 'CORTEX_LABEL'];
 

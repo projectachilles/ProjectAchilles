@@ -15,7 +15,9 @@ vi.mock('../defaults.js', async (importActual) => {
   return { ...actual, get CORTEX_RULE_REVISION() { return revision.value ?? actual.CORTEX_RULE_REVISION; } };
 });
 
-const { CORTEX_INDEX, CORTEX_INDEX_MAPPING, ensureCortexIndex } = await import('../index-management.js');
+const {
+  CORTEX_INDEX, CORTEX_INDEX_MAPPING, CORTEX_POSTURE_INDEX, CORTEX_POSTURE_MAPPING, ensureCortexIndex, ensureCortexPostureIndex,
+} = await import('../index-management.js');
 const { SENTINELONE_INDEX_MAPPING } = await import('../../sentinelone/index-management.js');
 const { transformCortexAlert } = await import('../normalize.js');
 const { CortexEnrichmentService } = await import('../enrichment.service.js');
@@ -70,6 +72,19 @@ describe('ensureCortexIndex', () => {
   it('throws when Elasticsearch is not configured', async () => {
     mockGetSettings.mockReturnValue({ configured: false });
     await expect(ensureCortexIndex()).rejects.toThrow('not configured');
+  });
+});
+
+describe('ensureCortexPostureIndex', () => {
+  it('creates a missing index, and updates the mapping of an existing one', async () => {
+    indices.exists.mockResolvedValueOnce(false);
+    await ensureCortexPostureIndex();
+    expect(indices.create).toHaveBeenCalledWith(expect.objectContaining({ index: 'achilles-cortex-posture', mappings: CORTEX_POSTURE_MAPPING.mappings }));
+    indices.exists.mockResolvedValueOnce(true);
+    indices.putMapping.mockResolvedValue({ acknowledged: true });
+    await ensureCortexPostureIndex();
+    expect(indices.create).toHaveBeenCalledTimes(1);
+    expect(indices.putMapping).toHaveBeenCalledWith({ index: CORTEX_POSTURE_INDEX, properties: CORTEX_POSTURE_MAPPING.mappings.properties });
   });
 });
 

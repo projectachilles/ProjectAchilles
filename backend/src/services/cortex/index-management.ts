@@ -1,11 +1,12 @@
-// Elasticsearch index management for Cortex XDR alerts ("achilles-cortex").
-// Alert fields mirror the other EDR indexes so analytics, correlation and
-// reporting code can treat it the same way.
+// Elasticsearch index management for Cortex XDR: alerts ("achilles-cortex") and
+// posture ("achilles-cortex-posture"). Alert fields mirror the other EDR indexes
+// so analytics, correlation and reporting code can treat it the same way.
 
 import { SettingsService } from '../analytics/settings.js';
 import { createEsClient } from '../analytics/client.js';
 import { createAchillesIndex } from '../shared/esIndexCreate.js';
 import type { CortexAlertDoc } from './normalize.js';
+import type { CortexEndpointHealthCounts, CortexPostureDoc, CortexPostureDocMeta, CortexProtectionScore } from '../../types/cortex.js';
 
 export const CORTEX_INDEX = 'achilles-cortex';
 
@@ -74,26 +75,119 @@ export const CORTEX_INDEX_MAPPING = {
 };
 
 /**
- * Ensure the Cortex index exists. Existence is checked first so an ES API key
- * without `create_index` (least privilege) still works once the index has
- * been created by an admin.
+ * Ensure an index exists. Existence is checked first so an ES API key without
+ * `create_index` (least privilege) still works once the index has been created
+ * by an admin.
  */
-export async function ensureCortexIndex(): Promise<void> {
+async function ensureIndex(index: string, mapping: typeof CORTEX_INDEX_MAPPING | typeof CORTEX_POSTURE_MAPPING): Promise<void> {
   const settings = new SettingsService().getSettings();
   if (!settings.configured) throw new Error('Elasticsearch is not configured');
   const client = createEsClient(settings);
-  const exists = await client.indices.exists({ index: CORTEX_INDEX });
+  const exists = await client.indices.exists({ index });
   if (exists) {
     // Propagate additive mapping changes; non-fatal.
-    await client.indices.putMapping({ index: CORTEX_INDEX, properties: CORTEX_INDEX_MAPPING.mappings.properties })
-      .catch((err: unknown) => console.warn(`[Cortex] putMapping failed: ${err instanceof Error ? err.message : String(err)}`));
+    await client.indices.putMapping({ index, properties: mapping.mappings.properties })
+      .catch((err: unknown) => console.warn(`[Cortex] putMapping failed for ${index}: ${err instanceof Error ? err.message : String(err)}`));
     return;
   }
   try {
-    await createAchillesIndex(client, CORTEX_INDEX, CORTEX_INDEX_MAPPING);
+    await createAchillesIndex(client, index, mapping);
   } catch (err: unknown) {
     // 400 resource_already_exists (race with another sync) is fine.
     if (err && typeof err === 'object' && 'statusCode' in err && (err as { statusCode: number }).statusCode === 400) return;
     throw err;
   }
 }
+
+export const ensureCortexIndex = (): Promise<void> => ensureIndex(CORTEX_INDEX, CORTEX_INDEX_MAPPING);
+
+// ---------------------------------------------------------------------------
+// Posture index. Kept apart from the alert index so that its field names never
+// collide with the alert mapping. Every document names its `tenant`.
+//   doc_type 'endpoint', 'profile', 'prevention_rule', 'legacy_exception'
+//                                 the last good read, replaced by snapshot_id
+//   doc_type 'endpoint_health', 'protection_score'  time series
+//   doc_type 'posture_status'     one per tenant: how each part's last read went
+// ---------------------------------------------------------------------------
+
+export const CORTEX_POSTURE_INDEX = 'achilles-cortex-posture';
+
+const kw = { type: 'keyword' as const };
+const bool = { type: 'boolean' as const };
+const date = { type: 'date' as const };
+const int = { type: 'integer' as const };
+
+type FieldOf<T> = T extends unknown ? keyof T : never;
+
+export const CORTEX_POSTURE_MAPPING = {
+  mappings: {
+    // `satisfies`: a stored field without a mapping is a compile error.
+    properties: {
+      doc_type: kw,
+      tenant: kw,
+      snapshot_id: kw,
+      timestamp: date,
+      // profile, prevention_rule, legacy_exception
+      name: kw,
+      platform: kw,
+      status: kw,
+      // endpoint
+      endpoint_id: kw,
+      hostname: kw,
+      os_type: kw,
+      agent_version: kw,
+      content_version: kw,
+      endpoint_status: kw,
+      operational_status: kw,
+      content_status: kw,
+      is_isolated: bool,
+      last_seen: date,
+      prevention_policy: kw,
+      // profile
+      profile_id: kw,
+      is_default: bool,
+      usage_count: int,
+      modified_at: date,
+      // prevention_rule
+      rule_id: kw,
+      scope: kw,
+      path: keywordText(2048),
+      hash: kw,
+      signer: kw,
+      thumbprint: kw,
+      has_command: bool,
+      // legacy_exception
+      exception_id: kw,
+      module_name: kw,
+      is_global: bool,
+      mentions: kw,
+      // endpoint_health
+      counts: {
+        properties: {
+          total: int,
+          connected: int,
+          disconnected: int,
+          lost: int,
+          partially_protected: int,
+          unprotected: int,
+          content_outdated: int,
+          isolated: int,
+        } satisfies Record<keyof CortexEndpointHealthCounts, object>,
+      },
+      // protection_score; the per-check rows are display-only
+      protection: {
+        properties: {
+          score: { type: 'float' as const },
+          protected: int,
+          scored: int,
+          total: int,
+          checks: { type: 'object' as const, enabled: false },
+        } satisfies Record<keyof CortexProtectionScore, object>,
+      },
+      // posture_status
+      parts: { type: 'object' as const, enabled: false },
+    } satisfies Record<FieldOf<CortexPostureDoc> | keyof CortexPostureDocMeta, object>,
+  },
+};
+
+export const ensureCortexPostureIndex = (): Promise<void> => ensureIndex(CORTEX_POSTURE_INDEX, CORTEX_POSTURE_MAPPING);

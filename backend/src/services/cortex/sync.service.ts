@@ -22,6 +22,7 @@ import { CortexEnrichmentService } from './enrichment.service.js';
 import { CORTEX_INDEX, ensureCortexIndex } from './index-management.js';
 import { cortexAlertId, cortexDocId, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
 import type { CortexAlertDoc } from './normalize.js';
+import { CORTEX_POSTURE_INTERVAL_MS, CortexPostureService } from './posture.service.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { SettingsService } from '../analytics/settings.js';
 import { createEsClient } from '../analytics/client.js';
@@ -31,6 +32,7 @@ import { describeError } from '../shared/networkError.js';
 import type { EnrichmentPassResult } from '../../types/edr.js';
 import type {
   CortexAlertSyncResult,
+  CortexPosturePassResult,
   CortexRawAlert,
   CortexSyncResult,
   CortexSyncState,
@@ -165,6 +167,14 @@ export class CortexSyncService {
     return this.tenantState().sync_version === CORTEX_SYNC_VERSION;
   }
 
+  /** Store what a run learned about a tenant. */
+  private saveState(apiUrl: string, learned: CortexSyncState): void {
+    const svc = this.settingsService();
+    // Saving merges, so nothing of another tenant's state may be left.
+    if (svc.getCortexSyncState().synced_api_url !== apiUrl) svc.resetCortexSyncState();
+    svc.saveCortexSyncState({ ...learned, synced_api_url: apiUrl });
+  }
+
   /** True when the configured polling interval has elapsed since the last attempt. */
   isDue(now = Date.now()): boolean {
     if (this.run.inProgress) return false;
@@ -212,11 +222,7 @@ export class CortexSyncService {
         return result;
       }
 
-      if (learned) {
-        // Saving merges, so nothing of another tenant's state may be left.
-        if (svc.getCortexSyncState().synced_api_url !== creds.api_url) svc.resetCortexSyncState();
-        svc.saveCortexSyncState({ ...learned, synced_api_url: creds.api_url });
-      }
+      if (learned) this.saveState(creds.api_url, learned);
       this.run.lastError = alerts.errors.length > 0
         ? { stage: 'alerts', message: alerts.errors[0], at: new Date().toISOString() }
         : null;
@@ -226,13 +232,25 @@ export class CortexSyncService {
       // only on a scope change or a failed sync). That costs nothing: they serve
       // the other EDRs, whose own syncs run them too, and neither reads Cortex
       // alerts while its evidence flags are off (edr/vendor-settings.ts).
-      if (!this.alertsAreCurrent()) {
+      if (this.alertsAreCurrent()) {
+        result.enrichment = await this.runEnrichmentPass(es);
+        result.agentKill = await runAgentKillReconciliation().catch(failedAgentKillPass);
+        result.launchBlock = await runLaunchBlockReconciliation().catch(failedLaunchBlockPass);
+      } else {
         console.log('[Cortex] results are not judged until all alerts were read');
-        return result;
       }
-      result.enrichment = await this.runEnrichmentPass(es);
-      result.agentKill = await runAgentKillReconciliation().catch(failedAgentKillPass);
-      result.launchBlock = await runLaunchBlockReconciliation().catch(failedLaunchBlockPass);
+
+      // Posture needs no alerts, so it does not wait for a clean read of them.
+      // The passes above take time: the tenant may have changed, or a reset come, since.
+      const sameTenant = () => svc.getCortexCredentials()?.api_url === creds.api_url && this.resets === resetsBefore;
+      if (sameTenant() && due(this.tenantState().last_posture_sync, CORTEX_POSTURE_INTERVAL_MS, Date.now())) {
+        result.posture = await this.runPosturePass(client, es, creds.api_url);
+        const worked = Object.values(result.posture.parts ?? {}).some((p) => p.state === 'ok' || p.state === 'not_available');
+        // Otherwise the next run tries again.
+        if (worked && !result.posture.error && sameTenant()) {
+          this.saveState(creds.api_url, { last_posture_sync: new Date().toISOString() });
+        }
+      }
       return result;
     } catch (err) {
       const message = describeError(err);
@@ -398,6 +416,15 @@ export class CortexSyncService {
       console.error(`[Cortex-Enrichment] pass threw: ${message}`);
       return empty([message]);
     }
+  }
+
+  private async runPosturePass(client: CortexClient, es: Client, apiUrl: string): Promise<CortexPosturePassResult> {
+    const result = await new CortexPostureService(es, client, apiUrl).runPosturePass();
+    const parts = Object.entries(result.parts ?? {});
+    console.log(`[Cortex-Posture] ${parts.map(([name, p]) => `${name}=${p.count ?? p.state}`).join(' ')} score=${result.protectionScore} durationMs=${result.durationMs}`);
+    if (result.error) console.warn(`[Cortex-Posture-ERROR] ${result.error}`);
+    for (const [name, p] of parts) if (p.error) console.warn(`[Cortex-Posture-ERROR] ${name}: ${p.error}`);
+    return result;
   }
 
   /** Make the next run a backfill. A run in progress saves nothing. */

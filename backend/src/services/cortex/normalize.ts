@@ -148,14 +148,17 @@ export function cortexAlertId(raw: CortexRawAlert): string | undefined {
   return collector(raw)('alert_id')[0];
 }
 
+/** A short hash of the tenant's API URL, which tells the stored documents of two tenants apart. */
+export function cortexTenantKey(apiUrl: string): string {
+  return createHash('sha256').update(normalizeCortexApiUrl(apiUrl)).digest('hex').slice(0, 12);
+}
+
 /**
  * The `_id` an alert is stored under. Alert ids are numbered per tenant, so the
- * id holds a short hash of the tenant's API URL. Changing this stores every
- * alert a second time.
+ * id holds the tenant key. Changing this stores every alert a second time.
  */
 export function cortexDocId(apiUrl: string, alertId: string): string {
-  const tenant = createHash('sha256').update(normalizeCortexApiUrl(apiUrl)).digest('hex').slice(0, 12);
-  return `alert-${tenant}-${alertId}`;
+  return `alert-${cortexTenantKey(apiUrl)}-${alertId}`;
 }
 
 /**
