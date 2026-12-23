@@ -25,6 +25,9 @@ vi.mock('@/services/api/sentineloneAnalytics', async (importOriginal) => {
   };
 });
 
+const mockCortexGetAlerts = vi.fn();
+vi.mock('@/services/api/cortexAnalytics', () => ({ cortexAnalyticsApi: { getAlerts: (params: unknown) => mockCortexGetAlerts(params) } }));
+
 vi.mock('@/services/api/integrations', () => ({
   integrationsApi: {
     getCrowdStrikeSettings: () => mockGetSettings(),
@@ -64,6 +67,20 @@ describe('EndpointAlertDetailsDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockGetSettings.mockResolvedValue({ configured: true, region: 'us-1' });
+  });
+
+  it('lists Cortex XDR alerts and marks those of other sources', async () => {
+    mockCortexGetAlerts.mockResolvedValue({
+      data: [
+        { ...makeAlert({ alert_id: 'a1', alert_title: 'By the agent' }), source_type: 'agent' },
+        { ...makeAlert({ alert_id: 'a2', alert_title: 'By a firewall' }), source_type: 'other' },
+      ],
+      total: 2, page: 1, pageSize: 100,
+    });
+    render(<EndpointAlertDetailsDrawer vendor="cortex" open onClose={() => {}} />);
+    expect(await screen.findByText('By a firewall')).toBeInTheDocument();
+    expect(screen.getAllByText('Not the endpoint agent')).toHaveLength(1);
+    expect(screen.getByText('Recent Cortex XDR Alerts')).toBeInTheDocument();
   });
 
   it('renders nothing when open=false', () => {

@@ -15,6 +15,7 @@ export interface TrendPoint {
   secure?: number | null;
   zta?: number | null;
   sophos?: number | null;
+  cortex?: number | null;
   errorRate?: number | null;
 }
 
@@ -24,6 +25,7 @@ interface TrendOverviewChartProps {
   hasSecureScore: boolean;
   hasZtaScore?: boolean;
   hasSophosScore?: boolean;
+  hasCortexScore?: boolean;
   /** Selected time window, e.g. "last 30d" or "last 365d". */
   rangeLabel: string;
   loading?: boolean;
@@ -34,16 +36,17 @@ const SERIES = [
   { key: 'secure', label: 'secure score', color: 'var(--chart-series-alert)' },
   { key: 'zta', label: 'zta score', color: 'var(--chart-warn)' },
   { key: 'sophos', label: 'sophos health check', color: 'var(--chart-cat-5)' },
+  { key: 'cortex', label: 'cortex protection score', color: 'var(--chart-real-score)' },
   { key: 'errorRate', label: 'error rate', color: 'var(--chart-bypassed)' },
 ] as const;
 
-export function TrendOverviewChart({ data, description, hasSecureScore, hasZtaScore = false, hasSophosScore = false, rangeLabel, loading }: TrendOverviewChartProps) {
+export function TrendOverviewChart({ data, description, hasSecureScore, hasZtaScore = false, hasSophosScore = false, hasCortexScore = false, rangeLabel, loading }: TrendOverviewChartProps) {
   if (loading) {
     return <div className="h-72 animate-pulse rounded-lg border border-border bg-raised" aria-hidden="true" />;
   }
 
   const series = SERIES.filter(
-    (s) => (s.key !== 'secure' || hasSecureScore) && (s.key !== 'zta' || hasZtaScore) && (s.key !== 'sophos' || hasSophosScore),
+    (s) => (s.key !== 'secure' || hasSecureScore) && (s.key !== 'zta' || hasZtaScore) && (s.key !== 'sophos' || hasSophosScore) && (s.key !== 'cortex' || hasCortexScore),
   );
 
   return (
@@ -139,6 +142,18 @@ export function TrendOverviewChart({ data, description, hasSecureScore, hasZtaSc
                   connectNulls
                 />
               )}
+              {hasCortexScore && (
+                <Area
+                  type="monotone"
+                  dataKey="cortex"
+                  name="cortex protection score"
+                  stroke="var(--chart-real-score)"
+                  strokeWidth={2}
+                  strokeDasharray="8 3 2 3"
+                  fill="none"
+                  connectNulls
+                />
+              )}
               <Area
                 type="monotone"
                 dataKey="errorRate"
@@ -153,7 +168,7 @@ export function TrendOverviewChart({ data, description, hasSecureScore, hasZtaSc
           </div>
           </div>
         )}
-        <div className="mt-3 flex items-center justify-center gap-4">
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
           {series.map((s) => (
             <span key={s.key} className="flex items-center gap-1.5 text-xs text-muted">
               <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />

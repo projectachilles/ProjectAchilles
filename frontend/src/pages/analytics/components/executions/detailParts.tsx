@@ -2,6 +2,7 @@ import { ExternalLink, ShieldAlert, ShieldOff } from 'lucide-react';
 import type { EnrichedTestExecution, RiskAcceptance } from '@/services/api/analytics';
 import type { DefenderAlertItem, RelatedAlertsResponse } from '@/services/api/defender';
 import type { CrowdStrikeAlertItem, RelatedCrowdStrikeAlertsResponse } from '@/services/api/crowdstrike';
+import AlertSourceMark from '../integrations/AlertSourceMark';
 import { ENDPOINT_VENDOR_IDS, VENDORS, type EndpointVendorId } from '../integrations/vendorConfig';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -62,7 +63,7 @@ export interface RunDetailPanelProps {
   /** Show the "Test version" block (capability `testVersions`). */
   showVersions?: boolean;
   defenderConfigured: boolean;
-  /** Related alerts per endpoint-EDR vendor (CrowdStrike, SentinelOne, Sophos). */
+  /** Related alerts per endpoint-EDR vendor (CrowdStrike, SentinelOne, Sophos, Cortex XDR). */
   endpointAlerts: EndpointAlertState;
   descriptionMap: Map<string, DescriptionData | null>;
   descriptionLoadingKey: string | null;
@@ -354,6 +355,7 @@ export function EndpointAlertRow({
         rawStatus={vendor === 'crowdstrike' ? alert.pattern_disposition_description : undefined}
         stageCompleted={ranToCompletion}
       />
+      <AlertSourceMark vendor={VENDORS[vendor]} sourceType={alert.source_type} />
       <span className="flex-1 truncate text-foreground">{alert.alert_title}</span>
       {/* Sophos siem_event rows have no status (''): no empty badge. */}
       {alert.status && (

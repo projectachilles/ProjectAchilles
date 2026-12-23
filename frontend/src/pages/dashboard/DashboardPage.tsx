@@ -1,11 +1,12 @@
 import { useMemo } from 'react';
 import { FlaskConical, Server, ShieldAlert, Star } from 'lucide-react';
-import { CrowdStrikeLogo, DefenderLogo, SophosLogo } from '@/components/shared/VendorLogos';
+import { CortexLogo, CrowdStrikeLogo, DefenderLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { cn } from '@/lib/utils';
 import { isLowSample, POSTURE_HELP, postureCaption, postureWindowLabel, withConfirmedNote } from '@/lib/posture';
 import { isSameTimeRange, TIME_RANGE_PRESETS, timeRangeButtonLabel } from '@/lib/timeRange';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { useCapabilities } from '@/hooks/useCapabilities';
+import { formatUtcDay } from '@/lib/utcDate';
 import { useSharedTimeRange } from '@/hooks/useSharedTimeRange';
 import { AttentionBanner } from './components/AttentionBanner';
 import { AttackOutcomeMatrix } from './components/AttackOutcomeMatrix';
@@ -23,6 +24,7 @@ import { useDashboardData } from './useDashboardData';
 import { useScoreMovement } from './useScoreMovement';
 
 const DEFENSE_DANGER_THRESHOLD = 60;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 function formatRangeDay(iso: string | undefined): string {
   return iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
@@ -95,6 +97,21 @@ export default function DashboardPage() {
           icon: SophosLogo,
           to: '/analytics?tab=sophos',
           tone: (data.sophosHealth != null ? 'accent' : 'default') as KpiCardProps['tone'],
+        }]
+      : []),
+    // Cortex XDR: only with a score. The Analytics tab says why when there is none.
+    ...(data.cortexConfigured && data.cortexScore
+      ? [{
+          label: 'Cortex protection score',
+          value: `${data.cortexScore.score.toFixed(1)}%`,
+          // Posture is read every 6 hours: an older score is what the last good read left.
+          sub: Date.now() - Date.parse(data.cortexScore.timestamp) > DAY_MS
+            ? `Achilles score · read ${formatUtcDay(data.cortexScore.timestamp)}`
+            : `Achilles score · ${data.cortexScore.protected.toLocaleString()} of ${data.cortexScore.scored.toLocaleString()} endpoints`,
+          title: 'Share of Cortex XDR endpoints that pass every check they report. Calculated by Achilles, not by Palo Alto Networks.',
+          icon: CortexLogo,
+          to: '/analytics?tab=cortex',
+          tone: 'accent' as KpiCardProps['tone'],
         }]
       : []),
     {
@@ -211,6 +228,7 @@ export default function DashboardPage() {
             hasSecureScore={data.defenderConfigured}
             hasZtaScore={data.crowdstrikeConfigured && data.ztaScore != null}
             hasSophosScore={data.sophosConfigured && data.sophosHealth != null}
+            hasCortexScore={data.cortexConfigured && data.cortexScore != null}
             rangeLabel={trendRangeLabel}
             loading={data.loading}
           />

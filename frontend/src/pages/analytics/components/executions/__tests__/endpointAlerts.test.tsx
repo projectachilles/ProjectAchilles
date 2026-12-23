@@ -51,7 +51,7 @@ describe('stageAlertState', () => {
       endpointAlerts,
       stageAlertsCacheKey: () => 'k',
     });
-    expect(Object.keys(state.endpoint).sort()).toEqual(['crowdstrike', 'sentinelone', 'sophos']);
+    expect(Object.keys(state.endpoint).sort()).toEqual(['cortex', 'crowdstrike', 'sentinelone', 'sophos']);
     expect(state.endpoint.sophos.loading).toBe(true);
     expect(state.endpoint.sophos.alerts).toHaveLength(1);
     expect(state.endpoint.sophos.hasBundleAlerts).toBe(true);
@@ -110,8 +110,24 @@ describe('EndpointAlertRow', () => {
   });
 });
 
+describe('EndpointAlertRow of Cortex XDR', () => {
+  const show = (source_type?: string) =>
+    render(<EndpointAlertRow alert={alertItem({ source_type, portal_url: undefined })} runTimestamp={exec.timestamp} vendor="cortex" />);
+
+  it('marks an alert another source raised', () => {
+    show('other');
+    expect(screen.getByText('Not the endpoint agent')).toHaveAttribute('title', expect.stringContaining('Detected at most'));
+  });
+
+  it.each([['agent'], [undefined]])('has no mark for %s, and no link without a console address', (source) => {
+    show(source);
+    expect(screen.queryByText('Not the endpoint agent')).toBeNull();
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+});
+
 describe('StageList vendor copy', () => {
-  function renderWith(configured: Array<'crowdstrike' | 'sentinelone' | 'sophos'>) {
+  function renderWith(configured: Array<'crowdstrike' | 'sentinelone' | 'sophos' | 'cortex'>) {
     const endpointAlerts = emptyEndpointAlerts();
     for (const v of configured) endpointAlerts[v].configured = true;
     const group = {
@@ -138,10 +154,10 @@ describe('StageList vendor copy', () => {
     render(<StageList {...props} group={group} />);
   }
 
-  it('names all four vendors with "or" when all are configured', () => {
-    renderWith(['crowdstrike', 'sentinelone', 'sophos']);
+  it('names every vendor with "or" when all are configured', () => {
+    renderWith(['crowdstrike', 'sentinelone', 'sophos', 'cortex']);
     expect(
-      screen.getByText("No Defender, CrowdStrike, SentinelOne or Sophos alert names this stage's binary.")
+      screen.getByText("No Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR alert names this stage's binary.")
     ).toBeInTheDocument();
   });
 

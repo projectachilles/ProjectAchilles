@@ -5,10 +5,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { crowdstrikeApi, type CrowdStrikeAlertItem, type PaginatedCrowdStrikeAlerts } from '@/services/api/crowdstrike';
 import { sentineloneAnalyticsApi } from '@/services/api/sentineloneAnalytics';
 import { sophosAnalyticsApi } from '@/services/api/sophosAnalytics';
+import { cortexAnalyticsApi } from '@/services/api/cortexAnalytics';
 import { getSeverityTokens } from '../../utils/crowdstrikeSeverityTokens';
 import { formatCrowdStrikeProduct } from '../../utils/crowdstrikeProduct';
 import PreventionBadge from '../PreventionBadge';
 import AnalystResponseBadge from '../AnalystResponseBadge';
+import AlertSourceMark from './AlertSourceMark';
 import { describeAutoResolveReceipt } from './autoResolveReceipt';
 import { VENDORS, type EndpointVendorId } from './vendorConfig';
 
@@ -21,6 +23,7 @@ const ALERT_LISTS: Record<EndpointVendorId, (params: Parameters<typeof crowdstri
   crowdstrike: crowdstrikeApi.getAlerts,
   sentinelone: sentineloneAnalyticsApi.getAlerts,
   sophos: sophosAnalyticsApi.getAlerts,
+  cortex: cortexAnalyticsApi.getAlerts,
 };
 
 interface EndpointAlertDetailsDrawerProps {
@@ -288,6 +291,7 @@ export default function EndpointAlertDetailsDrawer({
                             action={alert.prevention_action}
                             rawStatus={alert.pattern_disposition_description}
                           />
+                          <AlertSourceMark vendor={vendor} sourceType={alert.source_type} />
                           <AnalystResponseBadge initiatedBy={alert.initiated_by} />
                         </div>
                         {receipt && (

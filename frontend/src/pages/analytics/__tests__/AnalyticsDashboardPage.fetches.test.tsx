@@ -62,6 +62,10 @@ vi.mock('../../../services/api/defender', () => ({ defenderApi: mocks.defender.a
 vi.mock('../../../services/api/crowdstrike', () => ({ crowdstrikeApi: mocks.crowdstrike.api }));
 vi.mock('../../../services/api/sentineloneAnalytics', () => ({ sentineloneAnalyticsApi: { getTechniqueOverlap: vi.fn(async () => []) } }));
 vi.mock('../../../services/api/sophosAnalytics', () => ({ sophosAnalyticsApi: { getTechniqueOverlap: vi.fn(async () => []) } }));
+const cortex = vi.hoisted(() => ({ configured: false, getTechniqueOverlap: vi.fn(async () => [{ technique: 'T1059' }]) }));
+vi.mock('../../../services/api/cortexAnalytics', () => ({ cortexAnalyticsApi: { getTechniqueOverlap: cortex.getTechniqueOverlap } }));
+vi.mock('@/hooks/useCortexConfig', () => ({ useCortexConfig: () => ({ configured: cortex.configured, loading: false }) }));
+vi.mock('../components/CortexTab', () => ({ default: () => <div>Cortex tab body</div> }));
 vi.mock('../../../services/api/reports', () => ({ reportsApi: {} }));
 vi.mock('../../../services/api/agent', () => ({ agentApi: mocks.agent.api }));
 
@@ -125,6 +129,8 @@ beforeEach(() => {
 describe('AnalyticsDashboardPage request discipline', () => {
   beforeEach(() => {
     mocks.defenderFlipsTo = true;
+    cortex.configured = false;
+    cortex.getTechniqueOverlap.mockClear();
     mocks.caps = { outcomeBreakdown: false, loaded: true };
     mocks.analytics.reset({
       getOutcomeBreakdown: { pairCount: 10, protected: 4, prevented: 2, detected: 1, silent: 3, noConclusive: 0, riskAccepted: 0, windowLabel: '30d' },
@@ -144,6 +150,21 @@ describe('AnalyticsDashboardPage request discipline', () => {
     });
     mocks.defender.reset({ getSecureScore: null });
     mocks.crowdstrike.reset({ getZtaScore: null });
+  });
+
+  it('Cortex XDR: no tab and no request when it is not configured', async () => {
+    renderPage();
+    await waitFor(() => expect(mocks.analytics.api.getDefenseScore).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /Cortex XDR/ })).toBeNull();
+    expect(cortex.getTechniqueOverlap).not.toHaveBeenCalled();
+  });
+
+  it('Cortex XDR: its tab opens when it is configured', async () => {
+    cortex.configured = true;
+    renderPage();
+    await waitFor(() => expect(cortex.getTechniqueOverlap).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: /Cortex XDR/ }));
+    expect(await screen.findByText('Cortex tab body')).toBeInTheDocument();
   });
 
   it('calls each core endpoint once when a vendor turns out to be configured', async () => {

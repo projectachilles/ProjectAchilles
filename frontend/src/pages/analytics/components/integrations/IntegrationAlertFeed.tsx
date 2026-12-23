@@ -11,6 +11,7 @@ import type {
 } from '@/services/api/integrationTypes';
 import { getSeverityTokens } from '../../utils/crowdstrikeSeverityTokens';
 import { formatTimeAgo } from '../../utils/timeAgo';
+import AlertSourceMark from './AlertSourceMark';
 import { groupSeverities } from './severity';
 import type { IntegrationVendor, TimeWindow } from './vendorConfig';
 
@@ -80,6 +81,8 @@ export default function IntegrationAlertFeed({ vendor, window, windowLabel, refr
   const [page, setPage] = useState(1);
   const [reloadKey, setReloadKey] = useState(0);
   const [result, setResult] = useState<IntegrationAlertPage | null>(null);
+  /** The type filter `result` was read with: it says the type of rows that don't carry their own. */
+  const [resultType, setResultType] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
@@ -130,6 +133,7 @@ export default function IntegrationAlertFeed({ vendor, window, windowLabel, refr
           return;
         }
         setResult(r);
+        setResultType(sourceType);
         setLoading(false);
       })
       .catch(() => {
@@ -321,7 +325,10 @@ export default function IntegrationAlertFeed({ vendor, window, windowLabel, refr
                           <td className="py-2 pr-3">{a.hostname ?? '—'}</td>
                           {isCs ? (
                             <td className="py-2 pr-3">
-                              {a.prevention_action ? RESPONSE_LABELS[a.prevention_action] : 'Detected only'}
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                {a.prevention_action ? RESPONSE_LABELS[a.prevention_action] : 'Detected only'}
+                                <AlertSourceMark vendor={vendor} sourceType={a.source_type ?? resultType} />
+                              </span>
                             </td>
                           ) : (
                             <td className="py-2 pr-3">{a.service_source ?? '—'}</td>

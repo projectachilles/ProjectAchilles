@@ -225,7 +225,7 @@ function ExecDetailBody({
         </div>
       )}
 
-      {/* Related endpoint-EDR alerts (CrowdStrike, SentinelOne, Sophos) — STAGE-ATTRIBUTABLE
+      {/* Related endpoint-EDR alerts (CrowdStrike, SentinelOne, Sophos, Cortex XDR) — STAGE-ATTRIBUTABLE
           only. Bundle-level alerts render once in the bundle callout instead of being
           duplicated under every stage. */}
       {ENDPOINT_VENDOR_IDS.map((id) => {

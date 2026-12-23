@@ -8,10 +8,12 @@ import type { DisplayRow } from '../shared';
 // through this hook; the list's own tests (ExecutionsDataTable.test.tsx) cover
 // what the panel then shows.
 
-const { getTestDescription, defenderBatch, csBatch } = vi.hoisted(() => ({
+const { getTestDescription, defenderBatch, csBatch, cortexBatch, cortexOn } = vi.hoisted(() => ({
   getTestDescription: vi.fn(),
   defenderBatch: vi.fn(),
   csBatch: vi.fn(),
+  cortexBatch: vi.fn(),
+  cortexOn: { value: false },
 }));
 
 vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ testVersions: true, loaded: true }) }));
@@ -19,6 +21,8 @@ vi.mock('@/hooks/useDefenderConfig', () => ({ useDefenderConfig: () => ({ config
 vi.mock('@/hooks/useCrowdStrikeConfig', () => ({ useCrowdStrikeConfig: () => ({ configured: true, loading: false }) }));
 vi.mock('@/hooks/useSentinelOneConfig', () => ({ useSentinelOneConfig: () => ({ configured: false, loading: false }) }));
 vi.mock('@/hooks/useSophosConfig', () => ({ useSophosConfig: () => ({ configured: false, loading: false }) }));
+vi.mock('@/hooks/useCortexConfig', () => ({ useCortexConfig: () => ({ configured: cortexOn.value, loading: false }) }));
+vi.mock('@/services/api/cortexAnalytics', () => ({ cortexAnalyticsApi: { getAlertsForTest: vi.fn(), getAlertsForTests: cortexBatch } }));
 vi.mock('@/services/api/browser', () => ({ browserApi: { getTestDescription } }));
 vi.mock('@/services/api/defender', async () => {
   const actual = await vi.importActual<typeof import('@/services/api/defender')>('@/services/api/defender');
@@ -50,6 +54,8 @@ const CHAIN = { type: 'bundle', key: 'chain', bundle_id: BUNDLE, bundle_name: 'C
 
 beforeEach(() => {
   vi.clearAllMocks();
+  cortexOn.value = false;
+  cortexBatch.mockImplementation((items: unknown[]) => Promise.resolve(items.map(() => ({ alerts: [], total: 0 }))));
   getTestDescription.mockResolvedValue({ description: 'What it does', hasInfoCard: true, hasReadme: false });
   defenderBatch.mockImplementation((items: unknown[]) => Promise.resolve(items.map(() => ({ alerts: [], total: 0 }))));
   csBatch.mockImplementation((items: unknown[]) => Promise.resolve(items.map(() => ({ alerts: [], total: 0 }))));
@@ -82,6 +88,23 @@ describe('useRunDetail', () => {
     expect(result.current.panelProps.endpointAlerts.crowdstrike.map.size).toBe(2);
     expect(result.current.panelProps.endpointAlerts.sentinelone).toMatchObject({ configured: false });
     expect(getTestDescription).not.toHaveBeenCalled();
+  });
+
+  it('asks Cortex XDR for every stage in one request when it is configured', async () => {
+    cortexOn.value = true;
+    const { result } = renderHook(() => useRunDetail());
+    act(() => result.current.prime(CHAIN));
+    await waitFor(() => expect(result.current.panelProps.endpointAlerts.cortex.map.size).toBe(2));
+    expect(cortexBatch).toHaveBeenCalledTimes(1);
+    expect(cortexBatch.mock.calls[0][0]).toHaveLength(2);
+    expect(result.current.panelProps.endpointAlerts.cortex.configured).toBe(true);
+  });
+
+  it('asks nothing of Cortex XDR when it is not configured', async () => {
+    const { result } = renderHook(() => useRunDetail());
+    act(() => result.current.prime(CHAIN));
+    await waitFor(() => expect(csBatch).toHaveBeenCalled());
+    expect(cortexBatch).not.toHaveBeenCalled();
   });
 
   it('opens one stage at a time and loads its description by validator', async () => {

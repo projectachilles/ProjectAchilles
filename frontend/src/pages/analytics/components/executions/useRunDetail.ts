@@ -9,6 +9,7 @@ import { useDefenderConfig } from '@/hooks/useDefenderConfig';
 import { useCrowdStrikeConfig } from '@/hooks/useCrowdStrikeConfig';
 import { useSentinelOneConfig } from '@/hooks/useSentinelOneConfig';
 import { useSophosConfig } from '@/hooks/useSophosConfig';
+import { useCortexConfig } from '@/hooks/useCortexConfig';
 import { ENDPOINT_VENDOR_IDS, VENDORS, type EndpointVendorId } from '../integrations/vendorConfig';
 import { stageAlertsKey, type DescriptionData, type EndpointAlertState, type RunDetailPanelProps } from './detailParts';
 import type { DisplayRow } from './shared';
@@ -53,6 +54,7 @@ export function useRunDetail(): RunDetail {
   const { configured: crowdstrikeConfigured } = useCrowdStrikeConfig();
   const { configured: sentineloneConfigured } = useSentinelOneConfig();
   const { configured: sophosConfigured } = useSophosConfig();
+  const { configured: cortexConfigured } = useCortexConfig();
 
   const [expandedControlIndex, setExpandedControlIndex] = useState<number | null>(null);
 
@@ -151,12 +153,13 @@ export function useRunDetail(): RunDetail {
     });
   }, [defenderConfigured, stageAlertsCacheKey, alertsItemFor]);
 
-  // Related endpoint-EDR alerts (CrowdStrike, SentinelOne, Sophos): same
+  // Related endpoint-EDR alerts (CrowdStrike, SentinelOne, Sophos, Cortex XDR): same
   // per-stage cache key for every vendor, one map/loading set per vendor.
   const endpointConfigured: Record<EndpointVendorId, boolean> = {
     crowdstrike: crowdstrikeConfigured,
     sentinelone: sentineloneConfigured,
     sophos: sophosConfigured,
+    cortex: cortexConfigured,
   };
   const endpointCacheRef = useRef<Record<EndpointVendorId, Map<string, RelatedCrowdStrikeAlertsResponse | null>> | null>(null);
   if (endpointCacheRef.current === null) endpointCacheRef.current = emptyCaches();
@@ -177,7 +180,7 @@ export function useRunDetail(): RunDetail {
         ]),
       ) as EndpointAlertState,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, endpointMaps, endpointLoading],
+    [crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, cortexConfigured, endpointMaps, endpointLoading],
   );
 
   const fetchRelatedEndpointAlerts = useCallback(async (execs: EnrichedTestExecution[]) => {
@@ -220,7 +223,7 @@ export function useRunDetail(): RunDetail {
       });
     }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, stageAlertsCacheKey, alertsItemFor]);
+  }, [crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, cortexConfigured, stageAlertsCacheKey, alertsItemFor]);
 
   const prime = useCallback(
     (row: DisplayRow) => {

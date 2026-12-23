@@ -10,7 +10,7 @@ const win = { from: '2026-09-21T00:00:00.000Z', to: '2026-10-21T00:00:00.000Z' }
 
 const { default: IntegrationAlertFeed } = await import('../IntegrationAlertFeed');
 
-const mk = (v: 'crowdstrike' | 'defender' | 'sentinelone'): IntegrationVendor => ({
+const mk = (v: 'crowdstrike' | 'defender' | 'sentinelone' | 'cortex'): IntegrationVendor => ({
   ...VENDORS[v],
   api: { ...VENDORS[v].api, getAlerts: (...a: unknown[]) => getAlerts(...a) } as IntegrationVendor['api'],
 });
@@ -72,6 +72,27 @@ describe('IntegrationAlertFeed', () => {
     await waitFor(() => expect(getAlerts).toHaveBeenLastCalledWith(expect.objectContaining({ sourceType: 'threats' })));
     fireEvent.click(screen.getByRole('button', { name: 'All types' }));
     await waitFor(() => expect(getAlerts.mock.calls.at(-1)![0]).not.toHaveProperty('sourceType'));
+  });
+
+  it('Cortex XDR: marks the alerts of other sources, not those of the agent', async () => {
+    getAlerts.mockResolvedValue(page([
+      item({ alert_id: 'a', alert_title: 'By the agent', source_type: 'agent' }),
+      item({ alert_id: 'b', alert_title: 'By a firewall', source_type: 'other' }),
+      item({ alert_id: 'c', alert_title: 'Not said' }),
+    ]));
+    renderFeed(mk('cortex'));
+    const row = (await screen.findByText('By a firewall')).closest('tr')!;
+    expect(within(row).getByText('Not the endpoint agent')).toBeInTheDocument();
+    expect(screen.getAllByText('Not the endpoint agent')).toHaveLength(1);
+  });
+
+  it('Cortex XDR: every row of the "Other sources" filter is marked', async () => {
+    renderFeed(mk('cortex'));
+    await screen.findByText('Suspicious thing');
+    expect(screen.queryByText('Not the endpoint agent')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Other sources' }));
+    expect(await screen.findByText('Not the endpoint agent')).toBeInTheDocument();
+    expect(getAlerts).toHaveBeenLastCalledWith(expect.objectContaining({ sourceType: 'other' }));
   });
 
   it('CrowdStrike and Defender have no alert type filter', async () => {
