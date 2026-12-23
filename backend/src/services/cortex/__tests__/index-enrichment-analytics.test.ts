@@ -130,6 +130,21 @@ describe('Cortex services', () => {
     expect(mockSearch.mock.calls[0][0].index).toBe('achilles-cortex');
   });
 
+  it('the alert list names the source type where the document has one, and only there', async () => {
+    mockSearch.mockResolvedValue({
+      hits: { total: { value: 3 }, hits: [
+        { _source: { alert_id: '1', source_type: 'agent' } },
+        { _source: { alert_id: '2', source_type: 'other' } },
+        { _source: { alert_id: '3' } },
+      ] },
+      aggregations: {},
+    });
+    const { data } = await new CortexAnalyticsService().getAlerts({});
+    expect(data.map((a) => a.source_type)).toEqual(['agent', 'other', undefined]);
+    expect(data[2]).not.toHaveProperty('source_type');
+    expect(mockSearch.mock.calls[0][0]).not.toHaveProperty('_source'); // whole documents: no list to extend
+  });
+
   it('the score comparison shows this tenant\'s protection score as the posture series', async () => {
     const at = '2026-12-20T10:00:00.000Z';
     mockSearch.mockImplementation(async ({ index }: { index: string }) => (index === CORTEX_POSTURE_INDEX

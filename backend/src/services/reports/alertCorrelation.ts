@@ -44,7 +44,7 @@ const POST_WINDOW_MS = 30 * 60 * 1000;
 export const CORRELATION_BATCH_SIZE = 100;
 const HITS_PER_RUN = 50;
 const ALERT_SOURCE_FIELDS = [
-  'alert_id', 'alert_title', 'description', 'severity', 'status', 'category', 'service_source',
+  'alert_id', 'alert_title', 'description', 'severity', 'status', 'category', 'service_source', 'source_type',
   'mitre_techniques', 'created_at', 'updated_at', 'resolved_at', 'recommended_actions',
   'evidence_filenames', 'evidence_filepaths', 'evidence_file_verdicts', 'evidence_child_actions',
   // Per-item evidence with its times: the run view reads it (edr/runEvidence.ts).

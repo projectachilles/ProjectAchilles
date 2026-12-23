@@ -56,6 +56,12 @@ describe('projectAlertHit', () => {
     });
   });
 
+  it('names the source type where the document has one, and only there', () => {
+    expect(projectAlertHit({ ...base, source_type: 'other' }, UUID).source_type).toBe('other');
+    expect(projectAlertHit(base, UUID)).not.toHaveProperty('source_type');
+    expect(projectAlertHit({ ...base, source_type: null }, UUID)).not.toHaveProperty('source_type');
+  });
+
   it('omits optional fields that are absent and defaults strings to empty', () => {
     const p = projectAlertHit(base, UUID);
     expect(p).not.toHaveProperty('prevention_action');
