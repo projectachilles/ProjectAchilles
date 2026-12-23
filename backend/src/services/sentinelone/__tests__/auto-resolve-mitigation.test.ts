@@ -4,8 +4,8 @@ import { SentinelOneAutoMitigationService, AUTO_MITIGATION_ACTOR } from '../auto
 import { SentinelOneApiError, SentinelOnePermissionError } from '../s1-client.js';
 
 const hit = (id: string, src: Record<string, unknown>) => ({ _id: `doc-${id}`, _index: 'achilles-sentinelone', _source: src });
-const threatHit = (id: string) => hit(id, { alert_id: id, source_type: 'threats', f0rtika: { achilles_test_uuid: 'uuid-1' } });
-const alertHit = (id: string) => hit(id, { alert_id: id, source_type: 'cloud_detection_alerts', f0rtika: { achilles_test_uuid: 'uuid-2' } });
+const threatHit = (id: string) => hit(id, { alert_id: id, source_type: 'threats', evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } });
+const alertHit = (id: string) => hit(id, { alert_id: id, source_type: 'cloud_detection_alerts', evidence_filenames: ['uuid-2.exe'], f0rtika: { achilles_test_uuid: 'uuid-2' } });
 
 function mockEs(hits: unknown[]) {
   return { search: vi.fn().mockResolvedValue({ hits: { hits } }), update: vi.fn().mockResolvedValue({}) };

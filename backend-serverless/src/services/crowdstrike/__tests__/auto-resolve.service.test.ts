@@ -29,6 +29,7 @@ describe('CrowdStrikeAutoResolveService', () => {
       doc_type: 'alert',
       alert_id: alertId,
       status: 'new',
+      evidence_filenames: [`${testUuid}.exe`],
       f0rtika: {
         achilles_correlated: true,
         achilles_test_uuid: testUuid,
@@ -309,13 +310,20 @@ describe('CrowdStrikeAutoResolveService', () => {
 
   // ─── max-per-pass cap ────────────────────────────────────────────
 
-  it('maxPerPass caps the query size', async () => {
+  // More is read than taken: matches that don't name their test drop out after the search.
+  it('maxPerPass caps the alerts taken, not the search', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([]));
+    mockSearch.mockResolvedValueOnce(searchResponse(
+      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, 'bundle-A')),
+    ));
+    mockUpdateAlerts.mockResolvedValue(patchOk());
+    mockUpdate.mockResolvedValue({});
 
-    await service.runAutoResolvePass({ maxPerPass: 10 });
+    const result = await service.runAutoResolvePass({ maxPerPass: 10 });
 
-    expect(mockSearch.mock.calls[0][0].size).toBe(10);
+    expect(result).toMatchObject({ candidates: 10, patched: 10 });
+    expect(mockUpdateAlerts).toHaveBeenCalledTimes(10);
+    expect(mockSearch.mock.calls[0][0].size).toBe(500);
   });
 
   // ─── malformed candidate skipped ─────────────────────────────────

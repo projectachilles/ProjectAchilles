@@ -76,6 +76,7 @@ An alert is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | `f0rtika.achilles_correlated == true` and `f0rtika.achilles_test_uuid` is set | The enrichment pass tied the alert to an Achilles test. |
+| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name, so the alert is about the test. |
 | Local `status == "unresolved"` | Nobody has started working on it. |
 | Inside the configured account / site / group scope | Achilles never writes outside the scope you configured. An alert without the scoped id doesn't match. |
 | No receipt from the current mode | It hasn't been handled already. |
@@ -83,6 +84,14 @@ An alert is a candidate only when **all** of these hold:
 Candidates are taken oldest match first. Alerts that were already correlated
 and are still unresolved when you turn the pass on are processed too, a batch
 at a time.
+
+:::note[Test alerts that stay open]
+Achilles also matches an alert to a test when a path only contains the first
+word of the test bundle's name, for example a file in a folder named after the
+bundle. That word can also be the name of a real product, so such an alert may
+be a real one. It counts for the test's result, but auto-resolve leaves it open
+in SentinelOne for a person to check, and it gets no receipt, also not in a dry run.
+:::
 
 :::info[Live status check (fails closed)]
 The local status can be stale: detection alerts are re-synced only by
@@ -420,6 +429,8 @@ as `live status: ...` and mitigates nothing in that pass.
    up in the alerts' file names.
 2. Check that the alerts are inside the configured scope and still
    `unresolved` locally.
+3. Check that their file names or paths contain the test's UUID. Alerts without
+   it stay open on purpose (see [Which alerts are eligible](#which-alerts-are-eligible)).
 
 ## API reference
 

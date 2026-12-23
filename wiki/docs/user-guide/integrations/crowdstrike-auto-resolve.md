@@ -50,8 +50,17 @@ An alert is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | `f0rtika.achilles_correlated == true` | The enrichment pass tied the alert to an Achilles test execution. |
+| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name, so the alert is about the test. |
 | `status == "new"` | Falcon hasn't acted on the alert, and no human has acknowledged it. |
 | `f0rtika.auto_resolved != true` | The alert hasn't already been processed by a previous pass (idempotency). |
+
+:::note[Test alerts that stay open]
+Achilles also matches an alert to a test when a path only contains the first
+word of the test bundle's name, for example a file in a folder named after the
+bundle. That word can also be the name of a real product, so such an alert may
+be a real one. It counts for the test's result, but auto-resolve leaves it open
+in Falcon for a person to check, and it gets no receipt, also not in a dry run.
+:::
 
 :::info[Fail-closed by design]
 The candidate query is a **whitelist** on `status: "new"`, not a denylist on
@@ -215,9 +224,10 @@ auto-resolve (rare).
    N > 0 on recent cycles? If 0, correlation isn't tagging alerts; verify
    tests are running and their bundle UUIDs appear in CrowdStrike alert
    `evidence_filenames`.
-2. If correlation *is* tagging alerts but no auto-resolve receipts appear,
-   open an issue — something is off between the correlation pass and the
-   candidate query.
+2. If correlation *is* tagging alerts but no auto-resolve receipts appear, check
+   whether their file names or paths contain the test's UUID. Alerts without it
+   stay open on purpose (see [Which Alerts Are Eligible](#which-alerts-are-eligible)).
+   If they do contain it, open an issue.
 
 ### Mode appears reset after a restart
 

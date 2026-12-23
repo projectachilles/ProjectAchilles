@@ -28,6 +28,7 @@ import { SentinelOneClient, SentinelOneApiError, SentinelOnePermissionError } fr
 import { SENTINELONE_INDEX } from './index-management.js';
 import { scopeFilters } from './scope-filter.js';
 import { normalizeToken } from './normalize.js';
+import { alertNamesTest, AUTO_RESOLVE_EVIDENCE_FIELDS, candidatesToRead, EVIDENCE_HOLDS_UUID } from '../edr/auto-resolve-evidence.js';
 import type { AutoResolveMode, AutoResolvePassResult } from '../../types/defender.js';
 import type { SentinelOneScope, SentinelOneSource } from '../../types/sentinelone.js';
 
@@ -166,7 +167,7 @@ export class SentinelOneAutoResolveService {
   private async findCandidates(size: number, mode: AutoResolveMode): Promise<Candidate[]> {
     const response = await this.esClient.search({
       index: SENTINELONE_INDEX,
-      size,
+      size: candidatesToRead(size),
       query: {
         bool: {
           filter: [
@@ -174,6 +175,7 @@ export class SentinelOneAutoResolveService {
             { term: { 'f0rtika.achilles_correlated': true } },
             { term: { status: ELIGIBLE_STATUS } },
             { exists: { field: 'f0rtika.achilles_test_uuid' } },
+            EVIDENCE_HOLDS_UUID,
             ...scopeFilters(this.scope),
           ],
           // Same-mode receipt = already handled; a dry-run receipt doesn't block a later real run.
@@ -181,18 +183,22 @@ export class SentinelOneAutoResolveService {
         },
       },
       sort: [{ 'f0rtika.achilles_matched_at': { order: 'asc', unmapped_type: 'date' } }],
+      _source: ['alert_id', 'source_type', 'f0rtika.achilles_test_uuid', ...AUTO_RESOLVE_EVIDENCE_FIELDS],
     } as any);
     const hits = ((response as any).hits?.hits ?? []) as any[];
-    return hits.map((h) => {
+    return hits.flatMap((h): Candidate[] => {
       const src = h._source ?? {};
-      return {
+      const testUuid = typeof src.f0rtika?.achilles_test_uuid === 'string' ? src.f0rtika.achilles_test_uuid : '';
+      // Matched by name only: left to a person. Without a test id the pass skips and counts it.
+      if (testUuid && !alertNamesTest(src, testUuid)) return [];
+      return [{
         s1Id: typeof src.alert_id === 'string' ? src.alert_id : '',
         sourceType: src.source_type === 'cloud_detection_alerts' ? 'cloud_detection_alerts' : 'threats',
         alertDocId: h._id,
         alertDocIndex: h._index,
-        testUuid: typeof src.f0rtika?.achilles_test_uuid === 'string' ? src.f0rtika.achilles_test_uuid : '',
-      } as Candidate;
-    });
+        testUuid,
+      }];
+    }).slice(0, size);
   }
 
   /**

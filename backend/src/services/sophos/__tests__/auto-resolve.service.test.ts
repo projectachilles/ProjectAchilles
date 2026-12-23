@@ -5,8 +5,8 @@ import { SophosApiError, SophosPermissionError } from '../sophos-client.js';
 const A1 = '11111111-2222-3333-4444-555555555555';
 const DET = 'alert://priv:xdr:tenant:abc123';
 const hit = (id: string, src: Record<string, unknown>) => ({ _id: `doc-${id}`, _index: 'achilles-sophos', _source: src });
-const alertHit = (id = A1) => hit(id, { alert_id: id, source_type: 'alert', evidence_hostnames: ['HOST-1'], f0rtika: { achilles_test_uuid: 'uuid-1' } });
-const detHit = (id = DET) => hit(id, { alert_id: id, source_type: 'xdr_detection', evidence_hostnames: ['HOST-2'], f0rtika: { achilles_test_uuid: 'uuid-2' } });
+const alertHit = (id = A1) => hit(id, { alert_id: id, source_type: 'alert', evidence_hostnames: ['HOST-1'], evidence_filenames: ['uuid-1.exe'], f0rtika: { achilles_test_uuid: 'uuid-1' } });
+const detHit = (id = DET) => hit(id, { alert_id: id, source_type: 'xdr_detection', evidence_hostnames: ['HOST-2'], evidence_filenames: ['uuid-2.exe'], f0rtika: { achilles_test_uuid: 'uuid-2' } });
 
 const mockEs = (hits: unknown[]) => ({
   search: vi.fn().mockResolvedValue({ hits: { hits } }),
@@ -83,7 +83,7 @@ describe('SophosAutoResolveService', () => {
   });
 
   it('skips SIEM-only rows without a receipt', async () => {
-    const es = mockEs([hit('s', { alert_id: 's', source_type: 'siem_event', f0rtika: { achilles_test_uuid: 'u' } })]);
+    const es = mockEs([hit('s', { alert_id: 's', source_type: 'siem_event', evidence_filenames: ['u.exe'], f0rtika: { achilles_test_uuid: 'u' } })]);
     const c = mockClient();
     const r = await svc(es, c, 'enabled').runAutoResolvePass();
     expect(c.getAlert).not.toHaveBeenCalled();

@@ -18,6 +18,7 @@
 import type { Client } from '@elastic/elasticsearch';
 import { SophosApiError, SophosPermissionError, type SophosClient } from './sophos-client.js';
 import { SOPHOS_INDEX } from './index-management.js';
+import { alertNamesTest, AUTO_RESOLVE_EVIDENCE_FIELDS, candidatesToRead, EVIDENCE_HOLDS_UUID } from '../edr/auto-resolve-evidence.js';
 import type { AutoResolveMode, AutoResolvePassResult } from '../../types/edr.js';
 
 const DEFAULT_MAX_PER_PASS = 30;
@@ -163,7 +164,7 @@ export class SophosAutoResolveService {
       : [{ term: { 'f0rtika.auto_resolved': true } }];
     const response = await this.es.search({
       index: SOPHOS_INDEX,
-      size,
+      size: candidatesToRead(size),
       query: {
         bool: {
           filter: [
@@ -171,6 +172,7 @@ export class SophosAutoResolveService {
             { term: { 'f0rtika.achilles_correlated': true } },
             { terms: { source_type: ['alert', 'xdr_detection'] } },
             { exists: { field: 'f0rtika.achilles_test_uuid' } },
+            EVIDENCE_HOLDS_UUID,
             {
               bool: {
                 minimum_should_match: 1,
@@ -188,21 +190,25 @@ export class SophosAutoResolveService {
         },
       },
       sort: [{ 'f0rtika.achilles_matched_at': { order: 'asc', unmapped_type: 'date' } }],
+      _source: ['alert_id', 'source_type', 'evidence_hostnames', 'f0rtika.achilles_test_uuid', ...AUTO_RESOLVE_EVIDENCE_FIELDS],
     } as never);
     const hits = ((response as { hits?: { hits?: Array<{ _id: string; _index: string; _source?: Record<string, unknown> }> } }).hits?.hits ?? []);
-    return hits.map((h) => {
+    return hits.flatMap((h): Candidate[] => {
       const src = h._source ?? {};
       const f0 = (src.f0rtika ?? {}) as Record<string, unknown>;
       const hosts = Array.isArray(src.evidence_hostnames) ? src.evidence_hostnames : [];
-      return {
+      const testUuid = typeof f0.achilles_test_uuid === 'string' ? f0.achilles_test_uuid : '';
+      // Matched by name only: left to a person. Without a test id the pass skips and counts it.
+      if (testUuid && !alertNamesTest(src, testUuid)) return [];
+      return [{
         sophosId: typeof src.alert_id === 'string' ? src.alert_id : '',
         sourceType: src.source_type === 'xdr_detection' ? 'xdr_detection' : src.source_type === 'alert' ? 'alert' : 'other',
         docId: h._id,
         docIndex: h._index,
-        testUuid: typeof f0.achilles_test_uuid === 'string' ? f0.achilles_test_uuid : '',
+        testUuid,
         host: typeof hosts[0] === 'string' && hosts[0] ? hosts[0] : 'unknown host',
-      } as Candidate;
-    });
+      }];
+    }).slice(0, size);
   }
 
   /** Re-read the candidate from Sophos. Throws on API errors (caller decides halt vs skip). */

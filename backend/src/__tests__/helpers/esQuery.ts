@@ -25,6 +25,10 @@ export function matchesQuery(doc: Doc, query: Clause): boolean {
     const [path, value] = only(body);
     return field(doc, path) === value;
   }
+  if (kind === 'terms') {
+    const [path, values] = only(body) as [string, unknown[]];
+    return [field(doc, path)].flat().some((v) => values.includes(v));
+  }
   if (kind === 'exists') return field(doc, (body as { field: string }).field) != null;
   if (kind === 'range') {
     const [path, range] = only(body);
@@ -34,7 +38,7 @@ export function matchesQuery(doc: Doc, query: Clause): boolean {
   if (kind === 'regexp') {
     const [path, { value }] = only(body) as [string, { value: string }];
     // The analyzed text field holds words, never a whole name or path.
-    if (!path.endsWith('.keyword')) throw new Error(`matchesQuery: regexp on ${path}, not on its .keyword`);
+    if (!path.endsWith('.keyword')) return false;
     const whole = new RegExp(`^(?:${value})$`, 's');
     return [field(doc, path.slice(0, -'.keyword'.length))].flat().some((v) => typeof v === 'string' && whole.test(v));
   }

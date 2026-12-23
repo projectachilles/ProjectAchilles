@@ -45,6 +45,7 @@ An alert is a candidate for auto-resolve only when **all** of these hold:
 | Condition | Why |
 |---|---|
 | `f0rtika.achilles_correlated == true` | The enrichment pass tied the alert to an Achilles test execution (bundle-UUID match in evidence within the time window). |
+| The test's UUID is in one of the alert's own file names or paths | Every Achilles test binary has it in its name. An alert matched only by the first word of the bundle's name may be about a real product, so it stays open in Falcon for a person, without a receipt. |
 | `status == "new"` | Falcon hasn't acted on the alert yet, and no human has acknowledged it. |
 | `f0rtika.auto_resolved != true` | The alert hasn't already been processed by a previous pass (idempotency). |
 

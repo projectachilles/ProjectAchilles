@@ -34,6 +34,7 @@ describe('DefenderAutoResolveService (serverless)', () => {
       doc_type: 'alert',
       alert_id: alertId,
       status: 'new',
+      evidence_filenames: [`${testUuid}.exe`],
       f0rtika: {
         achilles_correlated: true,
         achilles_test_uuid: testUuid,
@@ -179,11 +180,20 @@ describe('DefenderAutoResolveService (serverless)', () => {
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 
-  it('maxPerPass caps the ES query size', async () => {
+  // More is read than taken: matches that don't name their test drop out after the search.
+  it('maxPerPass caps the alerts taken, not the search', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([]));
-    await service.runAutoResolvePass({ maxPerPass: 5 });
-    expect(mockSearch.mock.calls[0][0].size).toBe(5);
+    mockSearch.mockResolvedValueOnce(searchResponse(
+      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, 'bundle-A')),
+    ));
+    mockUpdateAlert.mockResolvedValue(undefined);
+    mockUpdate.mockResolvedValue({});
+
+    const result = await service.runAutoResolvePass({ maxPerPass: 10 });
+
+    expect(result).toMatchObject({ candidates: 10, patched: 10 });
+    expect(mockUpdateAlert).toHaveBeenCalledTimes(10);
+    expect(mockSearch.mock.calls[0][0].size).toBe(500);
   });
 
   it('skips candidates with missing test_uuid', async () => {

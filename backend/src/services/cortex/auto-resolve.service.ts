@@ -4,8 +4,9 @@
 // anything in the organization's Cortex XDR.
 //
 // Fail closed: only alerts of this tenant, only those whose own files name their
-// test (`namesTest`), only those Cortex itself still reports as new, and only while the opt-in stands (`mayWrite`, asked directly
-// before each send). One write per alert, with a comment that names its test.
+// test (`alertNamesTest`), only those Cortex itself still reports as new, and
+// only while the opt-in stands (`mayWrite`, asked directly before each send).
+// One write per alert, with a comment that names its test.
 // Receipts go on the alert document, never on a test result.
 //
 // An alert is never sent twice. A mark (f0rtika.auto_resolve_attempted_at) is
@@ -26,6 +27,7 @@ import { CORTEX_INDEX } from './index-management.js';
 import { cortexAlertId, cortexDocId, cortexResolution, cortexTenantKey, transformCortexAlert } from './normalize.js';
 import type { CortexAlertDoc } from './normalize.js';
 import { describeError } from '../shared/networkError.js';
+import { alertNamesTest, AUTO_RESOLVE_EVIDENCE_FIELDS, candidatesToRead, EVIDENCE_HOLDS_UUID } from '../edr/auto-resolve-evidence.js';
 import type { AutoResolveMode, AutoResolvePassOptions, AutoResolvePassResult } from '../../types/edr.js';
 import type { CortexAlertsApi } from '../../types/cortex.js';
 
@@ -44,14 +46,6 @@ const OPEN_STATUS = 'new';
 /** What our own write leaves in Cortex (cortexResolution()). */
 const OUR_RESOLUTION = 'resolved_security_testing';
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-/** Any UUID in a stored file name or path, which are lower case. */
-const HOLDS_UUID = '.*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}.*';
-const EVIDENCE_FIELDS = ['evidence_filenames', 'evidence_filepaths'] as const;
-/**
- * The search finds any UUID, also one of an installer; which one it is, is
- * checked here. So more is read than a pass takes, or those would fill it.
- */
-const CANDIDATES_READ = 500;
 /** Refused by Cortex before anything was applied: a bad request, the key or its role, no such API, too many requests. */
 const NOT_APPLIED_STATUSES = [400, 401, 403, 404, 429];
 
@@ -81,14 +75,6 @@ interface LiveAlert {
 export type CortexResolveClient = Pick<CortexClient, 'permissionMode' | 'getAlertsByIds' | 'resolveAlertsAsSecurityTesting'>;
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
-
-/**
- * Whether a file name or path of the alert holds the test's UUID, as those of
- * its binaries do. Enrichment also matches by a word of the bundle's name, which
- * can be that of a real product: such an alert may be a real one.
- */
-const namesTest = (source: AlertSource | undefined, testUuid: string): boolean =>
-  testUuid !== '' && EVIDENCE_FIELDS.flatMap((f) => source?.[f]).some((v) => text(v).toLowerCase().includes(testUuid.toLowerCase()));
 
 /** Whether an error from the write means that the alert was surely not changed. */
 const notApplied = (err: unknown): boolean =>
@@ -258,20 +244,19 @@ export class CortexAutoResolveService {
 
   /** New alerts of this tenant that name the test they are matched to, without a mark or a receipt for this mode, oldest match first. */
   private async findCandidates(size: number, mode: ActiveMode): Promise<AlertRef[]> {
-    const found = await this.findAlerts(Math.max(size, CANDIDATES_READ), 'f0rtika.achilles_matched_at', [
+    const found = await this.findAlerts(candidatesToRead(size), 'f0rtika.achilles_matched_at', [
       { term: { 'f0rtika.achilles_correlated': true } },
       { exists: { field: 'f0rtika.achilles_test_uuid' } },
       { term: { status: OPEN_STATUS } },
       { range: { created_at: { gte: `now-${MAX_AGE_DAYS}d` } } },
-      // `.keyword`: the text field itself holds only the parts between the hyphens.
-      { bool: { should: EVIDENCE_FIELDS.map((f) => ({ regexp: { [`${f}.keyword`]: { value: HOLDS_UUID } } })), minimum_should_match: 1 } },
+      EVIDENCE_HOLDS_UUID,
     ], [
       { exists: { field: 'f0rtika.auto_resolve_attempted_at' } },
       // A real receipt also satisfies a dry run; a dry-run receipt only dry runs.
       ...(mode === 'dry_run' ? [{ exists: { field: 'f0rtika.auto_resolve_dry_run_at' } }] : []),
     ]);
     // A test id that is no UUID goes on, to be reported by usable(), which skips it.
-    return found.filter((c) => !UUID_RE.test(c.testUuid) || namesTest(c.source, c.testUuid)).slice(0, size);
+    return found.filter((c) => !UUID_RE.test(c.testUuid) || alertNamesTest(c.source, c.testUuid)).slice(0, size);
   }
 
   /** Alerts of this tenant with a mark and no receipt, whatever their status, oldest mark first. */
@@ -296,7 +281,7 @@ export class CortexAutoResolveService {
         },
       },
       sort: [{ [oldestBy]: { order: 'asc', unmapped_type: 'date' } }],
-      _source: ['alert_id', 'f0rtika.achilles_test_uuid', ...EVIDENCE_FIELDS],
+      _source: ['alert_id', 'f0rtika.achilles_test_uuid', ...AUTO_RESOLVE_EVIDENCE_FIELDS],
     });
     return res.hits.hits.map((h) => ({
       docId: text(h._id),
@@ -332,7 +317,7 @@ export class CortexAutoResolveService {
     try {
       const now = await this.es.get<AlertSource>({ index: CORTEX_INDEX, id: c.docId });
       const f0rtika = now._source?.f0rtika;
-      if (now._source?.status !== OPEN_STATUS || !namesTest(now._source, c.testUuid)) return false;
+      if (now._source?.status !== OPEN_STATUS || !alertNamesTest(now._source, c.testUuid)) return false;
       if (f0rtika?.auto_resolved === true || f0rtika?.auto_resolve_attempted_at != null) return false;
       await this.es.update({
         index: CORTEX_INDEX,
