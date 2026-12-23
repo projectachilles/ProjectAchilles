@@ -1,9 +1,9 @@
 // SentinelOne automation sections for the S1 integration card:
 //  - Alert auto-resolution (mirrors DefenderAutoResolveSection): sets the S1
-//    incident status of alerts matched to an Achilles test to "resolved".
+//    incident status of alerts that name their Achilles test to "resolved".
 //    Never sets an analyst verdict and never mitigates anything.
 //  - Automatic mitigation (opt-in, off by default): kill or quarantine
-//    unmitigated threats matched to an Achilles test. Only available in
+//    unmitigated threats that name their Achilles test. Only available in
 //    Response mode; the backend enforces this independently of the UI.
 
 import { useState, useEffect, useCallback } from 'react';
@@ -101,8 +101,9 @@ export function SentinelOneAutoResolveSection({ permissionMode }: SectionProps) 
           {error && <Alert variant="destructive">{error}</Alert>}
           <p className="text-xs text-muted-foreground">
             Marks the SentinelOne incident status as <span className="font-mono">resolved</span> for unresolved threats and
-            detection alerts that were matched to an Achilles test and are inside the configured scope. Threats also get a note
-            naming the test. It does not set an analyst verdict and does not kill, quarantine or remediate anything.
+            detection alerts that name an Achilles test in their own files and are inside the configured scope. An alert matched
+            only by the name of the test's bundle stays open. Threats also get a note naming the test. It does not set an
+            analyst verdict and does not kill, quarantine or remediate anything.
           </p>
           {status && (
             <>
@@ -115,7 +116,7 @@ export function SentinelOneAutoResolveSection({ permissionMode }: SectionProps) 
                 descriptions={{
                   disabled: 'Nothing is resolved. Default (same as Defender).',
                   dry_run: 'Log and record what would be resolved without calling SentinelOne.',
-                  enabled: 'Resolve the incident status of matched alerts in SentinelOne.',
+                  enabled: 'In SentinelOne, resolve the incident status of alerts that name their test.',
                 }}
               />
               {!responseMode && (
@@ -138,7 +139,7 @@ export function SentinelOneAutoResolveSection({ permissionMode }: SectionProps) 
                 at={(r) => r.auto_resolved_at}
                 mode={(r) => r.auto_resolve_mode}
                 error={(r) => r.auto_resolve_error}
-                empty="No auto-resolve receipts yet. They appear once matched alerts are processed."
+                empty="No auto-resolve receipts yet. They appear once alerts that name their test are processed."
               />
             </>
           )}
@@ -238,8 +239,9 @@ export function SentinelOneAutoMitigationSection({ permissionMode }: SectionProp
             <ShieldAlert size={16} className="inline mr-1" />
             <span>
               <span className="font-medium">This acts on real endpoints.</span> When enabled, every sync kills or quarantines
-              SentinelOne threats that SentinelOne itself left unmitigated (detect mode) and that were matched to an Achilles test
-              inside the configured scope — up to 10 per sync. A wrong match stops a real process. Try dry run first and check the
+              SentinelOne threats that SentinelOne itself left unmitigated (detect mode) and that name an Achilles test in their
+              own files, inside the configured scope — up to 10 per sync. A threat matched only by the name of the test's bundle
+              is left alone. A wrong match stops a real process. Try dry run first and check the
               receipts. Remediate, rollback and network isolation are never automatic.
             </span>
           </Alert>

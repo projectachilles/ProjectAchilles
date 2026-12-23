@@ -1,5 +1,7 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { EdrEsReadiness } from '@/services/api/edrReadiness';
+import { waitForSync } from '@/services/api/waitForSync';
+import type { WaitForSyncOptions } from '@/services/api/waitForSync';
 
 export type SentinelOnePermissionMode = 'read_only' | 'response';
 export type SentinelOneSource = 'threats' | 'cloud_detection_alerts';
@@ -154,24 +156,9 @@ export const sentinelOneApi = {
     return response.data;
   },
 
-  /**
-   * Poll /sync/status until the background sync started by triggerSync()
-   * finishes (a backfill can take minutes). Resolves with the last status,
-   * or null when `isCancelled()` turns true (e.g. the component unmounted).
-   */
-  async waitForSync(opts: { intervalMs?: number; maxMs?: number; isCancelled?: () => boolean; onStatus?: (s: SentinelOneSyncStatus) => void } = {}): Promise<SentinelOneSyncStatus | null> {
-    const { intervalMs = 3000, maxMs = 30 * 60_000, isCancelled = () => false, onStatus } = opts;
-    const deadline = Date.now() + maxMs;
-    let status: SentinelOneSyncStatus | null = null;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      if (isCancelled()) return null;
-      status = await sentinelOneApi.getSyncStatus();
-      if (isCancelled()) return null;
-      onStatus?.(status);
-      if (!status.inProgress) break;
-    }
-    return status;
+  /** Wait for the background sync started by triggerSync() to finish. */
+  waitForSync(opts: WaitForSyncOptions<SentinelOneSyncStatus> = {}): Promise<SentinelOneSyncStatus | null> {
+    return waitForSync(() => sentinelOneApi.getSyncStatus(), opts);
   },
 
   async getAutoResolveStatus(): Promise<SentinelOneAutoResolveStatus> {

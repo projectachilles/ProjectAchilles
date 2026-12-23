@@ -1,7 +1,7 @@
 import type { Client } from '@elastic/elasticsearch';
 // Shared evidence-correlation pass for every EDR alert index (Defender,
-// CrowdStrike, SentinelOne, Sophos): matches alerts to Achilles result docs
-// and writes f0rtika.<vendor>_detected / _stage_detected / _prevented /
+// CrowdStrike, SentinelOne, Sophos, Cortex XDR): matches alerts to Achilles
+// result docs and writes f0rtika.<vendor>_detected / _stage_detected / _prevented /
 // _prevention_action / _stage_prevented flags. Vendor subclasses bind the
 // target (<vendor>/enrichment.service.ts); one test suite runs per vendor
 // (edr/__tests__/alert-enrichment.vendors.test.ts).

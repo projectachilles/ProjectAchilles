@@ -141,7 +141,7 @@ Via the API, the rolling `windowDays` option (1-90 days) applies only to the exe
 The dashboard ledger reconciles the headline with an *Actual* score, an *EDR-only* score, and the effect of risk acceptances, so you can see both the current state and what is excluded:
 
 - **Actual** is the raw score before risk acceptance: the same calculation with no exclusions applied. It shows a value only while acceptances exclude something (otherwise it would equal the headline, so the row shows —).
-- **EDR-only** is the strict, blocked-only score: it counts only results the endpoint control blocked (`is_protected`), not detections from a connected EDR (Defender, CrowdStrike, SentinelOne or Sophos).
+- **EDR-only** is the strict, blocked-only score: it counts only results the endpoint control blocked (`is_protected`), not detections from a connected EDR (Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR).
 - **Risk-accepted** is how many test × endpoint pairs the active acceptances exclude.
 
 ## Time window
@@ -161,7 +161,7 @@ runs.
 
 ![Analytics posture row — Defense Score ledger, Secure Score and ZTA Score beside the trend overview, with test activity and top remediation controls](/img/screenshots/analytics-posture.png)
 
-The Analytics page has three tabs that are always there (**Dashboard**, **All Executions**, **Risk Acceptances**) and one tab per connected EDR (**Defender**, **CrowdStrike**, **SentinelOne**, **Sophos**). The **All Executions** tab shows its result count and **Risk Acceptances** its number of active acceptances.
+The Analytics page has three tabs that are always there (**Dashboard**, **All Executions**, **Risk Acceptances**) and one tab per connected EDR (**Defender**, **CrowdStrike**, **SentinelOne**, **Sophos**, **Cortex XDR**). The **All Executions** tab shows its result count and **Risk Acceptances** its number of active acceptances.
 
 ```mermaid
 graph TB
@@ -172,7 +172,7 @@ graph TB
             DT[Dashboard]
             ET[All Executions]
             RT[Risk Acceptances]
-            DefT[Defender · CrowdStrike · SentinelOne · Sophos<br/>when configured]
+            DefT[Defender · CrowdStrike · SentinelOne · Sophos · Cortex XDR<br/>when configured]
         end
     end
 
@@ -345,9 +345,9 @@ with the same shape — evidence-based detection rate, ZTA posture score, alert
 correlation, technique overlap, and an alert drawer with Falcon console links.
 See [CrowdStrike Falcon](./crowdstrike).
 
-**SentinelOne** and **Sophos** tabs appear the same way when those
-integrations are configured. See [SentinelOne](./sentinelone) and
-[Sophos](./sophos). Neither integration is available on Vercel.
+**SentinelOne**, **Sophos** and **Cortex XDR** tabs appear the same way when those
+integrations are configured. See [SentinelOne](./sentinelone),
+[Sophos](./sophos) and [Palo Alto Cortex XDR](./cortex). None of the three is available on Vercel.
 
 :::info[Detection Rate vs. Defense Score]
 These are distinct metrics. The **Defense Score** measures whether a test's
@@ -357,7 +357,7 @@ read from the per-run enrichment flags (a bundle stage by its own
 `stage_detected` flag, a standalone test by its `detected` flag, and a
 vendor-confirmed prevention always counts as detected). See the Detection Rate sections of
 [Microsoft Defender](./microsoft-defender#detection-rate) and
-[CrowdStrike Falcon](./crowdstrike#detection-rate); the SentinelOne and Sophos tabs use the same rule. The Defense Score counts cyber-hygiene controls; the Detection Rate
+[CrowdStrike Falcon](./crowdstrike#detection-rate); the SentinelOne, Sophos and Cortex XDR tabs use the same rule. The Defense Score counts cyber-hygiene controls; the Detection Rate
 excludes them. Auto-resolve never affects either score.
 :::
 

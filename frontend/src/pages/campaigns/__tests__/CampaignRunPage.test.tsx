@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, act, within, fireEvent } from '@testing-library/react';
+import { render, screen, act, within, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -541,7 +541,8 @@ describe('CampaignRunPage', () => {
       api.getRun.mockResolvedValue(three());
       setup();
       await screen.findByRole('table');
-      expect(cellButtons().map((b) => b.tabIndex)).toEqual([0, -1, -1]);
+      // An effect sets the stop, after the table is drawn.
+      await waitFor(() => expect(cellButtons().map((b) => b.tabIndex)).toEqual([0, -1, -1]));
     });
 
     it('are moved through with the arrow keys, past a cell that opens nothing', async () => {

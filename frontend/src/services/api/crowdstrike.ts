@@ -103,6 +103,8 @@ export interface CrowdStrikeAlertItem {
    * Absent on detection-only alerts.
    */
   prevention_action?: 'quarantined' | 'process_killed' | 'blocked' | 'kill_failed';
+  /** Record type or origin, when the backend sends it (Cortex XDR: agent | other). */
+  source_type?: string;
   /** Who raised it, when the vendor says (SentinelOne: agent_policy, dv_command = analyst, star_active, ...). */
   initiated_by?: string;
   /** Raw CrowdStrike disposition text, e.g. "Prevention, process killed." — display/audit. */

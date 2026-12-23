@@ -4,7 +4,7 @@ import { AddressWriterProvider, useAddressWriter } from '@/hooks/useAddressWrite
 import { LayoutDashboard, Table, Filter, ChevronUp, ChevronDown, RefreshCw, Settings, ShieldOff, MessageSquareText } from 'lucide-react';
 import { joinFilterList } from '@/lib/filterList';
 import type { ConfirmedCount } from '@/lib/edrVendors';
-import { CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
+import { CortexLogo, CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { pillClass } from '@/components/shared/ui/pillStyles';
 import { Button } from '@/components/ui/button';
@@ -35,6 +35,7 @@ import DefenderTab from './components/DefenderTab';
 import CrowdStrikeTab from './components/CrowdStrikeTab';
 import SentinelOneTab from './components/SentinelOneTab';
 import SophosTab from './components/SophosTab';
+import CortexTab from './components/CortexTab';
 import { buildValidTabs } from './validTabs';
 import SecureScoreCard from './components/SecureScoreCard';
 import ZtaScoreCard from './components/ZtaScoreCard';
@@ -49,6 +50,8 @@ import { useSentinelOneConfig } from '@/hooks/useSentinelOneConfig';
 import { sentineloneAnalyticsApi } from '../../services/api/sentineloneAnalytics';
 import { useSophosConfig } from '@/hooks/useSophosConfig';
 import { sophosAnalyticsApi } from '../../services/api/sophosAnalytics';
+import { useCortexConfig } from '@/hooks/useCortexConfig';
+import { cortexAnalyticsApi } from '../../services/api/cortexAnalytics';
 import { useScoringMode } from '@/hooks/useScoringMode';
 import { useCapabilities } from '@/hooks/useCapabilities';
 import { analyticsApi } from '../../services/api/analytics';
@@ -83,7 +86,7 @@ const EXPORT_MAX_DOCS = 10_000;
 /** In the address, the bucket selected on the activity strip. It belongs to the date range: a new range drops it. */
 const RANGE_BOUND_PARAMS = ['bucketFrom', 'bucketTo'] as const;
 
-type TabType = 'dashboard' | 'executions' | 'risk-acceptances' | 'proposals' | 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos';
+type TabType = 'dashboard' | 'executions' | 'risk-acceptances' | 'proposals' | 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos' | 'cortex';
 
 interface DefenseScoreData {
   overall: number | null;
@@ -143,6 +146,8 @@ function AnalyticsDashboard() {
   const { configured: sentineloneConfigured } = useSentinelOneConfig();
   // Sophos integration status (same hidden-until-configured pattern)
   const { configured: sophosConfigured } = useSophosConfig();
+  // Cortex XDR integration status (same hidden-until-configured pattern)
+  const { configured: cortexConfigured } = useCortexConfig();
   // What run readings propose, for reviewers: a tab only when the install shows proposals.
   const proposals = useProposalsSummary();
   const { scoringMode } = useScoringMode();
@@ -155,6 +160,7 @@ function AnalyticsDashboard() {
     crowdstrike: crowdstrikeConfigured,
     sentinelone: sentineloneConfigured,
     sophos: sophosConfigured,
+    cortex: cortexConfigured,
   }, proposals.shown);
   const [activeTab, setActiveTab] = useState<TabType>(
     tabFromUrl && validTabs.includes(tabFromUrl) ? tabFromUrl : 'dashboard'
@@ -176,6 +182,9 @@ function AnalyticsDashboard() {
   // Sophos dashboard data: technique overlap badge only (the Health Check series is on the main dashboard).
   const [sophosAlertTechniques, setSophosAlertTechniques] = useState<string[]>([]);
 
+  // Cortex XDR dashboard data: technique overlap badge only (the protection score is on the main dashboard).
+  const [cortexAlertTechniques, setCortexAlertTechniques] = useState<string[]>([]);
+
   // Risk acceptances tab badge count
   const [activeRiskCount, setActiveRiskCount] = useState(0);
   const proposalsWaiting = proposals.counts ? proposals.counts.waiting.accepted + proposals.counts.waiting.dropped : 0;
@@ -187,7 +196,7 @@ function AnalyticsDashboard() {
     if (resolved !== activeTab) {
       setActiveTab(resolved);
     }
-  }, [searchParams, defenderConfigured, crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, proposals.shown]);
+  }, [searchParams, defenderConfigured, crowdstrikeConfigured, sentineloneConfigured, sophosConfigured, cortexConfigured, proposals.shown]);
 
   // Handle tab change with URL sync
   const handleTabChange = useCallback((tab: TabType) => {
@@ -687,6 +696,20 @@ function AnalyticsDashboard() {
     }
   }, [sophosConfigured]);
 
+  // Cortex XDR: technique overlap badge only.
+  const loadCortexSummary = useCallback(async () => {
+    if (!cortexConfigured) {
+      setCortexAlertTechniques([]);
+      return;
+    }
+    try {
+      const techniques = await cortexAnalyticsApi.getTechniqueOverlap();
+      setCortexAlertTechniques(techniques.map((t) => t.technique));
+    } catch {
+      setCortexAlertTechniques([]);
+    }
+  }, [cortexConfigured]);
+
   // Each vendor reloads when its own flag, the date range or the settings change.
   useEffect(() => {
     if (activeTab === 'dashboard') loadDefenderSummary();
@@ -703,6 +726,10 @@ function AnalyticsDashboard() {
   useEffect(() => {
     if (activeTab === 'dashboard') loadSophosSummary();
   }, [loadSophosSummary, activeTab, settingsVersion]);
+
+  useEffect(() => {
+    if (activeTab === 'dashboard') loadCortexSummary();
+  }, [loadCortexSummary, activeTab, settingsVersion]);
 
   // Load executions data
   const loadExecutionsData = useCallback(async () => {
@@ -952,6 +979,7 @@ function AnalyticsDashboard() {
         loadCrowdStrikeSummary(),
         loadSentinelOneSummary(),
         loadSophosSummary(),
+        loadCortexSummary(),
       ]);
     } else {
       // The matrix view reads its own data: tell it to read again.
@@ -959,7 +987,7 @@ function AnalyticsDashboard() {
       if (executionsView === 'list') await loadExecutionsData();
     }
     setIsRefreshing(false);
-  }, [activeTab, loadDashboardData, loadBaselineTests, loadEnrolledAgents, loadStageCoverage, capabilities.loaded, capabilities.stageCoverage, loadDefenderSummary, loadCrowdStrikeSummary, loadSentinelOneSummary, loadSophosSummary, loadExecutionsData, executionsView]);
+  }, [activeTab, loadDashboardData, loadBaselineTests, loadEnrolledAgents, loadStageCoverage, capabilities.loaded, capabilities.stageCoverage, loadDefenderSummary, loadCrowdStrikeSummary, loadSentinelOneSummary, loadSophosSummary, loadCortexSummary, loadExecutionsData, executionsView]);
 
   // Handle sort change
   const handleSort = (field: string, order: 'asc' | 'desc') => {
@@ -1029,6 +1057,7 @@ function AnalyticsDashboard() {
             ...(crowdstrikeConfigured ? [{ id: 'crowdstrike' as const, label: 'CrowdStrike', icon: CrowdStrikeLogo, badge: null }] : []),
             ...(sentineloneConfigured ? [{ id: 'sentinelone' as const, label: 'SentinelOne', icon: SentinelOneLogo, badge: null }] : []),
             ...(sophosConfigured ? [{ id: 'sophos' as const, label: 'Sophos', icon: SophosLogo, badge: null }] : []),
+            ...(cortexConfigured ? [{ id: 'cortex' as const, label: 'Cortex XDR', icon: CortexLogo, badge: null }] : []),
           ]).map(tab => (
             <button
               key={tab.id}
@@ -1077,6 +1106,9 @@ function AnalyticsDashboard() {
         ) : activeTab === 'sophos' ? (
           /* Sophos Tab (full-page view) */
           <SophosTab dateRange={filterState.filters.dateRange} />
+        ) : activeTab === 'cortex' ? (
+          /* Cortex XDR Tab (full-page view) */
+          <CortexTab dateRange={filterState.filters.dateRange} />
         ) : activeTab === 'risk-acceptances' ? (
           /* Risk Acceptances Tab */
           <RiskAcceptancesTab onActiveCountChange={setActiveRiskCount} />
@@ -1121,6 +1153,7 @@ function AnalyticsDashboard() {
                 crowdstrikeAlertTechniques={crowdstrikeAlertTechniques}
                 sentineloneAlertTechniques={sentineloneAlertTechniques}
                 sophosAlertTechniques={sophosAlertTechniques}
+                cortexAlertTechniques={cortexAlertTechniques}
                 onTechniqueClick={(technique) => {
                   filterState.setTechniques([technique]);
                   handleTabChange('executions');

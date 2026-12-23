@@ -117,7 +117,7 @@ A caller with an organization (a Clerk organization session, a CLI session of su
 - **Analytics and reports** (`/api/analytics/*`, `/api/reports/*`): `org` is always the caller's organization. Omitted means its own; any other value returns `403`.
 - **Campaigns and pre-execution notices**: the same rule; another organization's id is a `404`.
 - **Install-wide settings** (Elasticsearch connection, index creation, agent versions, key auto-rotation) belong to no organization. A caller signed in to an organization gets `403` when it tries to change them.
-- **EDR integrations** (Defender, CrowdStrike, SentinelOne, Sophos) are deployment-wide. With `REQUIRE_ORG_ISOLATION=true` their settings are read-only through the API (`403` on writes); set them with environment variables.
+- **EDR integrations** (Defender, CrowdStrike, SentinelOne, Sophos, Cortex XDR) are deployment-wide. With `REQUIRE_ORG_ISOLATION=true` their settings are read-only through the API (`403` on writes); set them with environment variables.
 
 A caller without an organization (a single-organization install) sees everything. With `REQUIRE_ORG_ISOLATION=true` such a caller gets `403` (`Organization isolation required. Configure Clerk Organizations.`) on the organization-scoped routes.
 
@@ -133,10 +133,11 @@ A caller without an organization (a single-organization install) sees everything
 | `/api/analytics/crowdstrike/*` | Clerk | [CrowdStrike analytics](./crowdstrike) |
 | `/api/analytics/sentinelone/*` | Clerk | [SentinelOne analytics](./sentinelone) (not on Vercel) |
 | `/api/analytics/sophos/*` | Clerk | [Sophos analytics](./sophos) (not on Vercel) |
+| `/api/analytics/cortex/*` | Clerk | [Cortex XDR analytics](./cortex) (not on Vercel) |
 | `/api/agent/admin/*` | Clerk | [Agent management](./agent-admin) |
 | `/api/agent/*` | Agent key | [Device endpoints](./agent-device) |
 | `/api/tests/*` | Clerk | [Build system, certificates](./build-certificates) |
-| `/api/integrations/*` | Clerk | Defender, CrowdStrike, SentinelOne, Sophos, Azure and [alerting](./alerting) config |
+| `/api/integrations/*` | Clerk | Defender, CrowdStrike, SentinelOne, Sophos, Cortex XDR, Azure and [alerting](./alerting) config |
 | `/api/campaigns/*` | Clerk | [Campaigns](./campaigns): saved test plans, runs, evidence matrix, CSV (not on Vercel) |
 | `/api/notices/*` | Clerk | [Pre-execution notices](./alerting#pre-execution-notices): settings, status, list, release (not on Vercel) |
 | `/api/reports/*` | Clerk | Execution report and SB-PC-2026-001 export payloads |
@@ -150,7 +151,7 @@ A caller without an organization (a single-organization install) sees everything
 
 ### Capabilities
 
-`GET /api/capabilities` needs no authentication and returns one boolean per optional feature plus `platform`. The console hides what a backend does not have. On the Docker backend every flag is `true`: `build`, `buildUpload`, `certGenerate`, `certUpload`, `gitSync`, `agentBuild`, `preExecutionNotices`, `campaigns`, `consoleIdentity`, `outcomeBreakdown`, `sentinelone`, `sophos`, `alerting`, `randomizedOnce`, `testFleet`, `stageCoverage`, `coverageMatrix`, `activityStrip`, `scoreMovement`, `testRunRecency`, `taskVerdict`, `runReadings`. The Vercel backend reports `false` (or omits the flag) for the features it lacks.
+`GET /api/capabilities` needs no authentication and returns one boolean per optional feature plus `platform`. The console hides what a backend does not have. On the Docker backend every flag is `true`: `build`, `buildUpload`, `certGenerate`, `certUpload`, `gitSync`, `agentBuild`, `preExecutionNotices`, `campaigns`, `consoleIdentity`, `outcomeBreakdown`, `sentinelone`, `sophos`, `cortex`, `alerting`, `randomizedOnce`, `testFleet`, `stageCoverage`, `coverageMatrix`, `activityStrip`, `scoreMovement`, `testRunRecency`, `taskVerdict`, `runReadings`. The Vercel backend reports `false` (or omits the flag) for the features it lacks.
 
 ### Routes without their own page
 
@@ -323,8 +324,8 @@ All managed through Agent Routes with different auth strategies per sub-route:
 GET /api/integrations/edr/:vendor/elasticsearch[?fresh=1]
 ```
 
-`integrations:read`. `:vendor` is `defender`, `crowdstrike`, `sentinelone` or
-`sophos` (`404` otherwise). Says whether the Elasticsearch API key can do what
+`integrations:read`. `:vendor` is `defender`, `crowdstrike`, `sentinelone`,
+`sophos` or `cortex` (`404` otherwise). Says whether the Elasticsearch API key can do what
 that EDR integration needs (see
 [API key privileges for EDR integrations](../user-guide/integrations/elasticsearch.md#edr-api-key-privileges)).
 Without `fresh`, it returns the last stored result (from a save or from
@@ -350,7 +351,7 @@ Elasticsearch isn't configured, rejects the key, is unreachable, or refuses to
 create an index.
 
 Each EDR's save route (`POST /api/integrations/defender`, `/crowdstrike`,
-`/sentinelone`, `/sophos`) checks the key and creates the indices before it
+`/sentinelone`, `/sophos`, `/cortex`) checks the key and creates the indices before it
 responds, and returns the result as `elasticsearch` beside `success`. The
 credentials are saved either way.
 

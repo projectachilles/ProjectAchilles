@@ -108,7 +108,7 @@ detectionRate = (prevented + detectedOnly) / executions × 100
 - **hosts** — each EDR tab counts only the hosts that EDR covers, so a fleet
   with several EDRs doesn't divide one EDR's results by hosts it never saw. The
   hosts come from the EDR's own host list where Achilles stores one
-  (SentinelOne agents, Sophos endpoints), otherwise from the hosts that raised
+  (SentinelOne agents, Sophos and Cortex XDR endpoints), otherwise from the hosts that raised
   one of its alerts in the last 90 days (CrowdStrike, Defender). A host where
   the EDR never alerted is left out of the second kind.
 - **detected** — the execution's own enrichment flag says CrowdStrike caught it. A

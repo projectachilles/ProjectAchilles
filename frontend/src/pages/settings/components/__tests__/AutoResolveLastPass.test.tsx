@@ -26,4 +26,10 @@ describe('AutoResolveLastPass', () => {
     expect(screen.getByText('Last pass: 1 error')).toBeInTheDocument();
     expect(screen.getByText('1 matched alert, 0 would be resolved.')).toBeInTheDocument();
   });
+
+  it('a pass that ended early without an error says how many it left', () => {
+    render(<AutoResolveLastPass last={{ mode: 'enabled', candidates: 30, patched: 13, errors: [], leftForNextPass: 17 }} />);
+    expect(screen.getByText('Last pass ended early')).toBeInTheDocument();
+    expect(screen.getByText('30 matched alerts, 13 resolved, 17 left for the next pass.')).toBeInTheDocument();
+  });
 });

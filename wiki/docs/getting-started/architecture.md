@@ -29,6 +29,7 @@ graph TB
         CSF[CrowdStrike Service]
         S1S[SentinelOne Service]
         SPS[Sophos Service]
+        CXS[Cortex XDR Service]
         ALS[Alerting Service]
     end
 
@@ -40,6 +41,7 @@ graph TB
     CSF --> FALCON[CrowdStrike Falcon API]
     S1S --> S1API[SentinelOne Management API]
     SPS --> SPAPI[Sophos Central API]
+    CXS --> CXAPI[Cortex XDR API]
     ALS --> NOTIFY[Slack · Email]
 
     AGS <-->|Agent API Key| AGENT
@@ -140,6 +142,7 @@ ProjectAchilles/
 │       │   ├── crowdstrike/   # CrowdStrike Falcon API client
 │       │   ├── sentinelone/   # SentinelOne Management API client
 │       │   ├── sophos/        # Sophos Central API client
+│       │   ├── cortex/        # Palo Alto Cortex XDR API client
 │       │   └── alerts/        # Slack + email dispatch
 │       ├── middleware/        # Auth, error handling, rate limiting
 │       └── types/             # TypeScript definitions
@@ -182,7 +185,7 @@ ProjectAchilles supports several deployment targets, each with different trade-o
 | **Fly.io** | `backend/` | SQLite (volume) | Filesystem (volume) | Yes | ~$8/mo |
 | **Vercel** | `backend-serverless/` | Turso (libSQL) | Vercel Blob | No | ~$20/mo |
 
-The Vercel target uses a purpose-built serverless fork (`backend-serverless/`) that replaces SQLite with Turso, filesystem with Vercel Blob, and process-based scheduling with Vercel Cron jobs. It lacks several features: Go builds, campaigns, pre-execution notices, alerting, SentinelOne, Sophos, console identity, API keys and CLI sign-in. See [Deployment Overview](../deployment/overview) for detailed comparisons.
+The Vercel target uses a purpose-built serverless fork (`backend-serverless/`) that replaces SQLite with Turso, filesystem with Vercel Blob, and process-based scheduling with Vercel Cron jobs. It lacks several features: Go builds, campaigns, pre-execution notices, alerting, SentinelOne, Sophos, Cortex XDR, console identity, API keys and CLI sign-in. See [Deployment Overview](../deployment/overview) for detailed comparisons.
 
 ## End-to-End Data Flow
 
@@ -222,7 +225,7 @@ graph LR
         ES -->|Aggregate| DEFENSE[Defense Score]
         ES -->|Aggregate| HEATMAP[ATT&CK Coverage Matrix]
         ES -->|Aggregate| TRENDS[Trend Charts]
-        ES -->|Correlate| DEFENDER[EDR Cross-Correlation<br/>Defender · CrowdStrike · SentinelOne · Sophos]
+        ES -->|Correlate| DEFENDER[EDR Cross-Correlation<br/>Defender · CrowdStrike · SentinelOne · Sophos · Cortex XDR]
     end
 ```
 
@@ -287,13 +290,14 @@ Microsoft Graph API → Graph Client → Sync Service → achilles-defender inde
 CrowdStrike Falcon API → Falcon Client → Sync Service → achilles-crowdstrike index
 ```
 
-**SentinelOne and Sophos Sync** (background, backend only; alerts every few minutes, posture every 6 hours):
+**SentinelOne, Sophos and Cortex XDR Sync** (background, backend only; alerts every few minutes, posture every 6 hours):
 ```
 SentinelOne Management API → S1 Client → Sync Service → achilles-sentinelone index
 Sophos Central API → Sophos Client → Sync Service → achilles-sophos index
+Cortex XDR API → Cortex Client → Sync Service → achilles-cortex, achilles-cortex-posture indices
 ```
 
-**EDR Evidence** (after every EDR poll): the enrichment pass matches alerts to the test runs that caused them and writes detection and prevention flags on the result documents. Two further passes turn an agent run that the EDR killed, and a test launch that the EDR blocked (exit 260), into Protected results when an alert proves it.
+**EDR Evidence** (after every EDR poll): the enrichment pass matches alerts to the test runs that caused them and writes detection and prevention flags on the result documents. Two further passes turn an agent run that the EDR killed, and a test launch that the EDR blocked (exit 260), into Protected results when an alert proves it (not yet with Cortex XDR alerts).
 
 **Alert Evaluation** (triggered per result ingestion):
 ```

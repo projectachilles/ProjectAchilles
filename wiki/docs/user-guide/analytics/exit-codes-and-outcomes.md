@@ -38,9 +38,9 @@ them against synced EDR alerts:
 
 | Flag | Set when | Qualification |
 |---|---|---|
-| `defender_detected` / `crowdstrike_detected` / `sentinelone_detected` / `sophos_detected` | Alert evidence matches hostname + bundle UUID in filename/path, within −5/+30 min of the test (for Defender, only evidence of the result's own run once its run start is known, see "An alert belongs to a run" below) | — |
+| `defender_detected` / `crowdstrike_detected` / `sentinelone_detected` / `sophos_detected` / `cortex_detected` | Alert evidence matches hostname + bundle UUID in filename/path, within −5/+30 min of the test (for Defender, only evidence of the result's own run once its run start is known, see "An alert belongs to a run" below) | — |
 | `*_stage_detected` | Alert evidence names the **stage's own binary** (`<bundle-uuid>-<control>.exe`) | — |
-| `crowdstrike_prevented` / `defender_prevented` / `sentinelone_prevented` / `sophos_prevented` (+ `*_prevention_action`) | Matched alert carries a vendor-confirmed prevention disposition | **Never written on a result that exited `101`.** Stage-binary matches qualify; bundle-wide matches only if the stage never reached a conclusive outcome (exit ∉ `{101, 105, 126, 127}`). A failed kill (CS `kill_action_failed`) never qualifies. The stage alert's action is preferred over a bundle-wide one |
+| `crowdstrike_prevented` / `defender_prevented` / `sentinelone_prevented` / `sophos_prevented` / `cortex_prevented` (+ `*_prevention_action`) | Matched alert carries a vendor-confirmed prevention disposition | **Never written on a result that exited `101`.** Stage-binary matches qualify; bundle-wide matches only if the stage never reached a conclusive outcome (exit ∉ `{101, 105, 126, 127}`). A failed kill (CS `kill_action_failed`) never qualifies. The stage alert's action is preferred over a bundle-wide one |
 | `*_stage_prevented` | `true` when an alert naming the **stage's own binary** carried a confirmed action; `false` when the stage's alerts carried none | Absent on documents enriched before it existed; those fall back to `*_stage_detected` + a confirmed `*_prevention_action` |
 
 **Vendor prevention dispositions**, normalized to a shared vocabulary
@@ -56,6 +56,10 @@ them against synced EDR alerts:
 Alert docs also carry `portal_url` — the exact per-alert console deep link
 (Falcon's `falcon_host_link`, Defender's `alertWebUrl`) — used by the alert
 drawers and execution detail panels.
+
+For Cortex XDR the only prevention is `blocked`, and only from an alert of the
+Cortex endpoint agent that names one test and at most one of its stages. See
+[How Cortex evidence becomes a verdict](../integrations/cortex#how-cortex-evidence-becomes-a-verdict).
 
 **Alerts that name several tests.** An alert can name the binaries of two or
 more different Achilles tests for two very different reasons:
@@ -76,7 +80,7 @@ alert). An alert that names several tests counts for a test, and for a stage,
 only when Defender marked that test's (or stage's) own file malicious. It
 counts as prevention only when that file was blocked, prevented or remediated,
 never because of the alert-wide action. A listing therefore counts for no test.
-For EDRs that report no per-file verdict (CrowdStrike, SentinelOne, Sophos),
+For EDRs that report no per-file verdict (CrowdStrike, SentinelOne, Sophos, Cortex XDR),
 an alert naming several tests counts for none of them. These alerts are still
 linked to Achilles, so auto-resolve closes them as security testing (except
 an alert found only by its activity, see below). In
@@ -115,7 +119,7 @@ the start-up backfill could not fill, because the task is gone), an alert
 stored without `evidence_items` (more than 1,000 file items, or an item with no
 usable time), Defender alerts last updated before the 90-day look-back (the
 version 9 sync did not re-read them, so they have no per-item data),
-CrowdStrike, SentinelOne and Sophos keep the rules above unchanged.
+CrowdStrike, SentinelOne, Sophos and Cortex XDR keep the rules above unchanged.
 When more than 100 alerts match one stage or test query, the alerts past the
 first 100 still count the old way (with a run start, only those found by alert
 time; see the known limits below). A block by a Defender attack-surface-
@@ -165,8 +169,8 @@ Known limits of this lookup:
   stored flag that query decides is removed for that result (the stage flags
   for a stage query, `*_detected` for a test-level one, and a prevention flag
   read from it); the result is still marked as checked.
-- The technique-only step of the alert list, and CrowdStrike, SentinelOne and
-  Sophos, are unchanged.
+- The technique-only step of the alert list, and CrowdStrike, SentinelOne,
+  Sophos and Cortex XDR, are unchanged.
 - A result older than 90 days is not revisited.
 
 **A flag needs evidence of its own run.** When the check finds alerts for a
@@ -230,7 +234,7 @@ launched). An alert naming only this test's files can still carry a sibling
 stage's block (*An active 'Wacatac' malware was blocked* on stage T1204.002's
 file, while this stage's file stayed *active*): that is not this stage's
 prevention. Test-level flags keep the alert-wide action. EDRs that don't
-record actions per evidence item (CrowdStrike, SentinelOne, Sophos), and
+record actions per evidence item (CrowdStrike, SentinelOne, Sophos, Cortex XDR), and
 Defender alerts synced before this rule, keep the alert-wide action.
 
 In **All executions** and the execution report, an alert shown under a stage
@@ -283,7 +287,7 @@ precedence (top wins):
 | Label | Condition | Meaning |
 |---|---|---|
 | **Protected** | exit ∈ `{105, 126, 127}` | Endpoint blocked/quarantined at the OS level |
-| **Prevented** | an error code (e.g. 999) and the stage's own `*_stage_prevented` (`crowdstrike`, `defender`, `sentinelone` or `sophos`). Never on exit 101 | Vendor-confirmed kill/quarantine/block — shows the action, e.g. "Prevented (process killed)". A stage that exited 101 ran to completion and is never Prevented (§2, *Prevented is decided by the exit code*) |
+| **Prevented** | an error code (e.g. 999) and the stage's own `*_stage_prevented` (`crowdstrike`, `defender`, `sentinelone`, `sophos` or `cortex`). Never on exit 101 | Vendor-confirmed kill/quarantine/block — shows the action, e.g. "Prevented (process killed)". A stage that exited 101 ran to completion and is never Prevented (§2, *Prevented is decided by the exit code*) |
 | **Detected** | `*_stage_detected` (on a single-binary test, `*_detected`) | The EDR saw this stage and alerted, but didn't stop it; this includes every exit-101 stage with an EDR alert. The run-wide `*_detected` flag, which every stage of a run carries once any alert names the run, doesn't count here |
 | **Unprotected** | exit 101 | Attack ran to completion, nothing alerted |
 | **Inconclusive** | everything else (0, 1, 259, 260, 999, missing) | Can't judge — error, timeout, policy block, or unconfirmed kill |
@@ -303,7 +307,8 @@ Protected > Prevented > Detected > Unprotected.
 - **Strict score**: `protected (105/126/127) / scored results`
 - **Combined score** ("detected counts as protected"): adds
   any connected EDR's `*_detected` flag (`defender_detected`,
-  `crowdstrike_detected`, `sentinelone_detected`, `sophos_detected`) to the
+  `crowdstrike_detected`, `sentinelone_detected`, `sophos_detected`,
+  `cortex_detected`) to the
   protected side.
   `*_prevented` ⊆ `*_detected` for every vendor, so prevented stages are
   covered automatically.
@@ -366,7 +371,7 @@ per stage, not per technique.
 
 ## 6. Agent terminated by the EDR
 
-An EDR can kill the agent process itself in the middle of a test. The agent then never reports a result, and the server's watchdog fails the task as `Agent went offline during execution` or `Task exceeded execution timeout` (exit `-1`, no Elasticsearch document). When an EDR alert proves the kill, ProjectAchilles turns that failure into a **Protected** result. It does this after every Microsoft Defender, CrowdStrike, SentinelOne and Sophos poll, and only against EDRs that are configured.
+An EDR can kill the agent process itself in the middle of a test. The agent then never reports a result, and the server's watchdog fails the task as `Agent went offline during execution` or `Task exceeded execution timeout` (exit `-1`, no Elasticsearch document). When an EDR alert proves the kill, ProjectAchilles turns that failure into a **Protected** result. It does this after every EDR poll, and only against EDRs that are configured. A Cortex XDR alert is not accepted as proof yet, because none for a killed agent has been seen: such a run stays an error.
 
 A watchdog failure becomes a result only when **all** of these hold:
 
@@ -403,15 +408,16 @@ it starts, Windows refuses to create the process. The agent reports exit `260`
 (`BlockedPreExecution`): it cannot tell that apart from Defender ASR rule
 `01443614`, which refuses fresh, low-prevalence binaries and which the platform
 deliberately does not count as protection. The EDR's own alert can tell them
-apart. After every Microsoft Defender, CrowdStrike, SentinelOne and Sophos poll,
-ProjectAchilles looks for that alert and, when it proves the block, rewrites the
+apart. After every EDR poll, ProjectAchilles looks for that alert and, when it proves the block, rewrites the
 `260` result in place as a **Protected** result credited to that EDR.
 
 A `260` result becomes Protected only when **all** of these hold:
 
 - It is a whole-test result, not a stage of a multi-stage run (those stay
   inconclusive), and not a cyber-hygiene test.
-- The alert comes from **CrowdStrike, SentinelOne or Sophos**. Microsoft
+- The alert comes from **CrowdStrike, SentinelOne or Sophos**. Cortex XDR
+  alerts don't count yet, because no real one for a launch block has been seen.
+  Microsoft
   Defender alerts never count here: `260` was built for Defender's ASR
   prevalence rule, and an ASR block can't yet be told apart from an antivirus
   block on a Defender alert.
@@ -497,3 +503,4 @@ techniques as untested on that host until a run gets past launch.
 - [Microsoft Defender integration](../integrations/microsoft-defender) — Defender correlation and auto-resolve
 - [CrowdStrike Falcon integration](../integrations/crowdstrike) — prevention dispositions, Falcon console deep links
 - [Sophos integration](../integrations/sophos#how-sophos-evidence-becomes-a-verdict) — what counts as Sophos prevention versus detection
+- [Palo Alto Cortex XDR integration](../integrations/cortex#how-cortex-evidence-becomes-a-verdict) — what counts as Cortex prevention versus detection

@@ -143,6 +143,9 @@ export class CortexSyncService {
     inProgress: false,
   };
 
+  /** The tenant (API URL) the last result and error in `run` are of; null when none was configured. */
+  private runApiUrl: string | null = null;
+
   /** Counts resetCheckpoints() calls, so a run notices one made while it was reading. */
   private resets = 0;
 
@@ -216,6 +219,12 @@ export class CortexSyncService {
       const svc = this.settingsService();
       const settings = svc.getCortexSettings();
       const creds = svc.getCortexCredentials();
+      const apiUrl = creds?.api_url ?? null;
+      if (this.runApiUrl !== apiUrl) {
+        this.runApiUrl = apiUrl;
+        this.run.lastSyncResult = null;
+        this.run.lastError = null;
+      }
       if (!settings || !creds) throw new Error('Cortex XDR integration is not configured');
 
       const client = new CortexClient(creds);
@@ -496,15 +505,18 @@ export class CortexSyncService {
     this.settingsService().resetCortexSyncState();
   }
 
+  /** Result and error of a run for another tenant than the configured one are left out. */
   getSyncStatus(): CortexSyncStatus {
     const state = this.tenantState();
+    const ofTenant = this.runApiUrl === (this.settingsService().getCortexCredentials()?.api_url ?? null);
+    const run = ofTenant ? this.run : { ...this.run, lastSyncResult: null, lastError: null };
     return {
       lastAlertSync: state.last_alert_sync ?? null,
       late_alerts_limited: state.time_field === 'creation_time',
-      skippedAlerts: this.run.lastSyncResult?.alerts?.filtered ?? 0,
+      skippedAlerts: run.lastSyncResult?.alerts?.filtered ?? 0,
       duplicateAlerts: state.duplicate_alerts ?? 0,
       duplicateAlertsAt: state.duplicate_alerts_at ?? null,
-      ...this.run,
+      ...run,
     };
   }
 }

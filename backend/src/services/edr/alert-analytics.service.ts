@@ -71,6 +71,8 @@ export interface EdrAlertItem {
   status: string;
   category: string;
   service_source: string;
+  /** Record type or origin, only where the document has it (alerts/alertHit.ts ProjectedAlert). */
+  source_type?: string;
   mitre_techniques: string[];
   created_at: string;
   updated_at: string;
@@ -372,6 +374,7 @@ export class EdrAlertAnalyticsService {
         status: String(s.status ?? ''),
         category: String(s.category ?? ''),
         service_source: String(s.service_source ?? ''),
+        ...(s.source_type ? { source_type: String(s.source_type) } : {}),
         mitre_techniques: (s.mitre_techniques as string[]) ?? [],
         created_at: String(s.created_at ?? ''),
         updated_at: String(s.updated_at ?? ''),

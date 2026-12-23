@@ -45,8 +45,8 @@ unknown and block it. Two different things can stop a test:
 | What you get | Exit `260` (*inconclusive*), or a stage that never started. No stage telemetry | A per-stage **Protected**, **Detected** or **Unprotected** result, with logs |
 | What it tells you | Nothing about the technique | Your real detection and prevention coverage |
 
-An early block by the EDR itself (CrowdStrike, SentinelOne or Sophos) still
-counts as **Protected** for the test when that EDR's own prevention alert names
+An early block by the EDR itself (CrowdStrike, SentinelOne or Sophos; not Cortex
+XDR yet) still counts as **Protected** for the test when that EDR's own prevention alert names
 the run; it never counts for a technique. See
 [Exit Codes & Outcomes](../user-guide/analytics/exit-codes-and-outcomes#7-test-blocked-at-launch-by-the-edr).
 
@@ -67,6 +67,7 @@ measured ones.
 | 6 | [Brief the SOC; add no EDR exclusions](#6-edr-expectations) (for [SentinelOne](#sentinelone), none of any kind) | Security team |
 | 6a | [Sophos Intercept X: add nothing by default](#sophos-intercept-x) | Sophos admin |
 | 6b | [CrowdStrike Falcon: add nothing by default](#crowdstrike-falcon) | Falcon admin |
+| 6c | [Cortex XDR: allow nothing but the agent itself](#cortex-xdr) | Cortex administrator |
 | 7 | [Verify on a pilot endpoint](#7-verify-on-a-pilot-endpoint) | ProjectAchilles admin |
 
 ## 1. Code-signing certificate
@@ -348,6 +349,7 @@ and AppLocker events **8004** (enforced; **8003** in audit).
 | Microsoft Defender for Endpoint | Judges each stage binary | Per-stage verdicts, alert correlation ([Microsoft Defender](../user-guide/integrations/microsoft-defender)) |
 | CrowdStrike Falcon | Judges each binary with machine learning and each process by behaviour (IOA); can block a fresh test binary before it runs | Per-stage verdicts, alert correlation ([CrowdStrike](../user-guide/integrations/crowdstrike)). Add nothing by default; see [CrowdStrike Falcon](#crowdstrike-falcon). |
 | Sophos Intercept X | Judges file content (Deep Learning, reputation) and behaviour per binary | Per-stage verdicts, alert correlation, Health Check posture ([Sophos](../user-guide/integrations/sophos)). Add nothing by default; see [Sophos Intercept X](#sophos-intercept-x). |
+| Palo Alto Cortex XDR | Not seen on a real tenant yet | Per-stage verdicts, alert correlation, endpoint posture ([Cortex XDR](../user-guide/integrations/cortex)). Add nothing by default; see [Cortex XDR](#cortex-xdr). |
 | SentinelOne | Scores the whole process tree and can kill its root, **the agent** | The task fails with `Agent went offline during execution`; with a matching alert the run counts as **Protected**, stages unknown ([SentinelOne](../user-guide/integrations/sentinelone#when-the-edr-kills-the-agent)). Windows restarts the agent service after 10 seconds (service recovery). Add no exclusion of any kind; see [SentinelOne](#sentinelone). |
 
 - **Add no EDR exclusion for the agent or for `C:\F0`.** The agent launches the
@@ -609,6 +611,53 @@ Sophos tab's feed and the
 [Executions](../user-guide/analytics/exit-codes-and-outcomes) view show what
 Sophos reported.
 :::
+
+## Palo Alto Cortex XDR \{#cortex-xdr}
+
+Skip this section if you don't run Cortex XDR. The rule: **the Achilles agent
+itself may run; everything it starts must stay under Cortex's eyes.** Nothing in
+this section has been checked on a real Cortex XDR tenant yet.
+
+### Default: add nothing
+
+Pilot one endpoint in its normal production policy, without any exception
+([step 7](#7-verify-on-a-pilot-endpoint)). Run a multi-stage test and check that
+the agent stays online and the stages report their own results. When Cortex
+blocks a **test**, that is a result, not a missing prerequisite.
+
+### Only if Cortex blocks the agent itself
+
+If a Cortex alert names the agent's own file (`C:\F0\achilles-agent.exe` or
+`C:\F0\achilles-update-*`, on Linux and macOS `/opt/f0/achilles-agent`) and the
+agent can't run, allow **that one file by its SHA-256**:
+
+1. Get the hash on the endpoint:
+   `Get-FileHash C:\F0\achilles-agent.exe -Algorithm SHA256`.
+2. Add it to the **allow list** in Cortex. By Palo Alto's documentation, a file on
+   that list may run on all your endpoints whatever the WildFire or local analysis
+   verdict says
+   ([Manage file execution](https://cortex-docs.paloaltonetworks.com/cortex-xdr-3.x/cortex-xdr-3.x-documentation/investigate-and-respond-to-incidents/investigate-files/manage-file-execution)).
+3. Repeat it for each new agent version **before** you roll it out: every build has
+   its own hash.
+
+The hash belongs to the agent alone, so every test and every stage is still judged.
+
+:::danger[Never do these]
+The agent, every test and every stage share **one signing certificate**, and the
+tests run in the agent's folders. Each of these blinds Cortex to every test, so the
+run measures nothing.
+- **Never trust the Achilles signing certificate**, by signer or by thumbprint.
+- **Never exempt a folder the tests use**: `C:\F0`, `/tmp/F0` or `/opt/f0`.
+- **Never exempt the tests**, by name, path or hash.
+- **Never exempt what the agent starts.** The agent starts every test.
+- **Never weaken the prevention policy** of the test endpoints. Leave them in the
+  policy your other endpoints have.
+:::
+
+The [Cortex XDR tab](../user-guide/analytics/cortex#rules-that-exempt-achilles-tests)
+lists disabled prevention rules and legacy exceptions that cover Achilles. It doesn't
+recognize every way to write such a rule and doesn't read the allow list, so an empty
+list proves nothing.
 
 ## CrowdStrike Falcon \{#crowdstrike-falcon}
 
@@ -914,6 +963,8 @@ Your EDR still judges each binary, and the guidance in
 | Sophos tab shows a **Certificate allowed** or **Folder exclusion** critical box | A Sophos allow or exclusion exempts every test | Remove it; see the danger box in [Sophos Intercept X](#sophos-intercept-x) |
 | Stages blocked or missing on a Sophos server | Server Lockdown refuses unapproved files | Use a lockdown-free [test group](#servers-with-server-lockdown) |
 | `SophosSetup.exe` exits `1` in seconds; log shows `Install result: PrecheckFailed` after an SSL cert validation error | A firewall's SSL/TLS inspection re-signs Sophos traffic | Exempt the Sophos domains from TLS inspection; see [Sophos install fails behind TLS inspection](#sophos-tls-inspection) |
+| A Cortex XDR alert names the agent's own file and the agent won't start | Cortex blocked the agent file | [Allow that SHA-256](#only-if-cortex-blocks-the-agent-itself), never the certificate or the folder |
+| Cortex XDR tab shows a **Critical** finding | A rule in Cortex exempts the tests | Remove it; see the danger box in [Cortex XDR](#cortex-xdr) |
 | Exit `260`, a Falcon **Machine Learning** detection names the test binary under `C:\F0` | Falcon blocked the test before it ran | Expected: a result, not a prerequisite gap. Add nothing ([CrowdStrike Falcon](#crowdstrike-test-blocks)) |
 | A Falcon detection names `C:\F0\achilles-agent.exe` or `achilles-update-*`; the agent won't start or an update rolls back | Falcon's ML convicted the agent file | [One exact-file ML exclusion](#crowdstrike-agent-conviction), or an IOC **Allow** by SHA-256; never a folder, certificate or sensor visibility exclusion |
 

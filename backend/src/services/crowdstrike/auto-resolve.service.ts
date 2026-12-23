@@ -21,6 +21,7 @@ import type { Client } from '@elastic/elasticsearch';
 import type { FalconClient } from './falcon-client.js';
 import { FalconApiError } from './falcon-client.js';
 import { CROWDSTRIKE_INDEX } from './index-management.js';
+import { alertNamesTest, AUTO_RESOLVE_EVIDENCE_FIELDS, candidatesToRead, EVIDENCE_HOLDS_UUID } from '../edr/auto-resolve-evidence.js';
 import type {
   AutoResolveMode,
   AutoResolvePassOptions,
@@ -175,13 +176,14 @@ export class CrowdStrikeAutoResolveService {
     //     intentionally updated.
     const response = await this.esClient.search({
       index: CROWDSTRIKE_INDEX,
-      size,
+      size: candidatesToRead(size),
       query: {
         bool: {
           filter: [
             { term: { doc_type: 'alert' } },
             { term: { 'f0rtika.achilles_correlated': true } },
             { term: { status: 'new' } },
+            EVIDENCE_HOLDS_UUID,
           ],
           must_not: [
             { term: { 'f0rtika.auto_resolved': true } },
@@ -190,6 +192,7 @@ export class CrowdStrikeAutoResolveService {
       },
       // Oldest first so long-standing candidates resolve before fresh ones.
       sort: [{ 'f0rtika.achilles_matched_at': 'asc' }],
+      _source: ['alert_id', 'f0rtika.achilles_test_uuid', ...AUTO_RESOLVE_EVIDENCE_FIELDS],
     } as any);
 
     const hits = ((response as any).hits?.hits ?? []) as any[];
@@ -200,6 +203,8 @@ export class CrowdStrikeAutoResolveService {
         const alertId = typeof src.alert_id === 'string' ? src.alert_id : '';
         const testUuid = typeof f0rtika.achilles_test_uuid === 'string' ? f0rtika.achilles_test_uuid : '';
         if (!alertId) return null;
+        // Matched by name only: left to a person. Without a test id the pass skips and counts it.
+        if (testUuid && !alertNamesTest(src, testUuid)) return null;
         return {
           alertId,
           alertDocId: h._id,
@@ -207,7 +212,8 @@ export class CrowdStrikeAutoResolveService {
           testUuid,
         };
       })
-      .filter((c): c is Candidate => c !== null);
+      .filter((c): c is Candidate => c !== null)
+      .slice(0, size);
   }
 
   // ---------------------------------------------------------------------------

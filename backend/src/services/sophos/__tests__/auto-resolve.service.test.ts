@@ -4,9 +4,11 @@ import { SophosApiError, SophosPermissionError } from '../sophos-client.js';
 
 const A1 = '11111111-2222-3333-4444-555555555555';
 const DET = 'alert://priv:xdr:tenant:abc123';
+const TEST_1 = 'aaaaaaaa-1111-4111-8111-111111111111';
+const TEST_2 = 'bbbbbbbb-1111-4111-8111-111111111111';
 const hit = (id: string, src: Record<string, unknown>) => ({ _id: `doc-${id}`, _index: 'achilles-sophos', _source: src });
-const alertHit = (id = A1) => hit(id, { alert_id: id, source_type: 'alert', evidence_hostnames: ['HOST-1'], f0rtika: { achilles_test_uuid: 'uuid-1' } });
-const detHit = (id = DET) => hit(id, { alert_id: id, source_type: 'xdr_detection', evidence_hostnames: ['HOST-2'], f0rtika: { achilles_test_uuid: 'uuid-2' } });
+const alertHit = (id = A1) => hit(id, { alert_id: id, source_type: 'alert', evidence_hostnames: ['HOST-1'], evidence_filenames: [`${TEST_1}.exe`], f0rtika: { achilles_test_uuid: TEST_1 } });
+const detHit = (id = DET) => hit(id, { alert_id: id, source_type: 'xdr_detection', evidence_hostnames: ['HOST-2'], evidence_filenames: [`${TEST_2}.exe`], f0rtika: { achilles_test_uuid: TEST_2 } });
 
 const mockEs = (hits: unknown[]) => ({
   search: vi.fn().mockResolvedValue({ hits: { hits } }),
@@ -51,7 +53,7 @@ describe('SophosAutoResolveService', () => {
     // enabled excludes only real receipts, not dry-run ones
     expect(q).toContain('"f0rtika.auto_resolved":true');
     expect(q).not.toContain('auto_resolve_dry_run_at');
-    expect(c.acknowledgeAlert).toHaveBeenCalledWith(A1, 'ProjectAchilles security test uuid-1 on HOST-1 (auto-resolve)');
+    expect(c.acknowledgeAlert).toHaveBeenCalledWith(A1, `ProjectAchilles security test ${TEST_1} on HOST-1 (auto-resolve)`);
     expect(r.patched).toBe(1);
     const receipt = es.update.mock.calls[0][0].doc.f0rtika;
     expect(receipt).toMatchObject({ auto_resolved: true, auto_resolve_mode: 'enabled' });
@@ -83,7 +85,7 @@ describe('SophosAutoResolveService', () => {
   });
 
   it('skips SIEM-only rows without a receipt', async () => {
-    const es = mockEs([hit('s', { alert_id: 's', source_type: 'siem_event', f0rtika: { achilles_test_uuid: 'u' } })]);
+    const es = mockEs([hit('s', { alert_id: 's', source_type: 'siem_event', evidence_filenames: [`${TEST_1}.exe`], f0rtika: { achilles_test_uuid: TEST_1 } })]);
     const c = mockClient();
     const r = await svc(es, c, 'enabled').runAutoResolvePass();
     expect(c.getAlert).not.toHaveBeenCalled();
@@ -125,7 +127,7 @@ describe('SophosAutoResolveService', () => {
     const r = await svc(es, c, 'enabled').runAutoResolvePass();
     expect(c.graphql.mock.calls[0][0]).toContain('detectionRetrieveById');
     expect(c.graphql.mock.calls[0][1]).toEqual({ in: { iDs: [DET] } });
-    expect(c.resolveDetections).toHaveBeenCalledWith([DET], 'ProjectAchilles security test uuid-2 on HOST-2 (auto-resolve)');
+    expect(c.resolveDetections).toHaveBeenCalledWith([DET], `ProjectAchilles security test ${TEST_2} on HOST-2 (auto-resolve)`);
     expect(r.patched).toBe(1);
   });
 

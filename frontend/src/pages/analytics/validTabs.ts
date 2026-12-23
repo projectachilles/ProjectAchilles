@@ -1,4 +1,4 @@
-export type IntegrationTabId = 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos';
+export type IntegrationTabId = 'defender' | 'crowdstrike' | 'sentinelone' | 'sophos' | 'cortex';
 
 /**
  * Analytics tabs available for the configured integrations; an unconfigured
@@ -15,5 +15,6 @@ export function buildValidTabs(configured: Record<IntegrationTabId, boolean>, pr
     ...(configured.crowdstrike ? ['crowdstrike' as const] : []),
     ...(configured.sentinelone ? ['sentinelone' as const] : []),
     ...(configured.sophos ? ['sophos' as const] : []),
+    ...(configured.cortex ? ['cortex' as const] : []),
   ];
 }

@@ -86,7 +86,11 @@ export default function SophosTab({ dateRange }: SophosTabProps) {
   const [drawerTechniques, setDrawerTechniques] = useState<string[] | undefined>(undefined);
   const loadSeq = useRef(0);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // StrictMode runs the cleanup once before the real mount.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   function openDrawerForTechnique(t: string) {
@@ -258,6 +262,7 @@ export default function SophosTab({ dateRange }: SophosTabProps) {
                 : undefined
             }
             loading={loading}
+            error={data?.summaryFailed ? 'Alert summary unavailable' : undefined}
             emptyState={!loading && (!prevention || responseTotal === 0) ? `No Sophos alerts in ${windowLabel}` : undefined}
           />
         </div>

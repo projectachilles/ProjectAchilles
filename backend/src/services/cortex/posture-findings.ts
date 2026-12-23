@@ -209,6 +209,14 @@ export function unreadPartNotes(parts: Partial<Record<CortexPosturePart, CortexP
   });
 }
 
+const MAX_NAMED = 3;
+
+/** "2 rules (A, B)", with at most three names. */
+function counted(noun: string, names: string[]): string {
+  const more = names.length > MAX_NAMED ? ` and ${names.length - MAX_NAMED} more` : '';
+  return `${names.length} ${noun}${names.length === 1 ? '' : 's'} (${names.slice(0, MAX_NAMED).join(', ')}${more})`;
+}
+
 /** The path of a test on a host that a rule covers with nothing left to doubt, or null. */
 function coveredPath(rule: CortexPreventionRuleDoc, cert: CertificateMatch, os: TestOs, paths: string[]): string | null {
   if (!appliesTo(rule, os) || rule.hash || rule.has_command || rule.unreadable_conditions.length > 0) return null;
@@ -250,14 +258,25 @@ export async function cortexExclusionGaps(
     .map((rule) => ({ rule, cert: certificateMatch(rule, activeCert) }));
   const exceptions = (await allPostureDocs(es, tenant, 'legacy_exception')).filter(isActive);
 
+  const found = rules.map(({ rule, cert }) => ({ rule, findings: ruleFindings(rule, cert, activeCert?.subjectCn ?? null) }));
   const report: CortexExclusionGapReport = {
-    critical: [
-      ...rules.flatMap(({ rule, cert }) => ruleFindings(rule, cert, activeCert?.subjectCn ?? null)),
-      ...exceptions.flatMap(exceptionFindings),
-    ],
+    critical: [...found.flatMap(({ findings }) => findings), ...exceptions.flatMap(exceptionFindings)],
     gaps: [],
     notes: unreadPartNotes(status?.parts ?? null),
   };
+  // Read in part, and nothing recognized in the rest: it may still cover Achilles,
+  // unless its path was read completely, for then that path covers neither folder nor agent.
+  const pathRead = (rule: CortexPreventionRuleDoc) => rule.path !== null && !rule.unreadable_conditions.includes('path');
+  const unclearRules = found
+    .filter(({ rule, findings }) => findings.length === 0 && rule.unreadable_conditions.length > 0 && !pathRead(rule))
+    .map(({ rule }) => rule.name ?? rule.rule_id);
+  if (unclearRules.length > 0) {
+    report.notes.push(`Prevention rules: Achilles can't read every condition of ${counted('rule', unclearRules)}. Check in Cortex XDR what is covered.`);
+  }
+  const unclearExceptions = exceptions.filter((x) => x.text_unreadable === true).map((x) => x.name ?? x.exception_id);
+  if (unclearExceptions.length > 0) {
+    report.notes.push(`Legacy exceptions: Achilles can't read the text of ${counted('exception', unclearExceptions)}. Check in Cortex XDR what is covered.`);
+  }
   if (!activeCert) report.notes.push('cert_unavailable');
   else if (rules.some(({ rule, cert }) => cert.thumbprint === null && thumbprintUnchecked(rule, activeCert))) {
     report.notes.push('cert_thumbprint_unchecked');

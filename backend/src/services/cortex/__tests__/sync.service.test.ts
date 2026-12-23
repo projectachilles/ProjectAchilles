@@ -737,6 +737,51 @@ describe('CortexSyncService: credentials and tenant', () => {
     expect(svc.isDue()).toBe(true);
   });
 
+  describe('the status shows nothing of a run for another tenant', () => {
+    const NOTHING = { lastSyncResult: null, lastError: null, skippedAlerts: 0 };
+    const skipped = () => addAlert('1', NOW - HOUR, { host_name: undefined });
+
+    it('after a change of tenant, also while the first run of the new one goes on', async () => {
+      skipped();
+      const svc = new CortexSyncService();
+      await svc.syncAll();
+      expect(svc.getSyncStatus()).toMatchObject({ skippedAlerts: 1, lastSyncResult: { autoResolve: { mode: 'disabled' } } });
+      settings = { ...settings, api_url: URL_B };
+      expect(svc.getSyncStatus()).toMatchObject(NOTHING);
+      let during: unknown;
+      onSearch = () => { during = svc.getSyncStatus(); };
+      await svc.syncAll();
+      expect(during).toMatchObject({ ...NOTHING, inProgress: true });
+      expect(svc.getSyncStatus()).toMatchObject({ skippedAlerts: 1 });
+    });
+
+    it('nor its error, and nothing after a disconnect', async () => {
+      onSearch = () => { throw httpError(401); };
+      const svc = new CortexSyncService();
+      await svc.syncAll();
+      expect(svc.getSyncStatus().lastError).not.toBeNull();
+      const before = settings;
+      settings = { ...settings, api_url: URL_B };
+      expect(svc.getSyncStatus()).toMatchObject(NOTHING);
+      settings = null;
+      expect(svc.getSyncStatus()).toMatchObject(NOTHING);
+      settings = before;
+      expect(svc.getSyncStatus().lastError).not.toBeNull();
+    });
+
+    it.each([
+      ['while the alerts are read', () => { onSearch = () => { settings = { ...settings, api_url: URL_B }; }; }],
+      ['during a later pass', () => { mockEnrichment.mockImplementationOnce(async () => { settings = { ...settings, api_url: URL_B }; return { scanned: 1, errors: [] }; }); }],
+      ['before it fails', () => { mockEnsureIndex.mockImplementationOnce(async () => { settings = { ...settings, api_url: URL_B }; throw new Error('es unreachable'); }); }],
+    ])('when the tenant changed %s, and the run ends after it', async (_when, change) => {
+      skipped();
+      change();
+      const svc = new CortexSyncService();
+      await svc.syncAll();
+      expect(svc.getSyncStatus()).toMatchObject({ ...NOTHING, inProgress: false });
+    });
+  });
+
   it('a disconnect while the sync runs saves nothing', async () => {
     onSearch = () => { settings = null; };
     await new CortexSyncService().syncAll();

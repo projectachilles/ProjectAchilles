@@ -101,7 +101,7 @@ Selecting a multi-stage run (any non-cyber-hygiene bundle, such as an intel-driv
 
 - **Run header** — Test UUID, score, target, complexity and tags appear once, with a results line such as "1 protected · 1 detected · 2 unprotected · 1 inconclusive" (zero counts are omitted).
 - **Attack chain strip** — one node per stage, coloured by outcome. Click a node to open that stage.
-- **Stage rows** — numbered in stage order, showing technique ID · ATT&CK technique name · tactic. An EDR chip (for example **CS alert** or **SX alert**) appears when a Defender, CrowdStrike, SentinelOne or Sophos alert names that stage's binary. The binary counts when it is the process the alert fired on or the one that started it: most alerts fire on a Windows program the stage ran (`cmd.exe`, `powershell.exe`, `rundll32.exe`).
+- **Stage rows** — numbered in stage order, showing technique ID · ATT&CK technique name · tactic. An EDR chip (for example **CS alert** or **SX alert**) appears when a Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR alert names that stage's binary. The binary counts when it is the process the alert fired on or the one that started it: most alerts fire on a Windows program the stage ran (`cmd.exe`, `powershell.exe`, `rundll32.exe`).
 - **Stage detail** — a plain-language verdict, the result code, a link to the ATT&CK technique, **What this stage does** (when available), **EDR evidence for this stage**, **View test details** and **Accept risk**.
 
 Stage verdicts:
@@ -109,7 +109,7 @@ Stage verdicts:
 | Outcome | Verdict |
 |---------|---------|
 | Protected | Stopped by endpoint protection: blocked or quarantined before the stage could finish. |
-| Prevented | An EDR (Defender, CrowdStrike, SentinelOne or Sophos) reports a quarantine, process kill or block after the stage ran. |
+| Prevented | An EDR (Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR) reports a quarantine, process kill or block after the stage ran. |
 | Detected | Ran to completion; an EDR alerted but did not stop it. |
 | Unprotected | Ran to completion with no block and no alert. |
 | Stage not run (exit 260) | Something refused to start the stage's binary: an EDR/AV, or an application-control rule such as an ASR prevalence rule. The technique was not tested and is not scored as protected. (When a whole test is blocked at launch and the EDR's own alert confirms it, the run shows **Protected**, "Blocked before it ran by &lt;EDR&gt;"; see [Exit Codes & Outcomes](./exit-codes-and-outcomes#7-test-blocked-at-launch-by-the-edr).) |
@@ -134,7 +134,7 @@ Cyber-hygiene bundles, runs that finished before readings were switched on, and 
   alerts that name that stage's binary. Alerts that name the test but no
   particular stage are listed once, at run level.
 - **Standalone tests** have no stages, so their run detail lists every
-  correlated Defender, CrowdStrike, SentinelOne and Sophos alert.
+  correlated Defender, CrowdStrike, SentinelOne, Sophos and Cortex XDR alert.
 - **No related … alerts within the time window** means the lookup ran and
   matched nothing. **Couldn't load … alerts. Select the run again to retry.**
   means the lookup itself failed (for example an HTTP error); selecting the

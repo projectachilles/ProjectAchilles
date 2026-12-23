@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -79,6 +80,16 @@ describe('SophosConfig', () => {
     expect(await screen.findByText(/Environment variable configuration detected/)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Leave blank to keep/)).toHaveValue('');
     expect(screen.getByRole('button', { name: /Disconnect/i })).toBeDisabled();
+  });
+
+  it('Sync now ends under StrictMode too', async () => {
+    api.getSettings.mockResolvedValue(configured);
+    api.triggerSync.mockResolvedValue({ started: true, inProgress: true });
+    api.waitForSync.mockResolvedValue({ inProgress: false });
+    render(<StrictMode><SophosConfig /></StrictMode>);
+    await userEvent.click(await screen.findByRole('button', { name: /Sync now/ }));
+    await waitFor(() => expect(api.waitForSync).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Sync now/ })).toBeEnabled());
   });
 
   it('warns about the SIEM sync gap', async () => {

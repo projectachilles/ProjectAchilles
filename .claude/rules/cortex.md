@@ -6,6 +6,12 @@ paths:
   - "backend/src/schemas/cortex.schemas.ts"
   - "backend/scripts/cortex-capture.ts"
   - "docs/cortex-live-runbook.md"
+  - "frontend/src/pages/settings/components/Cortex*"
+  - "frontend/src/pages/settings/components/cortexApiUrl.ts"
+  - "frontend/src/pages/analytics/components/Cortex*"
+  - "frontend/src/pages/analytics/components/cortexPostureState.ts"
+  - "frontend/src/services/api/cortex*.ts"
+  - "frontend/src/hooks/useCortexConfig.ts"
 ---
 
 # Palo Alto Cortex XDR
@@ -15,7 +21,8 @@ Rules shared with the other EDRs, the rule revision among them, are in `edr-shar
 Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared normalized alert shape, and judges results from them. A 6-hourly posture pass writes `achilles-cortex-posture`, and an opt-in auto-resolve closes the alerts of tests. **Built from public documentation, not yet seen live**: verdicts are "in validation", fixtures end in `_provisional`, and `docs/cortex-live-runbook.md` lists what to check and what to change for each answer. Don't state live behaviour as fact until a capture shows it.
 
 - **Backend-only.** `backend-serverless/` has only the `CoverageVendor` union in `technique-coverage.ts` (byte-identical) and `cortex: false` in `/api/capabilities`.
-- **No console part yet**: run detail (related alerts), the Settings card and the Analytics tab are missing. Don't release before they are in: until then an install is configured through the API or `CORTEX_*`, Cortex shows only as verdicts and badges, and posture and auto-resolve are reached through the API alone. On a `deploy-server.sh` install only the API lasts: every deploy rewrites `backend/.env` without `CORTEX_*`.
+- User docs: `wiki/docs/user-guide/integrations/cortex.md`, `cortex-auto-resolve.md`, `wiki/docs/user-guide/analytics/cortex.md`, `wiki/docs/api-reference/cortex.md`, `docs/CORTEX_INTEGRATION.md`; endpoint guide: `wiki/docs/deployment/endpoint-prerequisites.md` (Palo Alto Cortex XDR). A changed default, limit, state or verdict rule changes there too.
+- On a `deploy-server.sh` install only saved settings last (console or API): every deploy rewrites `backend/.env` without `CORTEX_*`.
 - **Cortex verdicts count from day one** in the Defense Score, reports and emails (the owner's decision). Doubt therefore falls to Detected or lower, and the rule revision takes back what turns out wrong.
 
 ## Client (`cortex-client.ts`)
@@ -54,8 +61,8 @@ The only code that changes anything in the organization's Cortex XDR. Modes: `di
 - **The mode belongs to a tenant** (`auto_resolve_api_url`): for another it reads as `disabled`, and it comes back with its tenant, for which the opt-in was made, unless another mode was chosen meanwhile. A checkpoint reset keeps it. `enabled` needs Response mode. Saving read-only turns a stored `enabled` into `disabled` for good; `CORTEX_PERMISSION_MODE=read_only` only masks it, so `enabled` returns with `response`.
 - **The opt-in is checked before every write**, directly before the send: same mode, same credentials and permission mode, no reset, time left. A pass that asked only once would go on writing after someone switched it off.
 - **Candidates**: this tenant (`tenant` on the document, since alert ids are numbered per tenant), matched to a test by enrichment, with that test's UUID in its own `evidence_filenames` or `evidence_filepaths`, stored as `new`, detected in the last 30 days, no mark and no receipt. The age limit is there because old alerts that Cortex no longer holds would fill the oldest-first queue for good.
-- **Why the UUID condition: a match is not proof that the alert is ours.** The shared wide query also takes an alert whose path holds the first word of the bundle's name, which can be the name of a real product: a bundle "Tailscale Remote Access" is matched to any alert about `C:\Program Files\Tailscale\`. That is good enough for a verdict, not for closing an alert. The orchestrator and every stage binary of a test have the UUID in their names. The search asks for any UUID, the code for this test's (`namesTest`), once per candidate and again on the fresh document before the mark. Never weaken either.
-- **Test alerts that stay open, for a person**: one matched only by a folder or the bundle's name, and one that arrives after its test result already has its evidence, since enrichment no longer looks at such a result and so doesn't match the alert.
+- **Why the UUID condition: a match is not proof that the alert is ours.** The shared wide query also takes an alert whose path holds the first word of the bundle's name, which can be the name of a real product: a bundle "Tailscale Remote Access" is matched to any alert about `C:\Program Files\Tailscale\`. That is good enough for a verdict, not for closing an alert. The orchestrator and every stage binary of a test have the UUID in their names. The search asks for any UUID, the code for this test's (`alertNamesTest`, both in `edr/auto-resolve-evidence.ts`), once per candidate and again on the fresh document before the mark. Never weaken either.
+- **Test alerts that stay open, for a person**: one matched only by a folder or the bundle's name, and some that arrive late, after the test result already has its evidence. Enrichment looks at a result while it lacks the test or the stage flag (a standalone test never gets the stage flag; 90 days back), and for 72 hours while its stage is detected but not prevented (`buildEligibilityQuery`). A late alert found that way is matched and can be closed, so never promise that late alerts stay open.
 - **All are read again from Cortex first; only what is `new` there is closed**, so an alert an analyst took stays theirs. One that is missing from the reply gets a `not_found` receipt. When Cortex returns none of the alerts asked for, nothing is written or marked as gone: more likely the question was misread.
 - One alert per write; at most 30 alerts a pass, and no new write after 30 s, because the pass holds the sync.
 - **Mark before write.** `f0rtika.auto_resolve_attempted_at` is stored before the send, with `if_seq_no`; no mark, no write. An alert with a mark is never sent again:
@@ -103,6 +110,18 @@ Rules and exceptions that blind Cortex to Achilles. Agent and Windows tests shar
 - **A correction of the parsing** raises `CORTEX_SYNC_VERSION` and, when verdicts already given may be wrong, `CORTEX_RULE_REVISION` (`defaults.ts`) in the same change. A revision raised alone re-judges from alerts parsed the old way; a test in `sync.service.test.ts` pins the pair. See "Rule revision" in `edr-shared.md`.
 - **A correction must not simply filter out an alert kind.** Nothing deletes a stored alert, so when `transformCortexAlert` starts to return `null` for one, its document stays as an earlier version wrote it, old action included, and still vouches in the re-check. Keep returning it, with what was wrong corrected (`prevention_action: null`, no evidence files), or delete the old documents in the same change.
 - `__tests__/correlation-contract.test.ts` runs a fixture through the real query builders, `alertCredit` and the enrichment pass. When a fixture is replaced by a capture, this is the test that says whether the correlation still finds it.
+
+## Console
+- The Settings card needs the `cortex` capability; the Analytics tab and the dashboard tile need a configured integration too, and the tile a score.
+- **A failed read is not "not configured".** `getSettings` throws, and the card shows the error with "Try again": an empty form would invite someone to overwrite saved settings.
+- **Every posture part goes through `cortexPostureState.ts`** (Analytics tab and Settings card; the dashboard tile uses only `unscoredText` and the score's own time): a part that was not read well says so, and data from an earlier read shows its time. Never render a zero or an empty list alone. The state comes from `/posture/status`, not from the last sync, which is in memory and gone after a restart.
+- **Endpoints without a score are named** (`unscoredText`): 100% of 8 endpoints means little when 32 more report nothing. The score is always labelled as Achilles' own.
+- **A note that names rules or exceptions Achilles can't read** (or a part not read) keeps the findings card from saying that nothing was recognized; only the coded notes (`NOTE_CODES`) allow it.
+- The card tests before a save only when URL, key id, key or key type changed. Otherwise an expired key would stop someone from going back to read-only, which also switches auto-resolve off.
+- After a save the auto-resolve mode is read back from the server, since a save in read-only mode or for another tenant changes it.
+- `EdrAutoResolveSection` is shared with Sophos. Its off switch stays usable when a refresh fails.
+- The typed key is dropped from the form's state after a save.
+- What differs per vendor in the shared components goes into `vendorConfig.ts` (`sourceMarks` for "Not the endpoint agent"), never into a check on the vendor's id.
 
 ## Capture (`scripts/cortex-capture.ts`, `capture/`)
 - The output leaves the organization, so `redact.ts` keeps only what is positively known to be safe: a field not in `FIELDS` is dropped, a path part not on a list becomes a stand-in, a label with one unknown word is replaced. A name known from an identifier field is checked **before** every such list (a host may be called `LIBRARY`): a standard folder then stays only in its own place (`FOLDERS_IN`), and the server of a network path is always a host. `source` and `action` alone skip that check, the verdict rests on them. To show more, add the exact word, folder or field; never loosen a rule or search for things to hide instead.

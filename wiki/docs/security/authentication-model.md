@@ -132,6 +132,7 @@ Third-party service credentials stored encrypted:
 - CrowdStrike Falcon: client ID/secret
 - SentinelOne: API token
 - Sophos Central: client ID/secret
+- Palo Alto Cortex XDR: API key
 - Slack webhook URL
 - SMTP credentials
 - All AES-256-GCM encrypted at rest in `~/.projectachilles/integrations.json`

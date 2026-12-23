@@ -18,6 +18,11 @@ describe('TechniqueDistributionCard vendor alert badges', () => {
     expect(screen.queryByText(/with Defender alerts/)).not.toBeInTheDocument();
   });
 
+  it('counts Cortex XDR alerts the same way', () => {
+    render(<TechniqueDistributionCard data={[row('T1059')]} cortexAlertTechniques={['T1059', 'T1003']} />);
+    expect(screen.getByText('1 with Cortex XDR alerts')).toBeInTheDocument();
+  });
+
   it('hides the badge at zero', () => {
     render(<TechniqueDistributionCard data={[]} sophosAlertTechniques={['T1059']} />);
     expect(screen.queryByText(/with Sophos alerts/)).not.toBeInTheDocument();

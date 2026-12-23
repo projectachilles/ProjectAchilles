@@ -1,5 +1,7 @@
-// Per-vendor copy and defaults for the shared integration (CrowdStrike / Defender / SentinelOne / Sophos) tab components.
+// Per-vendor copy and defaults for the shared integration (CrowdStrike / Defender / SentinelOne / Sophos / Cortex XDR) tab components.
 
+import { cortexApi } from '@/services/api/cortex';
+import { cortexAnalyticsApi } from '@/services/api/cortexAnalytics';
 import { crowdstrikeApi } from '@/services/api/crowdstrike';
 import { DEFAULT_FALCON_CONSOLE_BASE, falconAlertUrl, resolveFalconConsoleBase } from '../../utils/falconConsole';
 import { defenderApi } from '@/services/api/defender';
@@ -13,7 +15,7 @@ import type { AutoResolveSource, IntegrationApi } from '@/services/api/integrati
 
 export type { TimeWindow } from '@/services/api/integrationTypes';
 
-export type VendorId = 'crowdstrike' | 'defender' | 'sentinelone' | 'sophos';
+export type VendorId = 'crowdstrike' | 'defender' | 'sentinelone' | 'sophos' | 'cortex';
 
 export interface SeveritySegment {
   key: string;
@@ -28,6 +30,12 @@ export interface AlertTypeSegment {
   label: string;
   /** null = no filter. */
   sourceType: string | null;
+}
+
+/** Badge on alerts of one `source_type` (AlertSourceMark). */
+export interface AlertSourceMarkCopy {
+  label: string;
+  title: string;
 }
 
 /**
@@ -63,6 +71,8 @@ export interface IntegrationVendor {
   severitySegments: SeveritySegment[];
   defaultSeverityKey: string;
   alertTypeSegments?: AlertTypeSegment[];
+  /** By `source_type`: alerts that need a mark because they count differently. */
+  sourceMarks?: Record<string, AlertSourceMarkCopy>;
   api: IntegrationApi;
   /** Status + receipts behind the auto-resolve hero tile. */
   autoResolve: AutoResolveSource;
@@ -211,10 +221,57 @@ export const VENDORS: Record<VendorId, IntegrationVendor> = {
       getReceipts: (limit, offset) => sophosApi.getAutoResolveReceipts(limit, offset),
     },
   },
+  cortex: {
+    id: 'cortex',
+    name: 'Palo Alto Cortex XDR',
+    shortName: 'Cortex XDR',
+    tabSubtitle: 'Alerts, detection correlation, and endpoint posture',
+    product: 'Cortex XDR',
+    endpointEdr: true,
+    alertsTitle: 'Cortex XDR Alerts',
+    portalLabel: 'Open in Cortex XDR',
+    responseLabel: 'Cortex XDR response',
+    knownSeverities: ['critical', 'high', 'medium', 'low', 'informational'],
+    severitySegments: [
+      { key: 'all', label: 'All severities', severities: null },
+      { key: 'hc', label: 'High & critical', severities: ['critical', 'high'] },
+    ],
+    defaultSeverityKey: 'all',
+    alertTypeSegments: [
+      { key: 'all', label: 'All sources', sourceType: null },
+      { key: 'agent', label: 'Endpoint agent', sourceType: 'agent' },
+      { key: 'other', label: 'Other sources', sourceType: 'other' },
+    ],
+    sourceMarks: {
+      other: {
+        label: 'Not the endpoint agent',
+        title: 'Raised by a firewall, analytics, a correlation rule or a third party. It counts as Detected at most.',
+      },
+    },
+    api: {
+      getAlerts: cortexAnalyticsApi.getAlerts,
+      getAlertTrend: cortexAnalyticsApi.getAlertTrend,
+      getAlertSummary: cortexAnalyticsApi.getAlertSummary,
+      getTechniqueCoverage: cortexAnalyticsApi.getTechniqueCoverage,
+      getAlertsForTest: (...args) => cortexAnalyticsApi.getAlertsForTest(...args),
+      getAlertsForTests: (items) => cortexAnalyticsApi.getAlertsForTests(items),
+    },
+    autoResolve: {
+      getStatus: async () => {
+        const status = await cortexApi.getAutoResolveStatus();
+        return {
+          mode: status.mode,
+          counts: status.counts,
+          writesBlocked: status.mode === 'enabled' && status.permission_mode === 'read_only',
+        };
+      },
+      getReceipts: (limit, offset) => cortexApi.getAutoResolveReceipts(limit, offset),
+    },
+  },
 };
 
 /** Vendors whose alert docs share the CrowdStrike alert shape (`endpointEdr`). */
-export type EndpointVendorId = 'crowdstrike' | 'sentinelone' | 'sophos';
+export type EndpointVendorId = 'crowdstrike' | 'sentinelone' | 'sophos' | 'cortex';
 
 /** Endpoint-EDR vendor ids in display order, derived from the registry. */
 export const ENDPOINT_VENDOR_IDS = (Object.keys(VENDORS) as VendorId[]).filter(

@@ -542,6 +542,22 @@ describe('Cortex XDR routes', () => {
       expect((await request(app()).get(`${BASE}/sync/status`)).body.lastError).toMatchObject({ stage: 'setup', message: 'index refused' });
       expect(mockEnsureIndex).toHaveBeenCalledTimes(1);
     });
+
+    it('neither the sync status nor the auto-resolve status shows a run of the tenant before', async () => {
+      await save();
+      syncAll.mockRestore();
+      mockFetch.mockImplementation(async () => json({ reply: { total_count: 0, alerts: [] } }));
+      await cortexSyncService.syncAll();
+      const syncStatus = async () => (await request(app()).get(`${BASE}/sync/status`)).body;
+      const lastPass = async () => (await request(app()).get(`${BASE}/auto-resolve/status`)).body.data.lastAutoResolve;
+      expect((await syncStatus()).lastSyncResult).not.toBeNull();
+      expect(await lastPass()).toMatchObject({ mode: 'disabled' });
+
+      stubSync();
+      expect((await save({ api_url: URL_OTHER, api_key: OTHER_KEY })).status).toBe(200);
+      expect(await syncStatus()).toMatchObject({ lastSyncResult: null, lastError: null, skippedAlerts: 0 });
+      expect(await lastPass()).toBeNull();
+    });
   });
 });
 

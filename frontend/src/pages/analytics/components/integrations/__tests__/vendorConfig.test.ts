@@ -8,6 +8,7 @@ const { crowdstrikeApi } = await import('@/services/api/crowdstrike');
 const { defenderApi } = await import('@/services/api/defender');
 const { sentineloneAnalyticsApi } = await import('@/services/api/sentineloneAnalytics');
 const { sophosAnalyticsApi } = await import('@/services/api/sophosAnalytics');
+const { cortexAnalyticsApi } = await import('@/services/api/cortexAnalytics');
 
 beforeEach(() => {
   getMock.mockReset();
@@ -59,6 +60,28 @@ describe('VENDORS', () => {
     expect(v.api.getTechniqueCoverage).toBe(sophosAnalyticsApi.getTechniqueCoverage);
   });
 
+  it('Cortex XDR vendor: copy, source segments, the mark of other sources and its own analytics API', () => {
+    const v = VENDORS.cortex;
+    expect(v.name).toBe('Palo Alto Cortex XDR');
+    expect(v.shortName).toBe('Cortex XDR');
+    expect(v.endpointEdr).toBe(true);
+    expect(v.alertTypeSegments?.map((s) => [s.key, s.sourceType])).toEqual([['all', null], ['agent', 'agent'], ['other', 'other']]);
+    expect(Object.keys(v.sourceMarks ?? {})).toEqual(['other']);
+    expect(v.api.getAlerts).toBe(cortexAnalyticsApi.getAlerts);
+  });
+
+  it('Cortex XDR auto-resolve reports writesBlocked only when enabled in read-only mode', async () => {
+    const { cortexApi } = await import('@/services/api/cortex');
+    const counts = { last24h: 0, last7d: 0, last30d: 0 };
+    const rest = { counts, dry_run_counts: counts, lastAutoResolve: null };
+    const spy = vi.spyOn(cortexApi, 'getAutoResolveStatus');
+    spy.mockResolvedValueOnce({ mode: 'enabled', permission_mode: 'read_only', ...rest });
+    expect((await VENDORS.cortex.autoResolve.getStatus()).writesBlocked).toBe(true);
+    spy.mockResolvedValueOnce({ mode: 'enabled', permission_mode: 'response', ...rest });
+    expect((await VENDORS.cortex.autoResolve.getStatus()).writesBlocked).toBe(false);
+    spy.mockRestore();
+  });
+
   it('Sophos auto-resolve reports writesBlocked only when enabled in read-only mode', async () => {
     const { sophosApi } = await import('@/services/api/sophos');
     const counts = { last24h: 0, last7d: 0, last30d: 0 };
@@ -76,6 +99,7 @@ describe.each([
   ['defenderApi', 'defender', defenderApi],
   ['sentineloneAnalyticsApi', 'sentinelone', sentineloneAnalyticsApi],
   ['sophosAnalyticsApi', 'sophos', sophosAnalyticsApi],
+  ['cortexAnalyticsApi', 'cortex', cortexAnalyticsApi],
 ] as const)('%s', (_n, slug, api) => {
   const from = '2026-10-01T00:00:00.000Z';
   const to = '2026-10-20T00:00:00.000Z';

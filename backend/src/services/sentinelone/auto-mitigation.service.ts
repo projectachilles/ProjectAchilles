@@ -4,8 +4,11 @@
 //   - it is a threat (source_type 'threats'); detection alerts have no
 //     mitigation endpoint and are never touched;
 //   - the enrichment pass matched it to an Achilles test
-//     (f0rtika.achilles_correlated + achilles_test_uuid) — so the binary is
-//     the Achilles test artefact, not something found in the wild;
+//     (f0rtika.achilles_correlated + achilles_test_uuid);
+//   - its own file names or paths hold that test's UUID
+//     (edr/auto-resolve-evidence.ts). The match alone is not enough: it can
+//     rest on a word of the bundle's name, which can be a real product's, and
+//     a kill or quarantine acts on the whole threat;
 //   - S1 left it unmitigated (mitigation_status 'not_mitigated', no
 //     prevention_action recorded) and its incident is still 'unresolved';
 //   - it is inside the configured account / site / group scope;
@@ -27,6 +30,7 @@ import type { Client } from '@elastic/elasticsearch';
 import { SENTINELONE_INDEX } from './index-management.js';
 import { scopeFilters } from './scope-filter.js';
 import { normalizeToken, hasStopAttempt } from './normalize.js';
+import { alertNamesTest, AUTO_RESOLVE_EVIDENCE_FIELDS, candidatesToRead, EVIDENCE_HOLDS_UUID } from '../edr/auto-resolve-evidence.js';
 import type { SentinelOneClient } from './s1-client.js';
 import type { ResponseActionOutcome } from './response.service.js';
 import type {
@@ -188,7 +192,7 @@ export class SentinelOneAutoMitigationService {
   private async findCandidates(size: number, mode: AutoResolveMode): Promise<Candidate[]> {
     const response = await this.esClient.search({
       index: SENTINELONE_INDEX,
-      size,
+      size: candidatesToRead(size),
       query: {
         bool: {
           filter: [
@@ -198,6 +202,7 @@ export class SentinelOneAutoMitigationService {
             { exists: { field: 'f0rtika.achilles_test_uuid' } },
             { term: { status: 'unresolved' } },
             { term: { mitigation_status: 'not_mitigated' } },
+            EVIDENCE_HOLDS_UUID,
             ...scopeFilters(this.config.scope),
           ],
           must_not: [
@@ -209,17 +214,21 @@ export class SentinelOneAutoMitigationService {
         },
       },
       sort: [{ 'f0rtika.achilles_matched_at': { order: 'asc', unmapped_type: 'date' } }],
+      _source: ['alert_id', 'f0rtika.achilles_test_uuid', ...AUTO_RESOLVE_EVIDENCE_FIELDS],
     } as any);
     const hits = ((response as any).hits?.hits ?? []) as any[];
-    return hits.map((h) => {
+    return hits.flatMap((h): Candidate[] => {
       const src = h._source ?? {};
-      return {
+      const testUuid = typeof src.f0rtika?.achilles_test_uuid === 'string' ? src.f0rtika.achilles_test_uuid : '';
+      // Matched by name only: never acted on. Without a test id the pass skips and counts it.
+      if (testUuid && !alertNamesTest(src, testUuid)) return [];
+      return [{
         threatId: typeof src.alert_id === 'string' ? src.alert_id : '',
         docId: h._id,
         docIndex: h._index,
-        testUuid: typeof src.f0rtika?.achilles_test_uuid === 'string' ? src.f0rtika.achilles_test_uuid : '',
-      };
-    });
+        testUuid,
+      }];
+    }).slice(0, size);
   }
 
   /** Write (or overwrite) the receipt; resolves false when the write failed. */

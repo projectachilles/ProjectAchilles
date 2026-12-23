@@ -43,6 +43,8 @@ describe('correlateRuns', () => {
   it('sends ONE evidence sub-search per run, not per stage', async () => {
     msearch.mockResolvedValueOnce({ responses: [{ hits: { hits: [alertHit('ProcRansomware')] } }, { hits: { hits: [alertHit('Second')] } }] });
     const res = await correlateRuns(client, DEFENDER_ADAPTER, [run(1, ['T1486', 'T1003.001']), run(2)], { deadline: far() });
+    // Every field the shared projection reads must be asked for.
+    expect(msearch.mock.calls[0][0].searches[1]._source).toContain('source_type');
     expect(msearch).toHaveBeenCalledTimes(1);
     const searches = msearch.mock.calls[0][0].searches;
     expect(searches).toHaveLength(4);

@@ -174,7 +174,7 @@ With the compose files (Docker Compose and server installs) and no `AGENT_REPO_U
 
 ### EDR and Identity Integrations
 
-Optional. Each integration can be configured in **Settings → Integrations** or with these variables. EDR settings apply to the whole install. With `REQUIRE_ORG_ISOLATION=true` the EDR settings are read-only in the UI, so use the variables there. While the variables are set, the integration cannot be disconnected from the UI. SentinelOne and Sophos are not available on Vercel.
+Optional. Each integration can be configured in **Settings → Integrations** or with these variables. EDR settings apply to the whole install. With `REQUIRE_ORG_ISOLATION=true` the EDR settings are read-only in the UI, so use the variables there. While the variables are set, the integration cannot be disconnected from the UI. SentinelOne, Sophos and Cortex XDR are not available on Vercel.
 
 | Variable | Description |
 |----------|-------------|
@@ -191,6 +191,10 @@ Optional. Each integration can be configured in **Settings → Integrations** or
 | `SOPHOS_CLIENT_ID`, `SOPHOS_CLIENT_SECRET` | Sophos Central tenant API credential |
 | `SOPHOS_PERMISSION_MODE` | `read_only` (default) or `response` |
 | `SOPHOS_LABEL` | Display label |
+| `CORTEX_API_URL`, `CORTEX_API_KEY_ID`, `CORTEX_API_KEY` | Palo Alto Cortex XDR API address (`https://api-<tenant>.xdr.<region>.paloaltonetworks.com`), key ID and key. All three are needed. An invalid address is ignored with a log line. See [Palo Alto Cortex XDR](../user-guide/integrations/cortex#with-environment-variables) |
+| `CORTEX_API_KEY_TYPE` | `advanced` (default) or `standard`, as the key was created |
+| `CORTEX_PERMISSION_MODE` | `read_only` (default) or `response` |
+| `CORTEX_LABEL` | Display label |
 | `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` | Azure / Entra ID app registration used by the identity tests. Both are needed, plus a secret or a certificate |
 | `AZURE_CLIENT_SECRET` | Client secret |
 | `AZURE_CERT_THUMBPRINT`, `AZURE_PRIVATE_KEY_PEM` | Certificate authentication. Used instead of the secret when both are set |
@@ -225,7 +229,7 @@ Unlike the EDR variables, these come **before** a section saved on the card: `RU
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob storage token (auto-provisioned when Blob integration is added via Vercel Marketplace) |
 | `CRON_SECRET` | Protects the `/api/cron/*` routes. Vercel sets it and sends it with every cron call |
 
-The Vercel backend does not read the retention, download budget, build, agent build, console identity, SentinelOne, Sophos or `CLI_AUTH_SECRET` variables: those features are not on Vercel.
+The Vercel backend does not read the retention, download budget, build, agent build, console identity, SentinelOne, Sophos, Cortex XDR or `CLI_AUTH_SECRET` variables: those features are not on Vercel.
 
 ### Server Install (Caddy)
 
@@ -279,7 +283,7 @@ The single-server install (`scripts/deploy-server.sh`, `achilles-installer`) rea
 | `AGENT_DOWNLOAD_BUDGET_MB_PER_MIN` | Optional | Optional | Optional | Not used |
 | `BUILD_NICE`, `BUILD_ENV_PASSTHROUGH` | Optional | Optional (`render.yaml` sets `BUILD_NICE=15`) | Optional | Not used |
 | `DEFENDER_*`, `CROWDSTRIKE_*`, `AZURE_*` | Optional | Optional | Optional | Optional |
-| `SENTINELONE_*`, `SOPHOS_*` | Optional | Optional | Optional | Not supported |
+| `SENTINELONE_*`, `SOPHOS_*`, `CORTEX_*` | Optional | Optional | Optional | Not supported |
 | `TURSO_*` | — | — | — | **Required** |
 | `SIGNING_*_B64` | — | — | — | **Required** |
 | `BLOB_READ_WRITE_TOKEN` | — | — | — | Auto |

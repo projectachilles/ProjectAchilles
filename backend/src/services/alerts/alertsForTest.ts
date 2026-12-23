@@ -1,6 +1,6 @@
 // "Alerts for this test run" lookup, shared by Defender and the endpoint EDRs
-// (CrowdStrike, SentinelOne, Sophos). A lookup is a chain of tiers, each one
-// only tried when the previous found nothing:
+// (CrowdStrike, SentinelOne, Sophos, Cortex XDR). A lookup is a chain of tiers,
+// each one only tried when the previous found nothing:
 //
 //   1. evidence: the vendor's evidence query (binary + host), when both known
 //   2. technique + host, when the host is known

@@ -85,6 +85,7 @@ An alert or detection is a candidate only when **all** of these hold:
 | Condition | Why |
 |-----------|-----|
 | It is a Common Alert or an XDR detection, and `f0rtika.achilles_correlated` is true with an Achilles test UUID | The correlation pass tied it to a test. |
+| The test's UUID is in one of the alert's own file names or paths | A test's main program and every stage program have it in their names, so the alert is about the test. |
 | It is still open locally | Not acknowledged or resolved already. |
 | It isn't an EDR-killed-agent alert | Those stay open for your SOC. |
 | No receipt for the current mode | It hasn't been handled already. |
@@ -92,6 +93,16 @@ An alert or detection is a candidate only when **all** of these hold:
 SIEM-only rows are never candidates (there is no Sophos object to resolve) and
 detections that came from the REST v1 fallback aren't auto-resolved either.
 Candidates are taken oldest match first.
+
+:::note[Test alerts that stay open]
+Achilles also matches an alert to a test when a path only contains the first
+word of the test bundle's name, for example a file in a folder named after the
+bundle. That word can also be the name of a real product, so such an alert may
+be a real one. It counts for the test's result, but auto-resolve leaves it open
+in Sophos for a person to check, and it gets no receipt, also not in a dry run.
+The same goes for an alert that names one test but was matched to another: it
+stays open.
+:::
 
 :::info[Live status check (fails closed)]
 The local copy can be stale. Before acting, every pass re-reads each candidate
@@ -192,7 +203,7 @@ a backend restart until the next sync.
 | `auto-resolve is enabled but the integration is read-only` | Credentials come from env vars and `SOPHOS_PERMISSION_MODE` isn't `response`. Set it, or use `dry_run`. |
 | Receipts show `not_found` | The item no longer exists in Sophos (purged or already handled). No action needed. |
 | Receipts show `not_actionable` | Sophos no longer offers the acknowledge action for it. No action needed. |
-| Dry run but no receipts | Check `[Sophos-Enrichment] ... alertsCorrelated=N` in the backend log. If it stays 0 the correlation isn't matching alerts to tests: check the tests run on Sophos-managed hosts. |
+| Dry run but no receipts | Check `[Sophos-Enrichment] ... alertsCorrelated=N` in the backend log. If it stays 0 the correlation isn't matching alerts to tests: check the tests run on Sophos-managed hosts. Matched alerts whose file names and paths don't contain the test's UUID stay open on purpose. |
 | Save and **Sync now** return 403 | `REQUIRE_ORG_ISOLATION=true`: the shared Sophos configuration is read-only from the UI. Use the `SOPHOS_*` env vars. |
 
 ## API reference

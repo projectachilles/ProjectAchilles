@@ -142,7 +142,7 @@ function ModeSelector({ currentMode, onChange, disabled }: ModeSelectorProps) {
     {
       value: 'enabled',
       label: 'Enabled',
-      description: 'Programmatically close correlated alerts in CrowdStrike Falcon.',
+      description: "Close alerts in CrowdStrike Falcon that name an Achilles test in their own files. Alerts matched only by the name of the test's bundle stay open.",
     },
   ];
 
@@ -206,7 +206,7 @@ function ReceiptsTable({ receipts }: ReceiptsTableProps) {
     return (
       <div className="text-sm text-muted-foreground italic py-4 text-center border border-dashed border-border rounded">
         <Info size={14} className="inline mr-1" />
-        No auto-resolve receipts yet. They appear here once correlated alerts are processed.
+        No auto-resolve receipts yet. They appear here once alerts that name their test are processed.
       </div>
     );
   }

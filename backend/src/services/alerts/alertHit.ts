@@ -41,6 +41,12 @@ export interface ProjectedAlert {
   status: string;
   category: string;
   service_source: string;
+  /**
+   * The vendor's record type or origin, only where the document has it: Cortex XDR
+   * agent | other (`other` counts as Detected at most), SentinelOne and Sophos
+   * the API the alert came from.
+   */
+  source_type?: string;
   mitre_techniques: string[];
   created_at: string;
   updated_at: string;
@@ -186,6 +192,7 @@ export function projectAlertHit(
     if (own) prevention_action = strongest(own);
   }
   const portal_url = optional(source.portal_url);
+  const source_type = optional(source.source_type);
   // The auto-resolve receipt writer stamps auto_resolved_at on EVERY receipt,
   // including dry-run receipts (no PATCH made) and failed attempts (carry
   // auto_resolve_error). Only an enabled, error-free receipt means the alert
@@ -204,6 +211,7 @@ export function projectAlertHit(
     status: text(source.status),
     category: text(source.category),
     service_source: text(source.service_source),
+    ...(source_type ? { source_type } : {}),
     mitre_techniques: (source.mitre_techniques as string[] | undefined) ?? [],
     created_at: text(source.created_at),
     updated_at: text(source.updated_at),

@@ -1,5 +1,7 @@
 import { apiClient } from '@/hooks/useAuthenticatedApi';
 import type { EdrEsReadiness } from '@/services/api/edrReadiness';
+import { waitForSync } from '@/services/api/waitForSync';
+import type { WaitForSyncOptions } from '@/services/api/waitForSync';
 
 export type SophosPermissionMode = 'read_only' | 'response';
 export type SophosCapabilityState = 'available' | 'not_licensed' | 'forbidden' | 'unknown';
@@ -121,19 +123,8 @@ export const sophosApi = {
   },
 
   /** Poll /sync/status until the background sync finishes; null when `isCancelled()` turns true. */
-  async waitForSync(opts: { intervalMs?: number; maxMs?: number; isCancelled?: () => boolean; onStatus?: (s: SophosSyncStatus) => void } = {}): Promise<SophosSyncStatus | null> {
-    const { intervalMs = 3000, maxMs = 30 * 60_000, isCancelled = () => false, onStatus } = opts;
-    const deadline = Date.now() + maxMs;
-    let status: SophosSyncStatus | null = null;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      if (isCancelled()) return null;
-      status = await sophosApi.getSyncStatus();
-      if (isCancelled()) return null;
-      onStatus?.(status);
-      if (!status.inProgress) break;
-    }
-    return status;
+  waitForSync(opts: WaitForSyncOptions<SophosSyncStatus> = {}): Promise<SophosSyncStatus | null> {
+    return waitForSync(() => sophosApi.getSyncStatus(), opts);
   },
 
   async getAutoResolveStatus(): Promise<SophosAutoResolveStatus> {

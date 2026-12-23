@@ -74,7 +74,7 @@ Every target signs users in through Clerk. Set up the Clerk app first, including
 - No Go build support (returns 503 for build endpoints)
 - Test library cloned at build time, not runtime
 - Vercel Cron for scheduling and key rotation
-- Not included: campaigns, pre-execution notices, alerting, SentinelOne, Sophos, console identity, the Stage coverage and Outcome breakdown cards, API keys and CLI sign-in. See [Vercel](./vercel#whats-not-available)
+- Not included: campaigns, pre-execution notices, alerting, SentinelOne, Sophos, Cortex XDR, console identity, the Stage coverage and Outcome breakdown cards, API keys and CLI sign-in. See [Vercel](./vercel#whats-not-available)
 
 :::tip[Which Should I Choose?]
 - **Just evaluating?** Use [Docker Compose](./docker-compose) or [Local Dev](../getting-started/quick-start-local)

@@ -151,7 +151,7 @@ Companion counts:
 
 Two useful derived metrics:
 
-- **`score − realScore`** = your "detection only" gap. If this is large, a meaningful chunk of your coverage relies on an EDR alert (Microsoft Defender, CrowdStrike, SentinelOne or Sophos) for tests that were not blocked. If that EDR's sync ever breaks, your operational reality is closer to `realScore`.
+- **`score − realScore`** = your "detection only" gap. If this is large, a meaningful chunk of your coverage relies on an EDR alert (Microsoft Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR) for tests that were not blocked. If that EDR's sync ever breaks, your operational reality is closer to `realScore`.
 - **`score − rawScore`** = your "risk-acceptance creep" gap. A growing gap over time means more results are being dismissed via Accept Risk. Worth a periodic audit.
 
 **Recommended alerting:** page on **`realScore`** drops (no masking from either EDR detections or risk-acceptance — purest signal). Show **`score`** on dashboards. Watch **`rawScore`** drift as a hygiene metric.

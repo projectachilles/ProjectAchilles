@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
 
-const caps = vi.hoisted(() => ({ sentinelone: false, sophos: false, alerting: true, preExecutionNotices: false, runReadings: false }));
+const caps = vi.hoisted(() => ({ sentinelone: false, sophos: false, cortex: false, alerting: true, preExecutionNotices: false, runReadings: false }));
 const getS1Settings = vi.hoisted(() => vi.fn());
 const getSophosSettings = vi.hoisted(() => vi.fn());
+const getCortexSettings = vi.hoisted(() => vi.fn());
 
-vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ preExecutionNotices: caps.preExecutionNotices, sentinelone: caps.sentinelone, sophos: caps.sophos, alerting: caps.alerting, runReadings: caps.runReadings }) }));
+vi.mock('@/hooks/useCapabilities', () => ({ useCapabilities: () => ({ preExecutionNotices: caps.preExecutionNotices, sentinelone: caps.sentinelone, sophos: caps.sophos, cortex: caps.cortex, alerting: caps.alerting, runReadings: caps.runReadings }) }));
 vi.mock('@/hooks/useAnalyticsAuth', () => ({ useAnalyticsAuth: () => ({ configured: false }) }));
 vi.mock('@/services/api/integrations', () => ({
   integrationsApi: {
@@ -18,6 +19,7 @@ const getAlertSettings = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api/alerts', () => ({ alertsApi: { getAlertSettings } }));
 vi.mock('@/services/api/sentinelone', () => ({ sentinelOneApi: { getSettings: getS1Settings } }));
 vi.mock('@/services/api/sophos', () => ({ sophosApi: { getSettings: getSophosSettings } }));
+vi.mock('@/services/api/cortex', () => ({ cortexApi: { getSettings: getCortexSettings } }));
 const getNoticeSettings = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api/notices', () => ({ noticesApi: { getSettings: getNoticeSettings } }));
 const getReadingsSettings = vi.hoisted(() => vi.fn());
@@ -29,6 +31,7 @@ vi.mock('../DefenderConfig', () => ({ DefenderConfig: () => null }));
 vi.mock('../CrowdStrikeConfig', () => ({ CrowdStrikeConfig: () => null }));
 vi.mock('../SentinelOneConfig', () => ({ SentinelOneConfig: () => null }));
 vi.mock('../SophosConfig', () => ({ SophosConfig: () => null }));
+vi.mock('../CortexConfig', () => ({ CortexConfig: () => null }));
 vi.mock('../AlertsConfig', () => ({ AlertsConfig: () => null }));
 vi.mock('../PreExecutionNoticesConfig', () => ({ PreExecutionNoticesConfig: () => null }));
 vi.mock('../RunReadingsConfig', () => ({ RunReadingsConfig: () => null }));
@@ -39,9 +42,11 @@ describe('IntegrationsTab SentinelOne card', () => {
   beforeEach(() => {
     getS1Settings.mockReset().mockResolvedValue({ configured: false });
     getSophosSettings.mockReset().mockResolvedValue({ configured: false });
+    getCortexSettings.mockReset().mockResolvedValue({ configured: false });
     getAlertSettings.mockReset().mockResolvedValue({ configured: false });
     getNoticeSettings.mockReset().mockResolvedValue({ enabled: false });
     caps.alerting = true;
+    caps.cortex = false;
     caps.preExecutionNotices = false;
     caps.runReadings = false;
     getReadingsSettings.mockReset().mockResolvedValue({ configured: false, enabled: false });
@@ -75,6 +80,28 @@ describe('IntegrationsTab SentinelOne card', () => {
     expect(screen.getByText('Sophos Intercept X')).toBeTruthy();
     expect(getSophosSettings).toHaveBeenCalled();
     caps.sophos = false;
+  });
+
+  it('Cortex XDR card is hidden, and its settings never requested, without the capability', () => {
+    render(<IntegrationsTab />);
+    expect(screen.queryByText('Palo Alto Cortex XDR')).toBeNull();
+    expect(getCortexSettings).not.toHaveBeenCalled();
+  });
+
+  it('Cortex XDR card shows its status when the capability is true', async () => {
+    caps.cortex = true;
+    getCortexSettings.mockResolvedValue({ configured: true });
+    render(<IntegrationsTab />);
+    const card = screen.getByText('Palo Alto Cortex XDR').closest('div.rounded-lg') as HTMLElement;
+    expect(await within(card).findByText('connected')).toBeTruthy();
+  });
+
+  it('Cortex XDR settings that could not be read show as an error, not as "not configured"', async () => {
+    caps.cortex = true;
+    getCortexSettings.mockRejectedValue(new Error('502'));
+    render(<IntegrationsTab />);
+    const card = screen.getByText('Palo Alto Cortex XDR').closest('div.rounded-lg') as HTMLElement;
+    expect(await within(card).findByText('error')).toBeTruthy();
   });
 
   it('the Alerts & Notifications card is hidden, and its settings never requested, without alerting (Vercel)', () => {

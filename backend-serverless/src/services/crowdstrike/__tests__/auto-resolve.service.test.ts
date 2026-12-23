@@ -7,6 +7,11 @@ vi.mock('../index-management.js', () => ({
 const { CrowdStrikeAutoResolveService } = await import('../auto-resolve.service.js');
 const { FalconApiError } = await import('../falcon-client.js');
 
+const BUNDLE_A = 'aaaaaaaa-1111-4111-8111-111111111111';
+const BUNDLE_B = 'bbbbbbbb-1111-4111-8111-111111111111';
+const BUNDLE_C = 'cccccccc-1111-4111-8111-111111111111';
+const BUNDLE_X = 'eeeeeeee-1111-4111-8111-111111111111';
+
 describe('CrowdStrikeAutoResolveService', () => {
   const mockSearch = vi.fn();
   const mockUpdate = vi.fn();
@@ -29,6 +34,7 @@ describe('CrowdStrikeAutoResolveService', () => {
       doc_type: 'alert',
       alert_id: alertId,
       status: 'new',
+      evidence_filenames: [`${testUuid}.exe`],
       f0rtika: {
         achilles_correlated: true,
         achilles_test_uuid: testUuid,
@@ -67,8 +73,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlerts.mockResolvedValue(patchOk());
@@ -89,7 +95,7 @@ describe('CrowdStrikeAutoResolveService', () => {
     expect(firstPatchArgs[0]).toEqual(['alert-1']);
     expect(firstPatchArgs[1]).toEqual({
       status: 'closed',
-      comment: 'Achilles test bundle-A — authorized continuous validation. Resolved automatically by Project Achilles.',
+      comment: `Achilles test ${BUNDLE_A} — authorized continuous validation. Resolved automatically by Project Achilles.`,
     });
 
     // Receipt written for each
@@ -108,8 +114,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('dry_run');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdate.mockResolvedValue({ result: 'updated' });
@@ -133,7 +139,7 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
 
     // Pass 1: one candidate
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlerts.mockResolvedValue(patchOk());
     mockUpdate.mockResolvedValue({});
     await service.runAutoResolvePass();
@@ -189,9 +195,9 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
-        candidateHit('doc-3', 'alert-3', 'bundle-C'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
+        candidateHit('doc-3', 'alert-3', BUNDLE_C),
       ]),
     );
     // First PATCH fails with 403 — should short-circuit
@@ -216,8 +222,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-deleted', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-deleted', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlerts
@@ -247,8 +253,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-gone', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-gone', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlerts
@@ -277,7 +283,7 @@ describe('CrowdStrikeAutoResolveService', () => {
 
   it('per-item errors with non-404 codes are recorded verbatim-ish in the receipt', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlerts.mockResolvedValueOnce({
       resourcesAffected: 0,
       errors: [{ code: 409, id: 'alert-1', message: 'alert is locked by another workflow' }],
@@ -297,7 +303,7 @@ describe('CrowdStrikeAutoResolveService', () => {
 
   it('transient error (500) is recorded but writes NO receipt, so next pass retries', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlerts.mockRejectedValueOnce(new FalconApiError('server error', 500, 'err'));
 
     const result = await service.runAutoResolvePass();
@@ -309,13 +315,20 @@ describe('CrowdStrikeAutoResolveService', () => {
 
   // ─── max-per-pass cap ────────────────────────────────────────────
 
-  it('maxPerPass caps the query size', async () => {
+  // More is read than taken: matches that don't name their test drop out after the search.
+  it('maxPerPass caps the alerts taken, not the search', async () => {
     const service = createService('enabled');
-    mockSearch.mockResolvedValueOnce(searchResponse([]));
+    mockSearch.mockResolvedValueOnce(searchResponse(
+      Array.from({ length: 12 }, (_, i) => candidateHit(`doc-${i}`, `alert-${i}`, BUNDLE_A)),
+    ));
+    mockUpdateAlerts.mockResolvedValue(patchOk());
+    mockUpdate.mockResolvedValue({});
 
-    await service.runAutoResolvePass({ maxPerPass: 10 });
+    const result = await service.runAutoResolvePass({ maxPerPass: 10 });
 
-    expect(mockSearch.mock.calls[0][0].size).toBe(10);
+    expect(result).toMatchObject({ candidates: 10, patched: 10 });
+    expect(mockUpdateAlerts).toHaveBeenCalledTimes(10);
+    expect(mockSearch.mock.calls[0][0].size).toBe(500);
   });
 
   // ─── malformed candidate skipped ─────────────────────────────────
@@ -328,12 +341,12 @@ describe('CrowdStrikeAutoResolveService', () => {
         {
           _id: 'doc-bad',
           _index: 'achilles-crowdstrike',
-          _source: { doc_type: 'alert', f0rtika: { achilles_correlated: true, achilles_test_uuid: 'bundle-X' } },
+          _source: { doc_type: 'alert', f0rtika: { achilles_correlated: true, achilles_test_uuid: BUNDLE_X } },
         },
         // Missing test_uuid in f0rtika
         candidateHit('doc-2', 'alert-2', ''),
         // Good one
-        candidateHit('doc-3', 'alert-3', 'bundle-A'),
+        candidateHit('doc-3', 'alert-3', BUNDLE_A),
       ]),
     );
     mockUpdateAlerts.mockResolvedValue(patchOk());
@@ -351,7 +364,7 @@ describe('CrowdStrikeAutoResolveService', () => {
 
   it('modeOverride takes precedence over constructor mode', async () => {
     const service = createService('disabled'); // would be a no-op
-    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', 'bundle-A')]));
+    mockSearch.mockResolvedValueOnce(searchResponse([candidateHit('doc-1', 'alert-1', BUNDLE_A)]));
     mockUpdateAlerts.mockResolvedValue(patchOk());
     mockUpdate.mockResolvedValue({});
 
@@ -380,8 +393,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'),
-        candidateHit('doc-2', 'alert-2', 'bundle-B'),
+        candidateHit('doc-1', 'alert-1', BUNDLE_A),
+        candidateHit('doc-2', 'alert-2', BUNDLE_B),
       ]),
     );
     mockUpdateAlerts.mockResolvedValue(patchOk());
@@ -400,8 +413,8 @@ describe('CrowdStrikeAutoResolveService', () => {
     const service = createService('enabled');
     mockSearch.mockResolvedValueOnce(
       searchResponse([
-        candidateHit('doc-1', 'alert-1', 'bundle-A'), // → patched
-        candidateHit('doc-2', 'alert-2', 'bundle-B'), // → error (transient, no receipt)
+        candidateHit('doc-1', 'alert-1', BUNDLE_A), // → patched
+        candidateHit('doc-2', 'alert-2', BUNDLE_B), // → error (transient, no receipt)
         candidateHit('doc-3', 'alert-3', ''),         // → skipped (missing testUuid)
       ]),
     );

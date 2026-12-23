@@ -225,7 +225,7 @@ Read-only queries against the Microsoft Defender and CrowdStrike Falcon data the
 | `defender` | `score`, `score-trend [--days 30]`, `alerts [--severity --status --search --page --size]`, `alerts-trend [--days 30]`, `controls [--category]`, `controls-by-category`, `correlation <score\|techniques> [--days 30]` |
 | `crowdstrike` | `zta-score`, `zta-trend [--days 30]`, `alerts [--severity --status --search --page --size]`, `alert-trend [--days 30]`, `correlation <score\|techniques> [--days 30]` |
 
-There are no CLI commands for SentinelOne or Sophos. Use the web console or the API for those.
+There are no CLI commands for SentinelOne, Sophos or Cortex XDR. Use the web console or the API for those.
 
 ### integrations
 

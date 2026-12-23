@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { Database, Cloud, Bell, MailCheck, FileSearch } from 'lucide-react';
-import { CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
+import { CortexLogo, CrowdStrikeLogo, DefenderLogo, SentinelOneLogo, SophosLogo } from '@/components/shared/VendorLogos';
 import { useAnalyticsAuth } from '@/hooks/useAnalyticsAuth';
 import type { IntegrationStatus } from './IntegrationCard';
 import { IntegrationGridCard } from './IntegrationGridCard';
@@ -10,6 +10,7 @@ import { DefenderConfig } from './DefenderConfig';
 import { CrowdStrikeConfig } from './CrowdStrikeConfig';
 import { SentinelOneConfig } from './SentinelOneConfig';
 import { SophosConfig } from './SophosConfig';
+import { CortexConfig } from './CortexConfig';
 import { AlertsConfig } from './AlertsConfig';
 import { PreExecutionNoticesConfig } from './PreExecutionNoticesConfig';
 import { RunReadingsConfig } from './RunReadingsConfig';
@@ -18,12 +19,13 @@ import { integrationsApi } from '@/services/api/integrations';
 import { alertsApi } from '@/services/api/alerts';
 import { sentinelOneApi } from '@/services/api/sentinelone';
 import { sophosApi } from '@/services/api/sophos';
+import { cortexApi } from '@/services/api/cortex';
 import { noticesApi } from '@/services/api/notices';
 import { runReadingsApi } from '@/services/api/runReadings';
 
 export function IntegrationsTab() {
   const { configured: analyticsConfigured } = useAnalyticsAuth();
-  const { preExecutionNotices, sentinelone, sophos, alerting, runReadings } = useCapabilities();
+  const { preExecutionNotices, sentinelone, sophos, cortex, alerting, runReadings } = useCapabilities();
   const [readingsStatus, setReadingsStatus] = useState<IntegrationStatus>('not-configured');
   const handleReadingsStatusChange = useCallback((enabled: boolean) => {
     setReadingsStatus(enabled ? 'connected' : 'not-configured');
@@ -42,6 +44,7 @@ export function IntegrationsTab() {
   const [crowdstrikeStatus, setCrowdStrikeStatus] = useState<IntegrationStatus>('not-configured');
   const [sentinelOneStatus, setSentinelOneStatus] = useState<IntegrationStatus>('not-configured');
   const [sophosStatus, setSophosStatus] = useState<IntegrationStatus>('not-configured');
+  const [cortexStatus, setCortexStatus] = useState<IntegrationStatus>('not-configured');
   const [alertsStatus, setAlertsStatus] = useState<IntegrationStatus>('not-configured');
 
   const handleAnalyticsStatusChange = useCallback((configured: boolean) => {
@@ -66,6 +69,10 @@ export function IntegrationsTab() {
 
   const handleSophosStatusChange = useCallback((configured: boolean) => {
     setSophosStatus(configured ? 'connected' : 'not-configured');
+  }, []);
+
+  const handleCortexStatusChange = useCallback((configured: boolean) => {
+    setCortexStatus(configured ? 'connected' : 'not-configured');
   }, []);
 
   const handleAlertsStatusChange = useCallback((configured: boolean) => {
@@ -108,6 +115,13 @@ export function IntegrationsTab() {
       setSophosStatus(settings.configured ? 'connected' : 'not-configured');
     }).catch(() => {});
   }, [sophos]);
+
+  useEffect(() => {
+    if (!cortex) return;
+    cortexApi.getSettings().then((settings) => {
+      setCortexStatus(settings.configured ? 'connected' : 'not-configured');
+    }).catch(() => setCortexStatus('error'));
+  }, [cortex]);
 
   // The config form only reports its status once its dialog opens, so fetch it for the badge.
   useEffect(() => {
@@ -182,6 +196,17 @@ export function IntegrationsTab() {
           status={sophosStatus}
         >
           <SophosConfig onStatusChange={handleSophosStatusChange} />
+        </IntegrationGridCard>
+      )}
+
+      {cortex && (
+        <IntegrationGridCard
+          icon={CortexLogo}
+          title="Palo Alto Cortex XDR"
+          description="Alerts and endpoint posture via the Cortex XDR API, with opt-in auto-resolve"
+          status={cortexStatus}
+        >
+          <CortexConfig onStatusChange={handleCortexStatusChange} />
         </IntegrationGridCard>
       )}
 

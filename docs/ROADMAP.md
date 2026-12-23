@@ -60,6 +60,7 @@ These features shipped since the v1.0.0 release:
 
 ## Completed (Aug–Dec 2026)
 
+- &check; **Palo Alto Cortex XDR Integration** — alert correlation, posture and auto-resolve, built from public documentation and awaiting validation on a real tenant
 - &check; **EDR Integrations** — CrowdStrike Falcon, SentinelOne and Sophos Central next to Microsoft Defender, each with alert correlation and auto-resolve
 - &check; **Evidence-Based Verdicts** — Protected / Prevented / Detected from the EDR's own evidence per stage; EDR-killed runs and launch blocks counted as protection
 - &check; **Latest-Result Defense Score** — Scored per test and endpoint, with chain depth and stage coverage for multi-stage tests

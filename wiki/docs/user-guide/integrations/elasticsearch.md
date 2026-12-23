@@ -107,6 +107,7 @@ superuser), each EDR integration you enable needs its own grants on that key:
 | CrowdStrike Falcon | `achilles-crowdstrike` | `read`, `write`, `view_index_metadata`, `create_index` |
 | SentinelOne | `achilles-sentinelone`, `achilles-sentinelone-posture` | `read`, `write`, `view_index_metadata`, `create_index` |
 | Sophos Central | `achilles-sophos` | `read`, `write`, `view_index_metadata`, `create_index` |
+| Palo Alto Cortex XDR | `achilles-cortex`, `achilles-cortex-posture` (or `achilles-cortex*`) | `read`, `write`, `view_index_metadata`, `create_index` |
 | **Every EDR** | your results index pattern (`achilles-results-*`) | `read`, `write` |
 
 - **`write` on the results pattern** lets the integration mark test results as

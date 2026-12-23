@@ -14,6 +14,8 @@ interface TechniqueDistributionCardProps {
   sentineloneAlertTechniques?: string[];
   /** Tested techniques that also appear on Sophos alerts (getTechniqueOverlap). */
   sophosAlertTechniques?: string[];
+  /** Tested techniques that also appear on Cortex XDR alerts (getTechniqueOverlap). */
+  cortexAlertTechniques?: string[];
   /** Row click — filters executions to the technique. */
   onTechniqueClick?: (technique: string) => void;
 }
@@ -25,6 +27,7 @@ function TechniqueDistributionCard({
   crowdstrikeAlertTechniques = [],
   sentineloneAlertTechniques = [],
   sophosAlertTechniques = [],
+  cortexAlertTechniques = [],
   onTechniqueClick,
 }: TechniqueDistributionCardProps) {
   if (loading) {
@@ -58,6 +61,9 @@ function TechniqueDistributionCard({
         )}
         {onCard(sophosAlertTechniques) > 0 && (
           <Badge variant="medium">{onCard(sophosAlertTechniques)} with Sophos alerts</Badge>
+        )}
+        {onCard(cortexAlertTechniques) > 0 && (
+          <Badge variant="medium">{onCard(cortexAlertTechniques)} with Cortex XDR alerts</Badge>
         )}
       </CardHeader>
       <CardContent>

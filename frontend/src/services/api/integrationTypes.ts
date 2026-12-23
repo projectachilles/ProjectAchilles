@@ -88,6 +88,8 @@ export interface IntegrationAlertItem {
   achilles_test_name?: string;
   /** 'bundle' when achilles_test_uuid is a bundle (name = bundle_name), else 'test'. */
   achilles_test_kind?: 'test' | 'bundle';
+  /** Vendor-specific record type or origin, when the backend sends it (Cortex XDR: agent | other). */
+  source_type?: string;
   /** Defender only (CrowdStrike items carry `product` instead). */
   service_source?: string;
 }

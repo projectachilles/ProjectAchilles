@@ -16,6 +16,11 @@ describe('describeAutoResolveReceipt', () => {
     expect(describeAutoResolveReceipt({ auto_resolved: true, auto_resolve_mode: 'enabled', auto_resolve_error: '409: conflict' })).toEqual({ label: 'Auto-resolve skipped: 409: conflict', tone: 'info' });
   });
 
+  it('an unconfirmed write asks for a look in the console, and does not read as skipped', () => {
+    expect(describeAutoResolveReceipt({ auto_resolved: true, auto_resolve_mode: 'enabled', auto_resolve_error: 'unconfirmed' }))
+      .toEqual({ label: 'Auto-resolve not confirmed: check the alert in the console', tone: 'info' });
+  });
+
   it('no receipt, or an unknown mode, shows nothing', () => {
     expect(describeAutoResolveReceipt({})).toBeNull();
     expect(describeAutoResolveReceipt({ auto_resolved: true, auto_resolve_mode: null })).toBeNull();
