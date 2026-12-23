@@ -51,7 +51,7 @@ attention the row reads **all clear**.
 
 ## KPI strip
 
-Up to seven cards, each reading from a different source so a single outage
+Up to eight cards, each reading from a different source so a single outage
 degrades one card rather than the page. Each card links to the page behind it:
 
 | KPI | Meaning |
@@ -60,6 +60,7 @@ degrades one card rather than the page. Each card links to the page behind it:
 | **Secure score** | Microsoft Defender Secure Score. Reads "not configured" without the integration |
 | **ZTA score** | CrowdStrike Zero Trust Assessment score, with the device count. The card appears only when CrowdStrike is configured, and shows a dash when ZTA is not licensed |
 | **Sophos Health Check** | The Achilles average of the Sophos Account Health Check scores. The card appears only when Sophos is configured (not on Vercel) |
+| **Cortex protection score** | Share of Cortex XDR endpoints that pass every check they report, [calculated by Achilles](../analytics/cortex#protection-score), not by Palo Alto Networks. The card appears only when Cortex XDR is configured and there is a score (not on Vercel). It says how many endpoints could not be scored, and shows the date of the read when that is over a day ago |
 | **Total tests** | Tests in the library, with an intel-driven count (`<n> intel-driven`) |
 | **Avg score** | Mean test score across scored tests |
 | **Agents online** | Online / enrolled, with an offline count. Renders in danger colour when any agent is offline |
@@ -67,8 +68,8 @@ degrades one card rather than the page. Each card links to the page behind it:
 ## Cards
 
 **Trend overview** — Defense Score and error rate, one point per UTC day over
-the selected window, on one axis. Secure Score, ZTA score and Sophos Health
-Check join as extra lines when their integration is configured. The line under
+the selected window, on one axis. Secure Score, ZTA score, Sophos Health
+Check and the Cortex protection score join as extra lines when their integration is configured. The line under
 the title gives the current value of each series.
 
 **Testing cadence** — how recently and how often you are testing. It uses a

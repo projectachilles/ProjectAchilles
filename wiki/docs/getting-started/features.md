@@ -106,7 +106,7 @@ Quantify your security posture with 30+ query endpoints powered by Elasticsearch
 | **Execution Table** | Paginated results with advanced filtering (technique, hostname, threat actor, tags) and CSV/JSON export of every matching result |
 | **Execution Report** | Print-ready report (PDF through the browser) of the selected window |
 | **Multi-Index** | Switch between Elasticsearch indices, create new ones, view index metadata |
-| **EDR Tabs** | One tab per configured EDR (Microsoft Defender, CrowdStrike, SentinelOne, Sophos) — evidence-based detection rate, posture score, alert correlation, MITRE technique overlap, and opt-in alert auto-resolution |
+| **EDR Tabs** | One tab per configured EDR (Microsoft Defender, CrowdStrike, SentinelOne, Sophos, Palo Alto Cortex XDR) — evidence-based detection rate, posture score, alert correlation, MITRE technique overlap, and opt-in alert auto-resolution |
 | **Risk Acceptance** | Accept risk on individual controls with audit tracking |
 | **Trend Alerting** | Threshold-based Slack and email notifications with in-app notification bell |
 | **Archive Executions** | Archive old execution results to declutter active views |
@@ -196,6 +196,10 @@ Syncs threats and detection alerts from the SentinelOne Management API, plus a p
 ### Sophos Central
 
 Syncs alerts, SIEM events and XDR detections from one Sophos Central tenant, plus Account Health Check posture. Auto-resolve of test alerts is opt-in. Not available on Vercel. See [Sophos](../user-guide/integrations/sophos).
+
+### Palo Alto Cortex XDR
+
+Syncs alerts from one Cortex XDR tenant, plus a posture pass (endpoint health, prevention profiles, rules that exempt tests) and a protection score computed by Achilles. Auto-resolve of test alerts is opt-in. Built from Palo Alto's public documentation and not validated on a real tenant yet. Not available on Vercel. See [Palo Alto Cortex XDR](../user-guide/integrations/cortex).
 
 EDR integration settings apply to the whole deployment, not to one organization.
 

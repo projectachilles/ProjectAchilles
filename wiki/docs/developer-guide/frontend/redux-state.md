@@ -242,7 +242,7 @@ if (build) {
 }
 ```
 
-Flags: `build`, `buildUpload`, `certGenerate`, `certUpload`, `gitSync`, `agentBuild`, `preExecutionNotices`, `campaigns`, `consoleIdentity`, `sentinelone`, `sophos`, `alerting`, `randomizedOnce`, `outcomeBreakdown`, `testFleet`, `stageCoverage`, `testRunRecency`, plus `platform`. `loaded` is `false` until the request has finished.
+Flags: `build`, `buildUpload`, `certGenerate`, `certUpload`, `gitSync`, `agentBuild`, `preExecutionNotices`, `campaigns`, `consoleIdentity`, `sentinelone`, `sophos`, `cortex`, `alerting`, `randomizedOnce`, `outcomeBreakdown`, `testFleet`, `stageCoverage`, `testRunRecency`, plus `platform`. `loaded` is `false` until the request has finished.
 
 :::info
 Before the response arrives, and when a backend does not report a flag, defaults apply: the build, certificate, `gitSync` and `alerting` flags default to `true` (they predate the endpoint), every newer flag defaults to `false`. A new backend-only feature should add a flag that defaults to `false`.
@@ -256,7 +256,7 @@ Checks if Microsoft Defender integration is configured, for conditional UI rende
 const { configured, loading } = useDefenderConfig();
 ```
 
-`useCrowdStrikeConfig`, `useSentinelOneConfig` and `useSophosConfig` do the same for the other EDR integrations.
+`useCrowdStrikeConfig`, `useSentinelOneConfig`, `useSophosConfig` and `useCortexConfig` do the same for the other EDR integrations.
 
 ## URL State Synchronization Pattern
 

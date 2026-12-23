@@ -81,9 +81,9 @@ Routes are organized by module in `backend/src/api/`:
 | `agent/binary.routes.ts` | Agent key | Binary download for test execution |
 | `tests.routes.ts` | Clerk | Build system, certificates |
 | `defender.routes.ts`, `crowdstrike.routes.ts` | Clerk | Defender and CrowdStrike analytics (`/api/analytics/defender`, `/api/analytics/crowdstrike`) |
-| `sentinelone-analytics.routes.ts`, `sophos-analytics.routes.ts` | Clerk | SentinelOne and Sophos analytics (`/api/analytics/sentinelone`, `/api/analytics/sophos`) |
+| `sentinelone-analytics.routes.ts`, `sophos-analytics.routes.ts`, `cortex-analytics.routes.ts` | Clerk | SentinelOne, Sophos and Cortex XDR analytics (`/api/analytics/sentinelone`, `/api/analytics/sophos`, `/api/analytics/cortex`) |
 | `integrations.routes.ts` | Clerk | Defender and CrowdStrike credentials, alerting config, EDR Elasticsearch readiness |
-| `sentinelone.routes.ts`, `sophos.routes.ts` | Clerk | SentinelOne and Sophos settings, sync, auto-resolve (`/api/integrations/sentinelone`, `/api/integrations/sophos`) |
+| `sentinelone.routes.ts`, `sophos.routes.ts`, `cortex.routes.ts` | Clerk | SentinelOne, Sophos and Cortex XDR settings, sync, auto-resolve (`/api/integrations/sentinelone`, `/api/integrations/sophos`, `/api/integrations/cortex`) |
 | `campaigns.routes.ts` | Clerk | Saved test campaigns, runs, evidence matrix |
 | `notices.routes.ts` | Clerk | Pre-execution notice settings, status, release |
 | `reports.routes.ts` | Clerk | Report payloads (JSON export, execution report) |
@@ -266,4 +266,4 @@ The middleware module exists in both `backend/` and `backend-serverless/` with k
 | Background tasks | `setInterval` (schedules, auto-rotation) | Vercel Cron routes |
 | CLI auth | `acceptCliAuth()`, SQLite `cli_auth_codes` table | Not available (no CLI routes or middleware) |
 | API keys | `acceptApiKey()` and `/api/api-keys/*` | Not available |
-| Routes | All of the above | No campaigns, notices, SentinelOne, Sophos, console identity or API key routes |
+| Routes | All of the above | No campaigns, notices, SentinelOne, Sophos, Cortex XDR, console identity or API key routes |

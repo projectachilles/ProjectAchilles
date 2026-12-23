@@ -48,7 +48,7 @@ Threat intelligence reports pile up unread. Compliance checklists are checked on
 | Role | How You Use ProjectAchilles |
 |------|----------------------------|
 | **Security Team Leads** | Schedule validation campaigns, track defense scores over time, identify where to focus hardening efforts |
-| **Security Engineers** | Browse and execute tests, review detection gaps, integrate with Elasticsearch and your EDR (Microsoft Defender, CrowdStrike, SentinelOne, Sophos) |
+| **Security Engineers** | Browse and execute tests, review detection gaps, integrate with Elasticsearch and your EDR (Microsoft Defender, CrowdStrike, SentinelOne, Sophos, Palo Alto Cortex XDR) |
 | **GRC / Compliance** | Verify controls compliance across the fleet, track risk acceptance decisions, generate evidence for audits |
 | **CISOs / Security Managers** | Review trend analytics, measure security ROI, make data-driven investment decisions |
 
@@ -60,7 +60,7 @@ Threat intelligence reports pile up unread. Compliance checklists are checked on
 - **Build & Sign From UI** — Cross-compile test binaries and sign with Authenticode (Windows) or ad-hoc signing (macOS)
 - **Microsoft Defender Integration** — Sync Secure Score, alerts, and control profiles with cross-correlation analytics
 - **CrowdStrike Falcon Integration** — Sync alerts and Zero Trust Assessment scores, correlate them with tests, and optionally auto-resolve test alerts
-- **SentinelOne and Sophos Central Integrations** — Sync threats, alerts and posture data, correlate them with tests, and optionally auto-resolve test alerts. See [SentinelOne](../user-guide/integrations/sentinelone) and [Sophos](../user-guide/integrations/sophos)
+- **SentinelOne, Sophos Central and Palo Alto Cortex XDR Integrations** — Sync threats, alerts and posture data, correlate them with tests, and optionally auto-resolve test alerts. See [SentinelOne](../user-guide/integrations/sentinelone), [Sophos](../user-guide/integrations/sophos) and [Palo Alto Cortex XDR](../user-guide/integrations/cortex)
 - **EDR Evidence in Every Verdict** — A result is Protected, Prevented, Detected or Unprotected based on the test's exit code and on the EDR alerts matched to that run, stage by stage
 - **Security Test Campaigns** — Save a set of tests × hosts, run it with one click from the Tasks page, and export an evidence matrix (CSV or print) for audits. See [Campaigns](../user-guide/agent-management/campaigns)
 - **Pre-execution Notices** — Email the security engineers before every test run and hold the tests until the notice is accepted, so the SOC knows it's a test. See [Pre-execution Notices](../user-guide/integrations/pre-execution-notices)

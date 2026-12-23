@@ -162,7 +162,7 @@ because no stage exercised a technique.
 **Host scope.** Only the hosts the EDR covers are counted, so in a fleet where
 each EDR protects its own group of hosts, the rate is not divided by hosts the
 EDR never saw. The hosts come from the EDR's own host list where the
-integration stores one (SentinelOne agents, Sophos endpoints), otherwise from
+integration stores one (SentinelOne agents, Sophos and Cortex XDR endpoints), otherwise from
 the hosts that raised one of its alerts in the last 90 days (CrowdStrike,
 Defender). A host where the EDR is installed but has never alerted is left out
 of that second kind. With neither, every tested host counts. `scope` says which

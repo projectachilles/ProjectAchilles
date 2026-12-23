@@ -139,7 +139,7 @@ The serverless backend is a separate, smaller codebase. The console reads `GET /
 | Campaigns | Not available | Not in the serverless backend |
 | Pre-execution notices and the advance digest | Not available | No email stack |
 | Alerting (Slack and email threshold alerts) | Not available | Not in the serverless backend |
-| SentinelOne and Sophos integrations | Not available | Not in the serverless backend |
+| SentinelOne, Sophos and Cortex XDR integrations | Not available | Not in the serverless backend |
 | Console identity (Settings → General) | Not available | Not in the serverless backend |
 | Stage coverage and Outcome breakdown cards | Not available | Not in the serverless backend |
 | API keys and CLI sign-in (`achilles login`) | Not available | No `/api/api-keys` or `/api/cli/auth` routes |

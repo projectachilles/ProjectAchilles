@@ -155,7 +155,7 @@ graph TB
     Services --> Alerts[alertsApi]
     Services --> Integrations[integrationsApi]
     Services --> Defender[defenderApi]
-    Services --> More[campaignsApi, noticesApi,<br/>sentinelOneApi, sophosApi, ...]
+    Services --> More[campaignsApi, noticesApi,<br/>sentinelOneApi, sophosApi, cortexApi, ...]
 
     Agent --> AgentEndpoints["/agent/*"]
     Analytics --> AnalyticsEndpoints["/analytics/*"]
@@ -221,6 +221,7 @@ All services live in `frontend/src/services/api/` and re-export their TypeScript
 | `crowdstrikeApi` | CrowdStrike analytics |
 | `sentinelOneApi`, `sentineloneAnalyticsApi` | SentinelOne settings and analytics (backend only) |
 | `sophosApi`, `sophosAnalyticsApi` | Sophos settings and analytics (backend only) |
+| `cortexApi`, `cortexAnalyticsApi` | Cortex XDR settings and analytics (backend only) |
 | `edrReadinessApi` | EDR Elasticsearch readiness check |
 
 ### Other Services
@@ -245,8 +246,8 @@ All services live in `frontend/src/services/api/` and re-export their TypeScript
 | `/browser/*` | `browserApi` |
 | `/tests/*` | `testsApi` |
 | `/users/*` | `usersApi` |
-| `/integrations/*` | `alertsApi`, `integrationsApi`, `sentinelOneApi`, `sophosApi`, `edrReadinessApi` |
-| `/analytics/defender/*`, `/analytics/crowdstrike/*`, `/analytics/sentinelone/*`, `/analytics/sophos/*` | `defenderApi`, `crowdstrikeApi`, `sentineloneAnalyticsApi`, `sophosAnalyticsApi` |
+| `/integrations/*` | `alertsApi`, `integrationsApi`, `sentinelOneApi`, `sophosApi`, `cortexApi`, `edrReadinessApi` |
+| `/analytics/defender/*`, `/analytics/crowdstrike/*`, `/analytics/sentinelone/*`, `/analytics/sophos/*`, `/analytics/cortex/*` | `defenderApi`, `crowdstrikeApi`, `sentineloneAnalyticsApi`, `sophosAnalyticsApi`, `cortexAnalyticsApi` |
 | `/campaigns/*` | `campaignsApi` |
 | `/notices/*` | `noticesApi` |
 | `/reports/*` | `reportsApi` |

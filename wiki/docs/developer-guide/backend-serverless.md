@@ -40,7 +40,7 @@ The serverless backend is a subset of `backend/`. New features are often built f
 | `preExecutionNotices` | `true` | `false` | Pre-execution notices and the advance digest (no email stack) |
 | `alerting` | `true` | `false` | Threshold alerts by Slack and email |
 | `consoleIdentity` | `true` | `false` | Console identity (Settings → General) |
-| `sentinelone`, `sophos` | `true` | `false` | SentinelOne and Sophos integrations |
+| `sentinelone`, `sophos`, `cortex` | `true` | `false` | SentinelOne, Sophos and Cortex XDR integrations |
 | `outcomeBreakdown`, `stageCoverage` | `true` | `false` | Outcome breakdown and Stage coverage cards |
 | `coverageMatrix` | `true` | `false` | Coverage matrix endpoint (latest result per test and host) |
 | `activityStrip` | `true` | `false` | Runs per time bucket for the strip above All Executions |

@@ -181,7 +181,7 @@ Known limits:
   flags (stage query), not `defender_detected` (test-level query), and not a
   prevention flag read from that query. The result is still marked as checked.
 - The technique-only tier of the alert list and the report, and CrowdStrike,
-  SentinelOne and Sophos, are unchanged.
+  SentinelOne, Sophos and Cortex XDR, are unchanged.
 - A result older than 90 days is not revisited.
 
 ### A flag needs evidence of its own run

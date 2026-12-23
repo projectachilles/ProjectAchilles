@@ -38,6 +38,7 @@ Carried over to Q3: agent groups and tagging, custom dashboard builder, enhanced
 ## Q3–Q4 2026 (Shipped)
 
 - EDR integrations: CrowdStrike Falcon, SentinelOne and Sophos Central, next to Microsoft Defender, each with alert correlation and auto-resolve
+- Palo Alto Cortex XDR integration, built from public documentation and awaiting validation on a real tenant
 - Verdicts from the EDR's own evidence per stage (Protected, Prevented, Detected), and EDR-killed runs and launch blocks counted as protection
 - Defense Score on the latest result per test and endpoint; chain depth and stage coverage for multi-stage tests
 - Test campaigns (tests x endpoints, one-click runs, evidence matrix)

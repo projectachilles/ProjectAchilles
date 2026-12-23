@@ -14,7 +14,7 @@ Old agents, from before the exit-260 result existed, report the same block as a 
 start binary: fork/exec C:\F0\tasks\task-<uuid>\<test-uuid>.exe: Access is denied.
 ```
 
-Exit `260` is inconclusive: it counts in neither the Defense Score nor the error rate. The exception is a block by a connected CrowdStrike, SentinelOne or Sophos EDR: when that EDR's own prevention alert names the run, the backend rewrites the result in Elasticsearch to `126` (**Protected**, for the test only, never for a technique). The Tasks page keeps showing exit `260`. A Microsoft Defender alert never does this, because Defender ASR produces the same code. See `wiki/docs/user-guide/analytics/exit-codes-and-outcomes.md`, section 7.
+Exit `260` is inconclusive: it counts in neither the Defense Score nor the error rate. The exception is a block by a connected CrowdStrike, SentinelOne or Sophos EDR: when that EDR's own prevention alert names the run, the backend rewrites the result in Elasticsearch to `126` (**Protected**, for the test only, never for a technique). The Tasks page keeps showing exit `260`. A Microsoft Defender alert never does this, because Defender ASR produces the same code. A Cortex XDR alert doesn't do it yet either. See `wiki/docs/user-guide/analytics/exit-codes-and-outcomes.md`, section 7.
 
 An EDR block of a test is a result, not a problem to fix. This runbook is for blocks by application control or ASR, which stop every test before it can measure anything.
 
@@ -22,7 +22,7 @@ An EDR block of a test is a result, not a problem to fix. This runbook is for bl
 
 The endpoint's security policy refused to launch the test binary. This is **not** an Achilles agent permission problem — the agent runs as `LocalSystem` on Windows (full admin) — and **not** an antivirus quarantine (you'd see "file not found" instead). It is a **kernel-level execution block** issued by one or more of:
 
-- **An EDR prevention policy** (Microsoft Defender for Endpoint, CrowdStrike Falcon, SentinelOne, Sophos) whose static or machine-learning prevention blocks the binary
+- **An EDR prevention policy** (Microsoft Defender for Endpoint, CrowdStrike Falcon, SentinelOne, Sophos, Cortex XDR) whose static or machine-learning prevention blocks the binary
 - **Windows Defender Application Control (WDAC) / AppLocker** policy whose allowlist excludes the binary's signature or path
 - **SmartScreen reputation block** for unsigned binaries
 - **DefenderASR** rules (e.g. "Block executable files from running unless they meet a prevalence, age, or trusted list criterion")

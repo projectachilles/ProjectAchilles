@@ -50,7 +50,7 @@ const features: Feature[] = [
     label: 'integrations',
     title: 'EDR Integrations & Alerting',
     description:
-      'Microsoft Defender, CrowdStrike, SentinelOne, and Sophos: alerts matched to the test that caused them, posture scores, and opt-in auto-resolve of test alerts. Slack and email alerting on score thresholds.',
+      'Microsoft Defender, CrowdStrike, SentinelOne, Sophos, and Palo Alto Cortex XDR: alerts matched to the test that caused them, posture scores, and opt-in auto-resolve of test alerts. Slack and email alerting on score thresholds.',
     link: '/docs/user-guide/integrations/microsoft-defender',
   },
   {

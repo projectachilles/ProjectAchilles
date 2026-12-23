@@ -143,6 +143,7 @@ Manages connections to external services through a card-based interface:
 | **CrowdStrike Falcon** | API client for Falcon alerts and Zero Trust Assessment scores. |
 | **SentinelOne** | Console URL and API token for threats, alerts and posture. Not on Vercel. |
 | **Sophos Intercept X** | Sophos Central tenant credential for alerts, detections and Health Check. Not on Vercel. |
+| **Palo Alto Cortex XDR** | API address and key for alerts and endpoint posture. Not on Vercel. |
 | **Alerts & Notifications** | Threshold-based alerts dispatched to Slack (webhook) or email (SMTP) when scores drop below configured levels. Not on Vercel. |
 | **Pre-execution notices** | Email the security team before test runs and hold the tests until the notice is accepted. Not on Vercel. |
 

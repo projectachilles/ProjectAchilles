@@ -59,7 +59,7 @@ ProjectAchilles/
 | `services/outcomes/` | Verdict rules and the EDR vendor registry |
 | `services/reports/` | Execution report and JSON export payloads |
 | `services/edr/` | Vendor-neutral EDR code: alert enrichment and analytics, agent-kill and launch-block passes, Elasticsearch readiness |
-| `services/defender/`, `crowdstrike/`, `sentinelone/`, `sophos/` | One directory per EDR integration: API client, sync, analytics, auto-resolve |
+| `services/defender/`, `crowdstrike/`, `sentinelone/`, `sophos/`, `cortex/` | One directory per EDR integration: API client, sync, analytics, auto-resolve |
 | `services/alerts/` | Threshold alerting, Slack + email dispatch |
 | `services/integrations/` | Encrypted integration settings (`integrations.json`) |
 | `services/apiKeys/`, `cliSessions.ts` | API keys and CLI sign-in sessions |

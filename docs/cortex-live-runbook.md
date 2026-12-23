@@ -14,15 +14,15 @@ The capture script (`backend/scripts/cortex-capture.ts`) is read-only: it reads 
 
 ## Connecting an install
 
-The console has no settings card for Cortex yet. There are two ways, and the install decides which:
+Connect in the console, under **Settings → Integrations → Palo Alto Cortex XDR**, or through the API, which does the same. The third way is the `CORTEX_*` variables. The install decides which you can use:
 
 | Install | How |
 |---------|-----|
-| A server set up with `scripts/deploy-server.sh` or `achilles-installer` | **Through the API.** Every deploy and upgrade rewrites `backend/.env` from a fixed list that has no `CORTEX_*`, so variables added there are lost at the next one, and the sync then stops without an error. What the API saves is in the settings volume (`/root/.projectachilles`, the key encrypted) and stays. |
-| Any other install | Through the API, or with the `CORTEX_*` variables of `backend/.env.example` in the environment of the backend. |
-| `REQUIRE_ORG_ISOLATION=true` | **Only the variables.** The API answers 403 to every change there (save, test, disconnect, manual sync), because the EDR settings belong to the whole deployment; reading the settings and the sync status still works. The auto-resolve mode has no variable, so auto-resolve can't be switched on there, and one that was already `enabled` keeps running: see [Stopping auto-resolve](#stopping-auto-resolve). `deploy-server.sh` doesn't write this variable either. If you added it to `backend/.env` by hand on such a server, add it and `CORTEX_*` again after every deploy, and recreate the backend container. |
+| A server set up with `scripts/deploy-server.sh` or `achilles-installer` | **In the console or through the API.** Every deploy and upgrade rewrites `backend/.env` from a fixed list that has no `CORTEX_*`, so variables added there are lost at the next one, and the sync then stops without an error. What the console or the API saves is in the settings volume (`/root/.projectachilles`, the key encrypted) and stays. |
+| Any other install | In the console, through the API, or with the `CORTEX_*` variables of `backend/.env.example` in the environment of the backend. |
+| `REQUIRE_ORG_ISOLATION=true` | **Only the variables.** Every change is refused with 403 there, in the console too (save, test, disconnect, manual sync), because the EDR settings belong to the whole deployment; reading the settings and the sync status still works. The auto-resolve mode has no variable, so auto-resolve can't be switched on there, and one that was already `enabled` keeps running: see [Stopping auto-resolve](#stopping-auto-resolve). `deploy-server.sh` doesn't write this variable either. If you added it to `backend/.env` by hand on such a server, add it and `CORTEX_*` again after every deploy, and recreate the backend container. |
 
-The API needs an Achilles API key with the `admin` scope. Test first, then save; `read -rs` keeps both keys off the screen, and the body goes through standard input so that they are not in the process list:
+For the API you need an Achilles API key with the `admin` scope. Test first, then save; `read -rs` keeps both keys off the screen, and the body goes through standard input so that they are not in the process list:
 
 ```bash
 export ACHILLES_URL='https://<your-console>'
@@ -128,7 +128,7 @@ When the validation is over, delete both keys in Cortex.
 Normally: set the mode to `disabled`. With `REQUIRE_ORG_ISOLATION=true` that route answers 403, but a mode stored as `enabled` before isolation was switched on **keeps running**. What stops it depends on where the credentials are:
 
 - **In variables:** set `CORTEX_PERMISSION_MODE=read_only`, or remove it, and restart the backend. This only masks the stored mode: with `response` it runs again.
-- **Saved through the API:** the variables change nothing, since saved settings win. Set `REQUIRE_ORG_ISOLATION` to `false`, restart, set the mode to `disabled`, then switch isolation on again and restart. Better, set the mode to `disabled` before you switch isolation on.
+- **Saved in the console or through the API:** the variables change nothing, since saved settings win. Set `REQUIRE_ORG_ISOLATION` to `false`, restart, set the mode to `disabled`, then switch isolation on again and restart. Better, set the mode to `disabled` before you switch isolation on.
 - **Either way, at once:** take the right to change alerts from the key in Cortex, or delete the key. Deleting it also stops the sync.
 
 ## The nine questions

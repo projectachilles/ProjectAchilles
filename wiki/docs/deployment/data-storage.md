@@ -32,7 +32,7 @@ If that surprises you, this page is the page you need.
 |------|----------|
 | `agents.db` | SQLite database (see the table list below) |
 | `analytics.json` | Encrypted Elasticsearch credentials (AES-256-GCM) |
-| `integrations.json` | Integration settings with encrypted secrets: Defender, CrowdStrike, SentinelOne, Sophos, Azure, alerts (Slack, email) and pre-execution notices |
+| `integrations.json` | Integration settings with encrypted secrets: Defender, CrowdStrike, SentinelOne, Sophos, Cortex XDR, Azure, alerts (Slack, email) and pre-execution notices |
 | `tests.json` | Test library configuration |
 | `agent-settings.json` | Agent key auto-rotation settings |
 | `console-identity.json` | [Console identity](../user-guide/settings/console-identity) saved in Settings → General (code, name, colour) |
@@ -51,6 +51,8 @@ Additionally, test results and EDR alerts are stored in **Elasticsearch**. That 
 | `achilles-risk-acceptances` | Risk acceptances |
 | `achilles-defender`, `achilles-crowdstrike`, `achilles-sentinelone`, `achilles-sophos` | Alerts and posture data synced from each EDR |
 | `achilles-sentinelone-posture` | SentinelOne posture (policies, agents, exclusions, Endpoint Protection score) |
+| `achilles-cortex` | Palo Alto Cortex XDR alerts, with the auto-resolve receipts |
+| `achilles-cortex-posture` | Cortex XDR posture (endpoints, prevention profiles, disabled prevention rules, legacy exceptions, Achilles protection score) |
 
 ### Tables in `agents.db`
 

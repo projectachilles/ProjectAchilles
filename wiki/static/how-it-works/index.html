@@ -389,7 +389,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
       <ul class="facts">
         <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" fill="#3ef08a"/></svg><span><strong>About 65 tests</strong> mapped to MITRE ATT&amp;CK: ransomware chains, credential theft, EDR tampering, CIS hardening checks</span></li>
         <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" fill="#2dd4bf"/></svg><span><strong>A small Go agent</strong> on Windows, Linux and macOS that only calls out over HTTPS</span></li>
-        <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" fill="#38bdf8"/></svg><span><strong>EDR evidence</strong> pulled from Microsoft Defender, CrowdStrike, SentinelOne and Sophos and matched to each test</span></li>
+        <li><svg width="12" height="12" aria-hidden="true"><rect width="12" height="12" rx="2" fill="#38bdf8"/></svg><span><strong>EDR evidence</strong> pulled from Microsoft Defender, CrowdStrike, SentinelOne, Sophos and Palo Alto Cortex XDR and matched to each test</span></li>
       </ul>
     </div>
 
@@ -754,10 +754,10 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
         </div>
       </div>
       <div class="edr-list">
-        <div class="vendors"><span class="tag">Microsoft Defender</span><span class="tag">CrowdStrike Falcon</span><span class="tag">SentinelOne</span><span class="tag">Sophos Central</span></div>
+        <div class="vendors"><span class="tag">Microsoft Defender</span><span class="tag">CrowdStrike Falcon</span><span class="tag">SentinelOne</span><span class="tag">Sophos Central</span><span class="tag">Palo Alto Cortex XDR</span></div>
         <div><h3>Same host, same window, the test in the evidence</h3><p>An alert is linked when it is on the test's host, inside the run's time window, and the test's UUID-named binary appears in its evidence: the triggering process, its parent or grandparent where the EDR reports them, or a file path.</p></div>
         <div><h3>The SOC queue stays clean</h3><p>Once an alert is proven to be a test, Achilles can resolve it in the EDR console with a note naming the test. Dry-run mode shows what it would close before you let it write anything. The test results themselves are never edited.</p></div>
-        <div><h3>The EDR's own posture, scored alongside</h3><p>Microsoft Secure Score, CrowdStrike Zero Trust, and Achilles-computed scores for SentinelOne and Sophos are trended next to the Defense Score. Posture checks also flag exclusions that would quietly whitelist every test.</p></div>
+        <div><h3>The EDR's own posture, scored alongside</h3><p>Microsoft Secure Score, CrowdStrike Zero Trust, and Achilles-computed scores for SentinelOne, Sophos and Cortex XDR are trended next to the Defense Score. Posture checks also flag exclusions that would quietly whitelist every test.</p></div>
       </div>
     </div>
   </div>
@@ -1116,7 +1116,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: 
     { k: "Announce", t: "Tell the SOC first", d: "With pre-execution notices on, the security team gets an email naming the tests, hosts and time window. Tasks stay held on the server until the email is accepted." },
     { k: "Dispatch", t: "Agents pick up the work", d: "Each agent's next poll returns its task. It downloads the test binary for its own OS and checks its SHA-256 and size against the console's record before running anything." },
     { k: "Execute", t: "The technique runs for real", d: "The test performs the technique on the endpoint, stage by stage, and each stage exits with a code: 101 if it ran clean, 105, 126 or 127 if something stopped it." },
-    { k: "Correlate", t: "Line results up with EDR alerts", d: "Results are indexed in Elasticsearch. Alerts pulled from Defender, CrowdStrike, SentinelOne or Sophos are matched to the run by host, time and the test's binary in the alert's evidence." },
+    { k: "Correlate", t: "Line results up with EDR alerts", d: "Results are indexed in Elasticsearch. Alerts pulled from Defender, CrowdStrike, SentinelOne, Sophos or Cortex XDR are matched to the run by host, time and the test's binary in the alert's evidence." },
     { k: "Score & fix", t: "Score it, fix it, run it again", d: "The Defense Score, heatmaps and chain-depth views show the gaps. Tune a policy or add a detection, then let the next scheduled run confirm the fix." }
   ];
   var ringNodes = document.getElementById("ring-nodes");
