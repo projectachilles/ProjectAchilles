@@ -377,7 +377,7 @@ describe('Sophos routes', () => {
       });
 
       it('the sort script guards fields an older index never mapped', async () => {
-        const { RECEIPT_TIME_SORT } = await import('../sophos.routes.js');
+        const { RECEIPT_TIME_SORT } = await import('../../services/edr/receipt-sort.js');
         const src = RECEIPT_TIME_SORT._script.script.source;
         expect(src).toContain("doc.containsKey(r)");
         expect(src).toContain("doc.containsKey(d)");

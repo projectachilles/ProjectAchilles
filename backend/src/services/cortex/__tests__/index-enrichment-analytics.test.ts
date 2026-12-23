@@ -8,6 +8,10 @@ const mockSearch = vi.fn();
 const indices = { exists: vi.fn(), create: vi.fn(), putMapping: vi.fn() };
 vi.mock('../../analytics/settings.js', () => ({ SettingsService: class { getSettings = mockGetSettings; } }));
 vi.mock('../../analytics/client.js', () => ({ createEsClient: () => ({ search: mockSearch, indices }) }));
+const API_URL = 'https://api-example.xdr.us.paloaltonetworks.com';
+vi.mock('../../integrations/settings.js', () => ({
+  IntegrationsSettingsService: class { getCortexCredentials = () => ({ api_url: API_URL }); },
+}));
 
 const revision = vi.hoisted(() => ({ value: undefined as number | undefined }));
 vi.mock('../defaults.js', async (importActual) => {
@@ -15,9 +19,11 @@ vi.mock('../defaults.js', async (importActual) => {
   return { ...actual, get CORTEX_RULE_REVISION() { return revision.value ?? actual.CORTEX_RULE_REVISION; } };
 });
 
-const { CORTEX_INDEX, CORTEX_INDEX_MAPPING, ensureCortexIndex } = await import('../index-management.js');
+const {
+  CORTEX_INDEX, CORTEX_INDEX_MAPPING, CORTEX_POSTURE_INDEX, CORTEX_POSTURE_MAPPING, ensureCortexIndex, ensureCortexPostureIndex,
+} = await import('../index-management.js');
 const { SENTINELONE_INDEX_MAPPING } = await import('../../sentinelone/index-management.js');
-const { transformCortexAlert } = await import('../normalize.js');
+const { cortexTenantKey, transformCortexAlert } = await import('../normalize.js');
 const { CortexEnrichmentService } = await import('../enrichment.service.js');
 const { CortexAnalyticsService } = await import('../analytics.service.js');
 
@@ -30,9 +36,17 @@ beforeEach(() => {
 });
 
 describe('Cortex index mapping', () => {
-  it('maps exactly the fields an alert document has, plus the correlation object', () => {
+  it('maps exactly the fields a stored alert document has, plus the correlation object', () => {
     const doc = transformCortexAlert({ alert_id: '1', host_name: 'WIN-HOST-01' });
-    expect(Object.keys(props).sort()).toEqual([...Object.keys(doc ?? {}), 'f0rtika'].sort());
+    expect(Object.keys(props).sort()).toEqual([...Object.keys(doc ?? {}), 'tenant', 'f0rtika'].sort());
+  });
+
+  it('maps the tenant as a keyword: auto-resolve selects by it', () => {
+    expect(props.tenant).toEqual({ type: 'keyword' });
+  });
+
+  it('maps the mark of an attempted write as a date', () => {
+    expect(props.f0rtika).toMatchObject({ properties: { auto_resolve_attempted_at: { type: 'date' } } });
   });
 
   it('maps dates as date, and every field it shares with SentinelOne the same way', () => {
@@ -73,6 +87,19 @@ describe('ensureCortexIndex', () => {
   });
 });
 
+describe('ensureCortexPostureIndex', () => {
+  it('creates a missing index, and updates the mapping of an existing one', async () => {
+    indices.exists.mockResolvedValueOnce(false);
+    await ensureCortexPostureIndex();
+    expect(indices.create).toHaveBeenCalledWith(expect.objectContaining({ index: 'achilles-cortex-posture', mappings: CORTEX_POSTURE_MAPPING.mappings }));
+    indices.exists.mockResolvedValueOnce(true);
+    indices.putMapping.mockResolvedValue({ acknowledged: true });
+    await ensureCortexPostureIndex();
+    expect(indices.create).toHaveBeenCalledTimes(1);
+    expect(indices.putMapping).toHaveBeenCalledWith({ index: CORTEX_POSTURE_INDEX, properties: CORTEX_POSTURE_MAPPING.mappings.properties });
+  });
+});
+
 describe('Cortex services', () => {
   it('the enrichment pass at revision 1 selects nothing by rule revision', async () => {
     const search = vi.fn().mockResolvedValue({ hits: { hits: [] } });
@@ -101,5 +128,21 @@ describe('Cortex services', () => {
     mockSearch.mockResolvedValue({ hits: { total: { value: 0 }, hits: [] }, aggregations: {} });
     await new CortexAnalyticsService().getAlerts({});
     expect(mockSearch.mock.calls[0][0].index).toBe('achilles-cortex');
+  });
+
+  it('the score comparison shows this tenant\'s protection score as the posture series', async () => {
+    const at = '2026-12-20T10:00:00.000Z';
+    mockSearch.mockImplementation(async ({ index }: { index: string }) => (index === CORTEX_POSTURE_INDEX
+      ? { hits: { hits: [
+        { _source: { timestamp: at, protection: { score: 75 } } },
+        { _source: { timestamp: '2026-12-21T10:00:00.000Z', protection: { score: null } } },
+      ] } }
+      : { hits: { total: { value: 0 }, hits: [] }, aggregations: { daily: { buckets: [] }, by_day: { buckets: [] } } }));
+    const scores = await new CortexAnalyticsService().getScoreComparison(30);
+    expect(JSON.stringify(scores)).toContain('"ztaScore":75');
+    const req = mockSearch.mock.calls.map((c) => c[0]).find((r) => r.index === CORTEX_POSTURE_INDEX);
+    expect(req.query.bool.filter).toEqual([
+      { term: { doc_type: 'protection_score' } }, { term: { tenant: cortexTenantKey(API_URL) } }, { range: { timestamp: { gte: 'now-30d' } } },
+    ]);
   });
 });

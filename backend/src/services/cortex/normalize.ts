@@ -41,6 +41,12 @@ export interface CortexAlertDoc extends SharedAlertFields {
   prevention_action: 'blocked' | null;
 }
 
+/** An alert document as stored: the sync adds the tenant it was read from. */
+export interface StoredCortexAlertDoc extends CortexAlertDoc {
+  /** cortexTenantKey(). */
+  tenant: string;
+}
+
 const BLOCKING_ACTIONS: ReadonlySet<string> = new Set(['BLOCKED', 'PROMPT_BLOCK']);
 
 /** Actions with a known meaning; any other value is worth logging once. */
@@ -136,8 +142,15 @@ function severityOf(raw: string | undefined): SentinelOneSeverity {
   }
 }
 
+const resolutionOf = (raw: string | undefined): string => (raw ?? '').replace(/^STATUS_\d+_/i, '').toLowerCase();
+
+/** Cortex's own status, e.g. `resolved_security_testing`; the document's `status` has only `resolved`. */
+export function cortexResolution(raw: CortexRawAlert): string {
+  return resolutionOf(collector(raw)('resolution_status')[0]);
+}
+
 function statusOf(raw: string | undefined): string {
-  const status = (raw ?? '').replace(/^STATUS_\d+_/i, '').toLowerCase();
+  const status = resolutionOf(raw);
   if (status === 'under_investigation') return 'in_progress';
   return status.startsWith('resolved') ? 'resolved' : status;
 }
@@ -148,14 +161,17 @@ export function cortexAlertId(raw: CortexRawAlert): string | undefined {
   return collector(raw)('alert_id')[0];
 }
 
+/** A short hash of the tenant's API URL, which tells the stored documents of two tenants apart. */
+export function cortexTenantKey(apiUrl: string): string {
+  return createHash('sha256').update(normalizeCortexApiUrl(apiUrl)).digest('hex').slice(0, 12);
+}
+
 /**
  * The `_id` an alert is stored under. Alert ids are numbered per tenant, so the
- * id holds a short hash of the tenant's API URL. Changing this stores every
- * alert a second time.
+ * id holds the tenant key. Changing this stores every alert a second time.
  */
 export function cortexDocId(apiUrl: string, alertId: string): string {
-  const tenant = createHash('sha256').update(normalizeCortexApiUrl(apiUrl)).digest('hex').slice(0, 12);
-  return `alert-${tenant}-${alertId}`;
+  return `alert-${cortexTenantKey(apiUrl)}-${alertId}`;
 }
 
 /**

@@ -2,12 +2,15 @@
 //
 //   cd backend && npx tsx scripts/cortex-capture.ts --days 1 --out ./cortex-capture-1
 //
-// Reads the alerts of the last days, redacts them and writes alerts.json,
-// summary.json and checks.json. Credentials come from CORTEX_* only and are
-// never printed or written. The client has no write path. Steps and what to
-// make of the output: docs/cortex-live-runbook.md
+// Reads the alerts of the last days and the posture lists, redacts them and
+// writes alerts.json, summary.json, checks.json and posture.json. Credentials
+// come from CORTEX_* only and are never printed or written. The client runs in
+// read-only mode, in which it refuses its one write before anything is sent.
+// Steps and what to make of the output: docs/cortex-live-runbook.md
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { captureCortexPosture } from '../src/services/cortex/capture/posture.js';
+import type { CaptureAnswer } from '../src/services/cortex/capture/posture.js';
 import { droppedFieldNames, redactCortexCapture } from '../src/services/cortex/capture/redact.js';
 import { stripSecrets } from '../src/services/cortex/capture/secrets.js';
 import type { CaptureSecrets } from '../src/services/cortex/capture/secrets.js';
@@ -32,7 +35,8 @@ Credentials come from the environment, never from arguments:
   CORTEX_API_URL, CORTEX_API_KEY_ID, CORTEX_API_KEY
   CORTEX_API_KEY_TYPE   advanced (default) or standard
 
-The Viewer role is enough. Read every output file before you pass it on.
+The Viewer role is meant to be enough: no real tenant has confirmed it yet.
+Read every output file before you pass it on.
 `;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,10 +45,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 let secrets: CaptureSecrets = { plain: [], keyId: '' };
 const errorText = (err: unknown): string => stripSecrets(describeError(err), secrets).slice(0, 400);
 
-/** What a request came to: for the output, so a status or a count and never a message. */
-type Answer = { status: 'ok' | 'error' | number; count?: number };
-
-async function answer(what: string, request: () => Promise<number>): Promise<Answer> {
+/** For the output, so a status or a count and never the message. */
+async function answer(what: string, request: () => Promise<number>): Promise<CaptureAnswer> {
   try {
     const count = await request();
     process.stdout.write(`ok     ${what}: ${count}\n`);
@@ -117,7 +119,7 @@ async function main(): Promise<void> {
   const from = to - args.days * DAY_MS;
 
   // Which API version and time field the tenant answers, in the sync's order of preference.
-  const alertsApi: Record<string, Answer> = {};
+  const alertsApi: Record<string, CaptureAnswer> = {};
   let window: CortexWindow | undefined;
   for (const api of ['v2', 'v1'] satisfies CortexAlertsApi[]) {
     for (const field of ['server_creation_time', 'creation_time'] satisfies CortexTimeField[]) {
@@ -136,7 +138,7 @@ async function main(): Promise<void> {
   const first = alerts.find((a) => a?.alert_id !== undefined && a.alert_id !== null);
   const byStringId = first && await answer('one alert by its id as a string', async () => (await client.getAlertsByIds([String(first.alert_id)], api)).length);
   // A window that starts and ends at an alert's own time finds it only when both limits are inclusive.
-  const atOneInstant: Record<string, Answer> = {};
+  const atOneInstant: Record<string, CaptureAnswer> = {};
   for (const timeOf of ['detection_timestamp', 'local_insert_ts']) {
     const at = first?.[timeOf];
     if (typeof at !== 'number') continue;
@@ -145,6 +147,9 @@ async function main(): Promise<void> {
       atOneInstant[name] = await answer(`alerts at one instant, ${name}`, async () => (await client.searchAlerts({ from: at, to: at, field, offset: 0 }, api)).total);
     }
   }
+
+  // A read the tenant refuses or lacks leaves the others.
+  const { posture, unknownFields } = await captureCortexPosture(client, answer);
 
   const redacted = redactCortexCapture(alerts);
   const files = {
@@ -161,6 +166,7 @@ async function main(): Promise<void> {
       alert_id_type: first ? typeof first.alert_id : null,
       at_one_instant: atOneInstant,
     },
+    'posture.json': posture,
   };
   const texts = Object.entries(files).map(([name, content]) => [name, `${JSON.stringify(content, null, 2)}\n`] as const);
   if (texts.some(([, text]) => text.includes(key))) throw new Error('The output would hold the API key: nothing written');
@@ -169,7 +175,7 @@ async function main(): Promise<void> {
   // 'wx': never into an existing file, whose permissions would stay as they are.
   for (const [name, text] of texts) writeFileSync(join(outDir, name), text, { mode: 0o600, flag: 'wx' });
 
-  const dropped = droppedFieldNames(alerts);
+  const dropped = [...droppedFieldNames(alerts), ...unknownFields];
   if (dropped.length > 0) process.stdout.write(`\nFields left out (names only, not in the output): ${dropped.join(', ')}\n`);
   process.stdout.write(`\nWrote ${redacted.length} redacted alert(s) to ${outDir}\nRead every file before you pass it on. Don't pass on this terminal output: error messages in it can hold what Cortex answered.\n`);
 }

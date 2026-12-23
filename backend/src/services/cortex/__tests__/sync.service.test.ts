@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { CortexCredentials, CortexIntegrationSettings, CortexRawAlert, CortexSyncState } from '../../../types/cortex.js';
+import type { AutoResolveMode } from '../../../types/edr.js';
+import type { CortexCredentials, CortexIntegrationSettings, CortexPosturePassResult, CortexPosturePartStatus, CortexRawAlert, CortexSyncState } from '../../../types/cortex.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -17,6 +18,7 @@ let calls: Array<Query & { api: string }>;
 /** Runs before each answer; throw to fail the request. */
 let onSearch: (q: Query, api: string) => void;
 let usedCreds: CortexCredentials[];
+let clients: object[];
 
 function search(q: Query, api: string): { alerts: CortexRawAlert[]; total: number } {
   calls.push({ ...q, api });
@@ -33,7 +35,7 @@ function search(q: Query, api: string): { alerts: CortexRawAlert[]; total: numbe
 vi.mock('../cortex-client.js', async (importActual) => ({
   ...await importActual<typeof import('../cortex-client.js')>(),
   CortexClient: class {
-    constructor(creds: CortexCredentials) { usedCreds.push(creds); }
+    constructor(creds: CortexCredentials) { usedCreds.push(creds); clients.push(this); }
     searchAlerts = async (q: Query, api = 'v2') => search(q, api);
   },
 }));
@@ -41,11 +43,13 @@ vi.mock('../cortex-client.js', async (importActual) => ({
 // ── Settings ──
 let settings: Partial<CortexIntegrationSettings> | null;
 let state: CortexSyncState;
-const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at'] as const;
+let autoResolveMode: AutoResolveMode;
+const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at', 'last_posture_sync'] as const;
 vi.mock('../../integrations/settings.js', () => ({
   IntegrationsSettingsService: class {
     getCortexSettings = () => settings;
-    getCortexCredentials = () => settings && { api_url: settings.api_url, api_key_id: '7', api_key: settings.api_key, key_type: 'advanced', permission_mode: 'read_only' };
+    getCortexCredentials = () => settings && { api_url: settings.api_url, api_key_id: '7', api_key: settings.api_key, key_type: 'advanced', permission_mode: settings.permission_mode ?? 'read_only' };
+    getCortexAutoResolveMode = () => autoResolveMode;
     getCortexSyncState = () => ({ ...state });
     saveCortexSyncState = (s: CortexSyncState) => { Object.assign(state, JSON.parse(JSON.stringify(s))); };
     resetCortexSyncState = () => { for (const k of CHECKPOINT_KEYS) delete state[k]; };
@@ -86,6 +90,19 @@ vi.mock('../enrichment.service.js', () => ({
     runEnrichmentPass = mockEnrichment;
   },
 }));
+const autoResolved = (mode: AutoResolveMode) => ({ mode, candidates: 0, patched: 0, wouldPatch: 0, skipped: 0, errors: [] as string[], durationMs: 0 });
+const mockAutoResolve = vi.fn(async (mode: AutoResolveMode) => { order.push('autoResolve'); return autoResolved(mode); });
+const autoResolveCtor = vi.fn();
+let mayWriteNow: () => boolean;
+vi.mock('../auto-resolve.service.js', () => ({
+  CortexAutoResolveService: class {
+    constructor(private es: unknown, private client: unknown, private mode: AutoResolveMode, private url: string, private api: string, mayWrite: () => boolean) {
+      mayWriteNow = mayWrite;
+      autoResolveCtor(this.es, this.client, this.mode, this.url, this.api);
+    }
+    runAutoResolvePass = () => mockAutoResolve(this.mode);
+  },
+}));
 const mockAgentKill = vi.fn(async () => { order.push('agentKill'); return { candidates: 0, reconciled: 0, vendorsAdded: 0, errors: [] as string[] }; });
 vi.mock('../../edr/agent-kill-reconcile.service.js', () => ({
   runAgentKillReconciliation: () => mockAgentKill(),
@@ -97,9 +114,23 @@ vi.mock('../../edr/launch-block-reconcile.service.js', () => ({
   failedLaunchBlockPass: (err: Error) => ({ evidenceAlerts: 0, candidates: 0, resolved: 0, errors: [err.message] }),
 }));
 
+const posturePass = (state: CortexPosturePartStatus['state'], over: Partial<CortexPosturePassResult> = {}): CortexPosturePassResult => {
+  const part = { state, count: null, at: iso(NOW) };
+  return { parts: { endpoints: part, profiles: part, prevention_rules: part, legacy_exceptions: part }, protectionScore: null, durationMs: 0, ...over };
+};
+const mockPosture = vi.fn(async (_stillWanted: () => boolean) => { order.push('posture'); return posturePass('ok'); });
+const postureCtor = vi.fn();
+vi.mock('../posture.service.js', () => ({
+  CORTEX_POSTURE_INTERVAL_MS: 6 * 60 * 60 * 1000,
+  CortexPostureService: class {
+    constructor(...args: unknown[]) { postureCtor(...args); }
+    runPosturePass = mockPosture;
+  },
+}));
+
 const { CortexApiError } = await import('../cortex-client.js');
 const { CortexSyncService, CORTEX_SYNC_VERSION, fetchWindow } = await import('../sync.service.js');
-const { cortexDocId } = await import('../normalize.js');
+const { cortexDocId, cortexTenantKey } = await import('../normalize.js');
 const { CORTEX_RULE_REVISION } = await import('../defaults.js');
 
 /** The `_id` an alert is stored under. */
@@ -120,8 +151,10 @@ function addAlert(id: string, created: number, extra: CortexRawAlert = {}, arriv
 /** The state after a clean sync `ago` ms before now. */
 const synced = (ago: number, extra: CortexSyncState = {}): CortexSyncState => ({
   last_alert_sync: iso(NOW - ago), last_reread: iso(NOW - ago), sync_version: CORTEX_SYNC_VERSION,
-  time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A, ...extra,
+  time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A, last_posture_sync: iso(NOW - ago), ...extra,
 });
+/** The state after a first run whose alert read failed: no checkpoint, but the posture pass, which needs no alerts, ran. */
+const ONLY_POSTURE: CortexSyncState = { last_posture_sync: iso(NOW), synced_api_url: URL_A };
 const earliestRead = () => Math.min(...calls.map((c) => c.from));
 
 let warn: ReturnType<typeof vi.spyOn>;
@@ -131,9 +164,12 @@ let log: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   vi.clearAllMocks();
+  mockPosture.mockImplementation(async () => { order.push('posture'); return posturePass('ok'); });
   tenant = [];
   calls = [];
   usedCreds = [];
+  clients = [];
+  autoResolveMode = 'disabled';
   order.length = 0;
   onSearch = () => {};
   store = new Map();
@@ -213,7 +249,7 @@ describe('CortexSyncService: ranges and storage', () => {
     expect([...store.keys()]).toEqual([docId('1')]);
     expect(state).toEqual({
       last_alert_sync: iso(NOW), last_reread: iso(NOW), last_long_reread: iso(NOW), sync_version: CORTEX_SYNC_VERSION,
-      time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A,
+      time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_A, last_posture_sync: iso(NOW),
     });
   });
 
@@ -328,7 +364,7 @@ describe('CortexSyncService: ranges and storage', () => {
     const svc = new CortexSyncService();
     const result = await svc.syncAll();
     expect(result.alerts?.errors).toEqual(['Too many alerts in one minute to read completely']);
-    expect(state).toEqual({});
+    expect(state).toEqual(ONLY_POSTURE);
     expect(svc.getSyncStatus().lastError?.message).toMatch(/Too many alerts/);
   });
 
@@ -363,8 +399,8 @@ describe('CortexSyncService: ranges and storage', () => {
     refuseOnce(status, [docId('1'), docId('2')]);
     const svc = new CortexSyncService();
     expect((await svc.syncAll()).alerts).toMatchObject({ synced: 0 });
-    expect(state).toEqual({});
-    expect(order).toEqual([]);
+    expect(state).toEqual(ONLY_POSTURE);
+    expect(order).toEqual(['posture']);
     expect(svc.getSyncStatus().lastError?.message).toContain('refused');
 
     calls = [];
@@ -403,8 +439,8 @@ describe('CortexSyncService: ranges and storage', () => {
     const result = await svc.syncAll();
     expect(result.alerts?.errors[0]).toMatch(/refused all 2 alerts/);
     expect(result.alerts?.errors).toContain(`${docId('1')}: refused`);
-    expect(state).toEqual({});
-    expect(order).toEqual([]);
+    expect(state).toEqual(ONLY_POSTURE);
+    expect(order).toEqual(['posture']);
   });
 
   it('a repeated page is counted, warned about once with counts only, and is no error', async () => {
@@ -485,7 +521,7 @@ describe('CortexSyncService: ranges and storage', () => {
     const result = await svc.syncAll();
     expect(result.alerts).toMatchObject({ fetched: 3, synced: 0, filtered: 3 });
     expect(result.alerts?.errors[0]).toMatch(/None of the 3 alerts/);
-    expect(state).toEqual({});
+    expect(state).toEqual(ONLY_POSTURE);
     expect(mockEnrichment).not.toHaveBeenCalled();
   });
 
@@ -632,7 +668,7 @@ describe('CortexSyncService: time field and API version', () => {
     const svc = new CortexSyncService();
     expect((await svc.syncAll()).alerts?.errors).toEqual(['This tenant does not offer the Alerts API.']);
     expect(svc.getSyncStatus().lastError?.message).toBe('This tenant does not offer the Alerts API.');
-    expect(state).toEqual({});
+    expect(state).toEqual(ONLY_POSTURE);
   });
 
   it('a tenant with only v1 that also refuses the server clock is read', async () => {
@@ -673,6 +709,7 @@ describe('CortexSyncService: credentials and tenant', () => {
     expect(state).toEqual({
       last_alert_sync: iso(NOW), last_reread: iso(NOW), sync_version: CORTEX_SYNC_VERSION,
       time_field: 'server_creation_time', alerts_api: 'v2', synced_api_url: URL_B, auto_resolve_mode: 'dry_run',
+      last_posture_sync: iso(NOW),
     });
   });
 
@@ -708,9 +745,9 @@ describe('CortexSyncService: credentials and tenant', () => {
 });
 
 describe('CortexSyncService: version and the passes after the alerts', () => {
-  it('runs enrichment, killed agents and launch blocks in that order after the alerts', async () => {
+  it('runs enrichment, auto-resolve, killed agents, launch blocks and posture in that order after the alerts', async () => {
     const result = await new CortexSyncService().syncAll();
-    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock']);
+    expect(order).toEqual(['enrichment', 'autoResolve', 'agentKill', 'launchBlock', 'posture']);
     expect(enrichmentCtor).toHaveBeenCalledWith(expect.anything(), 'achilles-results-*');
     expect(mockEnrichment).toHaveBeenCalledWith({ lookbackDays: 90 });
     expect(result).toMatchObject({ enrichment: { scanned: 1 }, agentKill: { errors: [] }, launchBlock: { errors: [] } });
@@ -751,7 +788,7 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
   // alerts, so those must have been read again first (`edr-shared.md`, "Rule
   // revision"). Append a pair for every change; never edit an old one.
   it('the rule revision is raised only together with the sync version', () => {
-    const released: Array<{ rule: number; sync: number }> = [{ rule: 1, sync: 1 }];
+    const released: Array<{ rule: number; sync: number }> = [{ rule: 1, sync: 1 }, { rule: 1, sync: 2 }];
     expect(
       { rule: CORTEX_RULE_REVISION, sync: CORTEX_SYNC_VERSION },
       'CORTEX_RULE_REVISION or CORTEX_SYNC_VERSION changed. A new rule revision needs a higher CORTEX_SYNC_VERSION '
@@ -779,7 +816,275 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
     state = synced(5 * MIN);
     onSearch = () => { throw httpError(503); };
     await new CortexSyncService().syncAll();
-    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock']);
+    expect(order).toEqual(['enrichment', 'autoResolve', 'agentKill', 'launchBlock']);
+  });
+});
+
+describe('CortexSyncService: auto-resolve', () => {
+  it('the sync stores the tenant on each alert, on documents of an earlier version too', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    state = synced(5 * MIN, { sync_version: 1 });
+    store.set(docId('1'), { alert_id: '1', created_at: iso(NOW - DAY) });
+    await new CortexSyncService().syncAll();
+    expect([...store.values()].map((d) => [d.alert_id, d.tenant])).toEqual([['1', cortexTenantKey(URL_A)], ['2', cortexTenantKey(URL_A)]]);
+  });
+
+  it('runs with the client and tenant of the run, and the API version the tenant accepts', async () => {
+    onSearch = (_q, api) => { if (api === 'v2') throw httpError(404); };
+    const result = await new CortexSyncService().syncAll();
+    expect(autoResolveCtor).toHaveBeenCalledTimes(1);
+    expect(clients).toHaveLength(1);
+    expect(autoResolveCtor.mock.calls[0][1]).toBe(clients[0]);
+    expect(autoResolveCtor.mock.calls[0].slice(2)).toEqual(['disabled', URL_A, 'v1']);
+    expect(result.autoResolve).toEqual(autoResolved('disabled'));
+  });
+
+  it('the mode set during a run is the one used', async () => {
+    autoResolveMode = 'enabled';
+    mockEnrichment.mockImplementationOnce(async () => { autoResolveMode = 'disabled'; return { scanned: 1, errors: [] }; });
+    const result = await new CortexSyncService().syncAll();
+    expect(mockAutoResolve.mock.calls).toEqual([['disabled']]);
+    expect(result.autoResolve?.mode).toBe('disabled');
+  });
+
+  it.each<[string, Partial<CortexIntegrationSettings>]>([
+    ['tenant', { api_url: URL_B }],
+    ['key', { api_key: 'another-cortex-api-key' }],
+    ['permission mode', { permission_mode: 'read_only' }],
+  ])('is skipped when the %s changed since the run began', async (_name, change) => {
+    settings = { ...settings, permission_mode: 'response' };
+    autoResolveMode = 'enabled';
+    mockEnrichment.mockImplementationOnce(async () => { settings = { ...settings, ...change }; return { scanned: 1, errors: [] }; });
+    const result = await new CortexSyncService().syncAll();
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+    expect(result.autoResolve).toBeUndefined();
+    expect(result.agentKill).toBeDefined();
+  });
+
+  it('is skipped after a disconnect or a reset during the enrichment', async () => {
+    const svc = new CortexSyncService();
+    mockEnrichment.mockImplementationOnce(async () => { svc.resetCheckpoints(); return { scanned: 1, errors: [] }; });
+    await svc.syncAll();
+    mockEnrichment.mockImplementationOnce(async () => { settings = null; return { scanned: 1, errors: [] }; });
+    await svc.syncAll();
+    expect(mockEnrichment).toHaveBeenCalledTimes(2);
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (svc: InstanceType<typeof CortexSyncService>) => void]>([
+    ['switched off', () => { autoResolveMode = 'disabled'; }],
+    ['set to dry run', () => { autoResolveMode = 'dry_run'; }],
+    ['disconnected', () => { settings = null; }],
+    ['moved to another tenant', () => { settings = { ...settings, api_url: URL_B }; }],
+    ['given another key', () => { settings = { ...settings, api_key: 'another-cortex-api-key' }; }],
+    ['set to read-only', () => { settings = { ...settings, permission_mode: 'read_only' }; }],
+    ['reset', (svc) => { svc.resetCheckpoints(); }],
+  ])('a running pass may no longer write once the integration is %s', async (_name, change) => {
+    settings = { ...settings, permission_mode: 'response' };
+    autoResolveMode = 'enabled';
+    const svc = new CortexSyncService();
+    const seen: boolean[] = [];
+    mockAutoResolve.mockImplementationOnce(async (mode) => {
+      seen.push(mayWriteNow());
+      change(svc);
+      seen.push(mayWriteNow());
+      return autoResolved(mode);
+    });
+    await svc.syncAll();
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('a running dry run ends when its mode does', async () => {
+    autoResolveMode = 'dry_run';
+    const seen: boolean[] = [];
+    mockAutoResolve.mockImplementationOnce(async (mode) => {
+      seen.push(mayWriteNow());
+      autoResolveMode = 'enabled';
+      seen.push(mayWriteNow());
+      return autoResolved(mode);
+    });
+    await new CortexSyncService().syncAll();
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('does not run until every alert was read by this version', async () => {
+    state = synced(5 * MIN, { sync_version: 1 });
+    autoResolveMode = 'enabled';
+    onSearch = () => { throw httpError(503); };
+    expect((await new CortexSyncService().syncAll()).autoResolve).toBeUndefined();
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+  });
+
+  it('a failure of it fails neither the run nor the passes after it', async () => {
+    autoResolveMode = 'enabled';
+    mockAutoResolve.mockRejectedValueOnce(new Error('boom'));
+    const result = await new CortexSyncService().syncAll();
+    expect(result.autoResolve).toMatchObject({ mode: 'enabled', patched: 0, errors: ['boom'] });
+    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock', 'posture']);
+    expect(state.last_alert_sync).toBe(iso(NOW));
+  });
+
+  it('a re-read keeps the receipts, and the status is always the one Cortex has', async () => {
+    const alert = addAlert('1', NOW - DAY, { resolution_status: 'STATUS_010_NEW' });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    const receipt = { achilles_correlated: true, auto_resolved: true, auto_resolved_at: iso(NOW), auto_resolve_mode: 'enabled' };
+    Object.assign(store.get(docId('1'))!, { status: 'resolved', resolved_at: iso(NOW), f0rtika: receipt });
+    alert.raw.resolution_status = 'STATUS_220_RESOLVED_SECURITY_TESTING';
+    alert.raw.last_modified_ts = NOW;
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(store.get(docId('1'))).toMatchObject({ status: 'resolved', resolved_at: iso(NOW), f0rtika: receipt });
+
+    // Reopened by an analyst: shown as open, and the receipt keeps auto-resolve away.
+    alert.raw.resolution_status = 'STATUS_010_NEW';
+    vi.setSystemTime(NOW + 2 * HOUR);
+    await svc.syncAll();
+    expect(store.get(docId('1'))).toMatchObject({ status: 'new', f0rtika: receipt });
+  });
+});
+
+describe('CortexSyncService: posture', () => {
+  it('posture runs every 6 hours and not in between', async () => {
+    const svc = new CortexSyncService();
+    const first = await svc.syncAll();
+    expect(first.posture).toEqual(posturePass('ok'));
+    expect(postureCtor).toHaveBeenCalledWith(expect.anything(), expect.anything(), URL_A);
+    expect(state.last_posture_sync).toBe(iso(NOW));
+
+    vi.setSystemTime(NOW + 6 * HOUR - MIN);
+    expect((await svc.syncAll()).posture).toBeUndefined();
+    expect(mockPosture).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(NOW + 6 * HOUR);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+    expect(state.last_posture_sync).toBe(iso(NOW + 6 * HOUR));
+  });
+
+  it('posture runs while the first alert read is still failing, and its time does not end the backfill', async () => {
+    onSearch = () => { throw httpError(503); };
+    const svc = new CortexSyncService();
+    const result = await svc.syncAll();
+    expect(result.posture).toBeDefined();
+    expect(result.enrichment).toBeUndefined();
+    expect(state).toEqual(ONLY_POSTURE);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(1);
+
+    onSearch = () => {};
+    calls = [];
+    await svc.syncAll();
+    expect(earliestRead()).toBe(NOW - 30 * DAY);
+    expect(state.last_posture_sync).toBe(iso(NOW));
+  });
+
+  it('the time of another tenant does not count, and its state is not kept', async () => {
+    state = synced(5 * MIN);
+    settings = { ...settings, api_url: URL_B };
+    onSearch = () => { throw httpError(503); };
+    await new CortexSyncService().syncAll();
+    expect(postureCtor).toHaveBeenCalledWith(expect.anything(), expect.anything(), URL_B);
+    expect(state).toEqual({ last_posture_sync: iso(NOW), synced_api_url: URL_B });
+  });
+
+  it('a tenant change during posture saves no time', async () => {
+    mockPosture.mockImplementationOnce(async () => { settings = { ...settings, api_url: URL_B }; return posturePass('ok'); });
+    await new CortexSyncService().syncAll();
+    expect(state.last_posture_sync).toBeUndefined();
+    expect(state.synced_api_url).toBe(URL_A);
+  });
+
+  it('a reset during posture saves no time', async () => {
+    const svc = new CortexSyncService();
+    mockPosture.mockImplementationOnce(async () => { svc.resetCheckpoints(); return posturePass('ok'); });
+    await svc.syncAll();
+    expect(state).toEqual({});
+  });
+
+  it('the pass is told at once of a tenant change and of a reset', async () => {
+    const svc = new CortexSyncService();
+    const asked: boolean[] = [];
+    mockPosture.mockImplementation(async (stillWanted) => {
+      asked.push(stillWanted());
+      if (asked.length === 1) svc.resetCheckpoints();
+      else settings = { ...settings, api_url: URL_B };
+      asked.push(stillWanted());
+      return posturePass('ok', { parts: null, error: 'ended' });
+    });
+    await svc.syncAll();
+    await svc.syncAll();
+    expect(asked).toEqual([true, false, true, false]);
+    expect(state.last_posture_sync).toBeUndefined();
+  });
+
+  it('posture does not run after a tenant change or a reset in the same run', async () => {
+    const svc = new CortexSyncService();
+    onSearch = () => { svc.resetCheckpoints(); };
+    await svc.syncAll();
+    onSearch = () => {};
+    // Also when it came during the passes in between.
+    mockEnrichment.mockImplementationOnce(async () => { settings = { ...settings, api_url: URL_B }; return { scanned: 0, errors: [] }; });
+    await svc.syncAll();
+    expect(mockPosture).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the index failed', posturePass('ok', { parts: null, error: 'es unreachable' }), false],
+    ['the status could not be stored', posturePass('ok', { error: 'es unreachable' }), false],
+    ['every part failed', posturePass('error'), false],
+    ['every part was refused', posturePass('refused'), false],
+    ['the tenant offers no part', posturePass('not_available'), true],
+  ])('when %s, the time is saved only if there is nothing to try again', async (_name, result, saved) => {
+    mockPosture.mockResolvedValueOnce(result);
+    await new CortexSyncService().syncAll();
+    expect(state.last_posture_sync).toBe(saved ? iso(NOW) : undefined);
+  });
+
+  it('after an all-failed pass, posture waits an hour', async () => {
+    mockPosture.mockResolvedValue(posturePass('error'));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    vi.setSystemTime(NOW + HOUR - MIN);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reset, another tenant or a restart ends that wait', async () => {
+    mockPosture.mockResolvedValue(posturePass('error'));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    svc.resetCheckpoints();
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+    settings = { ...settings, api_url: URL_B };
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(3);
+    settings = { ...settings, api_url: URL_A };
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(4);
+    await new CortexSyncService().syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(5);
+  });
+
+  it('a pass that could not start is tried again at the next poll', async () => {
+    mockPosture.mockResolvedValue(posturePass('ok', { parts: null, error: 'es unreachable' }));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+  });
+
+  it('one part that worked is enough to save the time', async () => {
+    const result = posturePass('error');
+    result.parts!.profiles = { state: 'ok', count: 1, at: iso(NOW) };
+    mockPosture.mockResolvedValueOnce(result);
+    await new CortexSyncService().syncAll();
+    expect(state.last_posture_sync).toBe(iso(NOW));
   });
 });
 

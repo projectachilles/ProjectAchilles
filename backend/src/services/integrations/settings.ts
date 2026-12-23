@@ -89,8 +89,8 @@ const DEPLOYMENT_WIDE_CORTEX = 'Cortex XDR is configured for the whole deploymen
 export const CORTEX_KEY_FOR_NEW_TENANT = 'Enter the API key for the new API URL or key ID (the saved key is only used with the saved URL and key ID)';
 
 /** What the Cortex sync learned from the tenant; dropped when the tenant changes. */
-const CORTEX_CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at'] as const;
-const CORTEX_SYNC_STATE_KEYS = [...CORTEX_CHECKPOINT_KEYS, 'auto_resolve_mode'] as const;
+const CORTEX_CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at', 'last_posture_sync'] as const;
+const CORTEX_SYNC_STATE_KEYS = [...CORTEX_CHECKPOINT_KEYS, 'auto_resolve_mode', 'auto_resolve_api_url'] as const;
 
 /** The named keys of a Cortex sync state that have a value. */
 function pickCortexState(from: CortexSyncState, keys: ReadonlyArray<keyof CortexSyncState>): CortexSyncState {
@@ -1784,6 +1784,8 @@ export class IntegrationsSettingsService {
       poll_interval_minutes: update.poll_interval_minutes ?? current?.poll_interval_minutes ?? CORTEX_DEFAULT_POLL_INTERVAL_MINUTES,
       backfill_days: update.backfill_days ?? current?.backfill_days ?? CORTEX_DEFAULT_BACKFILL_DAYS,
       auto_resolve_mode: autoResolveMode,
+      // Kept as it is: with a new URL the mode then reads as disabled.
+      auto_resolve_api_url: current?.auto_resolve_api_url,
     };
     // What was learned from one tenant says nothing about another.
     if (current && !urlChanged) Object.assign(merged, pickCortexState(current, CORTEX_CHECKPOINT_KEYS));
@@ -1869,10 +1871,45 @@ export class IntegrationsSettingsService {
     fs.writeFileSync(SETTINGS_FILE, JSON.stringify(raw, null, 2), { mode: 0o600 });
   }
 
-  /** Current auto-resolve mode; unknown / missing values fail closed to 'disabled'. */
+  /**
+   * Current auto-resolve mode. Fails closed to 'disabled': an unknown or
+   * missing value, a mode chosen for another tenant (env credentials can change
+   * without a save), and 'enabled' without Response mode.
+   */
   getCortexAutoResolveMode(): AutoResolveMode {
-    const mode = this.getCortexSettings()?.auto_resolve_mode;
-    return mode && CORTEX_AUTO_RESOLVE_MODES.includes(mode) ? mode : CORTEX_DEFAULT_AUTO_RESOLVE_MODE;
+    const settings = this.getCortexSettings();
+    const mode = settings?.auto_resolve_mode;
+    if (!mode || !CORTEX_AUTO_RESOLVE_MODES.includes(mode)) return CORTEX_DEFAULT_AUTO_RESOLVE_MODE;
+    if (!settings.auto_resolve_api_url || settings.auto_resolve_api_url !== settings.api_url) return 'disabled';
+    if (mode === 'enabled' && settings.permission_mode !== 'response') return 'disabled';
+    return mode;
+  }
+
+  /**
+   * Set the auto-resolve mode, for the current tenant only. 'enabled' writes
+   * alert status + comment to Cortex XDR, so it requires Response mode (the
+   * client refuses writes in read-only mode anyway). 'dry_run' never writes and
+   * is allowed in both. An org without a Cortex section of its own can't change
+   * the deployment-wide mode.
+   */
+  setCortexAutoResolveMode(mode: AutoResolveMode): void {
+    if (!CORTEX_AUTO_RESOLVE_MODES.includes(mode)) {
+      throw new Error(`Invalid auto_resolve_mode: ${mode}. Must be one of: ${CORTEX_AUTO_RESOLVE_MODES.join(', ')}`);
+    }
+    const creds = this.getCortexCredentials();
+    if (!creds) {
+      throw new Error('Cannot set auto_resolve_mode: Cortex XDR integration is not configured');
+    }
+    if (mode === 'enabled' && creds.permission_mode !== 'response') {
+      throw new Error('Auto-resolve "enabled" writes alert status to Cortex XDR and requires the integration to be in Response mode. Use dry_run in read-only mode.');
+    }
+    if (this.orgId) {
+      const raw = this.getRawFileSettings();
+      if (!raw?.orgs?.[this.orgId]?.cortex) {
+        throw new Error(raw?.cortex ? DEPLOYMENT_WIDE_CORTEX : 'Cortex XDR is not configured for this organization');
+      }
+    }
+    this.saveCortexSyncState({ auto_resolve_mode: mode, auto_resolve_api_url: creds.api_url });
   }
 
   /**

@@ -129,6 +129,12 @@ describe('checkEdrEs (read-only, for Test)', () => {
     expect(r.missing).toEqual([{ index: 'achilles-sentinelone-posture', privileges: ['write'] }]);
   });
 
+  it('checks both Cortex XDR indices', async () => {
+    mockHasPrivileges.mockImplementation(privileges(['achilles-cortex-posture:write']));
+    const r = await checkEdrEs('cortex');
+    expect(r.missing).toEqual([{ index: 'achilles-cortex-posture', privileges: ['write'] }]);
+  });
+
   it('treats create_index as required when the key cannot even see whether the index exists', async () => {
     mockHasPrivileges.mockImplementation(privileges(['achilles-sophos:view_index_metadata', 'achilles-sophos:create_index']));
     const r = await checkEdrEs('sophos');

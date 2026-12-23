@@ -5,7 +5,7 @@
 //
 // Source, best first:
 //   1. inventory — the EDR's own agent / endpoint list, when the integration
-//      stores one (SentinelOne agents, Sophos endpoints);
+//      stores one (SentinelOne agents, Sophos and Cortex XDR endpoints);
 //   2. alerts — hosts that raised one of its alerts in the last 90 days
 //      (CrowdStrike and Defender store no per-host inventory). A host where
 //      the EDR is installed but never alerted is left out;
@@ -13,6 +13,7 @@
 
 import type { Client } from '@elastic/elasticsearch';
 import type { CoverageHostScope, CoverageVendor } from '../analytics/technique-coverage.js';
+import { allPostureDocs, currentCortexTenant } from '../cortex/posture-docs.js';
 import { SENTINELONE_POSTURE_INDEX } from '../sentinelone/index-management.js';
 import { SOPHOS_INDEX } from '../sophos/index-management.js';
 
@@ -60,9 +61,18 @@ async function sophosEndpoints(client: Client): Promise<string[]> {
     .filter((h): h is string => typeof h === 'string' && h.trim() !== '');
 }
 
+/** The configured tenant's endpoints. Uninstalled ones are not stored; a tenant without the list has none, so alerts name its hosts. */
+async function cortexEndpoints(client: Client): Promise<string[]> {
+  const tenant = currentCortexTenant();
+  if (tenant === null) return [];
+  const names = (await allPostureDocs(client, tenant, 'endpoint')).map((e) => e.hostname);
+  return names.filter((h): h is string => h !== null && h.trim() !== '');
+}
+
 const INVENTORY: Partial<Record<CoverageVendor, (client: Client) => Promise<string[]>>> = {
   sentinelone: sentinelOneAgents,
   sophos: sophosEndpoints,
+  cortex: cortexEndpoints,
 };
 
 async function alertHosts(client: Client, alertIndex: string, now: number): Promise<string[]> {

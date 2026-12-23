@@ -17,8 +17,20 @@ vi.mock('../../middleware/clerk.middleware.js', async () => {
 
 let configured = true;
 vi.mock('../../services/integrations/settings.js', () => ({
-  IntegrationsSettingsService: class { isCortexConfigured = () => configured; },
+  IntegrationsSettingsService: class {
+    isCortexConfigured = () => configured;
+    getCortexCredentials = () => (configured ? { api_url: API_URL } : null);
+  },
 }));
+const API_URL = 'https://api-example.xdr.us.paloaltonetworks.com';
+let esConfigured = true;
+vi.mock('../../services/analytics/settings.js', () => ({
+  SettingsService: class { getSettings = () => ({ configured: esConfigured, indexPattern: 'achilles-results-*' }); },
+}));
+const ES = { name: 'es' };
+vi.mock('../../services/analytics/sharedClient.js', () => ({ getSharedEsClient: () => ES }));
+const CERT = { subjectCn: 'Example Signing', sha256: null };
+vi.mock('../../services/sophos/posture.service.js', () => ({ resolveActiveAchillesCert: () => CERT }));
 
 const mocks = vi.hoisted(() => ({
   getAlerts: vi.fn(),
@@ -30,6 +42,15 @@ const mocks = vi.hoisted(() => ({
   getDetectionRate: vi.fn(),
   getAlertsForTest: vi.fn(),
   getAlertsForTests: vi.fn(),
+  getStatus: vi.fn(),
+  getEndpointHealth: vi.fn(),
+  getProtectionScore: vi.fn(),
+  getProfiles: vi.fn(),
+  getExclusionGaps: vi.fn(),
+}));
+const constructed = vi.hoisted(() => vi.fn());
+vi.mock('../../services/cortex/posture.service.js', () => ({
+  CortexPostureService: class { constructor(...args: unknown[]) { constructed(...args); Object.assign(this, mocks); } },
 }));
 vi.mock('../../services/cortex/analytics.service.js', () => ({
   CortexAnalyticsService: class { constructor() { Object.assign(this, mocks); } },
@@ -49,6 +70,11 @@ const ROUTES = [
   ['get', '/correlation/detection-rate', 'getDetectionRate'],
   ['get', '/correlation/alerts-for-test?techniques=T1003&timestamp=2026-12-20T10:00:00Z', 'getAlertsForTest'],
   ['post', '/correlation/alerts-for-tests', 'getAlertsForTests'],
+  ['get', '/posture/status', 'getStatus'],
+  ['get', '/posture/endpoint-health', 'getEndpointHealth'],
+  ['get', '/posture/protection-score', 'getProtectionScore'],
+  ['get', '/posture/profiles', 'getProfiles'],
+  ['get', '/posture/exclusion-gaps', 'getExclusionGaps'],
 ] as const;
 const ITEM = { techniques: ['T1003'], timestamp: '2026-12-20T10:00:00Z', hostname: 'WIN-HOST-01' };
 
@@ -69,6 +95,7 @@ describe('Cortex XDR analytics routes', () => {
     vi.clearAllMocks();
     vi.spyOn(console, 'error').mockImplementation(() => {});
     configured = true;
+    esConfigured = true;
     auth.signedIn = true;
     auth.permissions = new Set(['analytics:dashboards:read']);
     for (const m of Object.values(mocks)) m.mockResolvedValue({ ok: true });
@@ -131,7 +158,43 @@ describe('Cortex XDR analytics routes', () => {
     expect(res.body).toEqual({ results: [null, { alerts: [] }], errors: [expect.any(String), null] });
   });
 
-  it('has no posture routes yet', async () => {
-    expect((await send('get', '/posture/policies')).status).toBe(404);
+  it.each([['/posture/endpoint-health', 'getEndpointHealth'], ['/posture/protection-score', 'getProtectionScore']] as const)(
+    '%s takes 1 to 365 days, 30 by default', async (path, service) => {
+      for (const query of ['', '?days=7', '?days=9999', '?days=-5', '?days=x']) await send('get', path + query);
+      expect(mocks[service].mock.calls).toEqual([[30], [7], [365], [1], [30]]);
+    });
+
+  it('posture is read for the configured tenant, without a Cortex client', async () => {
+    await send('get', '/posture/status');
+    expect(constructed).toHaveBeenCalledWith(ES, null, API_URL);
+  });
+
+  it('exclusion-gaps gets the results index, the window and the active certificate', async () => {
+    await send('get', '/posture/exclusion-gaps?from=2026-12-01&to=2026-12-22');
+    expect(mocks.getExclusionGaps).toHaveBeenCalledWith(
+      'achilles-results-*', { from: '2026-12-01T00:00:00.000Z', to: '2026-12-22T00:00:00.000Z' }, CERT,
+    );
+  });
+
+  it('profiles come with the state of their part', async () => {
+    const body = { state: 'refused', error: 'HTTP 403', items: [{ profile_id: '1' }] };
+    mocks.getProfiles.mockResolvedValue(body);
+    expect((await send('get', '/posture/profiles')).body).toEqual(body);
+  });
+
+  it.each([
+    ['/posture/status', { timestamp: null, parts: null }],
+    ['/posture/endpoint-health', { latest: null, trend: [] }],
+    ['/posture/protection-score', { latest: null, trend: [] }],
+    ['/posture/profiles', { state: 'not_read', items: [] }],
+    ['/posture/exclusion-gaps', {
+      critical: [], gaps: [],
+      notes: ['Prevention rules', 'Legacy exceptions', 'Endpoints'].map((part) => expect.stringContaining(`${part}: not read yet`)),
+    }],
+  ])('%s answers its empty shape without Elasticsearch', async (path, empty) => {
+    esConfigured = false;
+    const res = await send('get', path);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(empty);
   });
 });

@@ -699,7 +699,7 @@ Runtime state (agents, tokens, settings, certificates, compiled binaries) is sto
 | `signing/` | Ed25519 keypair that signs agent updates |
 | `custom-tests/` | User-authored tests outside the git-synced library |
 
-Additionally, test results and EDR alerts are stored in **Elasticsearch** (`achilles-results-*`, `achilles-defender`, `achilles-crowdstrike`, `achilles-sentinelone`, `achilles-sophos` indices) — that data lives in your ES cluster, not on the local filesystem.
+Additionally, test results and EDR alerts are stored in **Elasticsearch** (`achilles-results-*`, `achilles-defender`, `achilles-crowdstrike`, `achilles-sentinelone`, `achilles-sophos`, `achilles-cortex` indices) — that data lives in your ES cluster, not on the local filesystem.
 
 > **Why this matters**: deleting or renaming `/ProjectAchilles` and doing a fresh `git clone` does **not** reset your installation. The backend will start up against the same `agents.db` and show the same agents, tokens, schedules, and settings.
 

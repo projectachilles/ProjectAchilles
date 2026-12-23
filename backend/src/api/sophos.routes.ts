@@ -31,6 +31,7 @@ import { SettingsService as AnalyticsSettingsService } from '../services/analyti
 import { getSharedEsClient } from '../services/analytics/sharedClient.js';
 import type { SophosCapabilities, SophosCapabilityState } from '../types/sophos.js';
 import { prepareEdrEs } from '../services/edr/es-readiness.js';
+import { RECEIPT_TIME_SORT } from '../services/edr/receipt-sort.js';
 
 const router = Router();
 router.use(requireClerkAuth());
@@ -258,17 +259,6 @@ async function receiptCounts() {
   return { counts, dryRun };
 }
 
-/** Painless: the receipt's own time (resolved_at, else dry_run_at) as epoch millis; guarded for fields an older index never mapped. */
-export const RECEIPT_TIME_SORT = {
-  _script: {
-    type: 'number',
-    order: 'desc',
-    script: {
-      lang: 'painless',
-      source: "def r = 'f0rtika.auto_resolved_at'; def d = 'f0rtika.auto_resolve_dry_run_at'; if (doc.containsKey(r) && doc[r].size() > 0) { return doc[r].value.toInstant().toEpochMilli(); } if (doc.containsKey(d) && doc[d].size() > 0) { return doc[d].value.toInstant().toEpochMilli(); } return 0L;",
-    },
-  },
-};
 
 async function receiptList(req: Request) {
   const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '20'), 10) || 20, 1), 100);

@@ -80,6 +80,7 @@ Other indices the platform creates:
 | `achilles-crowdstrike` | CrowdStrike Falcon alerts and posture |
 | `achilles-sentinelone`, `achilles-sentinelone-posture` | SentinelOne threats, alerts and posture |
 | `achilles-sophos` | Sophos Central alerts, detections and posture |
+| `achilles-cortex`, `achilles-cortex-posture` | Palo Alto Cortex XDR alerts and posture |
 | `achilles-risk-acceptances` | Risk acceptances |
 | `archived-achilles...` | Archived results |
 

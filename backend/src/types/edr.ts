@@ -97,6 +97,8 @@ export interface AutoResolvePassResult {
   skipped: number;
   /** Error messages collected non-fatally. */
   errors: string[];
+  /** Candidates a pass that ended early did not get to (Cortex XDR only). */
+  leftForNextPass?: number;
   /** Wall-clock duration of the pass. */
   durationMs: number;
 }

@@ -31,3 +31,7 @@ export const CortexSyncSchema = z.object({
   /** Clear the checkpoint and redo the initial backfill. */
   reset: z.boolean().optional(),
 });
+
+export const CortexAutoResolveModeSchema = z.object({
+  mode: z.enum(['disabled', 'dry_run', 'enabled']),
+});

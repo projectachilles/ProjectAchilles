@@ -97,7 +97,7 @@ export function achillesTestPaths(os: TestOs, bundleUuid: string): string[] {
   return [`/opt/f0/tasks/task-0/${id}`, `/opt/f0/${id}`];
 }
 
-function normalizePath(p: string, os: TestOs): string {
+export function normalizePath(p: string, os: TestOs): string {
   let v = p.trim();
   if (os === 'windows') {
     v = v.replace(/\//g, '\\').toLowerCase().replace(/^%systemdrive%/, 'c:').replace(/^\\\\\?\\/, '');

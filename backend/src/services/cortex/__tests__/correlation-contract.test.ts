@@ -4,9 +4,10 @@
 // that reads the index mapping, so a field stored in another form or under
 // another name fails here.
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CORTEX_INDEX_MAPPING } from '../index-management.js';
-import { transformCortexAlert, type CortexAlertDoc } from '../normalize.js';
+import { cortexDocId, cortexTenantKey, transformCortexAlert, type CortexAlertDoc } from '../normalize.js';
+import { CortexAutoResolveService } from '../auto-resolve.service.js';
 import { CortexEnrichmentService } from '../enrichment.service.js';
 import { buildCrowdStrikeEvidenceQuery, buildStageCrowdStrikeEvidenceQuery } from '../../edr/evidence-correlation.js';
 import { alertCredit, isStageFile, isTestFile } from '../../edr/multiTestEvidence.js';
@@ -28,12 +29,21 @@ type Clause = Record<string, any>;
 type Doc = Record<string, unknown>;
 const mapping: Record<string, any> = CORTEX_INDEX_MAPPING.mappings.properties;
 
+/** A field path's mapping and its values. */
+function lookup(doc: Doc, path: string): { field: Record<string, any> | undefined; values: unknown[] } {
+  let field: Record<string, any> | undefined = { properties: mapping };
+  let value: unknown = doc;
+  for (const name of path.split('.')) {
+    if (field?.properties) value = (value as Doc | null | undefined)?.[name];
+    field = field?.properties?.[name] ?? field?.fields?.[name];
+  }
+  return { field, values: [value].flat().filter((v) => v !== null && v !== undefined) };
+}
 /** The exact terms a field path is indexed as. A text field has none without `.keyword`: its tokens are not the value. */
 function terms(doc: Doc, path: string): string[] {
-  const [name, sub] = path.split('.');
-  const field = sub ? mapping[name]?.fields?.[sub] : mapping[name];
-  if (field?.type !== 'keyword') return [];
-  return [doc[name]].flat().filter((v) => v !== null && v !== undefined).map(String).filter((v) => v.length <= (field.ignore_above ?? Infinity));
+  const { field, values } = lookup(doc, path);
+  if (field?.type !== 'keyword' && field?.type !== 'boolean') return [];
+  return values.map(String).filter((v) => v.length <= (field.ignore_above ?? Infinity));
 }
 const glob = (pattern: string) => new RegExp(`^${pattern.split('*').map((p) => p.replace(/[.\\+?^${}()|[\]]/g, '\\$&')).join('.*')}$`, 's');
 
@@ -44,10 +54,13 @@ function matches(doc: Doc, query: Clause): boolean {
     case 'term': return terms(doc, field).includes(String(arg));
     case 'terms': return terms(doc, field).some((t) => (arg as string[]).includes(t));
     case 'wildcard': return terms(doc, field).some((t) => glob(arg.value).test(t));
+    case 'regexp': return terms(doc, field).some((t) => new RegExp(`^(?:${arg.value})$`, 's').test(t));
+    case 'exists': return lookup(doc, arg).values.length > 0;
     case 'range': {
       if (mapping[field]?.type !== 'date') throw new Error(`${field} is not mapped as a date`);
       const at = Date.parse(String(doc[field]));
-      return at >= Date.parse(arg.gte) && at <= Date.parse(arg.lte);
+      const days = /^now-(\d+)d$/.exec(arg.gte);
+      return at >= (days ? Date.now() - Number(days[1]) * DAY : Date.parse(arg.gte)) && (arg.lte === undefined || at <= Date.parse(arg.lte));
     }
     case 'bool': {
       const { must = [], filter = [], must_not = [], should = [], minimum_should_match = 0, ...other } = body as Record<string, any>;
@@ -151,5 +164,74 @@ describe('what the enrichment pass makes of it', () => {
     // The run it belongs to keeps it.
     expect(matches({ ...touched }, buildHostTechniqueQuery(CORTEX_ADAPTER, { ...run, completedAt: iso(DETECTED_AT + MIN) }))).toBe(true);
     expect((await judge([touched], [result('T1059.001', DETECTED_AT + MIN)]))['result-T1059.001']).toMatchObject({ cortex_stage_prevented: true });
+  });
+});
+
+describe('from the alert to auto-resolve', () => {
+  const URL = 'https://api-example.xdr.us.paloaltonetworks.com';
+  const TOOL = 'C:\\Program Files\\Tailscale\\tailscaled.exe';
+  const NO_FILES = Object.fromEntries(Object.keys(raw()).filter((k) => /_(?:image_)?(?:name|path)$/.test(k) && /process|file/.test(k)).map((k) => [k, null]));
+  const nameOnly = (id: string) => raw({ ...NO_FILES, alert_id: id, actor_process_image_name: ['tailscaled.exe'], actor_process_image_path: [TOOL] });
+  const inPath = (id: string) => raw({
+    ...NO_FILES, alert_id: id, actor_process_image_name: ['tool.exe'], actor_process_image_path: [`C:\\F0\\${UUID.toUpperCase()}\\tool.exe`],
+  });
+
+  /** Stores the alerts, matches them to one result of a bundle named after a tool, and runs auto-resolve. */
+  async function run(mode: 'enabled' | 'dry_run', alerts: Array<Record<string, unknown>>) {
+    const store = new Map<string, Doc>(alerts.map((a) => (
+      [cortexDocId(URL, String(a.alert_id)), { ...transformCortexAlert(a)!, tenant: cortexTenantKey(URL) }])));
+    const update = (id: string, { f0rtika, ...rest }: Doc) => {
+      const doc = store.get(id)!;
+      store.set(id, { ...doc, ...rest, f0rtika: { ...(doc.f0rtika as Doc | undefined), ...(f0rtika as Doc) } });
+    };
+    const find = (query: Clause) => [...store].filter(([, doc]) => matches(doc, query)).map(([_id, _source]) => ({ _id, _source }));
+    const base = result('T1059.001', DETECTED_AT + MIN);
+    const es = {
+      search: async ({ index, query, size }: Clause) => ({ hits: { hits: index === 'achilles-cortex'
+        ? find(query).slice(0, size)
+        : [{ ...base, _source: { ...base._source, f0rtika: { ...base._source.f0rtika, bundle_name: 'Tailscale Remote Access' } } }] } }),
+      msearch: async ({ searches }: { searches: Clause[] }) => ({
+        responses: searches.filter((_s, i) => i % 2 === 1).map(({ query }) => {
+          const hits = find(query);
+          return { hits: { total: { value: hits.length }, hits } };
+        }),
+      }),
+      bulk: async ({ operations }: { operations: Clause[] }) => {
+        for (let i = 0; i < operations.length; i += 2) {
+          if (operations[i].update._index === 'achilles-cortex') update(operations[i].update._id, operations[i + 1].doc);
+        }
+        return { items: [] };
+      },
+      get: async ({ id }: Clause) => ({ _id: id, _source: store.get(id), _seq_no: 1, _primary_term: 1 }),
+      update: async ({ id, doc }: Clause) => update(id, doc),
+    };
+    const sent: string[] = [];
+    const client = {
+      permissionMode: 'response' as const,
+      getAlertsByIds: async (ids: string[]) => alerts.filter((a) => ids.includes(String(a.alert_id))),
+      resolveAlertsAsSecurityTesting: async (ids: string[]) => { sent.push(...ids); return ids; },
+    };
+    const enrichment = await new CortexEnrichmentService(es as never, 'achilles-results-*').runEnrichmentPass();
+    expect(enrichment.errors).toEqual([]);
+    const tagged = [...store.values()].filter((d) => (d.f0rtika as Doc | undefined)?.achilles_test_uuid === UUID).map((d) => d.alert_id);
+    const pass = await new CortexAutoResolveService(es as never, client, mode, URL, 'v2', () => true).runAutoResolvePass();
+    expect(pass.errors).toEqual([]);
+    const receipts = [...store.values()].filter((d) => {
+      const f0 = d.f0rtika as Doc | undefined;
+      return f0?.auto_resolved === true || f0?.auto_resolve_dry_run_at;
+    }).map((d) => d.alert_id);
+    return { tagged, sent, receipts };
+  }
+
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it.each(['enabled', 'dry_run'] as const)('%s: an alert matched only by the bundle name is tagged, and never closed', async (mode) => {
+    vi.useFakeTimers({ toFake: ['Date'], now: DETECTED_AT + 10 * MIN });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const older = Array.from({ length: 30 }, (_v, i) => String(i + 1));
+    const { tagged, sent, receipts } = await run(mode, [...older.map(nameOnly), inPath('101'), raw({ alert_id: '102' })]);
+    expect(tagged).toEqual([...older, '101', '102']);
+    expect(sent).toEqual(mode === 'enabled' ? ['101', '102'] : []);
+    expect(receipts).toEqual(['101', '102']);
   });
 });

@@ -4,6 +4,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   CortexClient,
   CortexApiError,
+  CortexPermissionError,
+  CortexWriteStoppedError,
   normalizeCortexApiUrl,
   __resetCortexRateLimitersForTests,
 } from '../cortex-client.js';
@@ -17,6 +19,10 @@ const BASE = 'https://api-example.xdr.eu.paloaltonetworks.com';
 const V2 = '/public_api/v2/alerts/get_alerts_multi_events';
 const V1 = '/public_api/v1/alerts/get_alerts_multi_events';
 const ENDPOINTS = '/public_api/v1/endpoints/get_endpoint';
+const PROFILES = '/public_api/v1/endpoints/get_profiles';
+const DISABLED_RULES = '/public_api/v1/disable_prevention/fetch';
+const EXCEPTIONS = '/public_api/v1/legacy_exceptions/fetch';
+const UPDATE = '/public_api/v1/alerts/update_alerts';
 const WINDOW = { from: 1_000, to: 2_000, field: 'server_creation_time', offset: 0 } as const;
 
 function creds(overrides: Partial<CortexCredentials> = {}): CortexCredentials {
@@ -146,8 +152,12 @@ describe('CortexClient', () => {
   });
 
   describe('read paths', () => {
-    it('reaches only the three read paths, each with POST', async () => {
-      mockFetch.mockImplementation(async (url: string) => (url.endsWith(ENDPOINTS) ? endpointsReply() : alertsReply()));
+    it('reaches only the six read paths, each with POST', async () => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.endsWith(PROFILES)) return jsonResponse({ reply: [] });
+        if (url.endsWith(DISABLED_RULES) || url.endsWith(EXCEPTIONS)) return jsonResponse({ reply: { total_count: 0, data: [] } });
+        return url.endsWith(ENDPOINTS) ? endpointsReply() : alertsReply();
+      });
       const client = new CortexClient(creds());
       await settle((async () => {
         await client.searchAlerts(WINDOW);
@@ -155,10 +165,13 @@ describe('CortexClient', () => {
         await client.getAlertsByIds(['1']);
         await client.getAlertsByIds(['1'], 'v1');
         await client.listEndpoints(0);
+        await client.listPreventionProfiles();
+        await client.listDisabledPreventionRules(0);
+        await client.listLegacyExceptions(0);
         await client.testConnection();
       })());
 
-      expect(new Set(mockFetch.mock.calls.map((_c, i) => sentPath(i)))).toEqual(new Set([V2, V1, ENDPOINTS]));
+      expect(new Set(mockFetch.mock.calls.map((_c, i) => sentPath(i)))).toEqual(new Set([V2, V1, ENDPOINTS, PROFILES, DISABLED_RULES, EXCEPTIONS]));
       for (const [url, init] of mockFetch.mock.calls) {
         expect(url.startsWith(`${BASE}/public_api/`)).toBe(true);
         expect(init.method).toBe('POST');
@@ -205,6 +218,12 @@ describe('CortexClient', () => {
       expect(sentBody(0).request_data.filters).toEqual([{ field: 'alert_id_list', operator: 'in', value: ['5', '6'] }]);
     });
 
+    it('an answer that says it left alerts out is an error', async () => {
+      mockFetch.mockResolvedValueOnce(alertsReply([{ alert_id: '5' }], 2));
+      const err = await failure(new CortexClient(creds()).getAlertsByIds(['5', '6']));
+      expect(err.message).toMatch(/1 of 2/);
+    });
+
     it('sends nothing for no ids, and refuses more than 100', async () => {
       const client = new CortexClient(creds());
       expect(await client.getAlertsByIds([])).toEqual([]);
@@ -212,12 +231,75 @@ describe('CortexClient', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it('asks for a page of endpoints', async () => {
+    it('endpoints are sorted by endpoint_id', async () => {
       mockFetch.mockResolvedValueOnce(endpointsReply([{ endpoint_name: 'WIN-HOST-01' }], 101));
       const res = await settle(new CortexClient(creds()).listEndpoints(100));
 
       expect(res).toEqual({ endpoints: [{ endpoint_name: 'WIN-HOST-01' }], total: 101 });
+      expect(sentPath(0)).toBe(ENDPOINTS);
+      expect(sentBody(0)).toEqual({
+        request_data: { search_from: 100, search_to: 200, sort: { field: 'endpoint_id', keyword: 'ASC' } },
+      });
+    });
+
+    it('profiles: returns the array in reply', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: [{ name: 'example' }] }));
+      const res = await settle(new CortexClient(creds()).listPreventionProfiles());
+
+      expect(res).toEqual([{ name: 'example' }]);
+      expect(sentPath(0)).toBe(PROFILES);
+      expect(sentBody(0)).toEqual({ request_data: { type: 'prevention' } });
+    });
+
+    it.each([
+      ['an object', { reply: { total_count: 0, profiles: [] } }],
+      ['nothing', {}],
+    ])('profiles: %s in reply is an error, not an empty list', async (_name, body) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+      const err = await failure(new CortexClient(creds()).listPreventionProfiles());
+
+      expect(err).toBeInstanceOf(CortexApiError);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toMatch(/unexpected reply/);
+    });
+
+    it('disabled prevention rules: pages with search_from and search_to', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { total_count: 101, data: [{ rule_id: 'example' }] } }));
+      const res = await settle(new CortexClient(creds()).listDisabledPreventionRules(100));
+
+      expect(res).toEqual({ rules: [{ rule_id: 'example' }], total: 101 });
+      expect(sentPath(0)).toBe(DISABLED_RULES);
       expect(sentBody(0)).toEqual({ request_data: { search_from: 100, search_to: 200 } });
+    });
+
+    it.each([
+      ['DATA and TOTAL_COUNT', { TOTAL_COUNT: 101, DATA: [{ name: 'example' }] }],
+      ['data and total_count', { total_count: 101, data: [{ name: 'example' }] }],
+    ])('legacy exceptions: reads %s', async (_name, reply) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply }));
+      const res = await settle(new CortexClient(creds()).listLegacyExceptions(100));
+
+      expect(res).toEqual({ exceptions: [{ name: 'example' }], total: 101 });
+      expect(sentPath(0)).toBe(EXCEPTIONS);
+      expect(sentBody(0)).toEqual({ request_data: { search_from: 100, search_to: 200 } });
+    });
+
+    it.each([
+      ['disabled prevention rules', (c: CortexClient) => c.listDisabledPreventionRules(0)],
+      ['legacy exceptions', (c: CortexClient) => c.listLegacyExceptions(0)],
+    ])('%s: a reply without a list is an error', async (_name, call) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { total_count: 0 } }));
+      const err = await failure(call(new CortexClient(creds())));
+
+      expect(err).toBeInstanceOf(CortexApiError);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toMatch(/unexpected reply/);
+    });
+
+    it('legacy exceptions: the error names the documented spelling', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: {} }));
+      const err = await failure(new CortexClient(creds()).listLegacyExceptions(0));
+      expect(err.message).toContain('no DATA list or TOTAL_COUNT');
     });
 
     it('does not fall back to v1 by itself', async () => {
@@ -435,7 +517,7 @@ describe('CortexClient', () => {
 
     it.each([
       [401, 'Check the API key, its ID and its type (Standard or Advanced); the key may have expired.'],
-      [403, "The API key's role does not allow this. The Viewer role is enough for reading."],
+      [403, "The API key's role does not allow this. By Palo Alto's documentation, the Viewer role can read."],
     ])('explains HTTP %i', async (status, hint) => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { err_code: status } }, status));
       const err = await failure(new CortexClient(creds()).searchAlerts(WINDOW));
@@ -444,6 +526,137 @@ describe('CortexClient', () => {
       expect(err.statusCode).toBe(status);
       expect(err.message).toContain(hint);
       expect(err.bodySnippet).toContain('err_code');
+    });
+  });
+
+  describe('resolveAlertsAsSecurityTesting', () => {
+    const writer = (overrides: Partial<CortexCredentials> = {}) => new CortexClient(creds({ permission_mode: 'response', ...overrides }));
+    const updated = (ids: unknown = ['1', '2']) => jsonResponse({ reply: ids });
+    type RawRequest = { request(p: string, data: unknown, kind?: 'read' | 'write'): Promise<unknown> };
+
+    it.each(['read_only', undefined, 'Response'])('permission mode %s refuses the write before any request', async (mode) => {
+      const client = writer({ permission_mode: mode as never });
+      expect(client.permissionMode).toBe('read_only');
+      // No timer runs here: the refusal does not wait for a slot either.
+      await expect(client.resolveAlertsAsSecurityTesting(['1'], 'c')).rejects.toBeInstanceOf(CortexPermissionError);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('response mode sends exactly status and comment', async () => {
+      mockFetch.mockResolvedValueOnce(updated());
+      const client = writer();
+      expect(client.permissionMode).toBe('response');
+      await settle(client.resolveAlertsAsSecurityTesting(['1', '2'], 'c'));
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toBe(`${BASE}${UPDATE}`);
+      expect(mockFetch.mock.calls[0][1].method).toBe('POST');
+      expect(sentBody(0)).toEqual({
+        request_data: { alert_id_list: ['1', '2'], update_data: { status: 'resolved_security_testing', comment: 'c' } },
+      });
+    });
+
+    it('response mode opens one write path: no other, not as a read, and no read path as a write', async () => {
+      const client = writer() as unknown as RawRequest;
+      await expect(client.request('/public_api/v1/incidents/update_incident', {}, 'write')).rejects.toThrow(/Refusing/);
+      await expect(client.request('/public_api/v1/endpoints/isolate', {}, 'write')).rejects.toThrow(/Refusing/);
+      await expect(client.request(V2, {}, 'write')).rejects.toThrow(/Refusing/);
+      await expect(client.request(UPDATE, {})).rejects.toThrow(/Refusing/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a network error', async () => { throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }); }, /ECONNRESET/],
+      ['a timeout', async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }, /no complete answer/],
+      ['a body that breaks off', async () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')); } }), { status: 200 }), /terminated/],
+      ['a 503', async () => jsonResponse({}, 503), /HTTP 503/],
+    ])('the write is not retried after %s', async (_name, answer, message) => {
+      mockFetch.mockImplementation(answer);
+      const err = await failure(writer().resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err.message).toMatch(message);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('a 429 is thrown, not waited out: the alert may have changed by then', async () => {
+      mockFetch.mockImplementation(async () => jsonResponse({}, 429, { 'Retry-After': '1' }));
+      const err = await failure(writer().resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err).toMatchObject({ name: 'CortexApiError', statusCode: 429 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks whether it may still write after the wait for a slot, directly before the send', async () => {
+      const client = writer();
+      mockFetch.mockImplementation(async () => alertsReply([]));
+      await settle(Promise.all([1, 2, 3].map(() => client.searchAlerts(WINDOW))));
+      mockFetch.mockClear();
+      let allowed = true;
+      const mayWrite = vi.fn(() => allowed);
+      const write = client.resolveAlertsAsSecurityTesting(['1'], 'c', mayWrite);
+      const outcome = expect(write).rejects.toBeInstanceOf(CortexWriteStoppedError);
+      // Held back by the pacing: the opt-in ends meanwhile.
+      await Promise.resolve();
+      expect(mayWrite).not.toHaveBeenCalled();
+      allowed = false;
+      await vi.runAllTimersAsync();
+      await outcome;
+      expect(mayWrite).toHaveBeenCalledTimes(1);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('reads the ids from reply.alerts_ids too', async () => {
+      mockFetch.mockResolvedValueOnce(updated({ alerts_ids: [1, '3'] }));
+      await expect(settle(writer().resolveAlertsAsSecurityTesting(['1', '2', '3'], 'c'))).resolves.toEqual(['1', '3']);
+    });
+
+    it.each([
+      ['0 ids', []],
+      ['101 ids', Array.from({ length: 101 }, (_v, i) => String(i))],
+      ['an id that is not a number', ['1', 'abc']],
+      ['an empty id', ['']],
+      ['an id with a line break', ['1\n']],
+      ['an id of 21 digits', ['1'.repeat(21)]],
+    ])('refuses %s before any request', async (_name, ids) => {
+      await expect(writer().resolveAlertsAsSecurityTesting(ids, 'c')).rejects.toThrow(/alert ids/);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('accepts 100 ids', async () => {
+      const ids = Array.from({ length: 100 }, (_v, i) => String(i));
+      mockFetch.mockResolvedValueOnce(updated(ids));
+      await expect(settle(writer().resolveAlertsAsSecurityTesting(ids, 'c'))).resolves.toEqual(ids);
+    });
+
+    it('returns the ids Cortex updated, numbers as strings', async () => {
+      mockFetch.mockResolvedValueOnce(updated([1, '3']));
+      await expect(settle(writer().resolveAlertsAsSecurityTesting(['1', '2', '3'], 'c'))).resolves.toEqual(['1', '3']);
+    });
+
+    it.each([
+      ['an object', { reply: { updated: 1 } }],
+      ['nothing', {}],
+      ['true', { reply: true }],
+      ['a list of something else than ids', { reply: [{ alert_id: '1' }] }],
+    ])('an answer with %s in reply is an error', async (_name, body) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+      const err = await failure(writer().resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err).toBeInstanceOf(CortexApiError);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toMatch(/unexpected reply/);
+    });
+
+    it('the key is redacted from a write error', async () => {
+      mockFetch.mockResolvedValueOnce(new Response(`echo ${KEY}`, { status: 400 }));
+      const err = await failure(writer({ key_type: 'standard' }).resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err.bodySnippet).toBe('echo [REDACTED]');
+      expect(err.message).not.toContain(KEY);
+    });
+
+    it('a 403 says that the role may not change alerts', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({}, 403));
+      const err = await failure(writer().resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err.statusCode).toBe(403);
+      expect(err.message).toContain("The API key's role may not change alerts.");
+      expect(err.message).not.toContain('Viewer');
     });
   });
 
