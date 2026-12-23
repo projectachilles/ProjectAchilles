@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const api = vi.hoisted(() => ({
@@ -15,6 +15,8 @@ const api = vi.hoisted(() => ({
   getAutoResolveReceipts: vi.fn(),
 }));
 vi.mock('@/services/api/cortex', () => ({ cortexApi: api }));
+const getPostureStatus = vi.hoisted(() => vi.fn());
+vi.mock('@/services/api/cortexAnalytics', () => ({ cortexAnalyticsApi: { getPostureStatus } }));
 
 const getEsReadiness = vi.hoisted(() => vi.fn());
 vi.mock('@/services/api/edrReadiness', () => ({ edrReadinessApi: { get: getEsReadiness } }));
@@ -41,6 +43,14 @@ const counts = { last24h: 1, last7d: 2, last30d: 3 };
 const noCounts = { last24h: 0, last7d: 0, last30d: 0 };
 const autoStatus = { mode: 'disabled', permission_mode: 'read_only', counts, dry_run_counts: noCounts, lastAutoResolve: null };
 
+/** A promise settled by hand. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
 const urlField = () => screen.findByLabelText('API URL');
 const keyField = () => screen.getByLabelText('API key');
 const button = (name: RegExp) => screen.getByRole('button', { name });
@@ -54,6 +64,8 @@ beforeEach(() => {
   api.getAutoResolveStatus.mockResolvedValue(autoStatus);
   api.getAutoResolveReceipts.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
   getEsReadiness.mockResolvedValue(null);
+  getPostureStatus.mockResolvedValue({ timestamp: null, parts: null });
+  api.waitForSync.mockResolvedValue(idle);
 });
 
 async function fillNew(url = URL_A) {
@@ -74,10 +86,13 @@ describe('CortexConfig', () => {
 
   it('corrects a pasted console URL in the field, visibly', async () => {
     render(<CortexConfig />);
+    await urlField();
+    const live = screen.getByRole('status'); // there before the text, or it is not announced
+    expect(live).toBeEmptyDOMElement();
     await userEvent.type(await urlField(), 'https://acme.xdr.eu.paloaltonetworks.com/alerts');
     await userEvent.tab();
     expect(await urlField()).toHaveValue(URL_A);
-    expect(screen.getByText(/Corrected: added “api-”/)).toBeInTheDocument();
+    expect(live).toHaveTextContent(/Corrected: added “api-”/);
   });
 
   it('leaves another host as typed and shows why the backend refuses it', async () => {
@@ -246,6 +261,37 @@ describe('CortexConfig', () => {
     expect(api.setAutoResolveMode).toHaveBeenCalledWith('enabled');
   });
 
+  it('the fields are locked while a test and a save run', async () => {
+    const test = deferred<typeof testOk>();
+    api.testConnection.mockReturnValue(test.promise);
+    const save = deferred<{ success: boolean }>();
+    api.saveSettings.mockReturnValue(save.promise);
+    render(<CortexConfig />);
+    await fillNew();
+    const locked = () => ['API URL', 'API key ID', 'API key', 'Key type', 'Label (optional)', 'Permission mode', 'Polling interval (minutes)', 'Initial backfill (days)']
+      .every((label) => (screen.getByLabelText(label) as HTMLInputElement).disabled);
+    await userEvent.click(button(/^Save Settings/));
+    expect(locked()).toBe(true);
+    await act(async () => test.resolve(testOk));
+    expect(api.saveSettings).toHaveBeenCalled();
+    expect(locked()).toBe(true);
+    await act(async () => save.reject(new Error('502')));
+    expect(await screen.findByText('502')).toBeInTheDocument();
+    expect(locked()).toBe(false);
+  });
+
+  it('a save whose read-back fails keeps what was saved', async () => {
+    render(<CortexConfig />);
+    await fillNew();
+    api.getSettings.mockRejectedValue(new Error('502'));
+    await userEvent.click(button(/^Save Settings/));
+    expect(await screen.findByText(/Cortex XDR settings saved/)).toBeInTheDocument();
+    expect(await urlField()).toHaveValue(URL_A);
+    expect(keyField()).toHaveValue('');
+    expect(button(/^Update Settings/)).toBeEnabled();
+    expect(screen.queryByText(/Auto-resolve is/)).toBeNull();
+  });
+
   it('disconnects after a confirmation and empties the form', async () => {
     api.getSettings.mockResolvedValue(configured);
     api.deleteSettings.mockResolvedValue({ success: true });
@@ -294,28 +340,90 @@ describe('CortexConfig: sync status', () => {
     expect(screen.getByText('alerts: HTTP 500')).toBeInTheDocument();
   });
 
-  it('says each posture part in words, and never a number for one that was not read', async () => {
-    const at = '2026-12-22T10:00:00.000Z';
-    api.getSyncStatus.mockResolvedValue({
-      ...idle,
-      lastSyncResult: { timestamp: at, posture: { protectionScore: null, durationMs: 1, parts: {
-        endpoints: { state: 'ok', count: 0, at },
-        profiles: { state: 'not_available', count: null, at },
-        prevention_rules: { state: 'refused', count: null, at },
-        legacy_exceptions: { state: 'error', count: null, error: 'HTTP 500', at },
-      } } },
-    });
+  const at = '2026-12-22T10:00:00.000Z';
+
+  it('shows the stored state of each posture part, though the last sync had no posture pass', async () => {
+    api.getSyncStatus.mockResolvedValue({ ...idle, lastSyncResult: { timestamp: at } });
+    getPostureStatus.mockResolvedValue({ timestamp: at, parts: {
+      endpoints: { state: 'ok', count: 0, at },
+      profiles: { state: 'not_available', count: null, at },
+      prevention_rules: { state: 'refused', count: null, at },
+      legacy_exceptions: { state: 'error', count: null, error: 'HTTP 500', at },
+    } });
     render(<CortexConfig />);
-    expect(await screen.findByText('Read (0)')).toBeInTheDocument();
-    expect(screen.getByText('Not available in this tenant')).toBeInTheDocument();
-    expect(screen.getByText("Refused: the key's role can't read it")).toBeInTheDocument();
-    expect(screen.getByText('Failed: HTTP 500')).toBeInTheDocument();
+    const time = new Date(at).toLocaleString();
+    expect(await screen.findByText(`Refused: the key's role can't read it (${time}).`)).toBeInTheDocument();
+    expect(screen.getByText(`Read ${time}. 0 stored.`)).toBeInTheDocument();
+    expect(screen.getByText(`Not available in this Cortex XDR tenant, asked ${time}.`)).toBeInTheDocument();
+    expect(screen.getByText(`The last read failed (${time}): HTTP 500.`)).toBeInTheDocument();
   });
 
-  it('a last sync without a posture pass says so', async () => {
-    api.getSyncStatus.mockResolvedValue({ ...idle, lastSyncResult: { timestamp: '2026-12-22T10:00:00.000Z' } });
+  it('posture before the first pass reads "not read yet"', async () => {
     render(<CortexConfig />);
-    expect(await screen.findByText(/Posture is read every 6 hours/)).toBeInTheDocument();
+    expect(await screen.findByText(/^Not read yet\./)).toBeInTheDocument();
+  });
+
+  it('a role that may not read posture is told so, and the sync status stays', async () => {
+    getPostureStatus.mockRejectedValue(Object.assign(new Error('Forbidden'), { isAxiosError: true, response: { status: 403 } }));
+    render(<CortexConfig />);
+    expect(await screen.findByText(/Your role can't read posture/)).toBeInTheDocument();
+    expect(await screen.findByText(/Last attempt/)).toBeInTheDocument();
+  });
+
+  it('a posture pass that could not start shows its error', async () => {
+    api.getSyncStatus.mockResolvedValue({
+      ...idle, lastSyncResult: { timestamp: at, posture: { parts: null, protectionScore: null, error: 'index missing', durationMs: 1 } },
+    });
+    render(<CortexConfig />);
+    expect(await screen.findByText(/index missing/)).toBeInTheDocument();
+  });
+
+  it('follows a sync that already runs, then reads posture again', async () => {
+    api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true });
+    const sync = deferred<typeof idle>();
+    api.waitForSync.mockReturnValue(sync.promise);
+    render(<CortexConfig />);
+    await waitFor(() => expect(api.waitForSync).toHaveBeenCalledTimes(1));
+    expect(button(/Sync now/)).toBeDisabled();
+    const done = { ...idle, skippedAlerts: 9 };
+    await act(async () => {
+      api.waitForSync.mock.calls[0][0].onStatus(done);
+      sync.resolve(done);
+    });
+    expect(screen.getByText(/9 alert\(s\) skipped/)).toBeInTheDocument();
+    expect(button(/Sync now/)).toBeEnabled();
+    expect(getPostureStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('"Sync now" is disabled while its request runs', async () => {
+    const started = deferred<{ started: boolean; inProgress: boolean }>();
+    api.triggerSync.mockReturnValue(started.promise);
+    render(<CortexConfig />);
+    await urlField();
+    await userEvent.click(button(/Sync now/));
+    expect(button(/Sync now/)).toBeDisabled();
+    await act(async () => started.resolve({ started: true, inProgress: true }));
+    await waitFor(() => expect(button(/Sync now/)).toBeEnabled());
+  });
+
+  it('stops following when the card closes', async () => {
+    api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true });
+    api.waitForSync.mockReturnValue(new Promise(() => {}));
+    const { unmount } = render(<CortexConfig />);
+    await waitFor(() => expect(api.waitForSync).toHaveBeenCalled());
+    const { isCancelled } = api.waitForSync.mock.calls[0][0];
+    expect(isCancelled()).toBe(false);
+    unmount();
+    expect(isCancelled()).toBe(true);
+  });
+
+  it('follows the sync that a save starts', async () => {
+    render(<CortexConfig />);
+    await urlField();
+    expect(api.waitForSync).not.toHaveBeenCalled();
+    api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true });
+    await userEvent.click(button(/^Update Settings/));
+    await waitFor(() => expect(api.waitForSync).toHaveBeenCalled());
   });
 });
 
@@ -331,7 +439,7 @@ describe('CortexAutoResolveSection', () => {
 
   it('says which test alerts stay open for a person', async () => {
     await open();
-    expect(await screen.findByText(/stay open for a person/)).toBeInTheDocument();
+    expect(await screen.findByText(/stay open for a person.*older than 30 days/)).toBeInTheDocument();
   });
 
   it('locks Enabled in read-only mode and leaves dry run', async () => {
@@ -390,5 +498,44 @@ describe('CortexAutoResolveSection', () => {
     expect(screen.getByText('Dry-run')).toBeInTheDocument();
     rerender(<CortexAutoResolveSection permissionMode="response" revision={1} />);
     expect(screen.queryByText('Dry-run')).toBeNull();
+  });
+
+  it('says whether it is expanded', async () => {
+    render(<CortexAutoResolveSection permissionMode="response" />);
+    const toggle = button(/Alert auto-resolution/);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('a refresh that fails after a mode change keeps the selector, on the mode just set', async () => {
+    api.getAutoResolveStatus.mockResolvedValueOnce({ ...autoStatus, permission_mode: 'response' });
+    api.setAutoResolveMode.mockResolvedValue({ mode: 'enabled' });
+    await open();
+    api.getAutoResolveStatus.mockRejectedValueOnce(new Error('502 status'));
+    await userEvent.click(await screen.findByLabelText(/^Enabled/));
+    expect(await screen.findByText('502 status')).toBeInTheDocument();
+    expect(screen.getByLabelText(/^Enabled/)).toBeChecked();
+    expect(screen.getByLabelText(/^Disabled/)).toBeEnabled();
+    await userEvent.click(button(/Try again/));
+    await waitFor(() => expect(screen.queryByText('502 status')).toBeNull());
+  });
+
+  it('a first load that fails can be tried again', async () => {
+    api.getAutoResolveStatus.mockRejectedValueOnce(new Error('502 status'));
+    await open();
+    await userEvent.click(await screen.findByRole('button', { name: /Try again/ }));
+    expect(await screen.findByLabelText(/^Disabled/)).toBeChecked();
+  });
+
+  it('an older load does not overwrite a newer one', async () => {
+    const older = deferred<typeof autoStatus>();
+    api.getAutoResolveStatus.mockReturnValueOnce(older.promise).mockResolvedValue({ ...autoStatus, mode: 'dry_run' });
+    const { rerender } = render(<CortexAutoResolveSection permissionMode="response" revision={0} />);
+    await userEvent.click(screen.getByText('Alert auto-resolution'));
+    rerender(<CortexAutoResolveSection permissionMode="response" revision={1} />);
+    expect(await screen.findByLabelText(/^Dry-run/)).toBeChecked();
+    await act(async () => older.resolve({ ...autoStatus, mode: 'enabled' }));
+    expect(screen.getByLabelText(/^Dry-run/)).toBeChecked();
   });
 });

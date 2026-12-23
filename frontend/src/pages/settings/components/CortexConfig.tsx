@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle, Unlink, RefreshCw } from 'lucide-react';
+import axios from 'axios';
 import { cortexApi } from '@/services/api/cortex';
+import { cortexAnalyticsApi } from '@/services/api/cortexAnalytics';
+import type { CortexPostureStatus } from '@/services/api/cortexAnalytics';
 import type {
   CortexAutoMode,
   CortexKeyType,
   CortexPermissionMode,
   CortexPosturePart,
-  CortexPosturePartStatus,
   CortexProbe,
   CortexSettingsMasked,
   CortexSyncStatus,
@@ -16,6 +18,7 @@ import { Select } from '@/components/shared/ui/Select';
 import { Button } from '@/components/shared/ui/Button';
 import { Alert } from '@/components/shared/ui/Alert';
 import { Spinner } from '@/components/shared/ui/Spinner';
+import { describeReading, partReading } from '@/pages/analytics/components/cortexPostureState';
 import { useEdrEsReadiness } from '@/hooks/useEdrEsReadiness';
 import { EdrEsReadinessNotice } from './EdrEsReadinessNotice';
 import { CortexAutoResolveSection } from './CortexAutoResolveSection';
@@ -44,14 +47,15 @@ const fmt = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleStr
 const errText = (err: unknown, fallback: string) => (err instanceof Error && err.message ? err.message : fallback);
 const clamp = (raw: string, fallback: number, max: number) => Math.min(Math.max(Math.round(Number(raw)) || fallback, 1), max);
 
-/** A part that was not read is said in words, never as zero. */
-function postureText(part: CortexPosturePartStatus): string {
-  switch (part.state) {
-    case 'ok': return part.count === null ? 'Read' : `Read (${part.count})`;
-    case 'not_available': return 'Not available in this tenant';
-    case 'refused': return "Refused: the key's role can't read it";
-    default: return `Failed${part.error ? `: ${part.error}` : ''}`;
-  }
+/** How the last read of a part went, with the number stored where it went well. */
+function postureText(posture: CortexPostureStatus, key: CortexPosturePart): string {
+  const count = posture.parts?.[key]?.count;
+  return `${describeReading(partReading(posture, key))}${count != null ? ` ${count.toLocaleString()} stored.` : ''}`;
+}
+
+function postureErrorText(err: unknown): string {
+  if (axios.isAxiosError(err) && err.response?.status === 403) return "Your role can't read posture.";
+  return `Posture could not be loaded: ${errText(err, 'unknown error')}`;
 }
 
 interface FormValues {
@@ -110,6 +114,11 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
   const [autoResolveNote, setAutoResolveNote] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState<CortexSyncStatus | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  /** As stored by the last posture pass, which is part of a sync only every 6 hours. */
+  const [posture, setPosture] = useState<CortexPostureStatus | null>(null);
+  const [postureError, setPostureError] = useState<string | null>(null);
+  /** A sync runs that is being followed. */
+  const [following, setFollowing] = useState(false);
   const [revision, setRevision] = useState(0);
 
   const configured = saved?.configured ?? false;
@@ -122,14 +131,37 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
     return () => { mounted.current = false; };
   }, []);
 
+  /** Number of the newest refresh; an older one, or one after unmount, stops. */
+  const refreshes = useRef(0);
+
+  /** Read sync status and posture. A sync that runs is followed until it ends. */
   const refreshStatus = useCallback(async () => {
+    const id = ++refreshes.current;
+    const isCancelled = () => !mounted.current || refreshes.current !== id;
+    const readPosture = async () => {
+      try {
+        const stored = await cortexAnalyticsApi.getPostureStatus();
+        if (isCancelled()) return;
+        setPosture(stored);
+        setPostureError(null);
+      } catch (err) {
+        if (!isCancelled()) setPostureError(postureErrorText(err));
+      }
+    };
+    void readPosture();
     try {
       const status = await cortexApi.getSyncStatus();
-      if (!mounted.current) return;
+      if (isCancelled()) return;
       setSyncStatus(status);
       setStatusError(null);
+      if (!status.inProgress) return;
+      setFollowing(true);
+      await cortexApi.waitForSync({ isCancelled, onStatus: setSyncStatus });
+      if (!isCancelled()) await readPosture();
     } catch (err) {
-      if (mounted.current) setStatusError(errText(err, 'Failed to load the sync status'));
+      if (!isCancelled()) setStatusError(errText(err, 'Failed to load the sync status'));
+    } finally {
+      if (!isCancelled()) setFollowing(false);
     }
   }, []);
 
@@ -158,6 +190,10 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
     edit(change);
     setTestResult(null);
   };
+
+  /** While a test or a save runs, what it was started with must stay what the form shows. */
+  const busy = testing || saving;
+  const syncRunning = syncing || following;
 
   const apiUrl = correctCortexApiUrl(form.apiUrl).url;
   const tenantChanged = configured && apiUrl !== saved?.api_url;
@@ -242,7 +278,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
       // A key that can't write gets the red notice instead of a success message.
       if (result?.elasticsearch?.status !== 'not_ready') setSuccessMessage('Cortex XDR settings saved. Alert sync started.');
       onStatusChange?.(true);
-      setTimeout(() => { if (mounted.current) void refreshStatus(); }, 1500);
+      void refreshStatus(); // the server has started a sync by now
     } catch (err) {
       setError(errText(err, 'Failed to save settings'));
     } finally {
@@ -256,14 +292,11 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
       setSyncError(null);
       const started = await cortexApi.triggerSync(reset);
       if (!started.started && reset) setSyncError('A sync is already running; the re-backfill was not started. Try again when it finishes.');
-      await cortexApi.waitForSync({ isCancelled: () => !mounted.current, onStatus: setSyncStatus });
+      if (mounted.current) void refreshStatus();
     } catch (err) {
       if (mounted.current) setSyncError(errText(err, 'Sync failed'));
     } finally {
-      if (mounted.current) {
-        setSyncing(false);
-        void refreshStatus();
-      }
+      if (mounted.current) setSyncing(false);
     }
   };
 
@@ -282,7 +315,12 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
       setSuccessMessage(null);
       setAutoResolveNote(null);
       setShowDisconnectConfirm(false);
+      refreshes.current++;
+      setFollowing(false);
       setSyncStatus(null);
+      setStatusError(null);
+      setPosture(null);
+      setPostureError(null);
       onStatusChange?.(false);
     } catch (err) {
       setDisconnectError(errText(err, 'Failed to disconnect'));
@@ -309,7 +347,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
     );
   }
 
-  const posture = syncStatus?.lastSyncResult?.posture;
+  const posturePassError = syncStatus?.lastSyncResult?.posture?.error;
 
   return (
     <div className="space-y-6">
@@ -336,12 +374,13 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
           label="API URL"
           placeholder="https://api-<tenant>.xdr.<region>.paloaltonetworks.com"
           value={form.apiUrl}
-          disabled={env}
+          disabled={env || busy}
           onChange={(e) => { editConnection({ apiUrl: e.target.value.trim() }); setUrlNote(null); }}
           onBlur={correctUrl}
           helperText={env ? undefined : 'In Cortex XDR, the API Keys page of the settings shows it. An address copied from the console is corrected here.'}
         />
-        {urlNote && <p role="status" className="mt-1.5 text-xs text-warning">{urlNote}</p>}
+        {/* Always there: only a change of its text is announced. */}
+        <p role="status" className={`text-xs text-warning ${urlNote ? 'mt-1.5' : ''}`}>{urlNote}</p>
       </div>
       {tenantChanged && (
         <Alert variant="default">
@@ -355,14 +394,14 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
           label="API key ID"
           placeholder="The number in the ID column"
           value={form.keyId}
-          disabled={env}
+          disabled={env || busy}
           onChange={(e) => editConnection({ keyId: e.target.value.trim() })}
         />
         <Select
           id="cortex-key-type"
           label="Key type"
           value={form.keyType}
-          disabled={env}
+          disabled={env || busy}
           onChange={(e) => editConnection({ keyType: e.target.value as CortexKeyType })}
           options={KEY_TYPE_OPTIONS}
         />
@@ -374,7 +413,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
         autoComplete="off"
         placeholder={env ? 'Set on the server' : keyNeeded ? 'API key for the new URL or key ID' : configured ? 'Leave blank to keep the saved key' : 'API key'}
         value={apiKey}
-        disabled={env}
+        disabled={env || busy}
         onChange={(e) => { setApiKey(e.target.value.trim()); setTestResult(null); }}
         helperText={env ? undefined : `${configured ? 'A key is saved. ' : ''}Stored encrypted (AES-256-GCM); never shown again or logged.`}
       />
@@ -389,7 +428,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
         placeholder="e.g. Production tenant"
         maxLength={120}
         value={form.label}
-        disabled={env}
+        disabled={env || busy}
         onChange={(e) => edit({ label: e.target.value })}
       />
 
@@ -397,7 +436,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
         id="cortex-permission-mode"
         label="Permission mode"
         value={form.mode}
-        disabled={env}
+        disabled={env || busy}
         onChange={(e) => edit({ mode: e.target.value as CortexPermissionMode })}
         options={MODE_OPTIONS}
       />
@@ -420,7 +459,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
           min={1}
           max={1440}
           value={form.pollMinutes}
-          disabled={env}
+          disabled={env || busy}
           onChange={(e) => edit({ pollMinutes: e.target.value })}
         />
         <Input
@@ -430,7 +469,7 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
           min={1}
           max={90}
           value={form.backfillDays}
-          disabled={env}
+          disabled={env || busy}
           onChange={(e) => edit({ backfillDays: e.target.value })}
           helperText="Max 90"
         />
@@ -463,11 +502,11 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
       {error && <Alert variant="destructive">{error}</Alert>}
 
       <div className="flex justify-end gap-2">
-        <Button variant="outline" onClick={handleTestConnection} disabled={!complete || testing || saving}>
+        <Button variant="outline" onClick={handleTestConnection} disabled={!complete || busy}>
           {testing ? <><Spinner size="sm" /> Testing...</> : <><CheckCircle className="w-4 h-4" /> Test Connection</>}
         </Button>
         {!env && (
-          <Button onClick={handleSave} disabled={!complete || saving || testing}>
+          <Button onClick={handleSave} disabled={!complete || busy}>
             {saving ? <><Spinner size="sm" /> {configured ? 'Updating...' : 'Saving...'}</> : configured ? 'Update Settings' : 'Save Settings'}
           </Button>
         )}
@@ -478,10 +517,10 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
           <div className="flex items-center justify-between">
             <p className="text-sm font-medium text-foreground">Alert sync</p>
             <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={() => handleSyncNow(false)} disabled={syncing}>
-                {syncing ? <Spinner size="sm" /> : <RefreshCw className="w-4 h-4" />} Sync now
+              <Button variant="outline" size="sm" onClick={() => handleSyncNow(false)} disabled={syncRunning}>
+                {syncRunning ? <Spinner size="sm" /> : <RefreshCw className="w-4 h-4" />} Sync now
               </Button>
-              <Button variant="ghost" size="sm" onClick={() => handleSyncNow(true)} disabled={syncing} title="Forget what was read and run the initial backfill again">
+              <Button variant="ghost" size="sm" onClick={() => handleSyncNow(true)} disabled={syncRunning} title="Forget what was read and run the initial backfill again">
                 Re-backfill
               </Button>
             </div>
@@ -507,24 +546,23 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
                   be missing. Re-backfill reads them all again.
                 </Alert>
               )}
-              {syncStatus.lastSyncResult && (
-                <div className="text-xs text-muted-foreground">
-                  {posture && <p className="mb-1 font-medium text-foreground">Posture, as last read</p>}
-                  {posture?.error && <p className="text-danger">Posture: {posture.error}</p>}
-                  {posture?.parts && (
-                    <dl className="space-y-1">
-                      {POSTURE_PARTS.map(({ key, label }) => (
-                        <div key={key} className="flex justify-between gap-4">
-                          <dt>{label}</dt>
-                          <dd className="min-w-0 break-words text-right">{postureText(posture.parts![key])}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  )}
-                  {!posture && <p>Posture is read every 6 hours; the last sync did not include it.</p>}
-                </div>
-              )}
             </>
+          )}
+          {posturePassError && <Alert variant="destructive">Last posture pass: {posturePassError}</Alert>}
+          {(posture || postureError) && (
+            <div className="text-xs text-muted-foreground">
+              <p className="mb-1 font-medium text-foreground">Posture</p>
+              {postureError ? <p>{postureError}</p> : posture?.parts ? (
+                <dl className="space-y-1">
+                  {POSTURE_PARTS.map(({ key, label }) => (
+                    <div key={key} className="sm:flex sm:gap-3">
+                      <dt className="shrink-0 sm:w-44">{label}</dt>
+                      <dd className="min-w-0 text-foreground [overflow-wrap:anywhere]">{postureText(posture, key)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : <p>{describeReading({ state: 'not_read' })}</p>}
+            </div>
           )}
         </div>
       )}
@@ -545,14 +583,14 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
               <p className="text-xs text-muted-foreground">Remove the stored credentials. Cortex XDR data in Elasticsearch is kept.</p>
             </div>
             {!showDisconnectConfirm ? (
-              <Button variant="outline" size="sm" className="text-destructive border-destructive/30 hover:bg-destructive/10" onClick={() => setShowDisconnectConfirm(true)}>
+              <Button variant="outline" size="sm" className="text-destructive border-destructive/30 hover:bg-destructive/10" disabled={saving} onClick={() => setShowDisconnectConfirm(true)}>
                 <Unlink className="w-4 h-4" />
                 Disconnect
               </Button>
             ) : (
               <div className="flex items-center gap-2">
                 <Button variant="ghost" size="sm" onClick={() => setShowDisconnectConfirm(false)} disabled={disconnecting}>Cancel</Button>
-                <Button variant="destructive" size="sm" onClick={handleDisconnect} disabled={disconnecting}>
+                <Button variant="destructive" size="sm" onClick={handleDisconnect} disabled={disconnecting || saving}>
                   {disconnecting ? <><Spinner size="sm" /> Disconnecting...</> : 'Confirm Disconnect'}
                 </Button>
               </div>

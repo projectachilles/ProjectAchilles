@@ -2,11 +2,12 @@
 // receipts. Sophos and Cortex XDR differ only in their API and their words.
 // "Enabled" needs Response mode: the backend refuses writes in read-only mode.
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { AlertTriangle, Info, ChevronDown, ChevronRight } from 'lucide-react';
 import { describeAutoResolveReceipt } from '@/pages/analytics/components/integrations/autoResolveReceipt';
 import { Alert } from '@/components/shared/ui/Alert';
+import { Button } from '@/components/shared/ui/Button';
 import { Spinner } from '@/components/shared/ui/Spinner';
 import { AutoResolveLastPass } from './AutoResolveLastPass';
 import type { AutoResolveLastPassResult } from './AutoResolveLastPass';
@@ -72,25 +73,36 @@ export function EdrAutoResolveSection({
   const [receipts, setReceipts] = useState<Receipt[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  /** Number of the newest load; the answers of an older one are dropped. */
+  const loads = useRef(0);
 
   const loadData = useCallback(async () => {
+    const id = ++loads.current;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     // Apart: the mode must stay changeable when the receipts can't be read.
     const [s, r] = await Promise.allSettled([
       api.getAutoResolveStatus(),
       api.getAutoResolveReceipts(RECEIPT_PAGE_SIZE, 0),
     ]);
-    setStatus(s.status === 'fulfilled' ? s.value : null);
+    if (loads.current !== id) return;
+    // A failed refresh keeps the known mode: the selector is also the off switch.
+    if (s.status === 'fulfilled') setStatus(s.value);
     setReceipts(r.status === 'fulfilled' ? r.value.items : null);
     const failed = s.status === 'rejected' ? s : r.status === 'rejected' ? r : null;
-    if (failed) setError(errMsg(failed.reason) || 'Failed to load auto-resolve status');
+    if (failed) setLoadError(errMsg(failed.reason) || 'Failed to load auto-resolve status');
     setLoading(false);
   }, [api]);
 
-  // A save can change the mode: the badge of a closed section must not go on showing the old one.
-  useEffect(() => { setStatus(null); }, [permissionMode, revision]);
+  // A save can change the mode: neither the badge of a closed section nor a
+  // load that still runs may go on showing the old one.
+  useEffect(() => {
+    loads.current++;
+    setStatus(null);
+    setLoading(false);
+  }, [permissionMode, revision]);
 
   useEffect(() => {
     if (expanded) void loadData();
@@ -99,13 +111,14 @@ export function EdrAutoResolveSection({
   const handleModeChange = async (mode: AutoMode) => {
     if (!status || mode === status.mode) return;
     setSaving(true);
-    setError(null);
+    setSaveError(null);
     try {
       await api.setAutoResolveMode(mode);
+      setStatus((s) => s && { ...s, mode });
       onModeChange?.(mode);
       await loadData();
     } catch (err) {
-      setError(errMsg(err));
+      setSaveError(errMsg(err));
     } finally {
       setSaving(false);
     }
@@ -118,6 +131,7 @@ export function EdrAutoResolveSection({
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
         className="flex items-center gap-2 w-full text-left text-sm font-semibold text-foreground hover:text-primary"
       >
         {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
@@ -128,7 +142,13 @@ export function EdrAutoResolveSection({
       {expanded && (
         <div className="mt-4 space-y-4">
           {loading && <div className="flex items-center gap-2 text-sm text-muted-foreground"><Spinner /> Loading…</div>}
-          {error && <Alert variant="destructive">{error}</Alert>}
+          {saveError && <Alert variant="destructive">{saveError}</Alert>}
+          {loadError && (
+            <Alert variant="destructive">
+              <p>{loadError}</p>
+              <Button variant="outline" size="sm" className="mt-2" onClick={() => void loadData()} disabled={loading}>Try again</Button>
+            </Alert>
+          )}
           <p className="text-xs text-muted-foreground">{description}</p>
           {status && (
             <>
