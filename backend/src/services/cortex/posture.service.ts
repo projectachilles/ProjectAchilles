@@ -16,28 +16,37 @@ import type { Client } from '@elastic/elasticsearch';
 import { CortexApiError, type CortexClient } from './cortex-client.js';
 import { CORTEX_POSTURE_INDEX, ensureCortexPostureIndex } from './index-management.js';
 import { cortexTenantKey } from './normalize.js';
+import { allPostureDocs, newestPostureDocs } from './posture-docs.js';
+import { cortexExclusionGaps } from './posture-findings.js';
 import { computeCortexProtectionScore, cortexTime, cortexValue, isUninstalled } from './protection-score.js';
 import { shortHostname } from '../edr/agent-kill-evidence.js';
 import { describeError } from '../shared/networkError.js';
-import { resolveActiveAchillesCert } from '../sophos/posture.service.js';
+import { resolveActiveAchillesCert, type ActiveAchillesCert } from '../sophos/posture.service.js';
+import type { TimeWindow } from '../analytics/integration-window.js';
 import type {
   CortexEndpointDoc,
   CortexEndpointHealthCounts,
   CortexExceptionMention,
+  CortexExclusionGapReport,
   CortexLegacyExceptionDoc,
   CortexPostureDoc,
   CortexPostureDocMeta,
   CortexPosturePart,
   CortexPosturePartStatus,
   CortexPosturePassResult,
+  CortexPostureStatus,
   CortexPreventionRuleDoc,
   CortexProfileDoc,
+  CortexProfileRow,
+  CortexProtectionScore,
 } from '../../types/cortex.js';
 
 export const CORTEX_POSTURE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** A longer list is an error: stored in part, it would read as complete. */
 const MAX_ITEMS = 50_000;
 const BULK_CHUNK = 500;
+/** Elasticsearch's max_result_window: far more passes than a year has. */
+const MAX_TREND_POINTS = 10_000;
 
 type Raw = Record<string, unknown>;
 type PostureClient = Pick<CortexClient, 'listEndpoints' | 'listPreventionProfiles' | 'listDisabledPreventionRules' | 'listLegacyExceptions'>;
@@ -248,6 +257,7 @@ function healthCounts(endpoints: CortexEndpointDoc[]): CortexEndpointHealthCount
 export class CortexPostureService {
   private readonly tenant: string;
 
+  /** The queries need no Cortex client. */
   constructor(private readonly es: Client, private readonly client: PostureClient | null, apiUrl: string) {
     this.tenant = cortexTenantKey(apiUrl);
   }
@@ -369,5 +379,64 @@ export class CortexPostureService {
         },
       },
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Queries (analytics routes): this tenant's stored documents only
+  // -------------------------------------------------------------------------
+
+  /** How the last read of each part went; `parts` is null before the first pass. */
+  async getStatus(): Promise<CortexPostureStatus> {
+    const [doc] = await newestPostureDocs(this.es, this.tenant, 'posture_status', 1);
+    return doc ? { timestamp: doc.timestamp, parts: doc.parts } : { timestamp: null, parts: null };
+  }
+
+  async getEndpointHealth(days = 30): Promise<{
+    latest: { timestamp: string; counts: CortexEndpointHealthCounts } | null;
+    trend: Array<{ timestamp: string; counts: CortexEndpointHealthCounts }>;
+  }> {
+    const { latest, trend } = await this.timeSeries('endpoint_health', days);
+    const point = (d: { timestamp: string; counts: CortexEndpointHealthCounts }) => ({ timestamp: d.timestamp, counts: d.counts });
+    return { latest: latest && point(latest), trend: trend.map(point) };
+  }
+
+  /** The Achilles protection score: ours, not Palo Alto's. */
+  async getProtectionScore(days = 30): Promise<{
+    latest: (CortexProtectionScore & { timestamp: string }) | null;
+    trend: Array<{ timestamp: string; score: number | null }>;
+  }> {
+    const { latest, trend } = await this.timeSeries('protection_score', days);
+    return {
+      latest: latest && { ...latest.protection, timestamp: latest.timestamp },
+      trend: trend.map((d) => ({ timestamp: d.timestamp, score: d.protection.score })),
+    };
+  }
+
+  async getProfiles(): Promise<CortexProfileRow[]> {
+    const docs = await allPostureDocs(this.es, this.tenant, 'profile');
+    return docs
+      .map(({ profile_id, name, platform: os, is_default, usage_count, modified_at }) => (
+        { profile_id, name, platform: os, is_default, usage_count, modified_at }))
+      .sort((a, b) => (a.platform ?? '').localeCompare(b.platform ?? '') || (a.name ?? '').localeCompare(b.name ?? ''));
+  }
+
+  /** Rules and exceptions that blind Cortex XDR to Achilles, and the missed tests a rule covers. */
+  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, activeCert: ActiveAchillesCert | null): Promise<CortexExclusionGapReport> {
+    return cortexExclusionGaps(this.es, this.tenant, resultsIndexPattern, window, activeCert);
+  }
+
+  /**
+   * The points of the last `days`, oldest first, and the newest of any age. A
+   * tenant that no longer offers the endpoint list has no current one; after a
+   * refused or failed read the last one stays, with its own time.
+   */
+  private async timeSeries<K extends 'endpoint_health' | 'protection_score'>(docType: K, days: number) {
+    const [status, [newest], points] = await Promise.all([
+      this.getStatus(),
+      newestPostureDocs(this.es, this.tenant, docType, 1),
+      newestPostureDocs(this.es, this.tenant, docType, MAX_TREND_POINTS, days),
+    ]);
+    const latest = status.parts?.endpoints.state === 'not_available' ? null : newest ?? null;
+    return { latest, trend: points.reverse() };
   }
 }

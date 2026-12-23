@@ -1,0 +1,386 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { Client } from '@elastic/elasticsearch';
+
+// What the Analytics tab reads back from the posture index: status, health,
+// score, profiles, findings, and the host list for technique coverage.
+
+vi.mock('../index-management.js', async (importActual) => ({
+  ...await importActual<typeof import('../index-management.js')>(),
+  ensureCortexPostureIndex: async () => undefined,
+}));
+const URL_A = 'https://api-example.xdr.us.paloaltonetworks.com';
+const URL_B = 'https://api-example.xdr.eu.paloaltonetworks.com';
+vi.mock('../../integrations/settings.js', () => ({
+  IntegrationsSettingsService: class { getCortexCredentials = () => ({ api_url: URL_A }); },
+}));
+
+const { CortexPostureService } = await import('../posture.service.js');
+const { cortexTenantKey } = await import('../normalize.js');
+const { resolveVendorHostScope } = await import('../../edr/vendor-host-scope.js');
+
+type Raw = Record<string, unknown>;
+type Clause = { term?: Raw; range?: Record<string, { gte?: string; lte?: string }> };
+interface SearchRequest {
+  index: string;
+  size: number;
+  query: { bool: { filter: Clause[]; must_not?: unknown[] } };
+  sort?: Array<Record<string, 'asc' | 'desc'>>;
+  search_after?: string[];
+}
+
+const NOW = Date.parse('2026-12-22T12:00:00.000Z');
+const DAY = 86_400_000;
+const ago = (days: number) => new Date(NOW - days * DAY).toISOString();
+const POSTURE = 'achilles-cortex-posture';
+const RESULTS = 'achilles-results-*';
+const TEST = '0a1b2c3d-0000-4000-8000-000000000001';
+const TEST_2 = '0a1b2c3d-0000-4000-8000-000000000002';
+const CERT = { subjectCn: 'Example Signing', sha256: 'AB'.repeat(32) };
+const META = { tenant: cortexTenantKey(URL_A), snapshot_id: ago(0), timestamp: ago(0) };
+const OTHER_TENANT = { ...META, tenant: cortexTenantKey(URL_B) };
+
+const notFound = Object.assign(new Error('index_not_found_exception'), { meta: { statusCode: 404 } });
+
+// ── A small Elasticsearch: the posture index is queried, results are handed out as given ──
+let docs: Raw[];
+let results: Raw[];
+let missing: boolean;
+const matches = (doc: Raw, clause: Clause): boolean => {
+  if (clause.term) return Object.entries(clause.term).every(([field, value]) => doc[field] === value);
+  const [field, { gte }] = Object.entries(clause.range ?? {})[0];
+  const days = /^now-(\d+)d$/.exec(gte ?? '');
+  if (!days) throw new Error(`unexpected range ${gte}`);
+  return String(doc[field]) >= ago(Number(days[1]));
+};
+const search = vi.fn(async (req: SearchRequest) => {
+  if (missing) throw notFound;
+  if (req.size > 10_000) throw new Error('Result window is too large');
+  if (req.index === RESULTS) return { hits: { hits: results.map((_source) => ({ _source })) } };
+  if (req.index !== POSTURE) return { hits: { hits: [] }, aggregations: { hosts: { buckets: [{ key: 'WIN-HOST-09' }] } } };
+  const [field, order] = Object.entries(req.sort?.[0] ?? { timestamp: 'asc' })[0];
+  const sign = order === 'desc' ? -1 : 1;
+  const found = docs
+    .filter((d) => req.query.bool.filter.every((c) => matches(d, c)))
+    .sort((a, b) => (String(a[field]) < String(b[field]) ? -sign : sign))
+    .filter((d) => !req.search_after || String(d[field]) > req.search_after[0]);
+  return { hits: { hits: found.slice(0, req.size).map((_source) => ({ _source, sort: [String(_source[field])] })) } };
+});
+const es = {
+  search,
+  bulk: async ({ operations }: { operations: Raw[] }) => {
+    docs.push(...operations.filter((_, i) => i % 2 === 1));
+    return { errors: false, items: [] };
+  },
+  index: async ({ document }: { document: Raw }) => { docs.push(document); },
+  deleteByQuery: async () => undefined,
+} as unknown as Client;
+const service = () => new CortexPostureService(es, null, URL_A);
+
+const rule = (fields: Raw = {}) => ({
+  ...META, doc_type: 'prevention_rule', rule_id: 'r1', name: 'Example rule', platform: 'windows', status: 'enabled', scope: 'global',
+  path: null, hash: null, signer: null, thumbprint: null, has_command: false, unreadable_conditions: [], ...fields,
+});
+const exception = (fields: Raw = {}) => ({
+  ...META, doc_type: 'legacy_exception', exception_id: 'x1', name: 'Example exception', platform: 'windows', status: 'enabled',
+  module_name: null, is_global: true, mentions: [], ...fields,
+});
+const endpoint = (hostname: string | null, fields: Raw = {}) => ({
+  ...META, doc_type: 'endpoint', endpoint_id: `e-${hostname}`, hostname, os_type: 'windows', ...fields,
+});
+const status = (state: string, fields: Raw = {}) => ({
+  ...META, doc_type: 'posture_status', parts: { endpoints: { state, count: null, at: ago(0) } }, ...fields,
+});
+const result = (hostname: string, uuid = TEST, at = ago(1)) => ({
+  routing: { hostname, event_time: at }, f0rtika: { test_uuid: uuid },
+});
+const report = (cert: typeof CERT | null = CERT) => service().getExclusionGaps(RESULTS, null, cert);
+const critical = async (...rules: Raw[]) => { docs = rules; return (await report()).critical; };
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+  search.mockClear();
+  docs = [];
+  results = [];
+  missing = false;
+});
+afterEach(() => vi.useRealTimers());
+
+describe('status, health, score and profiles', () => {
+  const health = (days: number, total: number) => ({ ...META, doc_type: 'endpoint_health', timestamp: ago(days), counts: { total } });
+  const score = (days: number, value: number | null) => ({
+    ...META, doc_type: 'protection_score', timestamp: ago(days), protection: { score: value, protected: 1, scored: 2, total: 2, checks: [] },
+  });
+
+  it.each([['the index is missing', true], ['nothing is stored', false]])('everything is empty when %s', async (_name, isMissing) => {
+    missing = isMissing;
+    expect(await service().getStatus()).toEqual({ timestamp: null, parts: null });
+    expect(await service().getEndpointHealth()).toEqual({ latest: null, trend: [] });
+    expect(await service().getProtectionScore()).toEqual({ latest: null, trend: [] });
+    expect(await service().getProfiles()).toEqual([]);
+    expect(await report()).toEqual({ critical: [], gaps: [], notes: [] });
+  });
+
+  it('the status is the stored one, without the stored tenant', async () => {
+    docs = [status('refused')];
+    expect(await service().getStatus()).toEqual({ timestamp: ago(0), parts: { endpoints: { state: 'refused', count: null, at: ago(0) } } });
+  });
+
+  it('health and score: the newest, and the trend oldest first within the days asked for', async () => {
+    docs = [status('ok'), health(40, 1), health(1, 3), health(2, 2), score(40, 10), score(1, 50), score(2, null)];
+    expect(await service().getEndpointHealth(30)).toEqual({
+      latest: { timestamp: ago(1), counts: { total: 3 } },
+      trend: [{ timestamp: ago(2), counts: { total: 2 } }, { timestamp: ago(1), counts: { total: 3 } }],
+    });
+    expect(await service().getProtectionScore(30)).toEqual({
+      latest: { timestamp: ago(1), score: 50, protected: 1, scored: 2, total: 2, checks: [] },
+      trend: [{ timestamp: ago(2), score: null }, { timestamp: ago(1), score: 50 }],
+    });
+  });
+
+  it('a tenant without the endpoint list has no current health or score, only the trend', async () => {
+    docs = [status('not_available'), health(1, 3), score(1, 50)];
+    expect(await service().getEndpointHealth()).toEqual({ latest: null, trend: [{ timestamp: ago(1), counts: { total: 3 } }] });
+    expect(await service().getProtectionScore()).toEqual({ latest: null, trend: [{ timestamp: ago(1), score: 50 }] });
+  });
+
+  it.each(['refused', 'error'])('%s: the last one read stays, however old', async (state) => {
+    docs = [status(state), health(40, 3), score(40, 50)];
+    expect(await service().getEndpointHealth(30)).toEqual({ latest: { timestamp: ago(40), counts: { total: 3 } }, trend: [] });
+    expect((await service().getProtectionScore(30)).latest).toMatchObject({ timestamp: ago(40), score: 50 });
+  });
+
+  it('profiles, by platform and name', async () => {
+    const profile = (profile_id: string, platform: string, name: string) => ({
+      ...META, doc_type: 'profile', profile_id, name, platform, is_default: false, usage_count: 1, modified_at: ago(3),
+    });
+    docs = [profile('1', 'windows', 'b'), profile('2', 'windows', 'a'), profile('3', 'linux', 'c')];
+    const items = await service().getProfiles();
+    expect(items.map((p) => p.profile_id)).toEqual(['3', '2', '1']);
+    expect(items[0]).toEqual({ profile_id: '3', name: 'c', platform: 'linux', is_default: false, usage_count: 1, modified_at: ago(3) });
+  });
+
+  it('documents of another tenant are not read', async () => {
+    docs = [
+      status('ok', OTHER_TENANT), { ...health(1, 3), ...OTHER_TENANT }, { ...score(1, 50), ...OTHER_TENANT },
+      { ...OTHER_TENANT, doc_type: 'profile', profile_id: '1' }, rule({ ...OTHER_TENANT, path: ['C:\\F0\\*'] }),
+      exception({ ...OTHER_TENANT, mentions: ['folder'] }), endpoint('WIN-HOST-01', OTHER_TENANT),
+    ];
+    results = [result('WIN-HOST-01')];
+    expect(await service().getStatus()).toEqual({ timestamp: null, parts: null });
+    expect(await service().getEndpointHealth()).toEqual({ latest: null, trend: [] });
+    expect(await service().getProtectionScore()).toEqual({ latest: null, trend: [] });
+    expect(await service().getProfiles()).toEqual([]);
+    expect(await report()).toEqual({ critical: [], gaps: [], notes: [] });
+    // Nor its hosts, for a rule of ours.
+    docs.push(rule({ path: ['C:\\F0\\*'] }));
+    expect((await report()).gaps).toEqual([]);
+  });
+});
+
+describe('findings', () => {
+  it('a rule for C:\\F0\\* is critical', async () => {
+    expect(await critical(rule({ path: ['C:\\F0\\*'] }))).toEqual([{
+      kind: 'folder_exclusion', source: 'prevention_rule', name: 'Example rule', value: 'C:\\F0\\*', scope: 'global', narrowed_by: [],
+      detail: expect.stringContaining('Achilles working folder'),
+    }]);
+  });
+
+  it.each([['C:\\F0'], ['c:\\f0\\'], ['C:\\F0\\tasks\\*'], ['*\\F0\\*.exe'], ['*']])('so is one for %s', async (path) => {
+    expect((await critical(rule({ path: [path] }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
+  });
+
+  it.each([['C:\\F0x\\*'], ['C:\\Program Files\\Example\\*'], ['D:\\F0\\*'], [`C:\\F0\\${TEST}.exe`]])('a rule for %s is not', async (path) => {
+    expect(await critical(rule({ path: [path] }))).toEqual([]);
+  });
+
+  it('one matching value of several is enough, and only that one is shown', async () => {
+    const [found] = await critical(rule({ path: ['C:\\Users\\someuser\\*', 'C:\\F0\\*'] }));
+    expect(found.value).toBe('C:\\F0\\*');
+  });
+
+  it.each([['/tmp/F0/*', 'linux'], ['/tmp/F0', 'linux'], ['/opt/f0/*', 'linux'], ['/opt/f0/', 'macos'], ['/private/tmp/F0/*', 'macos']])(
+    '%s on %s is critical', async (path, platform) => {
+      expect((await critical(rule({ path: [path], platform }))).map((c) => c.kind)).toEqual(['folder_exclusion']);
+    });
+
+  it('a rule counts for its own platform, or for every one when it names none', async () => {
+    expect(await critical(rule({ path: ['/opt/f0/*'], platform: 'windows' }))).toEqual([]);
+    expect(await critical(rule({ path: ['/opt/f0/*'], platform: null }))).toHaveLength(1);
+    expect(await critical(rule({ path: ['C:\\F0\\*'], platform: null }))).toHaveLength(1);
+  });
+
+  it('a disabled rule or exception is ignored; one of an unknown status counts', async () => {
+    const path = ['C:\\F0\\*'];
+    expect(await critical(rule({ path, status: 'disabled' }), exception({ mentions: ['folder'], status: 'disabled' }))).toEqual([]);
+    expect(await critical(rule({ path, status: 'something_new' }), rule({ rule_id: 'r2', path, status: null }))).toHaveLength(2);
+  });
+
+  it('a rule that names the agent is critical, without the user its path names', async () => {
+    const [found, ...rest] = await critical(rule({ path: ['C:\\Users\\someuser\\achilles-agent.exe'] }));
+    expect(found).toMatchObject({ kind: 'agent_exclusion', narrowed_by: [], value: 'C:\\Users\\…\\achilles-agent.exe' });
+    expect(rest).toEqual([]);
+  });
+
+  it('our certificate as signer is critical, by name or by SHA-256 thumbprint', async () => {
+    const found = await critical(
+      rule({ signer: ['Another Signer', 'example signing'] }),
+      rule({ rule_id: 'r2', thumbprint: ['ab'.repeat(32)] }),
+      rule({ rule_id: 'r3', signer: ['Another Signer'], thumbprint: ['cd'.repeat(32)] }),
+    );
+    expect(found.map((c) => [c.kind, c.value, c.narrowed_by])).toEqual([
+      ['certificate_trust', 'Example Signing', []],
+      ['certificate_trust', 'ab'.repeat(32), []],
+    ]);
+  });
+
+  it('a rule that also needs a hash says narrowed_by hash', async () => {
+    const [found] = await critical(rule({ path: ['C:\\F0\\*'], hash: ['aa11'] }));
+    expect(found.narrowed_by).toEqual(['hash']);
+    expect(found.detail).toContain('hash');
+  });
+
+  it.each([
+    ['a command', { path: ['C:\\F0\\*'], has_command: true }, [['folder_exclusion', ['command']]]],
+    ['a condition that can\'t be read', { path: ['C:\\F0\\*'], unreadable_conditions: ['path', 'signer'] }, [['folder_exclusion', ['path', 'signer']]]],
+    ['another signer', { path: ['C:\\F0\\*'], signer: ['Another Signer'] }, [['folder_exclusion', ['signer']]]],
+    ['our own signer', { path: ['C:\\F0\\*'], signer: ['Example Signing'] }, [['certificate_trust', []], ['folder_exclusion', []]]],
+    ['another path', { path: ['C:\\Example\\*'], signer: ['Example Signing'] }, [['certificate_trust', ['path']]]],
+    ['only the agent\'s path', { path: ['C:\\F0\\achilles-agent.exe'], signer: ['Example Signing'] }, [['certificate_trust', ['path']], ['agent_exclusion', []]]],
+  ])('a rule with %s', async (_name, fields, expected) => {
+    expect((await critical(rule(fields))).map((c) => [c.kind, c.narrowed_by])).toEqual(expected);
+  });
+
+  it('a SHA-1 thumbprint gives a note, not a finding', async () => {
+    docs = [rule({ thumbprint: ['ab'.repeat(20)] })];
+    expect(await report()).toEqual({ critical: [], gaps: [], notes: ['cert_thumbprint_unchecked'] });
+    docs = [rule({ thumbprint: ['ab'.repeat(20)], status: 'disabled' })];
+    expect((await report()).notes).toEqual([]);
+  });
+
+  it('without an active certificate, signers are not checked, and a note says so', async () => {
+    docs = [rule({ signer: ['Example Signing'] }), rule({ rule_id: 'r2', path: ['C:\\F0\\*'] })];
+    const { critical: found, notes } = await report(null);
+    expect(notes).toEqual(['cert_unavailable']);
+    expect(found.map((c) => c.kind)).toEqual(['folder_exclusion']);
+  });
+
+  it('a legacy exception reports what it mentions, as a mention', async () => {
+    const found = await critical(exception({ mentions: ['agent', 'folder', 'certificate'] }), exception({ exception_id: 'x2', is_global: false }));
+    expect(found.map((c) => c.kind)).toEqual(['agent_exclusion', 'folder_exclusion', 'certificate_trust']);
+    for (const c of found) {
+      expect(c).toMatchObject({ source: 'legacy_exception', name: 'Example exception', value: null, scope: 'global', narrowed_by: [] });
+      expect(c.detail).toMatch(/mentions .* in its text/);
+    }
+  });
+});
+
+describe('missed tests under a rule', () => {
+  const gapsOf = async (...given: Raw[]) => { docs = given; return (await report()).gaps; };
+
+  it('lists the newest missed run per test and host, on hosts Cortex covers', async () => {
+    results = [
+      result('win-host-01.example.local', TEST, ago(1)), result('WIN-HOST-01', TEST, ago(2)), result('WIN-HOST-01', TEST_2, ago(3)),
+      result('WIN-HOST-02'),
+    ];
+    expect(await gapsOf(rule({ path: ['C:\\F0\\*'] }), endpoint('WIN-HOST-01'))).toEqual([
+      { testUuid: TEST, hostname: 'WIN-HOST-01', path: `c:\\f0\\tasks\\task-0\\${TEST}.exe`, rule: 'Example rule', lastRunAt: ago(1) },
+      { testUuid: TEST_2, hostname: 'WIN-HOST-01', path: `c:\\f0\\tasks\\task-0\\${TEST_2}.exe`, rule: 'Example rule', lastRunAt: ago(3) },
+    ]);
+  });
+
+  it('asks for unprotected attack simulations in the window without a Cortex detection', async () => {
+    docs = [rule({ path: ['C:\\F0\\*'] }), endpoint('WIN-HOST-01')];
+    await service().getExclusionGaps(RESULTS, { from: ago(7), to: ago(0) }, CERT);
+    const req = search.mock.calls.map((c) => c[0]).find((r) => r.index === RESULTS);
+    expect(req?.size).toBe(2000);
+    expect(req?.query.bool.filter).toEqual([
+      { term: { 'event.ERROR': 101 } }, { range: { 'routing.event_time': expect.objectContaining({ gte: ago(7) }) } },
+    ]);
+    expect(req?.query.bool.must_not).toEqual(expect.arrayContaining([
+      { term: { 'f0rtika.cortex_detected': true } }, { term: { 'f0rtika.category': 'cyber-hygiene' } },
+    ]));
+  });
+
+  it('a rule for one test covers that test only', async () => {
+    results = [result('WIN-HOST-01', TEST), result('WIN-HOST-01', TEST_2)];
+    expect((await gapsOf(rule({ path: [`C:\\F0\\*\\${TEST}.exe`] }), endpoint('WIN-HOST-01'))).map((g) => g.testUuid)).toEqual([TEST]);
+  });
+
+  it('/tmp/F0 on linux, by the path that is covered', async () => {
+    results = [result('linux-host-01')];
+    const host = endpoint('LINUX-HOST-01', { os_type: 'linux' });
+    expect(await gapsOf(rule({ path: ['/tmp/F0/*'], platform: 'linux', name: null }), host)).toMatchObject([{ path: `/tmp/F0/${TEST}`, rule: 'r1' }]);
+    expect(await gapsOf(rule({ path: ['/tmp/F0/*'], platform: 'macos' }), host)).toEqual([]);
+  });
+
+  it('a rule that trusts our certificate covers Windows hosts; other platforms carry no such signature', async () => {
+    results = [result('WIN-HOST-01'), result('LINUX-HOST-01')];
+    const trust = rule({ signer: ['Example Signing'], platform: null });
+    const found = await gapsOf(trust, endpoint('WIN-HOST-01'), endpoint('LINUX-HOST-01', { os_type: 'linux' }));
+    expect(found.map((g) => g.hostname)).toEqual(['WIN-HOST-01']);
+  });
+
+  it.each([
+    ['disabled', { path: ['C:\\F0\\*'], status: 'disabled' }],
+    ['narrowed by a hash', { path: ['C:\\F0\\*'], hash: ['aa11'] }],
+    ['narrowed by a command', { signer: ['Example Signing'], has_command: true }],
+    ['narrowed by another path', { signer: ['Example Signing'], path: ['C:\\Example\\*'] }],
+    ['narrowed by another signer', { signer: ['Another Signer'], path: ['C:\\F0\\*'] }],
+    ['partly unreadable', { path: ['C:\\F0\\*'], unreadable_conditions: ['conditions'] }],
+    ['without any condition', {}],
+  ])('a rule %s explains no missed test', async (_name, fields) => {
+    results = [result('WIN-HOST-01')];
+    expect(await gapsOf(rule(fields), endpoint('WIN-HOST-01'))).toEqual([]);
+  });
+
+  it('a host read twice keeps the platform one of them reports', async () => {
+    results = [result('WIN-HOST-01')];
+    const again = endpoint('WIN-HOST-01', { endpoint_id: 'z', os_type: null });
+    expect(await gapsOf(rule({ path: ['C:\\F0\\*'] }), endpoint('WIN-HOST-01'), again)).toHaveLength(1);
+  });
+});
+
+describe('more than one search can return', () => {
+  const MANY = 10_050;
+  const pad = (i: number) => String(i).padStart(6, '0');
+
+  it('a host beyond the first 10,000 is found, for missed tests and for technique coverage', async () => {
+    const last = `WIN-HOST-${pad(MANY - 1)}`;
+    docs = [rule({ path: ['C:\\F0\\*'] }), ...Array.from({ length: MANY }, (_, i) => endpoint(`WIN-HOST-${pad(i)}`))];
+    results = [result(last)];
+    expect((await report()).gaps.map((g) => g.hostname)).toEqual([last]);
+    const scope = await resolveVendorHostScope(es, 'cortex', 'achilles-cortex', NOW);
+    expect(scope?.hostnames).toHaveLength(MANY);
+    expect(scope?.hostnames).toContain(last);
+  });
+
+  it('so is a rule', async () => {
+    docs = Array.from({ length: MANY }, (_, i) => rule({ rule_id: pad(i), path: i === MANY - 1 ? ['C:\\F0\\*'] : null }));
+    expect((await report()).critical).toHaveLength(1);
+  });
+});
+
+describe('the hosts technique coverage counts', () => {
+  const scope = () => resolveVendorHostScope(es, 'cortex', 'achilles-cortex', NOW);
+
+  it('technique coverage counts only Cortex endpoints, uninstalled ones left out', async () => {
+    const raw = [
+      { endpoint_id: '1', endpoint_name: 'win-host-01.example.local', endpoint_status: 'CONNECTED' },
+      { endpoint_id: '2', endpoint_name: 'WIN-HOST-02', endpoint_status: 'UNINSTALLED' },
+      { endpoint_id: '3', endpoint_status: 'CONNECTED' },
+    ];
+    await new CortexPostureService(es, {
+      listEndpoints: async () => ({ endpoints: raw, total: raw.length }),
+      listPreventionProfiles: async () => [],
+      listDisabledPreventionRules: async () => ({ rules: [], total: 0 }),
+      listLegacyExceptions: async () => ({ exceptions: [], total: 0 }),
+    }, URL_A).runPosturePass();
+    docs.push(endpoint('WIN-HOST-03', OTHER_TENANT));
+    expect(await scope()).toEqual({ source: 'inventory', hostnames: ['WIN-HOST-01'] });
+  });
+
+  it('falls back to hosts with alerts when there is no inventory', async () => {
+    docs = [status('not_available'), endpoint('WIN-HOST-03', OTHER_TENANT)];
+    expect(await scope()).toEqual({ source: 'alerts', hostnames: ['WIN-HOST-09'] });
+  });
+});

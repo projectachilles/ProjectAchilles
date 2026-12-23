@@ -239,6 +239,36 @@ export interface CortexPostureDocMeta {
   timestamp: string;
 }
 
+/** How the last read of each part went. Null before the first pass. */
+export interface CortexPostureStatus {
+  timestamp: string | null;
+  parts: Record<CortexPosturePart, CortexPosturePartStatus> | null;
+}
+
+export type CortexProfileRow = Omit<CortexProfileDoc, 'doc_type'>;
+
+/** A rule or exception that blinds Cortex XDR to Achilles. */
+export interface CortexExclusionFinding {
+  kind: 'certificate_trust' | 'folder_exclusion' | 'agent_exclusion';
+  source: 'prevention_rule' | 'legacy_exception';
+  /** Its id when it has no name. */
+  name: string;
+  /** The matching paths, signer or thumbprint; null for a legacy exception, whose text is not stored. */
+  value: string | null;
+  scope: string | null;
+  /** Further conditions of the rule that don't match Achilles, or can't be checked: it covers less than `kind` says. */
+  narrowed_by: string[];
+  detail: string;
+}
+
+export interface CortexExclusionGapReport {
+  critical: CortexExclusionFinding[];
+  /** The newest missed run per test and host that a rule covers without `narrowed_by`. */
+  gaps: Array<{ testUuid: string; hostname: string; path: string; rule: string; lastRunAt: string }>;
+  /** `cert_unavailable`, `cert_thumbprint_unchecked` */
+  notes: string[];
+}
+
 export interface CortexSyncStatus {
   /** Start of the last clean read of the current tenant (ISO). */
   lastAlertSync: string | null;

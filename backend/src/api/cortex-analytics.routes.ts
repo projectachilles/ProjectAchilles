@@ -1,12 +1,16 @@
-// Cortex XDR analytics routes — alerts and cross-correlation, mirroring
-// /api/analytics/sentinelone/* without its posture routes. Gated behind Clerk
-// auth + analytics:dashboards:read, and 400 until Cortex XDR is configured.
+// Cortex XDR analytics routes — alerts, cross-correlation and posture,
+// mirroring /api/analytics/sentinelone/*. Gated behind Clerk auth +
+// analytics:dashboards:read, and 400 until Cortex XDR is configured.
 
 import { Router } from 'express';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { CortexAnalyticsService } from '../services/cortex/analytics.service.js';
+import { CortexPostureService } from '../services/cortex/posture.service.js';
+import { resolveActiveAchillesCert } from '../services/sophos/posture.service.js';
+import { SettingsService as AnalyticsSettingsService } from '../services/analytics/settings.js';
+import { getSharedEsClient } from '../services/analytics/sharedClient.js';
 import {
   parseAlertSource,
   parseSeverityList,
@@ -16,6 +20,16 @@ import { defaultCoverageWindow } from '../services/analytics/technique-coverage.
 import { answerAlertsForTests } from '../services/alerts/alertsForTest.js';
 
 const SOURCE_TYPES = new Set(['agent', 'other']);
+
+/** Posture queries read the local ES snapshot only — never the Cortex API. */
+function postureService(): CortexPostureService | null {
+  const es = new AnalyticsSettingsService().getSettings();
+  const cortex = new IntegrationsSettingsService().getCortexCredentials();
+  if (!es.configured || !cortex) return null;
+  return new CortexPostureService(getSharedEsClient(es), null, cortex.api_url);
+}
+
+const parseDays = (value: unknown): number => Math.min(Math.max(parseInt(String(value ?? '30'), 10) || 30, 1), 365);
 
 const router = Router();
 
@@ -64,7 +78,7 @@ router.get('/alerts/trend', READ, asyncHandler(async (req, res) => {
   res.json(await analyticsService.getAlertTrend(days, parseWindowQuery(req.query)));
 }));
 
-/** GET /api/analytics/cortex/correlation/scores — Defense Score over time; the ztaScore series is empty (no posture score yet) */
+/** GET /api/analytics/cortex/correlation/scores — Defense Score vs Achilles protection score (the ztaScore series) over time */
 router.get('/correlation/scores', READ, asyncHandler(async (req, res) => {
   const days = parseInt(String(req.query.days ?? '90'), 10);
   res.json(await analyticsService.getScoreComparison(days));
@@ -120,6 +134,45 @@ router.get('/correlation/alerts-for-test', READ, asyncHandler(async (req, res) =
  */
 router.post('/correlation/alerts-for-tests', READ, asyncHandler(async (req, res) => {
   res.json(await answerAlertsForTests(req.body, (items) => analyticsService.getAlertsForTests(items)));
+}));
+
+// ---------------------------------------------------------------------------
+// Posture (read from the local snapshot the posture pass writes)
+// ---------------------------------------------------------------------------
+
+/** GET /api/analytics/cortex/posture/status — how the last read of each part went (ok, not available, refused, error) */
+router.get('/posture/status', READ, asyncHandler(async (_req, res) => {
+  const svc = postureService();
+  res.json(svc ? await svc.getStatus() : { timestamp: null, parts: null });
+}));
+
+/** GET /api/analytics/cortex/posture/endpoint-health?days=30 — latest endpoint counts + trend */
+router.get('/posture/endpoint-health', READ, asyncHandler(async (req, res) => {
+  const svc = postureService();
+  res.json(svc ? await svc.getEndpointHealth(parseDays(req.query.days)) : { latest: null, trend: [] });
+}));
+
+/** GET /api/analytics/cortex/posture/protection-score?days=30 — Achilles protection score + trend */
+router.get('/posture/protection-score', READ, asyncHandler(async (req, res) => {
+  const svc = postureService();
+  res.json(svc ? await svc.getProtectionScore(parseDays(req.query.days)) : { latest: null, trend: [] });
+}));
+
+/** GET /api/analytics/cortex/posture/profiles — prevention profiles */
+router.get('/posture/profiles', READ, asyncHandler(async (_req, res) => {
+  const svc = postureService();
+  res.json({ items: svc ? await svc.getProfiles() : [] });
+}));
+
+/** GET /api/analytics/cortex/posture/exclusion-gaps — rules that blind Cortex XDR to Achilles, and the missed tests they cover */
+router.get('/posture/exclusion-gaps', READ, asyncHandler(async (req, res) => {
+  const svc = postureService();
+  if (!svc) {
+    res.json({ critical: [], gaps: [], notes: [] });
+    return;
+  }
+  const indexPattern = new AnalyticsSettingsService().getSettings().indexPattern;
+  res.json(await svc.getExclusionGaps(indexPattern, parseWindowQuery(req.query), resolveActiveAchillesCert()));
 }));
 
 export default router;
