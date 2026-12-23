@@ -17,9 +17,10 @@ import { firstToLastDelta, formatScore, stillOpenFootnote, ztaTrendDays } from '
 import { useTabWindow } from './integrations/useTabWindow';
 import { VENDORS } from './integrations/vendorConfig';
 import { CortexEndpointHealthCard, CortexExclusionGapCard, CortexProfilesTable, CortexProtectionCard } from './CortexPostureCards';
-import { describeMissing, fmt, noScoreReason, partReading, type PostureStatusState } from './cortexPostureState';
+import { describeMissing, fmt, noScoreReason, partReading, unscoredText, type PostureStatusState } from './cortexPostureState';
 
 const vendor = VENDORS.cortex;
+const DAY_MS = 86_400_000;
 
 interface TabData {
   summary: CrowdStrikeAlertSummary | null;
@@ -53,7 +54,11 @@ export default function CortexTab({ dateRange }: CortexTabProps) {
   const [drawerTechniques, setDrawerTechniques] = useState<string[] | undefined>(undefined);
   const loadSeq = useRef(0);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    // StrictMode runs the cleanup once before the real mount.
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
   function openDrawerForTechnique(t: string) {
@@ -133,8 +138,13 @@ export default function CortexTab({ dateRange }: CortexTabProps) {
   const posture = data?.posture ?? null;
   const reading = partReading(posture, 'endpoints');
   const noScore = protection === null ? describeMissing(reading) : protection.score === null ? noScoreReason(protection) : undefined;
-  // The last read brought nothing new: the score is what the one before left.
-  const olderScore = protection !== null && (reading.state === 'refused' || reading.state === 'error');
+  const unscored = protection ? unscoredText(protection) : null;
+  // After a refused or failed read the score is what the one before left. Its
+  // age also shows when it is over a day old, or when nothing says how the last read went.
+  const scoreAge = protection === null ? null
+    : reading.state === 'refused' || reading.state === 'error' ? `from the last good read, ${fmt(protection.timestamp)}`
+    : reading.state === 'unknown' || Date.now() - Date.parse(protection.timestamp) > DAY_MS ? `read ${fmt(protection.timestamp)}`
+    : null;
 
   const prevention = data?.summary?.counts?.byPrevention;
   const responseTotal = prevention ? prevention.prevented + prevention.detected_only + prevention.kill_failed : 0;
@@ -164,8 +174,9 @@ export default function CortexTab({ dateRange }: CortexTabProps) {
             subValue={
               protection ? (
                 <span className="flex flex-col gap-0.5">
-                  <span>{`${protection.protected.toLocaleString()} of ${protection.scored.toLocaleString()} endpoints pass every check`}</span>
-                  {olderScore && <span className="text-warning">{`from the last good read, ${fmt(protection.timestamp)}`}</span>}
+                  <span>{`${protection.protected.toLocaleString()} of ${protection.scored.toLocaleString()} endpoints pass every check they report`}</span>
+                  {unscored && <span className="text-warning">{unscored}</span>}
+                  {scoreAge && <span className="text-warning">{scoreAge}</span>}
                 </span>
               ) : undefined
             }
@@ -209,6 +220,7 @@ export default function CortexTab({ dateRange }: CortexTabProps) {
                 : undefined
             }
             loading={loading}
+            error={data?.summaryFailed ? 'Alert summary unavailable' : undefined}
             emptyState={!loading && (!prevention || responseTotal === 0) ? `No Cortex XDR alerts in ${windowLabel}` : undefined}
           />
         </div>

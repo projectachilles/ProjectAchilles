@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isAxiosError } from 'axios';
 import {
   analyticsApi,
@@ -300,17 +300,22 @@ export function useDashboardData(range: DateRangeValue = DEFAULT_TIME_RANGE): Da
   }, [crowdstrikeConfigured, trendDays]);
 
   // Sophos slice: Health Check headline + trend; a failure just hides the tile value.
+  const sophosSeq = useRef(0);
   const loadSophosData = useCallback(async () => {
     if (!sophosConfigured) return;
+    const seq = ++sophosSeq.current;
     const [health] = await Promise.allSettled([sophosAnalyticsApi.getHealthCheck(trendDays)]);
-    setSophosHealth(settle(health));
+    // An answer for an earlier range that comes late is dropped.
+    if (seq === sophosSeq.current) setSophosHealth(settle(health));
   }, [sophosConfigured, trendDays]);
 
   // Cortex XDR slice: Achilles protection score + trend; a failure just hides the tile.
+  const cortexSeq = useRef(0);
   const loadCortexData = useCallback(async () => {
     if (!cortexConfigured) return;
+    const seq = ++cortexSeq.current;
     const [protection] = await Promise.allSettled([cortexAnalyticsApi.getProtectionScore(trendDays)]);
-    setCortexProtection(settle(protection));
+    if (seq === cortexSeq.current) setCortexProtection(settle(protection));
   }, [cortexConfigured, trendDays]);
 
   useEffect(() => {

@@ -381,6 +381,34 @@ describe('notes on what was not read', () => {
     docs = [allRead({ profiles: { state: 'refused', count: null, at: ago(0) } })];
     expect((await report()).notes).toEqual([]);
   });
+
+  it.each([['path'], ['signer'], ['conditions']])('an active rule whose %s can\'t be read and that gave no finding is named', async (field) => {
+    const unreadable = { unreadable_conditions: [field] };
+    docs = [allRead(), rule(unreadable), rule({ rule_id: 'r2', name: 'Switched off', status: 'disabled', ...unreadable })];
+    const { critical: found, notes } = await report();
+    expect(found).toEqual([]);
+    expect(notes).toEqual([expect.stringMatching(/^Prevention rules: Achilles can't read every condition of 1 rule \(Example rule\)/)]);
+  });
+
+  it('a rule that gave a finding needs no such note: the finding names the condition', async () => {
+    docs = [allRead(), rule({ path: ['C:\\F0\\*'], unreadable_conditions: ['signer'] })];
+    const { critical: found, notes } = await report();
+    expect(found).toHaveLength(1);
+    expect(notes).toEqual([]);
+  });
+
+  it('many such rules are counted, and only the first three named', async () => {
+    docs = [allRead(), ...['a', 'b', 'c', 'd', 'e'].map((id) => rule({ rule_id: id, name: id, unreadable_conditions: ['path'] }))];
+    expect((await report()).notes).toEqual([expect.stringContaining('5 rules (a, b, c and 2 more)')]);
+  });
+
+  it('an active exception whose text can\'t be read is named, also without any rule; one stored before the flag is not', async () => {
+    docs = [
+      allRead(), exception({ text_unreadable: true }), exception({ exception_id: 'x2', name: 'Read', text_unreadable: false }),
+      exception({ exception_id: 'x3', name: 'Stored before' }), exception({ exception_id: 'x4', name: 'Off', status: 'disabled', text_unreadable: true }),
+    ];
+    expect((await report()).notes).toEqual([expect.stringMatching(/^Legacy exceptions: Achilles can't read the text of 1 exception \(Example exception\)/)]);
+  });
 });
 
 describe('missed tests under a rule', () => {

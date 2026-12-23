@@ -20,6 +20,7 @@ import { ThreatActorReadinessCard } from './components/ThreatActorReadinessCard'
 import { TopControlsCard } from './components/TopControlsCard';
 import { TrendOverviewChart } from './components/TrendOverviewChart';
 import { buildScoreMovementView } from './scoreMovementView';
+import { unscoredText } from '@/pages/analytics/components/cortexPostureState';
 import { useDashboardData } from './useDashboardData';
 import { useScoreMovement } from './useScoreMovement';
 
@@ -107,8 +108,11 @@ export default function DashboardPage() {
           // Posture is read every 6 hours: an older score is what the last good read left.
           sub: Date.now() - Date.parse(data.cortexScore.timestamp) > DAY_MS
             ? `Achilles score · read ${formatUtcDay(data.cortexScore.timestamp)}`
+            : data.cortexScore.scored < data.cortexScore.total
+            ? `Achilles score · ${(data.cortexScore.total - data.cortexScore.scored).toLocaleString()} of ${data.cortexScore.total.toLocaleString()} not scored`
             : `Achilles score · ${data.cortexScore.protected.toLocaleString()} of ${data.cortexScore.scored.toLocaleString()} endpoints`,
-          title: 'Share of Cortex XDR endpoints that pass every check they report. Calculated by Achilles, not by Palo Alto Networks.',
+          title: ['Share of Cortex XDR endpoints that pass every check they report. Calculated by Achilles, not by Palo Alto Networks.',
+            unscoredText(data.cortexScore)].filter(Boolean).join(' '),
           icon: CortexLogo,
           to: '/analytics?tab=cortex',
           tone: 'accent' as KpiCardProps['tone'],

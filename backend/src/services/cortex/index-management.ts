@@ -165,6 +165,7 @@ export const CORTEX_POSTURE_MAPPING = {
       module_name: kw,
       is_global: bool,
       mentions: kw,
+      text_unreadable: bool,
       // endpoint_health
       counts: {
         properties: {

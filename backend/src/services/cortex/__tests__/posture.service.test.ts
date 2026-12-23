@@ -136,7 +136,7 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
     }]);
     expect(stored('legacy_exception')).toEqual([{
       ...common, doc_type: 'legacy_exception', exception_id: '31', name: 'Example exception', platform: 'windows', status: 'enabled',
-      module_name: 'Example module', is_global: true, mentions: ['folder'],
+      module_name: 'Example module', is_global: true, mentions: ['folder'], text_unreadable: false,
     }]);
     expect(stored('endpoint_health')).toEqual([{
       ...common, doc_type: 'endpoint_health',
@@ -194,6 +194,12 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
     lists.legacy_exceptions = [{ ...EXCEPTION, profile_ids: [11] }, { ...EXCEPTION, id: 32, profile_ids: undefined }];
     await pass();
     expect(stored('legacy_exception').map((d) => d.is_global)).toEqual([false, null]);
+  });
+
+  it('an exception whose text is not a text is marked, not taken for one without a mention', async () => {
+    lists.legacy_exceptions = [{ ...EXCEPTION, conditions: { path: 'C:\\F0' } }, { ...EXCEPTION, id: 32, conditions: undefined }, { ...EXCEPTION, id: 33, conditions: '' }];
+    await pass();
+    expect(stored('legacy_exception').map((d) => [d.mentions, d.text_unreadable])).toEqual([[[], true], [[], true], [[], false]]);
   });
 
   it('a count is null when no endpoint reports the field', async () => {

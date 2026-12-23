@@ -235,6 +235,7 @@ function toLegacyExceptionDoc(id: string, x: Raw, certName: string | null): Cort
     module_name: str(x.module_name),
     is_global: Array.isArray(x.profile_ids) ? x.profile_ids.length === 0 : null,
     mentions: legacyExceptionMentions(x.conditions, certName),
+    text_unreadable: typeof x.conditions !== 'string',
   };
 }
 

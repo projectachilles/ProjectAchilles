@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -69,7 +70,9 @@ describe('CortexTab', () => {
     renderTab();
     expect(await screen.findByText('62.5')).toBeInTheDocument();
     expect(screen.getAllByText('Achilles protection score').length).toBeGreaterThan(0);
-    expect(screen.getByText('5 of 8 endpoints pass every check')).toBeInTheDocument();
+    expect(screen.getByText('5 of 8 endpoints pass every check they report')).toBeInTheDocument();
+    // Once on the tile, once on the card with the checks.
+    expect(screen.getAllByText('1 of 9 endpoints reports nothing the checks can use and is not scored.')).toHaveLength(2);
     expect(screen.getByText(/calculated by Achilles, not by Palo Alto Networks/)).toBeInTheDocument();
   });
 
@@ -92,6 +95,50 @@ describe('CortexTab', () => {
     cx.getPostureStatus.mockResolvedValue(postureStatus({ endpoints: { state: 'refused', count: null } }));
     renderTab();
     expect(await screen.findByText(/^from the last good read, /)).toBeInTheDocument();
+  });
+
+  describe('the age of the score on the tile', () => {
+    const latest = (hoursAgo: number) => {
+      const timestamp = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
+      cx.getProtectionScore.mockResolvedValue({ latest: { ...PROTECTION, timestamp }, trend: [] });
+      return `read ${new Date(timestamp).toLocaleString()}`;
+    };
+
+    it('is shown when the status could not be loaded', async () => {
+      const age = latest(1);
+      cx.getPostureStatus.mockRejectedValue(new Error('502'));
+      renderTab();
+      expect(await screen.findByText(age)).toBeInTheDocument();
+    });
+
+    it('is shown when the last good read is over a day old', async () => {
+      const age = latest(25);
+      renderTab();
+      expect(await screen.findByText(age)).toBeInTheDocument();
+    });
+
+    it('is left out for a recent, good read', async () => {
+      const age = latest(1);
+      renderTab();
+      await screen.findByText('62.5');
+      expect(screen.queryByText(age)).toBeNull();
+    });
+  });
+
+  it('a failed alert summary never reads as "no alerts"', async () => {
+    cx.getAlertSummary.mockRejectedValue(new Error('502'));
+    renderTab();
+    expect(await screen.findAllByText('Alert summary unavailable')).toHaveLength(2);
+    expect(screen.queryByText(/No Cortex XDR alerts in/)).toBeNull();
+  });
+
+  it('Sync Now ends under StrictMode too', async () => {
+    render(<StrictMode><MemoryRouter><CortexTab dateRange={RANGE} /></MemoryRouter></StrictMode>);
+    await screen.findByText('62.5');
+    const button = screen.getByRole('button', { name: /Sync Now/ });
+    fireEvent.click(button);
+    await waitFor(() => expect(conn.waitForSync).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: /Sync Now/ })).toBeEnabled());
   });
 
   it('says the score could not be loaded', async () => {

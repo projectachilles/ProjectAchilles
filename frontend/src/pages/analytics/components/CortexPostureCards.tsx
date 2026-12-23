@@ -22,6 +22,7 @@ import {
   fmt,
   noScoreReason,
   partReading,
+  unscoredText,
   type PartReading,
   type PostureStatusState,
 } from './cortexPostureState';
@@ -90,6 +91,7 @@ interface ProtectionCardProps {
 
 export function CortexProtectionCard({ data, loading, failed, status }: ProtectionCardProps) {
   const reading = partReading(status, 'endpoints');
+  const unscored = data ? unscoredText(data) : null;
   return (
     <PostureCard
       title="Protection checks"
@@ -115,6 +117,7 @@ export function CortexProtectionCard({ data, loading, failed, status }: Protecti
                 Endpoints that pass, of those that report the value. The score is the share of endpoints that pass every
                 check they report.
               </p>
+              {unscored && <p className="text-xs text-warning">{unscored}</p>}
             </>
           )}
           {data && data.score === null && <Empty>{noScoreReason(data)}</Empty>}
@@ -148,7 +151,7 @@ export function CortexEndpointHealthCard({ refreshKey, status }: { refreshKey: n
         <>
           {c && c.total === 0 && <Empty>Cortex XDR lists no endpoints.</Empty>}
           {c && c.total > 0 && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8" aria-label="Endpoint health counts">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8" role="group" aria-label="Endpoint health counts">
               {tiles.map(([label, n, warn]) => (
                 <div key={label} className="rounded border border-border p-3">
                   <div className="text-xs text-muted-foreground">{label}</div>
@@ -251,7 +254,7 @@ function Finding({ finding }: { finding: CortexExclusionFinding }) {
   // A mention or a rule with further conditions may not cover the tests at all.
   const certain = finding.source === 'prevention_rule' && finding.narrowed_by.length === 0;
   return (
-    <div className={`rounded border p-3 text-sm ${certain ? 'border-danger/40 bg-danger-dim' : 'border-warning/40 bg-warning-dim'}`}>
+    <li className={`rounded border p-3 text-sm ${certain ? 'border-danger/40 bg-danger-dim' : 'border-warning/40 bg-warning-dim'}`}>
       <div className={`flex flex-wrap gap-x-2 text-xs uppercase ${certain ? 'text-danger' : 'text-warning'}`}>
         <span className="font-semibold">{certain ? 'Critical' : 'Check'}</span>
         <span>{KIND_LABELS[finding.kind] ?? finding.kind}</span>
@@ -265,7 +268,7 @@ function Finding({ finding }: { finding: CortexExclusionFinding }) {
       </div>
       {finding.value && <div className="break-all font-mono text-xs">{finding.value}</div>}
       <div className="mt-1 text-xs text-muted-foreground">{finding.detail}</div>
-    </div>
+    </li>
   );
 }
 
@@ -291,9 +294,9 @@ export function CortexExclusionGapCard({ window, windowLabel, refreshKey, status
         <>
           {loaded.notes.map((n) => <p key={n} className="text-sm text-warning">{NOTE_CODES[n] ?? n}</p>)}
           {loaded.critical.length > 0 && (
-            <div className="space-y-2" aria-label="Rules and exceptions found">
+            <ul className="space-y-2" aria-label="Rules and exceptions found">
               {loaded.critical.map((f, i) => <Finding key={`${f.source}-${f.name}-${f.kind}-${i}`} finding={f} />)}
-            </div>
+            </ul>
           )}
           {loaded.critical.length === 0 && allRead && (
             <Empty>

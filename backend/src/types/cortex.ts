@@ -209,6 +209,8 @@ export interface CortexLegacyExceptionDoc {
   is_global: boolean | null;
   /** What of Achilles its text mentions; the text itself is never stored. */
   mentions: CortexExceptionMention[];
+  /** Its text came in a form this version can't read, so `mentions` says nothing. Absent on older documents. */
+  text_unreadable?: boolean;
 }
 
 /** A count is null when no endpoint reports the field. */
@@ -273,8 +275,9 @@ export interface CortexExclusionGapReport {
   /** The newest missed run per test and host that a rule covers without `narrowed_by`. */
   gaps: Array<{ testUuid: string; hostname: string; path: string; rule: string; lastRunAt: string }>;
   /**
-   * A sentence for each part the report rests on that was not read well, then
-   * the codes `cert_unavailable` and `cert_thumbprint_unchecked`.
+   * A sentence for each part the report rests on that was not read well, one
+   * for active rules and one for active exceptions that can't be read and gave
+   * no finding, then the codes `cert_unavailable` and `cert_thumbprint_unchecked`.
    */
   notes: string[];
 }

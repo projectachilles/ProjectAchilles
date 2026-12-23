@@ -21,15 +21,19 @@ export function partReading(status: PostureStatusState, part: CortexPosturePart)
   return status.parts?.[part] ?? { state: 'not_read' };
 }
 
-/** A sentence on the last read. `shownFrom` is the time of the data shown, when it is older than that read. */
+/** An error text as the end of a sentence: Cortex's own may already have its full stop. */
+const ended = (text: string) => `${text.trimEnd().replace(/\.$/, '')}.`;
+
+/** A sentence on the last read. `shown.from` is the time of the data shown, when it is older than that read. */
 export function describeReading({ state, at, error }: PartReading, shown?: { from?: string }): string {
   const when = at ? ` (${fmt(at)})` : '';
   const kept = shown ? ` Shown is the last good read${shown.from ? `, ${fmt(shown.from)}` : ''}.` : '';
   switch (state) {
     case 'ok': return at ? `Read ${fmt(at)}.` : 'Read.';
     case 'not_available': return `Not available in this Cortex XDR tenant${at ? `, asked ${fmt(at)}` : ''}.`;
-    case 'refused': return `Refused: the key's role can't read it${when}.${kept}`;
-    case 'error': return `The last read failed${when}${error ? `: ${error}` : ''}.${kept}`;
+    // The backend sends its error with every refusal; it names the role and the feature as possible causes.
+    case 'refused': return error ? `Refused${when}: ${ended(error)}${kept}` : `Refused: the key's role can't read it${when}.${kept}`;
+    case 'error': return `The last read failed${when}${error ? `: ${ended(error)}` : '.'}${kept}`;
     case 'not_read': return 'Not read yet. Posture is read with a sync, every 6 hours.';
     case 'loading': return 'Checking how the last read went…';
     case 'unknown': return 'Could not load how the last read went.';
@@ -39,6 +43,13 @@ export function describeReading({ state, at, error }: PartReading, shown?: { fro
 /** The same where there is no data to show: a good read must not leave an empty place. */
 export function describeMissing(reading: PartReading): string {
   return reading.state === 'ok' && reading.at ? `Read ${fmt(reading.at)}, but nothing of it is stored.` : describeReading(reading);
+}
+
+/** How many endpoints the score leaves out; null when it leaves out none. */
+export function unscoredText({ scored, total }: Pick<CortexProtectionScore, 'scored' | 'total'>): string | null {
+  const n = total - scored;
+  if (n <= 0) return null;
+  return `${n.toLocaleString()} of ${total.toLocaleString()} endpoints ${n === 1 ? 'reports' : 'report'} nothing the checks can use and ${n === 1 ? 'is' : 'are'} not scored.`;
 }
 
 /** Why there is a protection score document but no score. */

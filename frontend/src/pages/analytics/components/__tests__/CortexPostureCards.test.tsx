@@ -48,6 +48,23 @@ describe('CortexProtectionCard', () => {
     expect(screen.queryByText('0 of 0')).toBeNull();
   });
 
+  it('says how many endpoints the score leaves out', () => {
+    show();
+    expect(screen.getByText('1 of 9 endpoints reports nothing the checks can use and is not scored.')).toBeInTheDocument();
+  });
+
+  it('is silent about that when every endpoint is scored', () => {
+    show({ data: { ...PROTECTION, total: 8 } });
+    expect(screen.queryByText(/not scored/)).toBeNull();
+  });
+
+  it("shows Cortex's own error for a refusal", () => {
+    show({ status: postureStatus({ endpoints: { ...REFUSED, error: 'Cortex XDR failed: HTTP 403. The tenant may also have this feature switched off.' } }) });
+    expect(screen.getByText(/^Refused/)).toHaveTextContent(
+      `Refused (${local(READ_AT)}): Cortex XDR failed: HTTP 403. The tenant may also have this feature switched off. Shown is`);
+    expect(screen.queryByText(/the key's role can't read it/)).toBeNull();
+  });
+
   it('says so when Cortex lists no endpoints', () => {
     show({ data: { ...PROTECTION, score: null, protected: 0, scored: 0, total: 0 } });
     expect(screen.getByText('Cortex XDR lists no endpoints, so there is nothing to score.')).toBeInTheDocument();
@@ -96,7 +113,7 @@ describe('CortexProtectionCard', () => {
 describe('CortexEndpointHealthCard', () => {
   it('shows the counts, and "not reported" for a field no endpoint has', async () => {
     render(<CortexEndpointHealthCard refreshKey={0} status={postureStatus()} />);
-    const counts = await screen.findByLabelText('Endpoint health counts');
+    const counts = await screen.findByRole('group', { name: 'Endpoint health counts' });
     expect(within(counts).getByText('Content outdated').parentElement).toHaveTextContent('not reported');
     expect(within(counts).getByText('Endpoints').parentElement).toHaveTextContent('9');
     expect(within(counts).getByText('Unprotected').parentElement).toHaveTextContent('0');
@@ -180,6 +197,7 @@ describe('CortexExclusionGapCard', () => {
     expect(finding.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getAllByText('Check')).toHaveLength(2);
     expect(screen.getAllByText('Critical')).toHaveLength(1);
+    expect(within(screen.getByRole('list', { name: 'Rules and exceptions found' })).getAllByRole('listitem')).toHaveLength(3);
   });
 
   it('when every part was read well, an empty list says what was looked for and its limit', async () => {
@@ -197,6 +215,15 @@ describe('CortexExclusionGapCard', () => {
     expect(screen.queryByText(/was recognized/)).toBeNull();
     expect(screen.queryByText(/No missed test in this range/)).toBeNull();
     expect(screen.getByText('Prevention rules').parentElement).toHaveTextContent('not available');
+  });
+
+  it("with a rule that Achilles can't read it shows the note and claims nothing, though every part was read", async () => {
+    const note = "Prevention rules: Achilles can't read every condition of 1 rule (Example rule).";
+    api.getExclusionGaps.mockResolvedValue({ ...NO_GAPS, notes: [note, 'cert_unavailable'] });
+    show();
+    expect(await screen.findByText(note)).toBeInTheDocument();
+    expect(screen.queryByText(/was recognized/)).toBeNull();
+    expect(screen.queryByText(/No missed test in this range/)).toBeNull();
   });
 
   it('puts the note codes in words', async () => {
