@@ -16,6 +16,8 @@ export interface Capabilities {
   sentinelone: boolean;
   /** Sophos Central integration routes (backend-only; backend-serverless has none) */
   sophos: boolean;
+  /** Palo Alto Cortex XDR integration routes (backend-only; backend-serverless has none) */
+  cortex: boolean;
   /** Threshold alerting (/api/integrations/alerts; backend-only; backend-serverless has none) */
   alerting: boolean;
   /** Random timing for one-off ("Once") schedules (backend-only; backend-serverless runs them at the fixed time) */
@@ -62,6 +64,7 @@ const DEFAULT_CAPABILITIES: Capabilities = {
   consoleIdentity: false,
   sentinelone: false,
   sophos: false,
+  cortex: false,
   // Alerting predates /api/capabilities: a Docker backend that doesn't report
   // the flag still has it.
   alerting: true,

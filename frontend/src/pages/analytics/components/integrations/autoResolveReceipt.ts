@@ -23,6 +23,10 @@ const SKIP_REASONS: Record<string, string> = {
 
 export function describeAutoResolveReceipt(alert: AutoResolveReceiptFields): AutoResolveReceiptLabel | null {
   if (!alert.auto_resolved) return null;
+  // Cortex XDR only: the change was sent, its outcome never became known, and it is not sent again.
+  if (alert.auto_resolve_error === 'unconfirmed') {
+    return { label: 'Auto-resolve not confirmed: check the alert in the console', tone: 'info' };
+  }
   if (alert.auto_resolve_error) {
     const reason = SKIP_REASONS[alert.auto_resolve_error] ?? alert.auto_resolve_error;
     return { label: `Auto-resolve skipped: ${reason}`, tone: 'info' };
