@@ -44,7 +44,7 @@ const WRITE_PATHS: ReadonlySet<string> = new Set([UPDATE_ALERTS_PATH]);
 
 /** The only status the client sets. */
 const RESOLVED_STATUS = 'resolved_security_testing';
-const ALERT_ID_RE = /^\d{1,20}$/;
+export const CORTEX_ALERT_ID_RE = /^\d{1,20}$/;
 
 const PAGE_SIZE = 100;
 const MAX_RETRIES = 3;
@@ -466,7 +466,7 @@ export class CortexClient {
    * Follows the public documentation; not validated live.
    */
   async resolveAlertsAsSecurityTesting(ids: string[], comment: string): Promise<string[]> {
-    if (ids.length < 1 || ids.length > PAGE_SIZE || !ids.every((id) => ALERT_ID_RE.test(id))) {
+    if (ids.length < 1 || ids.length > PAGE_SIZE || !ids.every((id) => CORTEX_ALERT_ID_RE.test(id))) {
       throw new Error(`Refusing the Cortex XDR alert update: it takes 1 to ${PAGE_SIZE} numeric alert ids`);
     }
     const reply = await this.request(

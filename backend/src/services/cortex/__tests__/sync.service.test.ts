@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { AutoResolveMode } from '../../../types/edr.js';
 import type { CortexCredentials, CortexIntegrationSettings, CortexPosturePassResult, CortexPosturePartStatus, CortexRawAlert, CortexSyncState } from '../../../types/cortex.js';
 
 const MIN = 60_000;
@@ -17,6 +18,7 @@ let calls: Array<Query & { api: string }>;
 /** Runs before each answer; throw to fail the request. */
 let onSearch: (q: Query, api: string) => void;
 let usedCreds: CortexCredentials[];
+let clients: object[];
 
 function search(q: Query, api: string): { alerts: CortexRawAlert[]; total: number } {
   calls.push({ ...q, api });
@@ -33,7 +35,7 @@ function search(q: Query, api: string): { alerts: CortexRawAlert[]; total: numbe
 vi.mock('../cortex-client.js', async (importActual) => ({
   ...await importActual<typeof import('../cortex-client.js')>(),
   CortexClient: class {
-    constructor(creds: CortexCredentials) { usedCreds.push(creds); }
+    constructor(creds: CortexCredentials) { usedCreds.push(creds); clients.push(this); }
     searchAlerts = async (q: Query, api = 'v2') => search(q, api);
   },
 }));
@@ -41,11 +43,13 @@ vi.mock('../cortex-client.js', async (importActual) => ({
 // ── Settings ──
 let settings: Partial<CortexIntegrationSettings> | null;
 let state: CortexSyncState;
+let autoResolveMode: AutoResolveMode;
 const CHECKPOINT_KEYS = ['last_alert_sync', 'last_reread', 'last_long_reread', 'sync_version', 'time_field', 'alerts_api', 'synced_api_url', 'duplicate_alerts', 'duplicate_alerts_at', 'last_posture_sync'] as const;
 vi.mock('../../integrations/settings.js', () => ({
   IntegrationsSettingsService: class {
     getCortexSettings = () => settings;
-    getCortexCredentials = () => settings && { api_url: settings.api_url, api_key_id: '7', api_key: settings.api_key, key_type: 'advanced', permission_mode: 'read_only' };
+    getCortexCredentials = () => settings && { api_url: settings.api_url, api_key_id: '7', api_key: settings.api_key, key_type: 'advanced', permission_mode: settings.permission_mode ?? 'read_only' };
+    getCortexAutoResolveMode = () => autoResolveMode;
     getCortexSyncState = () => ({ ...state });
     saveCortexSyncState = (s: CortexSyncState) => { Object.assign(state, JSON.parse(JSON.stringify(s))); };
     resetCortexSyncState = () => { for (const k of CHECKPOINT_KEYS) delete state[k]; };
@@ -86,6 +90,17 @@ vi.mock('../enrichment.service.js', () => ({
     runEnrichmentPass = mockEnrichment;
   },
 }));
+const autoResolved = (mode: AutoResolveMode) => ({ mode, candidates: 0, patched: 0, wouldPatch: 0, skipped: 0, errors: [] as string[], durationMs: 0 });
+const mockAutoResolve = vi.fn(async (mode: AutoResolveMode) => { order.push('autoResolve'); return autoResolved(mode); });
+const autoResolveCtor = vi.fn();
+vi.mock('../auto-resolve.service.js', () => ({
+  CortexAutoResolveService: class {
+    constructor(private es: unknown, private client: unknown, private mode: AutoResolveMode, private url: string, private api: string) {
+      autoResolveCtor(this.es, this.client, this.mode, this.url, this.api);
+    }
+    runAutoResolvePass = () => mockAutoResolve(this.mode);
+  },
+}));
 const mockAgentKill = vi.fn(async () => { order.push('agentKill'); return { candidates: 0, reconciled: 0, vendorsAdded: 0, errors: [] as string[] }; });
 vi.mock('../../edr/agent-kill-reconcile.service.js', () => ({
   runAgentKillReconciliation: () => mockAgentKill(),
@@ -113,7 +128,7 @@ vi.mock('../posture.service.js', () => ({
 
 const { CortexApiError } = await import('../cortex-client.js');
 const { CortexSyncService, CORTEX_SYNC_VERSION, fetchWindow } = await import('../sync.service.js');
-const { cortexDocId } = await import('../normalize.js');
+const { cortexDocId, cortexTenantKey } = await import('../normalize.js');
 const { CORTEX_RULE_REVISION } = await import('../defaults.js');
 
 /** The `_id` an alert is stored under. */
@@ -151,6 +166,8 @@ beforeEach(() => {
   tenant = [];
   calls = [];
   usedCreds = [];
+  clients = [];
+  autoResolveMode = 'disabled';
   order.length = 0;
   onSearch = () => {};
   store = new Map();
@@ -726,9 +743,9 @@ describe('CortexSyncService: credentials and tenant', () => {
 });
 
 describe('CortexSyncService: version and the passes after the alerts', () => {
-  it('runs enrichment, killed agents, launch blocks and posture in that order after the alerts', async () => {
+  it('runs enrichment, auto-resolve, killed agents, launch blocks and posture in that order after the alerts', async () => {
     const result = await new CortexSyncService().syncAll();
-    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock', 'posture']);
+    expect(order).toEqual(['enrichment', 'autoResolve', 'agentKill', 'launchBlock', 'posture']);
     expect(enrichmentCtor).toHaveBeenCalledWith(expect.anything(), 'achilles-results-*');
     expect(mockEnrichment).toHaveBeenCalledWith({ lookbackDays: 90 });
     expect(result).toMatchObject({ enrichment: { scanned: 1 }, agentKill: { errors: [] }, launchBlock: { errors: [] } });
@@ -769,7 +786,7 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
   // alerts, so those must have been read again first (`edr-shared.md`, "Rule
   // revision"). Append a pair for every change; never edit an old one.
   it('the rule revision is raised only together with the sync version', () => {
-    const released: Array<{ rule: number; sync: number }> = [{ rule: 1, sync: 1 }];
+    const released: Array<{ rule: number; sync: number }> = [{ rule: 1, sync: 1 }, { rule: 1, sync: 2 }];
     expect(
       { rule: CORTEX_RULE_REVISION, sync: CORTEX_SYNC_VERSION },
       'CORTEX_RULE_REVISION or CORTEX_SYNC_VERSION changed. A new rule revision needs a higher CORTEX_SYNC_VERSION '
@@ -797,7 +814,96 @@ describe('CortexSyncService: version and the passes after the alerts', () => {
     state = synced(5 * MIN);
     onSearch = () => { throw httpError(503); };
     await new CortexSyncService().syncAll();
-    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock']);
+    expect(order).toEqual(['enrichment', 'autoResolve', 'agentKill', 'launchBlock']);
+  });
+});
+
+describe('CortexSyncService: auto-resolve', () => {
+  it('the sync stores the tenant on each alert, on documents of an earlier version too', async () => {
+    addAlert('1', NOW - DAY);
+    addAlert('2', NOW - DAY);
+    state = synced(5 * MIN, { sync_version: 1 });
+    store.set(docId('1'), { alert_id: '1', created_at: iso(NOW - DAY) });
+    await new CortexSyncService().syncAll();
+    expect([...store.values()].map((d) => [d.alert_id, d.tenant])).toEqual([['1', cortexTenantKey(URL_A)], ['2', cortexTenantKey(URL_A)]]);
+  });
+
+  it('runs with the client and tenant of the run, and the API version the tenant accepts', async () => {
+    onSearch = (_q, api) => { if (api === 'v2') throw httpError(404); };
+    const result = await new CortexSyncService().syncAll();
+    expect(autoResolveCtor).toHaveBeenCalledTimes(1);
+    expect(clients).toHaveLength(1);
+    expect(autoResolveCtor.mock.calls[0][1]).toBe(clients[0]);
+    expect(autoResolveCtor.mock.calls[0].slice(2)).toEqual(['disabled', URL_A, 'v1']);
+    expect(result.autoResolve).toEqual(autoResolved('disabled'));
+  });
+
+  it('the mode set during a run is the one used', async () => {
+    autoResolveMode = 'enabled';
+    mockEnrichment.mockImplementationOnce(async () => { autoResolveMode = 'disabled'; return { scanned: 1, errors: [] }; });
+    const result = await new CortexSyncService().syncAll();
+    expect(mockAutoResolve.mock.calls).toEqual([['disabled']]);
+    expect(result.autoResolve?.mode).toBe('disabled');
+  });
+
+  it.each<[string, Partial<CortexIntegrationSettings>]>([
+    ['tenant', { api_url: URL_B }],
+    ['key', { api_key: 'another-cortex-api-key' }],
+    ['permission mode', { permission_mode: 'read_only' }],
+  ])('is skipped when the %s changed since the run began', async (_name, change) => {
+    settings = { ...settings, permission_mode: 'response' };
+    autoResolveMode = 'enabled';
+    mockEnrichment.mockImplementationOnce(async () => { settings = { ...settings, ...change }; return { scanned: 1, errors: [] }; });
+    const result = await new CortexSyncService().syncAll();
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+    expect(result.autoResolve).toBeUndefined();
+    expect(result.agentKill).toBeDefined();
+  });
+
+  it('is skipped after a disconnect or a reset during the enrichment', async () => {
+    const svc = new CortexSyncService();
+    mockEnrichment.mockImplementationOnce(async () => { svc.resetCheckpoints(); return { scanned: 1, errors: [] }; });
+    await svc.syncAll();
+    mockEnrichment.mockImplementationOnce(async () => { settings = null; return { scanned: 1, errors: [] }; });
+    await svc.syncAll();
+    expect(mockEnrichment).toHaveBeenCalledTimes(2);
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+  });
+
+  it('does not run until every alert was read by this version', async () => {
+    state = synced(5 * MIN, { sync_version: 1 });
+    autoResolveMode = 'enabled';
+    onSearch = () => { throw httpError(503); };
+    expect((await new CortexSyncService().syncAll()).autoResolve).toBeUndefined();
+    expect(autoResolveCtor).not.toHaveBeenCalled();
+  });
+
+  it('a failure of it fails neither the run nor the passes after it', async () => {
+    autoResolveMode = 'enabled';
+    mockAutoResolve.mockRejectedValueOnce(new Error('boom'));
+    const result = await new CortexSyncService().syncAll();
+    expect(result.autoResolve).toMatchObject({ mode: 'enabled', patched: 0, errors: ['boom'] });
+    expect(order).toEqual(['enrichment', 'agentKill', 'launchBlock', 'posture']);
+    expect(state.last_alert_sync).toBe(iso(NOW));
+  });
+
+  it('a re-read keeps the receipts, and the status is always the one Cortex has', async () => {
+    const alert = addAlert('1', NOW - DAY, { resolution_status: 'STATUS_010_NEW' });
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    const receipt = { achilles_correlated: true, auto_resolved: true, auto_resolved_at: iso(NOW), auto_resolve_mode: 'enabled' };
+    Object.assign(store.get(docId('1'))!, { status: 'resolved', resolved_at: iso(NOW), f0rtika: receipt });
+    alert.raw.resolution_status = 'STATUS_220_RESOLVED_SECURITY_TESTING';
+    alert.raw.last_modified_ts = NOW;
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(store.get(docId('1'))).toMatchObject({ status: 'resolved', resolved_at: iso(NOW), f0rtika: receipt });
+
+    // Reopened by an analyst: shown as open, and the receipt keeps auto-resolve away.
+    alert.raw.resolution_status = 'STATUS_010_NEW';
+    vi.setSystemTime(NOW + 2 * HOUR);
+    await svc.syncAll();
+    expect(store.get(docId('1'))).toMatchObject({ status: 'new', f0rtika: receipt });
   });
 });
 

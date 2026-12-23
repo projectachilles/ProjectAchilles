@@ -1,23 +1,29 @@
 // Cortex XDR integration routes — mounted at /api/integrations/cortex.
 //
 // Permission model (mirrors SentinelOne and Sophos):
-//   - integrations:read   → view settings (masked), sync status
-//   - integrations:write  → save/test/delete credentials, manual sync
-// Ingested alerts are read through /api/analytics/cortex. Nothing here writes
-// to Cortex XDR: permission_mode is stored, but the client has no write path.
+//   - integrations:read   → view settings (masked), sync status, auto-resolve status/receipts
+//   - integrations:write  → save/test/delete credentials, manual sync, auto-resolve mode
+// Ingested alerts are read through /api/analytics/cortex. No route writes to
+// Cortex XDR: only the opt-in auto-resolve pass of the sync does, and it needs
+// permission_mode 'response', without which the client refuses the write too.
 
 import { Router } from 'express';
+import type { Request } from 'express';
 import type { z } from 'zod';
 import { requireClerkAuth, requirePermission } from '../middleware/clerk.middleware.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
 import { requireDeploymentScopeForEdrWrite } from '../middleware/edrScope.middleware.js';
 import { validateUrlForSSRF } from '../middleware/urlValidation.js';
 import { validate } from '../middleware/validation.js';
-import { CortexSettingsSchema, CortexSyncSchema, CortexTestSchema } from '../schemas/cortex.schemas.js';
+import { CortexAutoResolveModeSchema, CortexSettingsSchema, CortexSyncSchema, CortexTestSchema } from '../schemas/cortex.schemas.js';
 import { CORTEX_KEY_FOR_NEW_TENANT, IntegrationsSettingsService } from '../services/integrations/settings.js';
 import { CortexClient, normalizeCortexApiUrl } from '../services/cortex/cortex-client.js';
 import { CortexSyncService } from '../services/cortex/sync.service.js';
+import { CORTEX_INDEX } from '../services/cortex/index-management.js';
+import { SettingsService as AnalyticsSettingsService } from '../services/analytics/settings.js';
+import { getSharedEsClient } from '../services/analytics/sharedClient.js';
 import { prepareEdrEs } from '../services/edr/es-readiness.js';
+import { RECEIPT_TIME_SORT } from '../services/edr/receipt-sort.js';
 
 const router = Router();
 router.use(requireClerkAuth());
@@ -169,5 +175,125 @@ router.post('/sync', requirePermission('integrations:write'), requireDeploymentS
 router.get('/sync/status', requirePermission('integrations:read'), (_req, res) => {
   res.json(cortexSyncService.getSyncStatus());
 });
+
+// ---------------------------------------------------------------------------
+// Auto-resolve (default disabled)
+// ---------------------------------------------------------------------------
+
+function esClientOrNull() {
+  const settings = new AnalyticsSettingsService().getSettings();
+  return settings.configured ? getSharedEsClient(settings) : null;
+}
+
+const WINDOWS = [['last24h', 'now-24h'], ['last7d', 'now-7d'], ['last30d', 'now-30d']] as const;
+
+/**
+ * Receipts without an error over 24h / 7d / 30d: alerts resolved, and apart
+ * from them alerts a dry run would have resolved (it never sets auto_resolved).
+ */
+async function receiptCounts() {
+  const counts = { last24h: 0, last7d: 0, last30d: 0 };
+  const dryRun = { last24h: 0, last7d: 0, last30d: 0 };
+  const es = esClientOrNull();
+  if (!es) return { counts, dryRun };
+  const failed = { exists: { field: 'f0rtika.auto_resolve_error' } };
+  const resolved = { term: { 'f0rtika.auto_resolved': true } };
+  const count = async (filter: object[], mustNot: object[]): Promise<number> => {
+    try {
+      const res = await es.count({
+        index: CORTEX_INDEX,
+        query: { bool: { filter: [{ term: { doc_type: 'alert' } }, ...filter], must_not: mustNot } },
+      });
+      return res.count;
+    } catch {
+      return 0; // Missing index / transient.
+    }
+  };
+  for (const [key, gte] of WINDOWS) {
+    counts[key] = await count([resolved, { range: { 'f0rtika.auto_resolved_at': { gte } } }], [failed]);
+    dryRun[key] = await count([{ range: { 'f0rtika.auto_resolve_dry_run_at': { gte } } }], [resolved, failed]);
+  }
+  return { counts, dryRun };
+}
+
+const RECEIPT_FIELDS = ['auto_resolved_at', 'auto_resolve_dry_run_at', 'auto_resolve_mode', 'auto_resolve_error'] as const;
+
+interface ReceiptSource {
+  alert_id?: string;
+  alert_title?: string;
+  severity?: string;
+  source_type?: string;
+  f0rtika?: Partial<Record<'achilles_test_uuid' | (typeof RECEIPT_FIELDS)[number], string | null>>;
+}
+
+/** Real and dry-run receipts, newest first. */
+async function receiptList(req: Request) {
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '20'), 10) || 20, 1), 100);
+  const offset = Math.max(parseInt(String(req.query.offset ?? '0'), 10) || 0, 0);
+  const es = esClientOrNull();
+  if (!es) return { items: [], total: 0, limit, offset };
+  try {
+    const res = await es.search<ReceiptSource>({
+      index: CORTEX_INDEX,
+      size: limit,
+      from: offset,
+      query: { bool: {
+        filter: [{ term: { doc_type: 'alert' } }],
+        should: [{ term: { 'f0rtika.auto_resolved': true } }, { exists: { field: 'f0rtika.auto_resolve_dry_run_at' } }],
+        minimum_should_match: 1,
+      } },
+      sort: [RECEIPT_TIME_SORT],
+      _source: ['alert_id', 'alert_title', 'severity', 'source_type', 'f0rtika.achilles_test_uuid', ...RECEIPT_FIELDS.map((f) => `f0rtika.${f}`)],
+    });
+    const { hits, total } = res.hits;
+    const items = hits.map(({ _source: src }) => ({
+      alert_id: src?.alert_id ?? '',
+      alert_title: src?.alert_title ?? '',
+      severity: src?.severity ?? '',
+      source_type: src?.source_type ?? null,
+      achilles_test_uuid: src?.f0rtika?.achilles_test_uuid ?? null,
+      ...Object.fromEntries(RECEIPT_FIELDS.map((f) => [f, src?.f0rtika?.[f] ?? null])),
+    }));
+    return { items, total: typeof total === 'number' ? total : total?.value ?? items.length, limit, offset };
+  } catch (err) {
+    const e = err as { statusCode?: number; message?: string };
+    // No index yet is an empty list; anything else must not look like "no receipts".
+    if (e?.statusCode === 404) return { items: [], total: 0, limit, offset };
+    console.warn('[Cortex] auto-resolve receipts query failed:', e?.message ?? String(err));
+    throw new AppError(`Could not load auto-resolve receipts: ${e?.message ?? 'Elasticsearch query failed'}`, 502);
+  }
+}
+
+/** GET /api/integrations/cortex/auto-resolve/status */
+router.get('/auto-resolve/status', requirePermission('integrations:read'), asyncHandler(async (_req, res) => {
+  const svc = settingsService();
+  const { counts, dryRun } = await receiptCounts();
+  res.json({
+    success: true,
+    data: {
+      mode: svc.getCortexAutoResolveMode(),
+      permission_mode: svc.getCortexPermissionMode(),
+      counts,
+      dry_run_counts: dryRun,
+      lastAutoResolve: cortexSyncService.getSyncStatus().lastSyncResult?.autoResolve ?? null,
+    },
+  });
+}));
+
+/** PUT /api/integrations/cortex/auto-resolve/mode — { mode }; 'enabled' requires Response mode */
+router.put('/auto-resolve/mode', requirePermission('integrations:write'), requireDeploymentScopeForEdrWrite, validate(CortexAutoResolveModeSchema), asyncHandler(async (req, res) => {
+  const { mode } = req.body as z.infer<typeof CortexAutoResolveModeSchema>;
+  try {
+    settingsService().setCortexAutoResolveMode(mode);
+  } catch (err) {
+    throw badRequest(err);
+  }
+  res.json({ success: true, data: { mode } });
+}));
+
+/** GET /api/integrations/cortex/auto-resolve/receipts?limit&offset */
+router.get('/auto-resolve/receipts', requirePermission('integrations:read'), asyncHandler(async (req, res) => {
+  res.json({ success: true, data: await receiptList(req) });
+}));
 
 export default router;

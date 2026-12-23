@@ -1889,7 +1889,8 @@ export class IntegrationsSettingsService {
    * Set the auto-resolve mode, for the current tenant only. 'enabled' writes
    * alert status + comment to Cortex XDR, so it requires Response mode (the
    * client refuses writes in read-only mode anyway). 'dry_run' never writes and
-   * is allowed in both.
+   * is allowed in both. An org without a Cortex section of its own can't change
+   * the deployment-wide mode.
    */
   setCortexAutoResolveMode(mode: AutoResolveMode): void {
     if (!CORTEX_AUTO_RESOLVE_MODES.includes(mode)) {
@@ -1901,6 +1902,12 @@ export class IntegrationsSettingsService {
     }
     if (mode === 'enabled' && creds.permission_mode !== 'response') {
       throw new Error('Auto-resolve "enabled" writes alert status to Cortex XDR and requires the integration to be in Response mode. Use dry_run in read-only mode.');
+    }
+    if (this.orgId) {
+      const raw = this.getRawFileSettings();
+      if (!raw?.orgs?.[this.orgId]?.cortex) {
+        throw new Error(raw?.cortex ? DEPLOYMENT_WIDE_CORTEX : 'Cortex XDR is not configured for this organization');
+      }
     }
     this.saveCortexSyncState({ auto_resolve_mode: mode, auto_resolve_api_url: creds.api_url });
   }

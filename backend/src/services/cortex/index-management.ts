@@ -5,7 +5,7 @@
 import { SettingsService } from '../analytics/settings.js';
 import { createEsClient } from '../analytics/client.js';
 import { createAchillesIndex } from '../shared/esIndexCreate.js';
-import type { CortexAlertDoc } from './normalize.js';
+import type { StoredCortexAlertDoc } from './normalize.js';
 import type { CortexEndpointHealthCounts, CortexPostureDoc, CortexPostureDocMeta, CortexProtectionScore } from '../../types/cortex.js';
 
 export const CORTEX_INDEX = 'achilles-cortex';
@@ -20,6 +20,7 @@ export const CORTEX_INDEX_MAPPING = {
     // `satisfies`: an alert field without a mapping is a compile error.
     properties: {
       doc_type: { type: 'keyword' as const },
+      tenant: { type: 'keyword' as const },
       source_type: { type: 'keyword' as const },
       timestamp: { type: 'date' as const },
 
@@ -70,7 +71,7 @@ export const CORTEX_INDEX_MAPPING = {
           auto_resolve_dry_run_at: { type: 'date' as const },
         },
       },
-    } satisfies Record<keyof CortexAlertDoc | 'f0rtika', object>,
+    } satisfies Record<keyof StoredCortexAlertDoc | 'f0rtika', object>,
   },
 };
 

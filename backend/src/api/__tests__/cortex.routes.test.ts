@@ -5,6 +5,7 @@ import * as realFs from 'fs';
 import * as realPath from 'path';
 import * as realOs from 'os';
 import { inspect } from 'util';
+import { matchesQuery } from '../../__tests__/helpers/esQuery.js';
 
 // Real settings, client and sync service against a temp HOME; only sign-in,
 // DNS, Elasticsearch and the Cortex HTTP API (fetch) are mocked.
@@ -37,7 +38,11 @@ vi.mock('../../services/edr/es-readiness.js', () => ({ prepareEdrEs: (...a: unkn
 vi.mock('../../services/analytics/settings.js', () => ({
   SettingsService: class { getSettings = () => ({ configured: true, indexPattern: 'achilles-results-*' }); },
 }));
-vi.mock('../../services/analytics/client.js', () => ({ createEsClient: () => ({}) }));
+const mockCount = vi.fn();
+const mockSearch = vi.fn();
+vi.mock('../../services/analytics/client.js', () => ({
+  createEsClient: () => ({ count: (...a: unknown[]) => mockCount(...a), search: (...a: unknown[]) => mockSearch(...a) }),
+}));
 const mockEnsureIndex = vi.fn();
 vi.mock('../../services/cortex/index-management.js', () => ({
   CORTEX_INDEX: 'achilles-cortex',
@@ -85,6 +90,11 @@ const cortexAnswers = () => mockFetch.mockImplementation(async (url: unknown) =>
     ? json({ reply: { total_count: 4, alerts: [] } })
     : json({ reply: { total_count: 9, endpoints: [] } }));
 
+type EsRequest = { index: string; query: Record<string, unknown>; from: number; size: number };
+/** The alert index: the receipt queries are evaluated against these. */
+let alertDocs: Array<Record<string, unknown>>;
+const selected = (query: Record<string, unknown>) => alertDocs.filter((doc) => matchesQuery(doc, query));
+
 /** Everything printed during a test, objects in full, to look for the keys in. */
 let printed: string[];
 
@@ -103,6 +113,12 @@ describe('Cortex XDR routes', () => {
     mockFetch.mockReset();
     mockSsrf.mockReset().mockResolvedValue(undefined);
     mockEnsureIndex.mockReset().mockResolvedValue(undefined);
+    alertDocs = [];
+    mockCount.mockReset().mockImplementation(async ({ query }: EsRequest) => ({ count: selected(query).length }));
+    mockSearch.mockReset().mockImplementation(async ({ query, from, size }: EsRequest) => {
+      const hits = selected(query);
+      return { hits: { total: { value: hits.length }, hits: hits.slice(from, from + size).map((_source) => ({ _source })) } };
+    });
     mockPrepareEdrEs.mockReset().mockResolvedValue(ES_READY);
     __resetCortexRateLimitersForTests();
     printed = [];
@@ -125,10 +141,13 @@ describe('Cortex XDR routes', () => {
     const ROUTES = [
       ['get', '/', 'integrations:read'],
       ['get', '/sync/status', 'integrations:read'],
+      ['get', '/auto-resolve/status', 'integrations:read'],
+      ['get', '/auto-resolve/receipts', 'integrations:read'],
       ['post', '/', 'integrations:write'],
       ['delete', '/', 'integrations:write'],
       ['post', '/test', 'integrations:write'],
       ['post', '/sync', 'integrations:write'],
+      ['put', '/auto-resolve/mode', 'integrations:write'],
     ] as const;
 
     it.each(ROUTES)('%s %s needs %s', async (method, path, permission) => {
@@ -334,6 +353,120 @@ describe('Cortex XDR routes', () => {
       expect(res.status).toBe(400);
       expect(res.text).not.toContain(KEY);
       expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('auto-resolve', () => {
+    const setMode = (mode: unknown) => request(app()).put(`${BASE}/auto-resolve/mode`).send({ mode });
+    const status = async () => (await request(app()).get(`${BASE}/auto-resolve/status`)).body;
+    const receipts = (query = '') => request(app()).get(`${BASE}/auto-resolve/receipts${query}`);
+    const storedMode = () => new IntegrationsSettingsService().getCortexSyncState().auto_resolve_mode;
+    const NONE = { last24h: 0, last7d: 0, last30d: 0 };
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const alert = (id: string, f0rtika: Record<string, unknown>) => ({
+      doc_type: 'alert', alert_id: id, alert_title: `Alert ${id}`, severity: 'high', source_type: 'agent',
+      f0rtika: { achilles_test_uuid: `uuid-${id}`, ...f0rtika } as Record<string, unknown>,
+    });
+    const real = (id: string, days: number, extra = {}) =>
+      alert(id, { auto_resolved: true, auto_resolved_at: daysAgo(days), auto_resolve_mode: 'enabled', auto_resolve_error: null, ...extra });
+    const dryRun = (id: string, days: number) => alert(id, { auto_resolve_dry_run_at: daysAgo(days), auto_resolve_mode: 'dry_run' });
+
+    it('is off by default', async () => {
+      await save();
+      expect(await status()).toEqual({
+        success: true,
+        data: { mode: 'disabled', permission_mode: 'read_only', counts: NONE, dry_run_counts: NONE, lastAutoResolve: null },
+      });
+    });
+
+    it('PUT enabled in read-only mode answers 400, and saves nothing', async () => {
+      await save();
+      const res = await setMode('enabled');
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/Response mode/);
+      expect(storedMode()).toBeUndefined();
+    });
+
+    it('PUT sets the mode: dry_run in read-only mode, enabled in Response mode', async () => {
+      await save();
+      const res = await setMode('dry_run');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true, data: { mode: 'dry_run' } });
+      expect((await status()).data.mode).toBe('dry_run');
+      await save({ permission_mode: 'response' });
+      expect((await setMode('enabled')).status).toBe(200);
+      expect((await status()).data).toMatchObject({ mode: 'enabled', permission_mode: 'response' });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('PUT needs integrations:write and the deployment scope', async () => {
+      await save();
+      auth.permissions = new Set(['integrations:read']);
+      expect((await setMode('dry_run')).status).toBe(403);
+      auth.permissions.add('integrations:write');
+      vi.stubEnv('REQUIRE_ORG_ISOLATION', 'true');
+      expect((await setMode('dry_run')).status).toBe(403);
+      expect(storedMode()).toBeUndefined();
+    });
+
+    it('PUT refuses an unknown mode, and any mode while not configured', async () => {
+      expect((await setMode('dry_run')).status).toBe(400);
+      await save();
+      for (const mode of ['on', undefined]) expect((await setMode(mode)).status).toBe(400);
+      expect(storedMode()).toBeUndefined();
+    });
+
+    it('receipts list dry-run ones too', async () => {
+      const [resolved, planned] = [real('1', 2), dryRun('2', 1)];
+      alertDocs = [resolved, planned, alert('3', {})];
+      const res = await receipts();
+      expect(res.status).toBe(200);
+      const item = { severity: 'high', source_type: 'agent', auto_resolve_error: null };
+      expect(res.body).toEqual({
+        success: true,
+        data: {
+          items: [
+            { ...item, alert_id: '1', alert_title: 'Alert 1', achilles_test_uuid: 'uuid-1', auto_resolved_at: resolved.f0rtika.auto_resolved_at, auto_resolve_dry_run_at: null, auto_resolve_mode: 'enabled' },
+            { ...item, alert_id: '2', alert_title: 'Alert 2', achilles_test_uuid: 'uuid-2', auto_resolved_at: null, auto_resolve_dry_run_at: planned.f0rtika.auto_resolve_dry_run_at, auto_resolve_mode: 'dry_run' },
+          ],
+          total: 2, limit: 20, offset: 0,
+        },
+      });
+      const [req] = mockSearch.mock.calls[0];
+      expect(req.index).toBe('achilles-cortex');
+      expect(req.sort[0]._script.script.source).toContain('auto_resolve_dry_run_at');
+    });
+
+    it('receipts are paged, 100 at most', async () => {
+      alertDocs = [real('1', 1), real('2', 2), real('3', 3)];
+      const { data } = (await receipts('?limit=1&offset=1')).body;
+      expect(data).toMatchObject({ total: 3, limit: 1, offset: 1 });
+      expect(data.items.map((i: { alert_id: string }) => i.alert_id)).toEqual(['2']);
+      expect((await receipts('?limit=5000&offset=-1')).body.data).toMatchObject({ limit: 100, offset: 0 });
+    });
+
+    it('counts what was resolved apart from dry runs, and neither with an error', async () => {
+      alertDocs = [
+        real('1', 0.5), real('2', 3), real('3', 20), real('4', 0.5, { auto_resolve_error: 'not_applied' }),
+        dryRun('5', 0.5), real('6', 0.5, { auto_resolve_dry_run_at: daysAgo(0.6) }),
+      ];
+      expect((await status()).data).toMatchObject({
+        counts: { last24h: 2, last7d: 3, last30d: 4 }, dry_run_counts: { last24h: 1, last7d: 1, last30d: 1 },
+      });
+    });
+
+    it('a failed receipts query is an error, a missing index an empty list', async () => {
+      mockSearch.mockRejectedValueOnce(Object.assign(new Error('security_exception'), { statusCode: 403 }));
+      expect((await receipts()).status).toBe(502);
+      mockSearch.mockRejectedValueOnce(Object.assign(new Error('index_not_found_exception'), { statusCode: 404 }));
+      expect((await receipts()).body.data).toEqual({ items: [], total: 0, limit: 20, offset: 0 });
+    });
+
+    it('the status shows the result of the last pass', async () => {
+      const autoResolve = { mode: 'enabled' as const, candidates: 1, patched: 1, wouldPatch: 0, skipped: 0, errors: [], durationMs: 5 };
+      const current = cortexSyncService.getSyncStatus();
+      vi.spyOn(cortexSyncService, 'getSyncStatus').mockReturnValue({ ...current, lastSyncResult: { timestamp: 'now', autoResolve } });
+      expect((await status()).data.lastAutoResolve).toEqual(autoResolve);
     });
   });
 

@@ -299,13 +299,14 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
   });
 
-  it('going back to read-only switches enabled off with env credentials too', () => {
+  it('with env credentials, enabled reads as disabled while the integration is read-only; the stored mode stays', () => {
     setEnv();
     process.env.CORTEX_PERMISSION_MODE = 'response';
     const svc = new IntegrationsSettingsService();
     svc.setCortexAutoResolveMode('enabled');
     process.env.CORTEX_PERMISSION_MODE = 'read_only';
     expect(svc.getCortexAutoResolveMode()).toBe('disabled');
+    expect(svc.getCortexSyncState().auto_resolve_mode).toBe('enabled');
   });
 
   it('a checkpoint reset keeps the mode', () => {
@@ -376,7 +377,19 @@ describe('IntegrationsSettingsService — Cortex XDR', () => {
     expect(org.isCortexConfigured()).toBe(true);
     expect(() => org.saveCortexSettings({ label: 'mine' })).toThrow(/whole deployment/);
     expect(() => org.deleteCortexSettings()).toThrow(/whole deployment/);
+    expect(() => org.setCortexAutoResolveMode('dry_run')).toThrow(/whole deployment/);
     expect(readFile()).toBe(before);
+  });
+
+  it('an org sets the auto-resolve mode only in a section of its own', () => {
+    setEnv();
+    const org = new IntegrationsSettingsService('org_a');
+    expect(() => org.setCortexAutoResolveMode('dry_run')).toThrow(/not configured for this organization/);
+    expect(realFs.existsSync(FILE)).toBe(false);
+    org.saveCortexSettings(CREDS);
+    org.setCortexAutoResolveMode('dry_run');
+    expect(org.getCortexAutoResolveMode()).toBe('dry_run');
+    expect(new IntegrationsSettingsService().getCortexAutoResolveMode()).toBe('disabled');
   });
 
   it('decrypts a section saved under an org and lists it as dormant', () => {

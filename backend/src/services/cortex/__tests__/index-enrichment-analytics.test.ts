@@ -36,9 +36,13 @@ beforeEach(() => {
 });
 
 describe('Cortex index mapping', () => {
-  it('maps exactly the fields an alert document has, plus the correlation object', () => {
+  it('maps exactly the fields a stored alert document has, plus the correlation object', () => {
     const doc = transformCortexAlert({ alert_id: '1', host_name: 'WIN-HOST-01' });
-    expect(Object.keys(props).sort()).toEqual([...Object.keys(doc ?? {}), 'f0rtika'].sort());
+    expect(Object.keys(props).sort()).toEqual([...Object.keys(doc ?? {}), 'tenant', 'f0rtika'].sort());
+  });
+
+  it('maps the tenant as a keyword: auto-resolve selects by it', () => {
+    expect(props.tenant).toEqual({ type: 'keyword' });
   });
 
   it('maps dates as date, and every field it shares with SentinelOne the same way', () => {

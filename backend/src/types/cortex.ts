@@ -1,6 +1,6 @@
 // Palo Alto Cortex XDR public API. The integration reads, and in Response mode it can resolve test alerts.
 
-import type { AutoResolveMode, EnrichmentPassResult } from './edr.js';
+import type { AutoResolveMode, AutoResolvePassResult, EnrichmentPassResult } from './edr.js';
 import type { AgentKillPassResult } from './agent-kill.js';
 import type { LaunchBlockPassResult } from './launch-block.js';
 
@@ -96,6 +96,8 @@ export interface CortexSyncResult {
   alerts?: CortexAlertSyncResult;
   /** The passes after the alerts; absent until every stored alert has the current shape. */
   enrichment?: EnrichmentPassResult;
+  /** Also absent when the credentials changed during the run. */
+  autoResolve?: AutoResolvePassResult;
   agentKill?: AgentKillPassResult;
   launchBlock?: LaunchBlockPassResult;
   /** Present only when the posture pass was due. */

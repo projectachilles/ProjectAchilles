@@ -18,10 +18,11 @@ import type { Client } from '@elastic/elasticsearch';
 import { acceptedWindow, CortexClient } from './cortex-client.js';
 import type { CortexAlertReader, CortexWindow } from './cortex-client.js';
 import { CORTEX_DEFAULT_BACKFILL_DAYS, CORTEX_DEFAULT_POLL_INTERVAL_MINUTES, CORTEX_MAX_BACKFILL_DAYS } from './defaults.js';
+import { CortexAutoResolveService } from './auto-resolve.service.js';
 import { CortexEnrichmentService } from './enrichment.service.js';
 import { CORTEX_INDEX, ensureCortexIndex } from './index-management.js';
-import { cortexAlertId, cortexDocId, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
-import type { CortexAlertDoc } from './normalize.js';
+import { cortexAlertId, cortexDocId, cortexTenantKey, KNOWN_ACTIONS, transformCortexAlert } from './normalize.js';
+import type { CortexAlertDoc, StoredCortexAlertDoc } from './normalize.js';
 import { CORTEX_POSTURE_INTERVAL_MS, CortexPostureService } from './posture.service.js';
 import { IntegrationsSettingsService } from '../integrations/settings.js';
 import { SettingsService } from '../analytics/settings.js';
@@ -29,9 +30,10 @@ import { createEsClient } from '../analytics/client.js';
 import { runAgentKillReconciliation, failedAgentKillPass } from '../edr/agent-kill-reconcile.service.js';
 import { runLaunchBlockReconciliation, failedLaunchBlockPass } from '../edr/launch-block-reconcile.service.js';
 import { describeError } from '../shared/networkError.js';
-import type { EnrichmentPassResult } from '../../types/edr.js';
+import type { AutoResolveMode, AutoResolvePassResult, EnrichmentPassResult } from '../../types/edr.js';
 import type {
   CortexAlertSyncResult,
+  CortexCredentials,
   CortexPosturePassResult,
   CortexRawAlert,
   CortexSyncResult,
@@ -43,7 +45,8 @@ import type {
  * Raise when the alert document changes: every stored alert is then read again.
  * A new CORTEX_RULE_REVISION (defaults.ts) always needs a new version here too.
  */
-export const CORTEX_SYNC_VERSION = 1;
+// 2: alerts carry `tenant`.
+export const CORTEX_SYNC_VERSION = 2;
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -173,6 +176,17 @@ export class CortexSyncService {
     return this.tenantState().sync_version === CORTEX_SYNC_VERSION;
   }
 
+  /** Whether the configured credentials, permission mode included, are still these. */
+  private credentialsAre(creds: CortexCredentials): boolean {
+    const now = this.settingsService().getCortexCredentials();
+    return now !== null
+      && now.api_url === creds.api_url
+      && now.api_key_id === creds.api_key_id
+      && now.api_key === creds.api_key
+      && now.key_type === creds.key_type
+      && now.permission_mode === creds.permission_mode;
+  }
+
   /** Store what a run learned about a tenant. */
   private saveState(apiUrl: string, learned: CortexSyncState): void {
     const svc = this.settingsService();
@@ -240,6 +254,10 @@ export class CortexSyncService {
       // alerts while its evidence flags are off (edr/vendor-settings.ts).
       if (this.alertsAreCurrent()) {
         result.enrichment = await this.runEnrichmentPass(es);
+        // Asked again: a reset, another tenant or another key may have come since.
+        if (this.alertsAreCurrent() && this.credentialsAre(creds)) {
+          result.autoResolve = await this.runAutoResolvePass(client, es, creds.api_url);
+        }
         result.agentKill = await runAgentKillReconciliation().catch(failedAgentKillPass);
         result.launchBlock = await runLaunchBlockReconciliation().catch(failedLaunchBlockPass);
       } else {
@@ -260,7 +278,8 @@ export class CortexSyncService {
         const at = new Date().toISOString();
         if (sameTenant()) {
           this.failedPosture = result.posture.parts && !worked ? { apiUrl: creds.api_url, at } : null;
-          // A pass that could not start, or store its status, is tried again by the next run.
+          // Tried again by the next run: a pass that could not start, and one that read something
+          // but could not store its status. One in which every part failed waits the hour, stored or not.
           if (worked && !result.posture.error) this.saveState(creds.api_url, { last_posture_sync: at });
         }
       }
@@ -385,10 +404,14 @@ export class CortexSyncService {
   private async storeAlerts(es: Client, apiUrl: string, docs: CortexAlertDoc[], out: CortexAlertSyncResult): Promise<boolean> {
     for (const doc of docs) warnUnknownAction(doc.action_raw);
     // update + doc_as_upsert keeps the f0rtika.* fields other passes wrote.
-    const operations = docs.flatMap((doc) => [
-      { update: { _index: CORTEX_INDEX, _id: cortexDocId(apiUrl, doc.alert_id), retry_on_conflict: 3 } },
-      { doc, doc_as_upsert: true },
-    ]);
+    const tenant = cortexTenantKey(apiUrl);
+    const operations = docs.flatMap((alert) => {
+      const doc: StoredCortexAlertDoc = { ...alert, tenant };
+      return [
+        { update: { _index: CORTEX_INDEX, _id: cortexDocId(apiUrl, alert.alert_id), retry_on_conflict: 3 } },
+        { doc, doc_as_upsert: true },
+      ];
+    });
     const res = await es.bulk({ operations, refresh: 'wait_for' });
     const failed = res.errors ? res.items.map((item) => item.update).filter((op) => op?.error) : [];
     out.synced += docs.length - failed.length;
@@ -428,6 +451,28 @@ export class CortexSyncService {
       const message = describeError(err);
       console.error(`[Cortex-Enrichment] pass threw: ${message}`);
       return empty([message]);
+    }
+  }
+
+  /** Resolve the alerts of tests in Cortex (off by default). Never throws. */
+  private async runAutoResolvePass(client: CortexClient, es: Client, apiUrl: string): Promise<AutoResolvePassResult> {
+    let mode: AutoResolveMode = 'disabled';
+    try {
+      mode = this.settingsService().getCortexAutoResolveMode();
+      const alertsApi = this.tenantState().alerts_api ?? 'v2';
+      const result = await new CortexAutoResolveService(es, client, mode, apiUrl, alertsApi).runAutoResolvePass();
+      if (mode !== 'disabled') {
+        console.log(
+          `[Cortex-AutoResolve] mode=${mode} candidates=${result.candidates} resolved=${result.patched} ` +
+          `wouldResolve=${result.wouldPatch} skipped=${result.skipped} errors=${result.errors.length}`,
+        );
+        for (const e of result.errors.slice(0, 5)) console.warn(`[Cortex-AutoResolve-ERROR] ${e}`);
+      }
+      return result;
+    } catch (err) {
+      const message = describeError(err);
+      console.error(`[Cortex-AutoResolve] pass threw: ${message}`);
+      return { mode, candidates: 0, patched: 0, wouldPatch: 0, skipped: 0, errors: [message], durationMs: 0 };
     }
   }
 

@@ -41,6 +41,12 @@ export interface CortexAlertDoc extends SharedAlertFields {
   prevention_action: 'blocked' | null;
 }
 
+/** An alert document as stored: the sync adds the tenant it was read from. */
+export interface StoredCortexAlertDoc extends CortexAlertDoc {
+  /** cortexTenantKey(). */
+  tenant: string;
+}
+
 const BLOCKING_ACTIONS: ReadonlySet<string> = new Set(['BLOCKED', 'PROMPT_BLOCK']);
 
 /** Actions with a known meaning; any other value is worth logging once. */
