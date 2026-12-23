@@ -17,6 +17,9 @@ const BASE = 'https://api-example.xdr.eu.paloaltonetworks.com';
 const V2 = '/public_api/v2/alerts/get_alerts_multi_events';
 const V1 = '/public_api/v1/alerts/get_alerts_multi_events';
 const ENDPOINTS = '/public_api/v1/endpoints/get_endpoint';
+const PROFILES = '/public_api/v1/endpoints/get_profiles';
+const DISABLED_RULES = '/public_api/v1/disable_prevention/fetch';
+const EXCEPTIONS = '/public_api/v1/legacy_exceptions/fetch';
 const WINDOW = { from: 1_000, to: 2_000, field: 'server_creation_time', offset: 0 } as const;
 
 function creds(overrides: Partial<CortexCredentials> = {}): CortexCredentials {
@@ -146,8 +149,12 @@ describe('CortexClient', () => {
   });
 
   describe('read paths', () => {
-    it('reaches only the three read paths, each with POST', async () => {
-      mockFetch.mockImplementation(async (url: string) => (url.endsWith(ENDPOINTS) ? endpointsReply() : alertsReply()));
+    it('reaches only the six read paths, each with POST', async () => {
+      mockFetch.mockImplementation(async (url: string) => {
+        if (url.endsWith(PROFILES)) return jsonResponse({ reply: [] });
+        if (url.endsWith(DISABLED_RULES) || url.endsWith(EXCEPTIONS)) return jsonResponse({ reply: { total_count: 0, data: [] } });
+        return url.endsWith(ENDPOINTS) ? endpointsReply() : alertsReply();
+      });
       const client = new CortexClient(creds());
       await settle((async () => {
         await client.searchAlerts(WINDOW);
@@ -155,10 +162,13 @@ describe('CortexClient', () => {
         await client.getAlertsByIds(['1']);
         await client.getAlertsByIds(['1'], 'v1');
         await client.listEndpoints(0);
+        await client.listPreventionProfiles();
+        await client.listDisabledPreventionRules(0);
+        await client.listLegacyExceptions(0);
         await client.testConnection();
       })());
 
-      expect(new Set(mockFetch.mock.calls.map((_c, i) => sentPath(i)))).toEqual(new Set([V2, V1, ENDPOINTS]));
+      expect(new Set(mockFetch.mock.calls.map((_c, i) => sentPath(i)))).toEqual(new Set([V2, V1, ENDPOINTS, PROFILES, DISABLED_RULES, EXCEPTIONS]));
       for (const [url, init] of mockFetch.mock.calls) {
         expect(url.startsWith(`${BASE}/public_api/`)).toBe(true);
         expect(init.method).toBe('POST');
@@ -212,12 +222,69 @@ describe('CortexClient', () => {
       expect(mockFetch).not.toHaveBeenCalled();
     });
 
-    it('asks for a page of endpoints', async () => {
+    it('endpoints are sorted by endpoint_id', async () => {
       mockFetch.mockResolvedValueOnce(endpointsReply([{ endpoint_name: 'WIN-HOST-01' }], 101));
       const res = await settle(new CortexClient(creds()).listEndpoints(100));
 
       expect(res).toEqual({ endpoints: [{ endpoint_name: 'WIN-HOST-01' }], total: 101 });
+      expect(sentPath(0)).toBe(ENDPOINTS);
+      expect(sentBody(0)).toEqual({
+        request_data: { search_from: 100, search_to: 200, sort: { field: 'endpoint_id', keyword: 'ASC' } },
+      });
+    });
+
+    it('profiles: returns the array in reply', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: [{ name: 'example' }] }));
+      const res = await settle(new CortexClient(creds()).listPreventionProfiles());
+
+      expect(res).toEqual([{ name: 'example' }]);
+      expect(sentPath(0)).toBe(PROFILES);
+      expect(sentBody(0)).toEqual({ request_data: { type: 'prevention' } });
+    });
+
+    it.each([
+      ['an object', { reply: { total_count: 0, profiles: [] } }],
+      ['nothing', {}],
+    ])('profiles: %s in reply is an error, not an empty list', async (_name, body) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+      const err = await failure(new CortexClient(creds()).listPreventionProfiles());
+
+      expect(err).toBeInstanceOf(CortexApiError);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toMatch(/unexpected reply/);
+    });
+
+    it('disabled prevention rules: pages with search_from and search_to', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { total_count: 101, data: [{ rule_id: 'example' }] } }));
+      const res = await settle(new CortexClient(creds()).listDisabledPreventionRules(100));
+
+      expect(res).toEqual({ rules: [{ rule_id: 'example' }], total: 101 });
+      expect(sentPath(0)).toBe(DISABLED_RULES);
       expect(sentBody(0)).toEqual({ request_data: { search_from: 100, search_to: 200 } });
+    });
+
+    it.each([
+      ['DATA and TOTAL_COUNT', { TOTAL_COUNT: 101, DATA: [{ name: 'example' }] }],
+      ['data and total_count', { total_count: 101, data: [{ name: 'example' }] }],
+    ])('legacy exceptions: reads %s', async (_name, reply) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply }));
+      const res = await settle(new CortexClient(creds()).listLegacyExceptions(100));
+
+      expect(res).toEqual({ exceptions: [{ name: 'example' }], total: 101 });
+      expect(sentPath(0)).toBe(EXCEPTIONS);
+      expect(sentBody(0)).toEqual({ request_data: { search_from: 100, search_to: 200 } });
+    });
+
+    it.each([
+      ['disabled prevention rules', (c: CortexClient) => c.listDisabledPreventionRules(0)],
+      ['legacy exceptions', (c: CortexClient) => c.listLegacyExceptions(0)],
+    ])('%s: a reply without a list is an error', async (_name, call) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ reply: { total_count: 0 } }));
+      const err = await failure(call(new CortexClient(creds())));
+
+      expect(err).toBeInstanceOf(CortexApiError);
+      expect(err.statusCode).toBe(502);
+      expect(err.message).toMatch(/unexpected reply/);
     });
 
     it('does not fall back to v1 by itself', async () => {

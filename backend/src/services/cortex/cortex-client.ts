@@ -22,9 +22,18 @@ const ALERT_PATHS: Readonly<Record<CortexAlertsApi, string>> = {
   v1: '/public_api/v1/alerts/get_alerts_multi_events',
 };
 const ENDPOINTS_PATH = '/public_api/v1/endpoints/get_endpoint';
+const PROFILES_PATH = '/public_api/v1/endpoints/get_profiles';
+const DISABLED_RULES_PATH = '/public_api/v1/disable_prevention/fetch';
+const EXCEPTIONS_PATH = '/public_api/v1/legacy_exceptions/fetch';
 
 /** Every path the client may call. There is no write path. */
-const READ_PATHS: ReadonlySet<string> = new Set([...Object.values(ALERT_PATHS), ENDPOINTS_PATH]);
+const READ_PATHS: ReadonlySet<string> = new Set([
+  ...Object.values(ALERT_PATHS),
+  ENDPOINTS_PATH,
+  PROFILES_PATH,
+  DISABLED_RULES_PATH,
+  EXCEPTIONS_PATH,
+]);
 
 const PAGE_SIZE = 100;
 const MAX_RETRIES = 3;
@@ -229,8 +238,8 @@ export class CortexClient {
     return out;
   }
 
-  /** POST `{ request_data }` to a read path and return the `reply` object. */
-  private async request(path: string, requestData: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /** POST `{ request_data }` to a read path and return `reply` (an object or an array), `{}` without one. */
+  private async request(path: string, requestData: Record<string, unknown>): Promise<unknown> {
     if (!READ_PATHS.has(path)) {
       throw new Error(`Refusing Cortex XDR request to a path that is not a read path: ${path}`);
     }
@@ -294,9 +303,9 @@ export class CortexClient {
         );
       }
 
-      let json: { reply?: Record<string, unknown> } | null;
+      let json: { reply?: unknown } | null;
       try {
-        json = JSON.parse(text) as { reply?: Record<string, unknown> } | null;
+        json = JSON.parse(text) as { reply?: unknown } | null;
       } catch {
         // The parser's message quotes the body, so it is not passed on.
         throw new CortexApiError(`Cortex XDR POST ${path} answered with a body that is not JSON`, 502, '');
@@ -305,22 +314,35 @@ export class CortexClient {
     }
   }
 
+  private unexpectedReply(path: string, missing: string): CortexApiError {
+    return new CortexApiError(`Cortex XDR POST ${path} gave an unexpected reply (${missing})`, 502, '');
+  }
+
   /**
-   * One page of a list reply. A reply of another shape is an error: read as
-   * empty, it would let a sync move past alerts it never saw.
+   * The list and its count out of one page's reply. A reply of another shape is
+   * an error: read as empty, it would let a sync move past alerts it never saw.
    */
-  private async requestList(
+  private listIn(
     path: string,
-    key: 'alerts' | 'endpoints',
-    requestData: Record<string, unknown>,
-  ): Promise<{ items: Record<string, unknown>[]; total: number }> {
-    const reply = await this.request(path, requestData);
-    const items = reply[key];
-    const total = reply.total_count;
+    reply: unknown,
+    key: string,
+    totalKey = 'total_count',
+  ): { items: Record<string, unknown>[]; total: number } {
+    const fields = (reply ?? {}) as Record<string, unknown>;
+    const items = fields[key];
+    const total = fields[totalKey];
     if (!Array.isArray(items) || typeof total !== 'number') {
-      throw new CortexApiError(`Cortex XDR POST ${path} gave an unexpected reply (no ${key} list or total_count)`, 502, '');
+      throw this.unexpectedReply(path, `no ${key} list or ${totalKey}`);
     }
     return { items: items as Record<string, unknown>[], total };
+  }
+
+  private async requestList(
+    path: string,
+    key: 'alerts' | 'endpoints' | 'data',
+    requestData: Record<string, unknown>,
+  ): Promise<{ items: Record<string, unknown>[]; total: number }> {
+    return this.listIn(path, await this.request(path, requestData), key);
   }
 
   // ---------------------------------------------------------------------------
@@ -363,13 +385,41 @@ export class CortexClient {
     return res.alerts;
   }
 
-  /** One page of the endpoint inventory. */
+  /** One page of the endpoint inventory, in a fixed order so that pages don't shift. */
   async listEndpoints(offset: number): Promise<{ endpoints: Record<string, unknown>[]; total: number }> {
     const { items, total } = await this.requestList(ENDPOINTS_PATH, 'endpoints', {
       search_from: offset,
       search_to: offset + PAGE_SIZE,
+      sort: { field: 'endpoint_id', keyword: 'ASC' },
     });
     return { endpoints: items, total };
+  }
+
+  // The three reads below follow the public documentation; not validated live.
+
+  /** Every prevention profile: this reply is the list itself, without pages. */
+  async listPreventionProfiles(): Promise<Record<string, unknown>[]> {
+    const reply = await this.request(PROFILES_PATH, { type: 'prevention' });
+    if (!Array.isArray(reply)) throw this.unexpectedReply(PROFILES_PATH, 'reply is not a list');
+    return reply as Record<string, unknown>[];
+  }
+
+  /** One page of the disabled prevention rules. */
+  async listDisabledPreventionRules(offset: number): Promise<{ rules: Record<string, unknown>[]; total: number }> {
+    const { items, total } = await this.requestList(DISABLED_RULES_PATH, 'data', {
+      search_from: offset,
+      search_to: offset + PAGE_SIZE,
+    });
+    return { rules: items, total };
+  }
+
+  /** One page of the legacy exceptions. */
+  async listLegacyExceptions(offset: number): Promise<{ exceptions: Record<string, unknown>[]; total: number }> {
+    const reply = await this.request(EXCEPTIONS_PATH, { search_from: offset, search_to: offset + PAGE_SIZE });
+    // Documented as DATA and TOTAL_COUNT; the lower-case spelling is read too.
+    const upper = Array.isArray((reply as { DATA?: unknown } | null)?.DATA);
+    const { items, total } = this.listIn(EXCEPTIONS_PATH, reply, upper ? 'DATA' : 'data', upper ? 'TOTAL_COUNT' : 'total_count');
+    return { exceptions: items, total };
   }
 
   // ---------------------------------------------------------------------------
