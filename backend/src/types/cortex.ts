@@ -112,6 +112,7 @@ export interface CortexPosturePartStatus {
   state: 'ok' | 'not_available' | 'refused' | 'error';
   /** Documents stored; null unless `ok`. */
   count: number | null;
+  /** Without the reply body, which the log has. */
   error?: string;
   at: string;
 }
@@ -179,12 +180,18 @@ export interface CortexPreventionRuleDoc {
   platform: string | null;
   status: string | null;
   scope: string | null;
-  path: string | null;
-  hash: string | null;
-  signer: string | null;
-  thumbprint: string | null;
+  /** Every value of the condition; null when absent or empty. */
+  path: string[] | null;
+  hash: string[] | null;
+  signer: string[] | null;
+  thumbprint: string[] | null;
   /** Whether the rule has a command condition; the command itself is never stored. */
   has_command: boolean;
+  /**
+   * The fields above that hold a value this version can't read, or `conditions`
+   * when none of them could be: the rule covers less than the rest says.
+   */
+  unreadable_conditions: string[];
 }
 
 export type CortexExceptionMention = 'agent' | 'folder' | 'certificate';

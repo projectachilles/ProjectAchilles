@@ -147,6 +147,7 @@ let log: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   vi.clearAllMocks();
+  mockPosture.mockImplementation(async () => { order.push('posture'); return posturePass('ok'); });
   tenant = [];
   calls = [];
   usedCreds = [];
@@ -879,6 +880,43 @@ describe('CortexSyncService: posture', () => {
     mockPosture.mockResolvedValueOnce(result);
     await new CortexSyncService().syncAll();
     expect(state.last_posture_sync).toBe(saved ? iso(NOW) : undefined);
+  });
+
+  it('after an all-failed pass, posture waits an hour', async () => {
+    mockPosture.mockResolvedValue(posturePass('error'));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    vi.setSystemTime(NOW + HOUR - MIN);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(NOW + HOUR);
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+  });
+
+  it('a reset, another tenant or a restart ends that wait', async () => {
+    mockPosture.mockResolvedValue(posturePass('error'));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    svc.resetCheckpoints();
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
+    settings = { ...settings, api_url: URL_B };
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(3);
+    settings = { ...settings, api_url: URL_A };
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(4);
+    await new CortexSyncService().syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(5);
+  });
+
+  it('a pass that could not start is tried again at the next poll', async () => {
+    mockPosture.mockResolvedValue(posturePass('ok', { parts: null, error: 'es unreachable' }));
+    const svc = new CortexSyncService();
+    await svc.syncAll();
+    await svc.syncAll();
+    expect(mockPosture).toHaveBeenCalledTimes(2);
   });
 
   it('one part that worked is enough to save the time', async () => {

@@ -86,19 +86,47 @@ async function readAll(fetchPage: (offset: number) => Promise<{ items: Raw[]; to
 }
 
 /**
- * The items by id. One without an id is skipped, and one sent twice counts once.
- * A list where none has an id is of a shape we don't know.
+ * The items by id, and whether an id came twice. An item without one is
+ * skipped; a list where none has one is of a shape we don't know.
  */
-function byId(items: unknown[], idField: string): Map<string, Raw> {
+function byId(items: unknown[], idField: string): { items: Map<string, Raw>; repeated: boolean } {
   const out = new Map<string, Raw>();
+  let withId = 0;
   for (const item of items) {
     const id = isObject(item) ? str(item[idField]) : null;
-    if (id !== null) out.set(id, item as Raw);
+    if (id === null) continue;
+    withId++;
+    out.set(id, item as Raw);
   }
-  if (items.length > 0 && out.size === 0) {
+  if (items.length > 0 && withId === 0) {
     throw new Error(`None of the ${items.length} items read from Cortex XDR has a ${idField}: the reply has a shape this version does not know`);
   }
-  return out;
+  if (withId < items.length) {
+    console.warn(`[Cortex-Posture] ${items.length - withId} of ${items.length} items have no ${idField}: skipped`);
+  }
+  return { items: out, repeated: withId > out.size };
+}
+
+/**
+ * A paged list by id. An id that comes twice means that the list shifted
+ * between two pages, so others may be missing: it is read once more from the
+ * start, and a second repeat is an error.
+ */
+async function readById(idField: string, fetchPage: (offset: number) => Promise<{ items: Raw[]; total: number }>): Promise<Map<string, Raw>> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { items, repeated } = byId(await readAll(fetchPage), idField);
+    if (!repeated) return items;
+  }
+  throw new Error('Cortex XDR sent some items twice, in two reads: the list shifted while it was read, and others may be missing');
+}
+
+/** The error text to store: a Cortex error without the part of the reply body it quotes. */
+function storableError(err: unknown): string {
+  const message = describeError(err);
+  if (!(err instanceof CortexApiError)) return message;
+  const body = err.bodySnippet.trimEnd();
+  const text = body && message.endsWith(body) ? message.slice(0, -body.length).trimEnd() : message;
+  return err.statusCode === 403 ? `${text} The tenant may also have this feature switched off.` : text;
 }
 
 // ---------------------------------------------------------------------------
@@ -137,8 +165,18 @@ function toProfileDoc(id: string, p: Raw): CortexProfileDoc {
 }
 
 function toPreventionRuleDoc(id: string, r: Raw): CortexPreventionRuleDoc {
+  const unreadable: string[] = [];
+  const isEmpty = (v: unknown) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
+  if (!isObject(r.conditions) && !isEmpty(r.conditions)) unreadable.push('conditions');
   const conditions = isObject(r.conditions) ? r.conditions : {};
   const { command } = conditions;
+  /** Every value of a condition; one we can't read is named, or the rule would look broader than it is. */
+  const values = (field: string, raw: unknown): string[] | null => {
+    const present = (Array.isArray(raw) ? raw : [raw]).filter((v) => !isEmpty(v));
+    const texts = present.map(str).filter((v): v is string => v !== null);
+    if (texts.length < present.length) unreadable.push(field);
+    return texts.length > 0 ? texts : null;
+  };
   return {
     doc_type: 'prevention_rule',
     rule_id: id,
@@ -146,11 +184,12 @@ function toPreventionRuleDoc(id: string, r: Raw): CortexPreventionRuleDoc {
     platform: platform(r.platform),
     status: cortexValue(r.status),
     scope: cortexValue(r.scope),
-    path: str(conditions.path),
-    hash: str(conditions.hash),
-    signer: str(conditions.signer),
-    thumbprint: str(conditions.sign_thumbprint),
+    path: values('path', conditions.path),
+    hash: values('hash', conditions.hash),
+    signer: values('signer', conditions.signer),
+    thumbprint: values('thumbprint', conditions.sign_thumbprint),
     has_command: Array.isArray(command) ? command.length > 0 : Boolean(command),
+    unreadable_conditions: unreadable,
   };
 }
 
@@ -231,21 +270,21 @@ export class CortexPostureService {
           return stored.count;
         }),
         profiles: await this.runPart('profiles', async () => {
-          const items = byId(await client.listPreventionProfiles(), 'id');
+          const { items } = byId(await client.listPreventionProfiles(), 'id');
           return this.replaceSnapshot('profiles', meta, Array.from(items, ([id, p]) => ({ id, doc: toProfileDoc(id, p) })));
         }),
         prevention_rules: await this.runPart('prevention_rules', async () => {
-          const items = byId(await readAll(async (offset) => {
+          const items = await readById('rule_id', async (offset) => {
             const { rules, total } = await client.listDisabledPreventionRules(offset);
             return { items: rules, total };
-          }), 'rule_id');
+          });
           return this.replaceSnapshot('prevention_rules', meta, Array.from(items, ([id, r]) => ({ id, doc: toPreventionRuleDoc(id, r) })));
         }),
         legacy_exceptions: await this.runPart('legacy_exceptions', async () => {
-          const items = byId(await readAll(async (offset) => {
+          const items = await readById('id', async (offset) => {
             const { exceptions, total } = await client.listLegacyExceptions(offset);
             return { items: exceptions, total };
-          }), 'id');
+          });
           const certName = resolveActiveAchillesCert()?.subjectCn ?? null;
           return this.replaceSnapshot('legacy_exceptions', meta, Array.from(items, ([id, x]) => ({ id, doc: toLegacyExceptionDoc(id, x, certName) })));
         }),
@@ -265,22 +304,27 @@ export class CortexPostureService {
       return { state: 'ok', count: await work(), at };
     } catch (err) {
       const status = err instanceof CortexApiError ? err.statusCode : undefined;
-      if (status !== 404) return { state: status === 403 ? 'refused' : 'error', count: null, error: describeError(err), at };
+      if (status !== 404) {
+        // The log may quote Cortex's reply; the stored text does not.
+        console.warn(`[Cortex-Posture-ERROR] ${part}: ${describeError(err)}`);
+        return { state: status === 403 ? 'refused' : 'error', count: null, error: storableError(err), at };
+      }
     }
     try {
       await this.deleteDocs(part);
       return { state: 'not_available', count: null, at };
     } catch (err) {
+      console.warn(`[Cortex-Posture-ERROR] ${part}: ${describeError(err)}`);
       return { state: 'error', count: null, error: describeError(err), at };
     }
   }
 
   private async storeEndpoints(client: PostureClient, meta: CortexPostureDocMeta): Promise<{ count: number; score: number | null }> {
-    const items = await readAll(async (offset) => {
+    const items = await readById('endpoint_id', async (offset) => {
       const { endpoints, total } = await client.listEndpoints(offset);
       return { items: endpoints, total };
     });
-    const installed = [...byId(items, 'endpoint_id')].filter(([, e]) => !isUninstalled(e));
+    const installed = [...items].filter(([, e]) => !isUninstalled(e));
     const docs = installed.map(([id, e]) => ({ id, doc: toEndpointDoc(id, e) }));
     const count = await this.replaceSnapshot('endpoints', meta, docs);
     await this.store({ doc_type: 'endpoint_health', counts: healthCounts(docs.map((d) => d.doc)) }, meta);

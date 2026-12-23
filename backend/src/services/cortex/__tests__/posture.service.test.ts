@@ -94,9 +94,11 @@ const client = {
   listLegacyExceptions: async (o: number) => { const p = page('legacy_exceptions', o); return { exceptions: p.items, total: p.total }; },
 };
 const pass = (url = URL_A) => new CortexPostureService(es as never, client, url).runPosturePass();
-const http = (status: number) => new CortexApiError(`Cortex XDR failed: HTTP ${status}.`, status, '');
+const http = (status: number, body = '') => new CortexApiError(`Cortex XDR failed: HTTP ${status}. ${body}`.trim(), status, body);
 
+let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.useFakeTimers({ toFake: ['Date'], now: NOW });
   mockEnsure.mockReset().mockResolvedValue(undefined);
   store = new Map();
@@ -107,7 +109,7 @@ beforeEach(() => {
   fail = {};
   onPage = () => {};
 });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); warn.mockRestore(); });
 
 describe('CortexPostureService.runPosturePass: what is stored', () => {
   it('stores every part, the counts and the score, each document with tenant and snapshot', async () => {
@@ -130,7 +132,7 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
     }]);
     expect(stored('prevention_rule')).toEqual([{
       ...common, doc_type: 'prevention_rule', rule_id: '21', name: 'Example rule', platform: 'windows', status: 'enabled', scope: 'global',
-      path: 'C:\\F0\\*', hash: 'aa11', signer: 'Example Signer', thumbprint: 'bb22', has_command: true,
+      path: ['C:\\F0\\*'], hash: ['aa11'], signer: ['Example Signer'], thumbprint: ['bb22'], has_command: true, unreadable_conditions: [],
     }]);
     expect(stored('legacy_exception')).toEqual([{
       ...common, doc_type: 'legacy_exception', exception_id: '31', name: 'Example exception', platform: 'windows', status: 'enabled',
@@ -166,6 +168,28 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
     expect(stored('prevention_rule').map((d) => d.has_command)).toEqual([false, false]);
   });
 
+  it('a condition sent as a list keeps every value; only an absent or empty one is null', async () => {
+    lists.prevention_rules = [{ ...RULE, conditions: { path: ['C:\\F0\\*', '', '/opt/f0'], hash: [], signer: null, sign_thumbprint: ' ' } }];
+    await pass();
+    expect(stored('prevention_rule')).toMatchObject([{
+      path: ['C:\\F0\\*', '/opt/f0'], hash: null, signer: null, thumbprint: null, unreadable_conditions: [],
+    }]);
+  });
+
+  it('a condition of an unexpected type is named, not taken for absent', async () => {
+    lists.prevention_rules = [
+      { ...RULE, conditions: { path: ['/opt/f0', { value: 'x' }], hash: { sha256: 'aa11' }, signer: 'Example Signer', sign_thumbprint: true } },
+      { ...RULE, rule_id: 22, conditions: 'path = /opt/f0' },
+      { ...RULE, rule_id: 23, conditions: null },
+    ];
+    await pass();
+    expect(stored('prevention_rule')).toMatchObject([
+      { path: ['/opt/f0'], hash: null, signer: ['Example Signer'], thumbprint: null, unreadable_conditions: ['path', 'hash', 'thumbprint'] },
+      { path: null, unreadable_conditions: ['conditions'] },
+      { path: null, unreadable_conditions: [] },
+    ]);
+  });
+
   it('an exception limited to profiles is not global', async () => {
     lists.legacy_exceptions = [{ ...EXCEPTION, profile_ids: [11] }, { ...EXCEPTION, id: 32, profile_ids: undefined }];
     await pass();
@@ -189,11 +213,6 @@ describe('CortexPostureService.runPosturePass: what is stored', () => {
     expect(stored('protection_score')[0].protection).toMatchObject({ total: 1 });
   });
 
-  it('an endpoint sent twice counts once', async () => {
-    lists.endpoints = [ENDPOINT, ENDPOINT];
-    expect((await pass()).parts?.endpoints.count).toBe(1);
-    expect(stored('protection_score')[0].protection).toMatchObject({ total: 1 });
-  });
 });
 
 describe('CortexPostureService.runPosturePass: parts that fail', () => {
@@ -215,10 +234,20 @@ describe('CortexPostureService.runPosturePass: parts that fail', () => {
     fail.prevention_rules = http(403);
     const result = await pass();
     expect(result.parts?.prevention_rules).toEqual({
-      state: 'refused', count: null, error: 'Cortex XDR failed: HTTP 403.', at: iso(NOW + 6 * HOUR),
+      state: 'refused', count: null, at: iso(NOW + 6 * HOUR),
+      error: 'Cortex XDR failed: HTTP 403. The tenant may also have this feature switched off.',
     });
     expect(stored('prevention_rule')).toMatchObject([{ snapshot_id: iso(NOW) }]);
     expect(stored('posture_status')).toMatchObject([{ parts: { prevention_rules: { state: 'refused' } } }]);
+  });
+
+  it('Cortex\'s reply body is logged, but not stored', async () => {
+    fail.profiles = http(500, '{"err":"someone@example.com"} ');
+    fail.prevention_rules = http(403, 'body text');
+    const result = await pass();
+    expect(result.parts?.profiles.error).toBe('Cortex XDR failed: HTTP 500.');
+    expect(JSON.stringify([result, ...store.values()])).not.toMatch(/someone@example|body text/);
+    expect(JSON.stringify(warn.mock.calls)).toMatch(/someone@example.*body text/);
   });
 
   it('one failing part leaves the others stored', async () => {
@@ -252,6 +281,41 @@ describe('CortexPostureService.runPosturePass: parts that fail', () => {
     expect(stored('protection_score')).toHaveLength(1);
   });
 
+  // The first item of the second page is the last of the first one: the list shifted, and e149 is not seen.
+  const shifted = () => [...many(100), ...many(149).slice(99)];
+  const PAGED = [
+    ['endpoints', 'endpoint', 'endpoint_id'], ['prevention_rules', 'prevention_rule', 'rule_id'], ['legacy_exceptions', 'legacy_exception', 'id'],
+  ] as const;
+  /** The same items under each list's id field. */
+  const as = (field: string, items: Raw[]) => items.map((e) => ({ ...e, [field]: e.endpoint_id }));
+
+  it.each(PAGED)('%s: a repeat followed by a clean second read is ok', async (part, docType, field) => {
+    lists[part] = as(field, shifted());
+    let reads = 0;
+    onPage = (p, offset) => { if (p === part && offset === 0 && ++reads === 2) lists[part] = as(field, many(150)); };
+    expect((await pass()).parts?.[part]).toMatchObject({ state: 'ok', count: 150 });
+    expect(reads).toBe(2);
+    expect(stored(docType)).toHaveLength(150);
+  });
+
+  it.each(PAGED)('%s: two reads with repeats are an error and keep the documents', async (part, docType, field) => {
+    await pass();
+    const before = stored(docType);
+    later();
+    lists[part] = as(field, shifted());
+    let reads = 0;
+    onPage = (p, offset) => { if (p === part && offset === 0) reads++; };
+    const result = await pass();
+    expect(result.parts?.[part]).toMatchObject({ state: 'error', count: null, error: expect.stringContaining('shifted') });
+    expect(reads).toBe(2);
+    expect(stored(docType)).toEqual(before);
+    if (part === 'endpoints') {
+      expect(result.protectionScore).toBeNull();
+      expect(stored('endpoint_health')).toHaveLength(1);
+      expect(stored('protection_score')).toHaveLength(1);
+    }
+  });
+
   it('an empty page before the end, and more than 50,000 endpoints, are errors', async () => {
     const answering = (endpoints: Raw[], total: number) =>
       new CortexPostureService(es as never, { ...client, listEndpoints: async (o) => ({ endpoints: o === 0 ? endpoints : [], total }) }, URL_A).runPosturePass();
@@ -260,12 +324,14 @@ describe('CortexPostureService.runPosturePass: parts that fail', () => {
     expect(stored('endpoint')).toEqual([]);
   });
 
-  it('list items that are no object or have no id are skipped', async () => {
+  it('list items that are no object or have no id are skipped, and their number is logged', async () => {
     const junk = [null, 'text', 7, [], {}];
     lists = {
       endpoints: [...junk, ENDPOINT], profiles: [...junk, PROFILE], prevention_rules: [...junk, RULE], legacy_exceptions: [...junk, EXCEPTION],
     };
     expect(Object.values((await pass()).parts ?? {}).map((p) => [p.state, p.count])).toEqual(Array(4).fill(['ok', 1]));
+    expect(warn).toHaveBeenCalledTimes(4);
+    expect(warn.mock.calls[0][0]).toContain('5 of 6');
   });
 
   it('a list where no item has an id is an error, an empty list is not', async () => {

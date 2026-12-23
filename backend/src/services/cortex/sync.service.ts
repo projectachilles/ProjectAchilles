@@ -60,6 +60,9 @@ const LONG_REREAD_RANGE_MS = 14 * DAY_MS;
 const TOTAL_CAP = 9_900;
 const MIN_SPLIT_MS = MINUTE_MS;
 
+/** After a posture pass in which every part failed: a tenant that hangs would hold the sync for minutes at every poll. */
+const POSTURE_RETRY_MS = HOUR_MS;
+
 const MAX_LISTED_ERRORS = 20;
 
 /**
@@ -139,6 +142,9 @@ export class CortexSyncService {
 
   /** Counts resetCheckpoints() calls, so a run notices one made while it was reading. */
   private resets = 0;
+
+  /** The last posture pass, when every part of it failed. */
+  private failedPosture: { apiUrl: string; at: string } | null = null;
 
   private settingsService(): IntegrationsSettingsService {
     return new IntegrationsSettingsService();
@@ -243,12 +249,19 @@ export class CortexSyncService {
       // Posture needs no alerts, so it does not wait for a clean read of them.
       // The passes above take time: the tenant may have changed, or a reset come, since.
       const sameTenant = () => svc.getCortexCredentials()?.api_url === creds.api_url && this.resets === resetsBefore;
-      if (sameTenant() && due(this.tenantState().last_posture_sync, CORTEX_POSTURE_INTERVAL_MS, Date.now())) {
+      if (this.failedPosture?.apiUrl !== creds.api_url) this.failedPosture = null;
+      if (
+        sameTenant()
+        && due(this.tenantState().last_posture_sync, CORTEX_POSTURE_INTERVAL_MS, Date.now())
+        && due(this.failedPosture?.at, POSTURE_RETRY_MS, Date.now())
+      ) {
         result.posture = await this.runPosturePass(client, es, creds.api_url);
         const worked = Object.values(result.posture.parts ?? {}).some((p) => p.state === 'ok' || p.state === 'not_available');
-        // Otherwise the next run tries again.
-        if (worked && !result.posture.error && sameTenant()) {
-          this.saveState(creds.api_url, { last_posture_sync: new Date().toISOString() });
+        const at = new Date().toISOString();
+        if (sameTenant()) {
+          this.failedPosture = result.posture.parts && !worked ? { apiUrl: creds.api_url, at } : null;
+          // A pass that could not start, or store its status, is tried again by the next run.
+          if (worked && !result.posture.error) this.saveState(creds.api_url, { last_posture_sync: at });
         }
       }
       return result;
@@ -423,13 +436,13 @@ export class CortexSyncService {
     const parts = Object.entries(result.parts ?? {});
     console.log(`[Cortex-Posture] ${parts.map(([name, p]) => `${name}=${p.count ?? p.state}`).join(' ')} score=${result.protectionScore} durationMs=${result.durationMs}`);
     if (result.error) console.warn(`[Cortex-Posture-ERROR] ${result.error}`);
-    for (const [name, p] of parts) if (p.error) console.warn(`[Cortex-Posture-ERROR] ${name}: ${p.error}`);
     return result;
   }
 
   /** Make the next run a backfill. A run in progress saves nothing. */
   resetCheckpoints(): void {
     this.resets++;
+    this.failedPosture = null;
     this.settingsService().resetCortexSyncState();
   }
 

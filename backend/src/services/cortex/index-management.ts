@@ -156,6 +156,7 @@ export const CORTEX_POSTURE_MAPPING = {
       signer: kw,
       thumbprint: kw,
       has_command: bool,
+      unreadable_conditions: kw,
       // legacy_exception
       exception_id: kw,
       module_name: kw,
