@@ -493,6 +493,31 @@ describe('CortexAutoResolveService: never twice', () => {
     expect(writes).toEqual([]);
   });
 
+  it('an alert whose stored status changed since the search is not sent', async () => {
+    const docId = addAlert(1);
+    const stale = structuredClone(store.get(docId)!);
+    store.get(docId)!.status = 'in_progress';
+    es.search.mockResolvedValueOnce({ hits: { hits: [] } })
+      .mockResolvedValueOnce({ hits: { hits: [{ _id: docId, _index: 'achilles-cortex', _source: stale }] } });
+    expect(await pass('enabled')).toMatchObject({ candidates: 1, skipped: 1, patched: 0, errors: [] });
+    expect(writes).toEqual([]);
+    expect(store.get(docId)!.status).toBe('in_progress');
+    expectNoReceipt(docId);
+  });
+
+  it('a slow mark past the deadline sends nothing and clears the mark', async () => {
+    const docs = [addAlert(1), addAlert(2)];
+    es.get.mockImplementationOnce(async ({ id }) => {
+      vi.setSystemTime(Date.now() + 31_000);
+      return { _id: id, _source: store.get(id), _seq_no: 0, _primary_term: 1 };
+    });
+    expect(await pass('enabled')).toMatchObject({ patched: 0, leftForNextPass: 2, errors: [] });
+    expect(writes).toEqual([]);
+    expect(f0(docs[0]).auto_resolve_attempted_at).toBeNull();
+    expect(f0(docs[0])).not.toHaveProperty('auto_resolved');
+    expectNoReceipt(docs[1]);
+  });
+
   it('a document changed between the look and the mark is not sent', async () => {
     const docId = addAlert(1);
     es.get.mockImplementationOnce(async ({ id }) => {

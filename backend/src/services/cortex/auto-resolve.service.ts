@@ -57,6 +57,7 @@ interface AlertRef {
 
 interface AlertSource {
   alert_id?: unknown;
+  status?: unknown;
   f0rtika?: { achilles_test_uuid?: unknown; auto_resolved?: unknown; auto_resolve_attempted_at?: unknown };
 }
 
@@ -133,10 +134,10 @@ export class CortexAutoResolveService {
 
     for (const c of marked) await this.settle(c, live.get(c.alertId), result);
 
-    const maxDurationMs = opts.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
+    const deadline = startedAt + (opts.maxDurationMs ?? DEFAULT_MAX_DURATION_MS);
     for (const [i, c] of candidates.entries()) {
       const left = candidates.length - i;
-      if (Date.now() - startedAt > maxDurationMs || !this.allowed()) {
+      if (Date.now() > deadline || !this.allowed()) {
         result.leftForNextPass = left;
         return;
       }
@@ -150,7 +151,7 @@ export class CortexAutoResolveService {
         result.wouldPatch++;
         await this.writeReceipt(c, mode, result);
       } else {
-        const outcome = await this.resolve(c, result);
+        const outcome = await this.resolve(c, deadline, result);
         if (outcome === 'done') continue;
         // An alert that was surely not changed is tried again; one that may have been is not.
         const next = outcome === 'not_applied' ? left : left - 1;
@@ -161,7 +162,7 @@ export class CortexAutoResolveService {
   }
 
   /** Mark, write, receipt. Anything but `done` ends the pass. */
-  private async resolve(c: AlertRef, result: AutoResolvePassResult): Promise<'done' | 'not_applied' | 'unclear'> {
+  private async resolve(c: AlertRef, deadline: number, result: AutoResolvePassResult): Promise<'done' | 'not_applied' | 'unclear'> {
     if (!await this.mark(c, result)) {
       result.skipped++;
       return 'done';
@@ -169,10 +170,12 @@ export class CortexAutoResolveService {
     let updated: string[];
     try {
       updated = await this.client.resolveAlertsAsSecurityTesting(
-        [c.alertId], CortexAutoResolveService.commentFor(c.testUuid), () => this.allowed(),
+        [c.alertId], CortexAutoResolveService.commentFor(c.testUuid),
+        // The time again too: storing the mark can take minutes, and the live status ages meanwhile.
+        () => Date.now() <= deadline && this.allowed(),
       );
     } catch (err) {
-      // Withdrawn by us: no error.
+      // Withdrawn by us (time, or the opt-in ended): no error.
       if (!(err instanceof CortexWriteStoppedError)) result.errors.push(`${c.alertId}: ${describeError(err)}`);
       if (!notApplied(err)) return 'unclear';
       // If this fails the mark stays, and the alert is not sent again.
@@ -305,6 +308,7 @@ export class CortexAutoResolveService {
     try {
       const now = await this.es.get<AlertSource>({ index: CORTEX_INDEX, id: c.docId });
       const f0rtika = now._source?.f0rtika;
+      if (now._source?.status !== OPEN_STATUS) return false;
       if (f0rtika?.auto_resolved === true || f0rtika?.auto_resolve_attempted_at != null) return false;
       await this.es.update({
         index: CORTEX_INDEX,
