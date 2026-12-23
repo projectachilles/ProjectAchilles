@@ -83,7 +83,7 @@ function isolated(v: unknown): boolean | null {
 }
 
 /** Every item of a paged list, or an error: a list read in part must not replace a complete one. */
-async function readAll(fetchPage: (offset: number) => Promise<{ items: Raw[]; total: number }>): Promise<Raw[]> {
+export async function readAll(fetchPage: (offset: number) => Promise<{ items: Raw[]; total: number }>): Promise<Raw[]> {
   const all: Raw[] = [];
   while (true) {
     const { items, total } = await fetchPage(all.length);

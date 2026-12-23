@@ -67,6 +67,13 @@ const PRODUCT_WORDS: ReadonlySet<string> = new Set((
   + 'windows linux macos'
 ).split(' '));
 
+/** Words of the statuses, scopes and platforms of the posture reads: a list of its own, so that alert labels stay as strict as they are. */
+const POSTURE_WORDS: ReadonlySet<string> = new Set((
+  'agent os windows linux macos mac android ios chromeos chrome '
+  + 'connected disconnected lost uninstalled protected partially unprotected up to out of date outdated '
+  + 'isolated unisolated pending isolation cancellation enabled disabled active inactive global profile unknown'
+).split(' '));
+
 /**
  * Folders every system has, under the folder each belongs in; `drive` and `/` are
  * the top, `profile` is the folder of a person. Kept wherever they stand, except
@@ -139,11 +146,11 @@ function isTime(value: string): boolean {
 const wordsOf = (value: string): string[] => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
 /** Every word is a product word. `numbers` also allows one short number (`SEV_040_HIGH`, `BLOCKED_12`). */
-function isProductLabel(value: string, numbers: boolean): boolean {
+function isProductLabel(value: string, numbers: boolean, known = PRODUCT_WORDS): boolean {
   // The character check comes first: splitting would otherwise skip over a name in another script.
   if (!/^[a-z0-9 _()&/-]+$/i.test(value)) return false;
   const words = wordsOf(value);
-  const unknown = words.filter((w) => !PRODUCT_WORDS.has(w));
+  const unknown = words.filter((w) => !known.has(w));
   return words.length > unknown.length && (unknown.length === 0 || (numbers && unknown.length === 1 && /^\d{1,3}$/.test(unknown[0])));
 }
 
@@ -335,6 +342,14 @@ class Redactor {
     }
   }
 
+  /** A status, scope or platform of a posture read. */
+  state(raw: unknown): string {
+    if (typeof raw === 'boolean') return String(raw);
+    if (typeof raw !== 'string' && typeof raw !== 'number') return REMOVED;
+    const value = String(raw);
+    return isProductLabel(value, false, POSTURE_WORDS) ? value : this.standIn('unknown', value);
+  }
+
   private value(rule: Rule, raw: unknown): unknown {
     if (raw === null || raw === undefined) return null;
     if (Array.isArray(raw)) return raw.map((item) => this.value(rule, item));
@@ -365,6 +380,15 @@ export function redactCortexCapture(alerts: CortexRawAlert[]): CortexRawAlert[] 
   alerts.forEach((alert) => redactor.record(alert));
   redactor.learning = false;
   return alerts.map((alert) => redactor.record(alert));
+}
+
+/** Redacts the status values of one capture's posture reads. Its stand-ins are numbered apart from those of the alerts. */
+export class PostureStates {
+  private readonly redactor = new Redactor(false);
+
+  show(raw: unknown): string {
+    return this.redactor.state(raw);
+  }
 }
 
 /** Names of the alerts' fields that the redaction drops: for the terminal of whoever runs the capture, never the output. */

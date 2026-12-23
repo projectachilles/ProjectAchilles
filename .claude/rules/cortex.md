@@ -12,24 +12,26 @@ paths:
 
 Rules shared with the other EDRs, the rule revision among them, are in `edr-shared.md`.
 
-Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared normalized alert shape, and judges results from them. **Built from public documentation, not yet seen live**: verdicts are "in validation", fixtures end in `_provisional`, and `docs/cortex-live-runbook.md` lists what to check and what to change for each answer. Don't state live behaviour as fact until a capture shows it.
+Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared normalized alert shape, and judges results from them. A 6-hourly posture pass writes `achilles-cortex-posture`, and an opt-in auto-resolve closes the alerts of tests. **Built from public documentation, not yet seen live**: verdicts are "in validation", fixtures end in `_provisional`, and `docs/cortex-live-runbook.md` lists what to check and what to change for each answer. Don't state live behaviour as fact until a capture shows it.
 
 - **Backend-only.** `backend-serverless/` has only the `CoverageVendor` union in `technique-coverage.ts` (byte-identical) and `cortex: false` in `/api/capabilities`.
-- **Three PRs, one release.** This part has settings, sync, verdicts and routes. Posture and auto-resolve come second; run detail (related alerts), the Settings card and the Analytics tab third. Don't release before all three are in: until then an install is configured through the API or `CORTEX_*`, and Cortex shows only as verdicts and badges. On a `deploy-server.sh` install only the API lasts: every deploy rewrites `backend/.env` without `CORTEX_*`.
+- **No console part yet**: run detail (related alerts), the Settings card and the Analytics tab are missing. Don't release before they are in: until then an install is configured through the API or `CORTEX_*`, Cortex shows only as verdicts and badges, and posture and auto-resolve are reached through the API alone. On a `deploy-server.sh` install only the API lasts: every deploy rewrites `backend/.env` without `CORTEX_*`.
 - **Cortex verdicts count from day one** in the Defense Score, reports and emails (the owner's decision). Doubt therefore falls to Detected or lower, and the rule revision takes back what turns out wrong.
 
 ## Client (`cortex-client.ts`)
-- **Every Cortex call is a POST, reads included**, so "refuse non-GET" protects nothing. `request()` refuses any path outside the closed `READ_PATHS`. There is no write path; a write must get a closed path list of its own, refused unless `permission_mode` is `response`. That setting is stored today and does nothing.
+- **Every Cortex call is a POST, reads included**, so "refuse non-GET" protects nothing. `request()` refuses any path outside two closed lists, `READ_PATHS` and `WRITE_PATHS`; a path of one can't be sent as the other.
+- **The one write is `update_alerts`** with status `resolved_security_testing` and a comment, both fixed in the client. It is refused unless `permission_mode` is `response`. Never add another status, a severity, an incident path or a response action.
 - Host allow-list `api-*.paloaltonetworks.com`, https, bare host; a console host gains `api-`. No redirects. The key, the signed header and the nonce are redacted from error bodies.
 - Anything but an explicit `standard` key type signs (Advanced).
 - 3 requests a second per tenant, across all client instances (Cortex allows 10, shared with the organization's other tools).
-- 429, 5xx, network errors, timeouts and a body that breaks off share one limit of 3 retries (safe: every call is a read). `Retry-After` is followed for 60 s at most. A final network error is a new, redacted `Error` without `cause`: the original could carry the headers.
+- For reads, 429, 5xx, network errors, timeouts and a body that breaks off share one limit of 3 retries. **A write is never re-sent, not even after a 429**: it may have been applied, and after a wait the alert may no longer be what the caller saw. `Retry-After` is followed for 60 s at most. A final network error is a new, redacted `Error` without `cause`: the original could carry the headers.
 - Pacing uses the monotonic clock; only the signature's timestamp is wall-clock time.
 - **`acceptedWindow()` is the one place that finds the time field and API version a tenant accepts**, for the sync and Test Connection alike. 404 from both versions says that the tenant has no Alerts API.
-- A list reply of another shape is an error, never an empty list: read as empty, the sync would move past alerts it never saw.
+- A list reply of another shape is an error, never an empty list: read as empty, the sync would move past alerts it never saw, and posture would show nothing where there is something.
+- The endpoint list is asked for without filters, sorted by `endpoint_id` with `ASC` (the alert read uses `asc`), so that its pages don't shift. Test Connection and the capture send the same request.
 
 ## Settings
-- In `IntegrationsSettingsService`, deployment-wide (`requireDeploymentScopeForEdrWrite` on every write route, manual sync included). With `REQUIRE_ORG_ISOLATION=true` every write route answers 403, so only `CORTEX_*` works; `POST /` answers 400 while they are set.
+- In `IntegrationsSettingsService`, deployment-wide (`requireDeploymentScopeForEdrWrite` on every write route, manual sync included). With `REQUIRE_ORG_ISOLATION=true` every write route answers 403, so only `CORTEX_*` works, and auto-resolve can't be switched on (its mode has no variable); `POST /` answers 400 while they are set.
 - The saved key goes only to the saved host with the saved key id; another host or id needs the key again (`CORTEX_KEY_FOR_NEW_TENANT`), for `POST /test` too.
 
 ## Sync (`sync.service.ts`)
@@ -44,6 +46,49 @@ Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared no
 - Writes are partial updates, so `f0rtika.*` receipts survive. `transformCortexAlert` therefore always writes every field, `null` when absent.
 - Status fields: `skippedAlerts` (neither host nor endpoint: normal for firewall and identity alerts), `duplicateAlerts` and `duplicateAlertsAt` (the last clean read that saw repeats: the list shifted while it was paged and an alert may be missing, so reset and read again). They are in the sync state and last until a reset or another tenant, since a later clean poll doesn't bring the missing alert; the last run's own count is `lastSyncResult.alerts.duplicates`.
 
+- **Order after the alerts**: enrichment, auto-resolve, agent-kill, launch-block, posture. Auto-resolve needs what enrichment matched. Posture needs no alerts, so it also runs while their read fails or is not current, but not after a tenant change or reset in the same run.
+
+## Auto-resolve (`auto-resolve.service.ts`)
+The only code that changes anything in the organization's Cortex XDR. Modes: `disabled` (default), `dry_run`, `enabled`.
+- **The mode belongs to a tenant** (`auto_resolve_api_url`): for another it reads as `disabled`, and it comes back with its tenant, for which the opt-in was made, unless another mode was chosen meanwhile. A checkpoint reset keeps it. `enabled` needs Response mode. Saving read-only turns a stored `enabled` into `disabled` for good; `CORTEX_PERMISSION_MODE=read_only` only masks it, so `enabled` returns with `response`.
+- **The opt-in is checked before every write**, directly before the send: same mode, same credentials and permission mode, no reset, time left. A pass that asked only once would go on writing after someone switched it off.
+- **Candidates**: this tenant (`tenant` on the document, since alert ids are numbered per tenant), matched to a test by enrichment, stored as `new`, detected in the last 30 days, no mark and no receipt. The age limit is there because old alerts that Cortex no longer holds would fill the oldest-first queue for good.
+- **All are read again from Cortex first; only what is `new` there is closed**, so an alert an analyst took stays theirs. One that is missing from the reply gets a `not_found` receipt. When Cortex returns none of the alerts asked for, nothing is written or marked as gone: more likely the question was misread.
+- One alert per write; at most 30 alerts a pass, and no new write after 30 s, because the pass holds the sync.
+- **Mark before write.** `f0rtika.auto_resolve_attempted_at` is stored before the send, with `if_seq_no`; no mark, no write. An alert with a mark is never sent again:
+
+| Outcome of the write | Mark | Then |
+|---|---|---|
+| Cortex names the alert as updated | cleared | receipt `auto_resolved: true` |
+| Cortex answers without naming it | cleared | receipt with `not_applied` |
+| Refused for sure: 400, 401, 403, 404, 429, read-only, or withdrawn by us | cleared | no receipt, the pass stops, a later pass tries again |
+| Unclear: timeout, network, 5xx, redirect, another 4xx, a reply of unknown shape | stays | the pass stops; the next `enabled` pass settles it |
+
+- **Settling** reads the alert and never writes to Cortex: `resolved_security_testing` gives a normal receipt, any other status one with `unconfirmed`, a missing alert `not_found`. The last two are left to a person. Marks wait while the mode is not `enabled`.
+- A real receipt, also one with an error, is final: an alert that an analyst reopens is not closed again. A dry-run receipt (`auto_resolve_dry_run_at`) never sets `auto_resolved`, so it doesn't stop a later real pass.
+- **Marks and receipts live only on the alert document.** Deleting `achilles-cortex` deletes the memory of what was already closed, and an alert that an analyst reopened could be closed again. Receipts never go on test results.
+- Known gap: an alert that alone is refused with 400 stays first in the queue, and each pass stops at it, until it is no longer `new` or is 30 days old. Each pass reports the error.
+- The update reply is read as a list of ids or as `{ alerts_ids }`: the documentation and Palo Alto's own connector disagree.
+
+## Posture (`posture.service.ts`, `posture-docs.ts`)
+- Four parts: endpoints, prevention profiles, disabled prevention rules, legacy exceptions. **Each stands alone** and has a state in `posture_status`: `ok`; `not_available` (404; its documents are deleted); `refused` (403) and `error`, which keep what the last good read stored.
+- **Not available is never shown as empty or zero.** `/posture/profiles` carries the part's `state` beside `items`, and `/posture/exclusion-gaps` names each part that was not read well in `notes`. A new response must do the same.
+- Every read and delete is limited to `tenant`; the index can hold two tenants.
+- **A list is stored whole or not at all**: an empty page before the end or more than 50,000 items is an error. An id that comes twice means that the list shifted between pages, so others may be missing: it is read once more, and a second repeat is an error. Not noticed: an item removed during the read, which leaves another out without a repeat, until the next pass.
+- **After a pass in which every part was refused or failed, the next try waits an hour**, not one poll: a tenant that hangs would hold the sync for minutes each time. The wait is in memory; a reset, another tenant or a restart ends it, a new key doesn't.
+- Never stored: commands (only `has_command`), the text of a legacy exception (only what of Achilles it `mentions`), user names and e-mail addresses in their own fields, Cortex's reply in an error text. Rule paths are stored as sent, and a home folder in one can name a person; findings mask it.
+- **Score (`protection-score.ts`)**: ours, always labelled an Achilles score. The share of endpoints that pass every check: seen within 7 days, `protected`, content `up_to_date`, prevention policy assigned. An absent or unknown value is skipped, not failed, and an unknown status is logged once. So a policy of `null` is skipped and an empty one fails. Isolation is no check, and uninstalled endpoints are left out everywhere. It is the `ztaScore` series.
+- `latest` of score and health is null while `endpoints` is `not_available`. After a refused or failed read it is the last good one, with its own time.
+- The host list for technique coverage comes from the endpoints; without them from hosts with alerts, which is not limited to the tenant.
+
+## Findings (`posture-findings.ts`)
+Rules and exceptions that blind Cortex to Achilles. Agent and Windows tests share one certificate, so trusting it hides every Windows test.
+- `critical` lists rules that cover our certificate, working folders or agent. `narrowed_by` names what else the rule asks for, unreadable conditions included. A legacy exception is only a *mention*, for a person to check.
+- `gaps` lists missed tests only for rules with nothing in `narrowed_by`: a rule that needs more may not explain the miss. Certificate rules count for Windows only, since other builds are not signed with our certificate.
+- A disabled rule and one for a platform we have no tests for are left out; a missing or unrecognized platform counts for all.
+- A thumbprint is compared only as SHA-256; otherwise `notes` has `cert_thumbprint_unchecked`, and without an active certificate `cert_unavailable`.
+- **Known gaps, where a rule is missed**: device paths (`\Device\HarddiskVolumeN\…`), doubled separators, quoted paths, `%HOMEDRIVE%`, signers with wildcards, and rules for other file types in our folder (`C:\F0\*.ps1`, `*.dll`). An empty `critical` therefore doesn't prove that no rule exists. The runbook asks which forms Cortex uses.
+
 ## Verdicts (`normalize.ts`)
 - **Prevented needs all of**: `source` is `XDR Agent`, `action` is `BLOCKED` or `PROMPT_BLOCK`, and the alert names at most one stage and one test. Everything else, unknown values and the numbered firewall codes (`BLOCKED_12`) included, is Detected at most. An unknown action is logged once per process.
 - Where an alert and its events disagree, the value that allows no prevention wins. Never read an action from the title or `action_pretty`.
@@ -56,4 +101,6 @@ Pulls alerts from one Cortex XDR tenant into `achilles-cortex`, in the shared no
 
 ## Capture (`scripts/cortex-capture.ts`, `capture/`)
 - The output leaves the organization, so `redact.ts` keeps only what is positively known to be safe: a field not in `FIELDS` is dropped, a path part not on a list becomes a stand-in, a label with one unknown word is replaced. A name known from an identifier field is checked **before** every such list (a host may be called `LIBRARY`): a standard folder then stays only in its own place (`FOLDERS_IN`), and the server of a network path is always a host. `source` and `action` alone skip that check, the verdict rests on them. To show more, add the exact word, folder or field; never loosen a rule or search for things to hide instead.
+- `posture.json` (`capture/posture.ts`) shows per read its answer, the kind of value in each listed field (never the value), and the values of the status, scope and platform fields made of `POSTURE_WORDS`. A field that is not listed is counted there and named only in the terminal.
+- The capture's client is always `read_only`, so it can't write whatever the install is set to.
 - Credentials from `CORTEX_*` only, never arguments; error messages go to the terminal, never into a file. Output directories `cortex-capture-*/` are gitignored; never commit one, and a fixture made from one is read by a person first.

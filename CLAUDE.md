@@ -124,8 +124,8 @@ Key directories:
 | `/api/integrations/sentinelone/*` | Clerk | SentinelOne settings, background sync, auto-resolve / automatic mitigation; backend-only |
 | `/api/analytics/sophos/*` | Clerk | Sophos alerts, SIEM events, XDR detections, correlation, Health Check posture (endpoint health, policies, exclusion gaps); backend-only |
 | `/api/integrations/sophos/*` | Clerk | Sophos settings, background sync, auto-resolve (acknowledge / TRUE_POSITIVE_BENIGN); backend-only |
-| `/api/analytics/cortex/*` | Clerk | Palo Alto Cortex XDR alerts, correlation; no posture yet; backend-only |
-| `/api/integrations/cortex/*` | Clerk | Cortex XDR settings, connection test, background sync; read-only towards Cortex; backend-only |
+| `/api/analytics/cortex/*` | Clerk | Palo Alto Cortex XDR alerts, correlation, posture (endpoint health, protection score, profiles, exclusion gaps); backend-only |
+| `/api/integrations/cortex/*` | Clerk | Cortex XDR settings, connection test, background sync, auto-resolve (resolved as security testing); backend-only |
 | `/api/agent/admin/*` | Clerk | Agent management (tokens, tasks, schedules) |
 | `/api/agent/*` | Agent key | Device endpoints (enroll, heartbeat, tasks) |
 | `/api/campaigns/*` | Clerk | Saved test campaigns (tests x agents), one-click runs, evidence matrix, CSV export; backend-only |
