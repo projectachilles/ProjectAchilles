@@ -264,8 +264,11 @@ export async function cortexExclusionGaps(
     gaps: [],
     notes: unreadPartNotes(status?.parts ?? null),
   };
-  // Read in part, and nothing recognized in the rest: it may still cover Achilles.
-  const unclearRules = found.filter(({ rule, findings }) => findings.length === 0 && rule.unreadable_conditions.length > 0)
+  // Read in part, and nothing recognized in the rest: it may still cover Achilles,
+  // unless its path was read completely, for then that path covers neither folder nor agent.
+  const pathRead = (rule: CortexPreventionRuleDoc) => rule.path !== null && !rule.unreadable_conditions.includes('path');
+  const unclearRules = found
+    .filter(({ rule, findings }) => findings.length === 0 && rule.unreadable_conditions.length > 0 && !pathRead(rule))
     .map(({ rule }) => rule.name ?? rule.rule_id);
   if (unclearRules.length > 0) {
     report.notes.push(`Prevention rules: Achilles can't read every condition of ${counted('rule', unclearRules)}. Check in Cortex XDR what is covered.`);

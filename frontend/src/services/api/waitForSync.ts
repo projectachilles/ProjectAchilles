@@ -5,6 +5,9 @@ export interface WaitForSyncOptions<S> {
   onStatus?: (status: S) => void;
 }
 
+/** Failed reads in a row that are passed over; one more is reported. */
+const MAX_FAILED_READS = 3;
+
 /** Read an EDR's sync status until its background sync finishes; null when `isCancelled()` turns true. */
 export async function waitForSync<S extends { inProgress: boolean }>(
   getStatus: () => Promise<S>,
@@ -12,10 +15,18 @@ export async function waitForSync<S extends { inProgress: boolean }>(
 ): Promise<S | null> {
   const deadline = Date.now() + maxMs;
   let status: S | null = null;
+  let failedReads = 0;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
     if (isCancelled()) return null;
-    status = await getStatus();
+    try {
+      status = await getStatus();
+      failedReads = 0;
+    } catch (err) {
+      if (isCancelled()) return null;
+      if (++failedReads > MAX_FAILED_READS) throw err;
+      continue;
+    }
     if (isCancelled()) return null;
     onStatus?.(status);
     if (!status.inProgress) break;

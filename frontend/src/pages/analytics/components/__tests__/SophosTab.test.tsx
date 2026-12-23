@@ -1,5 +1,6 @@
+import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import type { DateRangeValue } from '@/lib/timeRange';
 
@@ -157,6 +158,13 @@ describe('SophosTab', () => {
     renderTab();
     expect(await screen.findAllByText('Alert summary unavailable')).toHaveLength(2);
     expect(screen.queryByText(/No Sophos alerts in/)).toBeNull();
+  });
+
+  it('Sync now ends under StrictMode too', async () => {
+    render(<StrictMode><MemoryRouter><SophosTab dateRange={RANGE} /></MemoryRouter></StrictMode>);
+    fireEvent.click(await screen.findByRole('button', { name: /sync now/i }));
+    expect(screen.getByRole('button', { name: /sync/i })).toBeDisabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /sync now/i })).toBeEnabled());
   });
 
   it('shows the Sophos response split', async () => {

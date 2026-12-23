@@ -278,6 +278,13 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
       // A key that can't write gets the red notice instead of a success message.
       if (result?.elasticsearch?.status !== 'not_ready') setSuccessMessage('Cortex XDR settings saved. Alert sync started.');
       onStatusChange?.(true);
+      if (tenantChanged) {
+        // What is shown is of the tenant before.
+        setSyncStatus(null);
+        setStatusError(null);
+        setPosture(null);
+        setPostureError(null);
+      }
       void refreshStatus(); // the server has started a sync by now
     } catch (err) {
       setError(errText(err, 'Failed to save settings'));
@@ -347,7 +354,8 @@ export function CortexConfig({ onStatusChange }: CortexConfigProps) {
     );
   }
 
-  const posturePassError = syncStatus?.lastSyncResult?.posture?.error;
+  // Until a running sync ends, the last result may be of the tenant before.
+  const posturePassError = syncRunning || syncStatus?.inProgress ? undefined : syncStatus?.lastSyncResult?.posture?.error;
 
   return (
     <div className="space-y-6">

@@ -96,11 +96,12 @@ export function EdrAutoResolveSection({
     setLoading(false);
   }, [api]);
 
-  // A save can change the mode: neither the badge of a closed section nor a
-  // load that still runs may go on showing the old one.
+  // A save can change the mode: neither the badge of a closed section, a load
+  // that still runs nor an earlier refusal may go on showing the old one.
   useEffect(() => {
     loads.current++;
     setStatus(null);
+    setSaveError(null);
     setLoading(false);
   }, [permissionMode, revision]);
 
@@ -184,7 +185,7 @@ export function EdrAutoResolveSection({
                 <ReceiptsTable
                   receipts={receipts}
                   sourceLabels={sourceLabels}
-                  empty="No auto-resolve receipts yet. They appear once matched alerts are processed."
+                  empty="No auto-resolve receipts yet. They appear once alerts that name their test are processed."
                 />
               )}
             </>

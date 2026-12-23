@@ -27,8 +27,8 @@ export function CortexAutoResolveSection({ permissionMode, revision, onModeChang
           Closes new alerts that name their Achilles test in their own files, in Cortex XDR, as{' '}
           <span className="font-mono">resolved_security_testing</span> with a comment naming the test. Other alerts of a test
           stay open for a person: those matched only by a folder or the name of the test's bundle, those an analyst already
-          took, those that arrive after the test's result already has its evidence, and those older than 30 days. It changes nothing else in Cortex XDR
-          and never touches test results. A receipt that says “not confirmed” needs a look in Cortex XDR: the answer to the
+          took, some that arrive late, after the test's result already has its evidence, and those older than 30 days. It
+          changes nothing else in Cortex XDR and never touches test results. A receipt that says “not confirmed” needs a look in Cortex XDR: the answer to the
           change was unclear, and Achilles doesn't send it again.
         </>
       )}

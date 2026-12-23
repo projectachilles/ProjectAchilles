@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -191,6 +192,13 @@ describe('SentinelOneTab', () => {
     renderTab();
     expect(await screen.findAllByText('Alert summary unavailable')).toHaveLength(2);
     expect(screen.queryByText(/No SentinelOne alerts in/)).toBeNull();
+  });
+
+  it('Sync now ends under StrictMode too', async () => {
+    render(<StrictMode><MemoryRouter><SentinelOneTab dateRange={RANGE} /></MemoryRouter></StrictMode>);
+    await userEvent.click(await screen.findByRole('button', { name: /sync/i }));
+    await waitFor(() => expect(mockWaitForSync).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByRole('button', { name: /sync/i })).toBeEnabled());
   });
 
   it('Sync now starts a background sync and reloads the cards only once it has finished', async () => {

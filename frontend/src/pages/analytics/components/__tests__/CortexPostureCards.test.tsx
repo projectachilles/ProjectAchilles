@@ -200,6 +200,13 @@ describe('CortexExclusionGapCard', () => {
     expect(within(screen.getByRole('list', { name: 'Rules and exceptions found' })).getAllByRole('listitem')).toHaveLength(3);
   });
 
+  it.each([[[], true], [['hash'], false]])('with a finding narrowed by %j, "no missed test" is said: %s', async (narrowed_by, said) => {
+    api.getExclusionGaps.mockResolvedValue({ ...NO_GAPS, critical: [{ ...rule, narrowed_by }] });
+    show();
+    await screen.findByText('This rule covers the folder.');
+    expect(screen.queryByText(/No missed test in this range/) !== null).toBe(said);
+  });
+
   it('when every part was read well, an empty list says what was looked for and its limit', async () => {
     show();
     expect(await screen.findByText(/No rule or exception that covers Achilles was recognized/)).toHaveTextContent(/doesn't recognize every way to write a path/);

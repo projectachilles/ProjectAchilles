@@ -378,6 +378,43 @@ describe('CortexConfig: sync status', () => {
     expect(await screen.findByText(/index missing/)).toBeInTheDocument();
   });
 
+  const passFailed = { timestamp: at, posture: { parts: null, protectionScore: null, error: 'index missing', durationMs: 1 } };
+
+  it('hides the error of the last posture pass while a sync runs', async () => {
+    api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true, lastSyncResult: passFailed });
+    const sync = deferred<unknown>();
+    api.waitForSync.mockReturnValue(sync.promise);
+    render(<CortexConfig />);
+    expect(await screen.findByText(/running…/)).toBeInTheDocument();
+    expect(screen.queryByText(/index missing/)).toBeNull();
+    const done = { ...idle, lastSyncResult: passFailed };
+    await act(async () => { api.waitForSync.mock.calls[0][0].onStatus(done); sync.resolve(done); });
+    expect(screen.getByText(/index missing/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['another tenant: its status and posture go with the save', URL_B, false],
+    ['the same tenant: they stay', URL_A, true],
+  ])('%s', async (_n, url, stays) => {
+    api.getSettings.mockResolvedValue(configured);
+    api.getSyncStatus.mockResolvedValue({ ...idle, skippedAlerts: 4 });
+    getPostureStatus.mockResolvedValue({ timestamp: at, parts: { endpoints: { state: 'ok', count: 7, at } } });
+    render(<CortexConfig />);
+    expect(await screen.findByText(/7 stored/)).toBeInTheDocument();
+    expect(screen.getByText(/4 alert\(s\) skipped/)).toBeInTheDocument();
+    await userEvent.clear(await urlField());
+    await userEvent.type(await urlField(), url);
+    await userEvent.type(keyField(), 'new-key');
+    api.getSettings.mockResolvedValue({ ...configured, api_url: url });
+    // What is asked after the save has not been answered yet.
+    api.getSyncStatus.mockReturnValue(new Promise(() => {}));
+    getPostureStatus.mockReturnValue(new Promise(() => {}));
+    await userEvent.click(button(/^Update Settings/));
+    expect(await screen.findByText(/settings saved/)).toBeInTheDocument();
+    expect(screen.queryByText(/7 stored/) !== null).toBe(stays);
+    expect(screen.queryByText(/4 alert\(s\) skipped/) !== null).toBe(stays);
+  });
+
   it('follows a sync that already runs, then reads posture again', async () => {
     api.getSyncStatus.mockResolvedValue({ ...idle, inProgress: true });
     const sync = deferred<typeof idle>();
@@ -454,6 +491,25 @@ describe('CortexAutoResolveSection', () => {
     await userEvent.click(await screen.findByLabelText(/^Dry-run/));
     expect(await screen.findByText(/cannot be changed from an organization account/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Disabled/)).toBeChecked();
+  });
+
+  it.each([
+    ['another permission mode', { permissionMode: 'response' as const, revision: 0 }],
+    ['a save', { permissionMode: 'read_only' as const, revision: 1 }],
+  ])('%s takes the refusal of an earlier mode change away', async (_n, props) => {
+    api.setAutoResolveMode.mockRejectedValue(new Error('refused earlier'));
+    const { rerender } = render(<CortexAutoResolveSection permissionMode="read_only" revision={0} />);
+    await userEvent.click(screen.getByText('Alert auto-resolution'));
+    await userEvent.click(await screen.findByLabelText(/^Dry-run/));
+    expect(await screen.findByText('refused earlier')).toBeInTheDocument();
+    rerender(<CortexAutoResolveSection {...props} />);
+    expect(await screen.findByLabelText(/^Dry-run/)).toBeInTheDocument();
+    expect(screen.queryByText('refused earlier')).toBeNull();
+  });
+
+  it('without receipts it says which alerts bring them', async () => {
+    await open();
+    expect(await screen.findByText(/They appear once alerts that name their test are processed/)).toBeInTheDocument();
   });
 
   it('shows the last pass: errors and what it left', async () => {

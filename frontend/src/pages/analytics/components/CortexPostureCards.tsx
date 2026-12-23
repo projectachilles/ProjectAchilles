@@ -285,6 +285,8 @@ export function CortexExclusionGapCard({ window, windowLabel, refreshKey, status
   const loaded = typeof data === 'string' ? null : data;
   // With a part unread, an empty list says nothing: only the notes speak.
   const allRead = loaded !== null && loaded.notes.every((n) => n in NOTE_CODES);
+  // The backend lists no missed test under a rule with further conditions.
+  const allCertain = loaded !== null && loaded.critical.every((f) => f.narrowed_by.length === 0);
 
   return (
     <PostureCard title="Rules that exempt Achilles tests" subtitle="disabled prevention rules and legacy exceptions">
@@ -327,7 +329,7 @@ export function CortexExclusionGapCard({ window, windowLabel, refreshKey, status
               </div>
             </div>
           )}
-          {loaded.gaps.length === 0 && allRead && (
+          {loaded.gaps.length === 0 && allRead && allCertain && (
             <p className="text-sm text-muted-foreground">No missed test in this range ({windowLabel}) is covered by a recognized rule.</p>
           )}
           <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">

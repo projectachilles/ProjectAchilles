@@ -36,6 +36,28 @@ describe('waitForSync', () => {
     expect(onStatus).not.toHaveBeenCalled();
   });
 
+  it('goes on after three failed reads in a row, counted anew after a good one', async () => {
+    const down = new Error('502');
+    const getStatus = vi.fn().mockResolvedValue({ inProgress: false })
+      .mockRejectedValueOnce(down).mockRejectedValueOnce(down).mockRejectedValueOnce(down)
+      .mockResolvedValueOnce({ inProgress: true })
+      .mockRejectedValueOnce(down).mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+    const done = waitForSync(getStatus, { intervalMs: 1000 });
+    done.catch(() => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await done).toEqual({ inProgress: false });
+    expect(getStatus).toHaveBeenCalledTimes(8);
+  });
+
+  it('reports the fourth failure in a row', async () => {
+    const getStatus = vi.fn().mockRejectedValue(new Error('502'));
+    const done = waitForSync(getStatus, { intervalMs: 1000 });
+    const failed = expect(done).rejects.toThrow('502');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await failed;
+    expect(getStatus).toHaveBeenCalledTimes(4);
+  });
+
   it('gives up after maxMs with the last status', async () => {
     const getStatus = vi.fn().mockResolvedValue({ inProgress: true });
     const done = waitForSync(getStatus, { intervalMs: 1000, maxMs: 3000 });

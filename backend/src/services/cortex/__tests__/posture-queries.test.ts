@@ -397,6 +397,15 @@ describe('notes on what was not read', () => {
     expect(notes).toEqual([]);
   });
 
+  it.each([
+    ['not named: a path read completely that covers neither our folders nor the agent', { path: ['C:\\Example\\*'], unreadable_conditions: ['signer'] }, 0],
+    ['named: such a path of which a part could not be read', { path: ['C:\\Example\\*'], unreadable_conditions: ['path'] }, 1],
+    ['named: another signer beside a hash that can\'t be read', { signer: ['Another Signer'], unreadable_conditions: ['hash'] }, 1],
+  ])('%s', async (_name, fields, notes) => {
+    docs = [allRead(), rule(fields)];
+    expect((await report()).notes).toHaveLength(notes);
+  });
+
   it('many such rules are counted, and only the first three named', async () => {
     docs = [allRead(), ...['a', 'b', 'c', 'd', 'e'].map((id) => rule({ rule_id: id, name: id, unreadable_conditions: ['path'] }))];
     expect((await report()).notes).toEqual([expect.stringContaining('5 rules (a, b, c and 2 more)')]);

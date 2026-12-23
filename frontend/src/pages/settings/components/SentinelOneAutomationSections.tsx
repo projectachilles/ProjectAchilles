@@ -139,7 +139,7 @@ export function SentinelOneAutoResolveSection({ permissionMode }: SectionProps) 
                 at={(r) => r.auto_resolved_at}
                 mode={(r) => r.auto_resolve_mode}
                 error={(r) => r.auto_resolve_error}
-                empty="No auto-resolve receipts yet. They appear once matched alerts are processed."
+                empty="No auto-resolve receipts yet. They appear once alerts that name their test are processed."
               />
             </>
           )}
