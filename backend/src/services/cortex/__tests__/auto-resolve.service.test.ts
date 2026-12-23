@@ -96,6 +96,7 @@ function addAlert(n: number, over: Doc = {}, f0rtika: Doc = {}, url = URL_A): st
   const docId = cortexDocId(url, id);
   store.set(docId, {
     doc_type: 'alert', tenant: cortexTenantKey(url), alert_id: id, status: 'new', resolved_at: null, created_at: '2026-12-01T00:00:00.000Z',
+    evidence_filenames: ['powershell.exe', `${uuid(n)}-t1059.001.exe`], evidence_filepaths: [],
     f0rtika: {
       achilles_correlated: true, achilles_test_uuid: uuid(n),
       achilles_matched_at: new Date(Date.parse('2026-12-01T00:00:00Z') + n * 1000).toISOString(), ...f0rtika,
@@ -262,6 +263,64 @@ describe('CortexAutoResolveService: candidates', () => {
     expect(await pass('enabled')).toMatchObject({ patched: 1, leftForNextPass: 1, errors: [] });
     expect(writes).toHaveLength(1);
     expectNoReceipt(docs[1]);
+  });
+});
+
+describe('CortexAutoResolveService: only an alert that names its test', () => {
+  const TOOL = 'c:\\program files\\tailscale\\tailscaled.exe';
+  const byNameOnly: Doc = { evidence_filenames: ['tailscaled.exe'], evidence_filepaths: [TOOL] };
+  const MODES: AutoResolveMode[] = ['enabled', 'dry_run'];
+  const acted = (mode: AutoResolveMode, n: number) => (mode === 'enabled' ? { patched: n } : { wouldPatch: n });
+
+  it.each(MODES)('%s: a match by the name of the bundle, or by a folder, is left alone', async (mode) => {
+    const docs = [
+      addAlert(1, byNameOnly),
+      addAlert(2, { evidence_filenames: ['tool.exe'], evidence_filepaths: ['c:\\f0\\tool.exe'] }),
+      addAlert(3, { evidence_filenames: undefined, evidence_filepaths: null }),
+      // Another UUID: of another test, or of an installer.
+      addAlert(4, { evidence_filenames: [`${uuid(99)}.exe`], evidence_filepaths: [`c:\\package cache\\{${uuid(98)}}\\tailscale.exe`] }),
+    ];
+    const before = docs.map((d) => store.get(d));
+    expect(await pass(mode)).toMatchObject({ candidates: 0, patched: 0, wouldPatch: 0, errors: [] });
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(docs.map((d) => store.get(d))).toEqual(before);
+  });
+
+  it.each<[string, Doc]>([
+    ['the orchestrator', { evidence_filenames: [`${uuid(1)}.exe`], evidence_filepaths: [] }],
+    ['a stage', { evidence_filenames: [`${uuid(1)}-t1059.001.exe`], evidence_filepaths: [] }],
+    ['a folder in a path', { evidence_filenames: ['tool.exe'], evidence_filepaths: [`c:\\f0\\${uuid(1)}\\tool.exe`] }],
+    ['a single value, no list', { evidence_filenames: `${uuid(1)}.exe`, evidence_filepaths: null }],
+  ])('the test is named by %s', async (_name, evidence) => {
+    addAlert(1, evidence);
+    expect(await pass('dry_run')).toMatchObject({ candidates: 1, wouldPatch: 1 });
+    addAlert(1, evidence);
+    expect(await pass('enabled')).toMatchObject({ candidates: 1, patched: 1 });
+  });
+
+  it('upper and lower case are the same', async () => {
+    const id = 'abcdefab-2222-3333-4444-555555555555';
+    addAlert(1, { evidence_filenames: [`${id}.exe`] }, { achilles_test_uuid: id.toUpperCase() });
+    expect(await pass('enabled')).toMatchObject({ patched: 1 });
+  });
+
+  it.each(MODES)('%s: older matches that do not name their test take no place in the queue', async (mode) => {
+    for (let n = 1; n <= 40; n++) addAlert(n, byNameOnly);
+    for (let n = 41; n <= 80; n++) addAlert(n, { evidence_filenames: ['tailscale.exe'], evidence_filepaths: [`c:\\package cache\\{${uuid(99)}}\\tailscale.exe`] });
+    addAlert(81);
+    expect(await pass(mode)).toMatchObject({ candidates: 1, ...acted(mode, 1) });
+    expect(reads.map((r) => r.ids)).toEqual([['81']]);
+  });
+
+  it('evidence that changed since the search is looked at again before the write', async () => {
+    const docId = addAlert(1);
+    const stale = structuredClone(store.get(docId)!);
+    Object.assign(store.get(docId)!, byNameOnly);
+    es.search.mockResolvedValueOnce({ hits: { hits: [] } })
+      .mockResolvedValueOnce({ hits: { hits: [{ _id: docId, _index: 'achilles-cortex', _source: stale }] } });
+    expect(await pass('enabled')).toMatchObject({ candidates: 1, skipped: 1, patched: 0, errors: [] });
+    expect(writes).toEqual([]);
+    expectNoReceipt(docId);
   });
 });
 

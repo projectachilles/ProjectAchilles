@@ -31,6 +31,13 @@ export function matchesQuery(doc: Doc, query: Clause): boolean {
     const value = field(doc, path);
     return value != null && Date.parse(String(value)) >= boundary((range as { gte: unknown }).gte);
   }
+  if (kind === 'regexp') {
+    const [path, { value }] = only(body) as [string, { value: string }];
+    // The analyzed text field holds words, never a whole name or path.
+    if (!path.endsWith('.keyword')) throw new Error(`matchesQuery: regexp on ${path}, not on its .keyword`);
+    const whole = new RegExp(`^(?:${value})$`, 's');
+    return [field(doc, path.slice(0, -'.keyword'.length))].flat().some((v) => typeof v === 'string' && whole.test(v));
+  }
   if (kind === 'bool') {
     const b = body as Record<string, unknown>;
     return list(b.filter).every((q) => matchesQuery(doc, q))
