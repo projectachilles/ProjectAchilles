@@ -69,6 +69,8 @@ export const CORTEX_INDEX_MAPPING = {
           auto_resolve_mode: { type: 'keyword' as const },
           auto_resolve_error: { type: 'keyword' as const },
           auto_resolve_dry_run_at: { type: 'date' as const },
+          // Set right before the write, gone with the receipt: a write whose outcome is not known.
+          auto_resolve_attempted_at: { type: 'date' as const },
         },
       },
     } satisfies Record<keyof StoredCortexAlertDoc | 'f0rtika', object>,

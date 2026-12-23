@@ -3,21 +3,27 @@
 // validation doesn't fill the analysts' queue. The only code that changes
 // anything in the organization's Cortex XDR.
 //
-// Fail closed: only alerts of this tenant, and only those Cortex itself still
-// reports as new right before the write. One write per alert, with a comment
-// that names its test. Receipts go on the alert document, never on a test result.
+// Fail closed: only alerts of this tenant, only those Cortex itself still
+// reports as new, and only while the opt-in stands (`mayWrite`, asked directly
+// before each send). One write per alert, with a comment that names its test.
+// Receipts go on the alert document, never on a test result.
 //
-// An error from the write never means that nothing was changed, so it leaves no
-// receipt: the next pass reads the live status again. The request and its reply
-// follow the public documentation; not validated live.
+// An alert is never sent twice. A mark (f0rtika.auto_resolve_attempted_at) is
+// stored before the write and goes with the receipt. When the outcome is not
+// known, or the receipt could not be stored, the mark stays: such an alert is
+// never written to again, and the next enabled pass settles it from the status
+// Cortex has then. An analyst may have reopened it meanwhile.
 //
 // Dry run writes f0rtika.auto_resolve_dry_run_at (never auto_resolved), and an
 // enabled pass ignores dry-run receipts, so switching modes works.
 
 import type { Client } from '@elastic/elasticsearch';
-import { CORTEX_ALERT_ID_RE, CortexApiError, CortexPermissionError, type CortexClient } from './cortex-client.js';
+import type { QueryDslQueryContainer } from '@elastic/elasticsearch/lib/api/types.js';
+import {
+  CORTEX_ALERT_ID_RE, CortexApiError, CortexPermissionError, CortexWriteStoppedError, type CortexClient,
+} from './cortex-client.js';
 import { CORTEX_INDEX } from './index-management.js';
-import { cortexAlertId, cortexDocId, cortexTenantKey, transformCortexAlert } from './normalize.js';
+import { cortexAlertId, cortexDocId, cortexResolution, cortexTenantKey, transformCortexAlert } from './normalize.js';
 import type { CortexAlertDoc } from './normalize.js';
 import { describeError } from '../shared/networkError.js';
 import type { AutoResolveMode, AutoResolvePassOptions, AutoResolvePassResult } from '../../types/edr.js';
@@ -25,20 +31,50 @@ import type { CortexAlertsApi } from '../../types/cortex.js';
 
 const DEFAULT_MAX_PER_PASS = 30;
 const DEFAULT_MAX_DURATION_MS = 30_000;
+/** Marked alerts settled per pass; with the candidates they must fit into one read of 100 ids. */
+const MAX_SETTLED_PER_PASS = 30;
+/**
+ * By the alert's own time. Old alerts that Cortex no longer holds would
+ * otherwise take every place of the oldest-first queue and block it for good.
+ */
+const MAX_AGE_DAYS = 30;
 
 /** The only status (as normalize.ts stores it) auto-resolve acts on. */
 const OPEN_STATUS = 'new';
+/** What our own write leaves in Cortex (cortexResolution()). */
+const OUR_RESOLUTION = 'resolved_security_testing';
 const UUID_RE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** Refused by Cortex before anything was applied: the key or its role, no such API, too many requests. */
+const NOT_APPLIED_STATUSES = [401, 403, 404, 429];
 
-interface Candidate {
+type ActiveMode = 'enabled' | 'dry_run';
+
+interface AlertRef {
   docId: string;
   alertId: string;
   testUuid: string;
 }
 
-type LiveStatus = Pick<CortexAlertDoc, 'status' | 'resolved_at'>;
+interface AlertSource {
+  alert_id?: unknown;
+  f0rtika?: { achilles_test_uuid?: unknown; auto_resolved?: unknown; auto_resolve_attempted_at?: unknown };
+}
+
+/** What Cortex has now; `doc` is null when the alert could not be read. */
+interface LiveAlert {
+  resolution: string;
+  doc: Pick<CortexAlertDoc, 'status' | 'resolved_at'> | null;
+}
 
 export type CortexResolveClient = Pick<CortexClient, 'permissionMode' | 'getAlertsByIds' | 'resolveAlertsAsSecurityTesting'>;
+
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** Whether an error from the write means that the alert was surely not changed. */
+const notApplied = (err: unknown): boolean =>
+  err instanceof CortexWriteStoppedError
+  || err instanceof CortexPermissionError
+  || (err instanceof CortexApiError && NOT_APPLIED_STATUSES.includes(err.statusCode));
 
 export class CortexAutoResolveService {
   constructor(
@@ -47,6 +83,8 @@ export class CortexAutoResolveService {
     private readonly mode: AutoResolveMode,
     private readonly apiUrl: string,
     private readonly alertsApi: CortexAlertsApi,
+    /** Whether the mode of this pass still stands, for the tenant and credentials it runs with. */
+    private readonly mayWrite: () => boolean,
   ) {}
 
   static commentFor(testUuid: string): string {
@@ -71,97 +109,169 @@ export class CortexAutoResolveService {
     return result;
   }
 
-  private async run(mode: 'enabled' | 'dry_run', opts: AutoResolvePassOptions, startedAt: number, result: AutoResolvePassResult): Promise<void> {
+  private async run(mode: ActiveMode, opts: AutoResolvePassOptions, startedAt: number, result: AutoResolvePassResult): Promise<void> {
+    // Only an enabled pass settles them: a dry run says nothing about real writes.
+    const marked = mode === 'enabled' ? await this.findMarked() : [];
     const found = await this.findCandidates(opts.maxPerPass ?? DEFAULT_MAX_PER_PASS, mode);
     result.candidates = found.length;
+    const candidates = await this.usable(found, mode, result);
+    const asked = [...marked, ...candidates];
+    if (asked.length === 0) return;
 
-    const candidates: Candidate[] = [];
-    for (const c of found) {
-      if (c.docId !== cortexDocId(this.apiUrl, c.alertId) || !UUID_RE.test(c.testUuid)) {
-        result.skipped++;
-      } else if (!CORTEX_ALERT_ID_RE.test(c.alertId)) {
-        // Refused by the client on every pass, and the read below would fail for all.
-        result.skipped++;
-        await this.writeReceipt(c, mode, result, 'invalid_id');
-      } else {
-        candidates.push(c);
-      }
-    }
-    if (candidates.length === 0) return;
-
-    let live: Map<string, LiveStatus | null>;
+    let live: Map<string, LiveAlert>;
     try {
-      live = await this.liveStatuses(candidates.map((c) => c.alertId));
+      live = await this.readLive(asked.map((c) => c.alertId));
+      // Every alert gone at once is more likely an answer to another question.
+      if (!asked.some((c) => live.has(c.alertId))) {
+        throw new Error(`Cortex XDR returned none of the ${asked.length} alert(s) asked for`);
+      }
     } catch (err) {
       result.skipped += candidates.length;
       result.errors.push(`live status: ${describeError(err)}`);
       return;
     }
-    // Every candidate gone at once is more likely an answer to another question.
-    if (!candidates.some((c) => live.has(c.alertId))) {
-      result.skipped += candidates.length;
-      result.errors.push(`live status: Cortex XDR returned none of the ${candidates.length} alert(s) asked for`);
-      return;
-    }
+
+    for (const c of marked) await this.settle(c, live.get(c.alertId), result);
 
     const maxDurationMs = opts.maxDurationMs ?? DEFAULT_MAX_DURATION_MS;
-    for (const c of candidates) {
-      if (Date.now() - startedAt > maxDurationMs) return;
-      const current = live.get(c.alertId);
-      if (current?.status !== OPEN_STATUS) {
-        result.skipped++;
-        if (current) await this.updateAlert(c, { ...current }, result);
-        else if (current === undefined) await this.writeReceipt(c, mode, result, 'not_found');
-        continue;
+    for (const [i, c] of candidates.entries()) {
+      const left = candidates.length - i;
+      if (Date.now() - startedAt > maxDurationMs || !this.allowed()) {
+        result.leftForNextPass = left;
+        return;
       }
-      if (mode === 'dry_run') {
+      const current = live.get(c.alertId);
+      if (current?.doc?.status !== OPEN_STATUS) {
+        result.skipped++;
+        if (current === undefined) await this.writeReceipt(c, mode, result, 'not_found');
+        else if (current.doc) await this.updateAlert(c, { ...current.doc }, result);
+      } else if (mode === 'dry_run') {
         console.log(`[Cortex-AutoResolve-DryRun] would_resolve id=${c.alertId} test_uuid=${c.testUuid}`);
         result.wouldPatch++;
         await this.writeReceipt(c, mode, result);
-        continue;
-      }
-      try {
-        const updated = await this.client.resolveAlertsAsSecurityTesting([c.alertId], CortexAutoResolveService.commentFor(c.testUuid));
-        if (updated.includes(c.alertId)) {
-          result.patched++;
-          await this.writeReceipt(c, mode, result);
-        } else {
-          result.errors.push(`${c.alertId}: not_applied`);
-          await this.writeReceipt(c, mode, result, 'not_applied');
-        }
-      } catch (err) {
-        result.errors.push(`${c.alertId}: ${describeError(err)}`);
-        // The key or its role, or no such API: the same for every alert.
-        if (err instanceof CortexPermissionError || (err instanceof CortexApiError && [401, 403, 404].includes(err.statusCode))) return;
+      } else {
+        const outcome = await this.resolve(c, result);
+        if (outcome === 'done') continue;
+        // An alert that was surely not changed is tried again; one that may have been is not.
+        const next = outcome === 'not_applied' ? left : left - 1;
+        if (next > 0) result.leftForNextPass = next;
+        return;
       }
     }
   }
 
-  /** New alerts of this tenant matched to a test and without a receipt for this mode, oldest match first. */
-  private async findCandidates(size: number, mode: 'enabled' | 'dry_run'): Promise<Candidate[]> {
-    const res = await this.es.search<{ alert_id?: unknown; f0rtika?: { achilles_test_uuid?: unknown } }>({
+  /** Mark, write, receipt. Anything but `done` ends the pass. */
+  private async resolve(c: AlertRef, result: AutoResolvePassResult): Promise<'done' | 'not_applied' | 'unclear'> {
+    if (!await this.mark(c, result)) {
+      result.skipped++;
+      return 'done';
+    }
+    let updated: string[];
+    try {
+      updated = await this.client.resolveAlertsAsSecurityTesting(
+        [c.alertId], CortexAutoResolveService.commentFor(c.testUuid), () => this.allowed(),
+      );
+    } catch (err) {
+      // Withdrawn by us: no error.
+      if (!(err instanceof CortexWriteStoppedError)) result.errors.push(`${c.alertId}: ${describeError(err)}`);
+      if (!notApplied(err)) return 'unclear';
+      // If this fails the mark stays, and the alert is not sent again.
+      await this.updateAlert(c, { f0rtika: { auto_resolve_attempted_at: null } }, result);
+      return 'not_applied';
+    }
+    if (updated.includes(c.alertId)) {
+      console.log(`[Cortex-AutoResolve] resolved id=${c.alertId} test_uuid=${c.testUuid}`);
+      result.patched++;
+      await this.writeReceipt(c, 'enabled', result);
+    } else {
+      result.errors.push(`${c.alertId}: not_applied`);
+      await this.writeReceipt(c, 'enabled', result, 'not_applied');
+    }
+    return 'done';
+  }
+
+  /** Give an alert whose write had no known outcome its receipt. It is never written to again. */
+  private async settle(c: AlertRef, live: LiveAlert | undefined, result: AutoResolvePassResult): Promise<void> {
+    if (live === undefined) {
+      await this.writeReceipt(c, 'enabled', result, 'not_found');
+    } else if (live.doc && live.resolution === OUR_RESOLUTION) {
+      console.log(`[Cortex-AutoResolve] resolved id=${c.alertId} test_uuid=${c.testUuid} (confirmed by a later read)`);
+      await this.writeReceipt(c, 'enabled', result, undefined, live.doc);
+    } else if (live.doc) {
+      result.errors.push(`${c.alertId}: unconfirmed`);
+      await this.writeReceipt(c, 'enabled', result, 'unconfirmed', live.doc);
+    }
+  }
+
+  private allowed(): boolean {
+    try {
+      return this.mayWrite();
+    } catch {
+      return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Reading
+  // ---------------------------------------------------------------------------
+
+  /** The candidates that can be sent. The others are skipped here. */
+  private async usable(found: AlertRef[], mode: ActiveMode, result: AutoResolvePassResult): Promise<AlertRef[]> {
+    const usable: AlertRef[] = [];
+    let noTest = 0;
+    for (const c of found) {
+      if (c.docId === cortexDocId(this.apiUrl, c.alertId) && UUID_RE.test(c.testUuid) && CORTEX_ALERT_ID_RE.test(c.alertId)) {
+        usable.push(c);
+        continue;
+      }
+      result.skipped++;
+      if (c.docId !== cortexDocId(this.apiUrl, c.alertId)) continue;
+      if (!UUID_RE.test(c.testUuid)) noTest++;
+      // Refused by the client on every pass, and the common read would fail for all.
+      else await this.writeReceipt(c, mode, result, 'invalid_id');
+    }
+    if (noTest > 0) result.errors.push(`${noTest} alert(s) skipped: the test id is not a UUID`);
+    return usable;
+  }
+
+  /** New alerts of this tenant matched to a test, without a mark or a receipt for this mode, oldest match first. */
+  private findCandidates(size: number, mode: ActiveMode): Promise<AlertRef[]> {
+    return this.findAlerts(size, 'f0rtika.achilles_matched_at', [
+      { term: { 'f0rtika.achilles_correlated': true } },
+      { exists: { field: 'f0rtika.achilles_test_uuid' } },
+      { term: { status: OPEN_STATUS } },
+      { range: { created_at: { gte: `now-${MAX_AGE_DAYS}d` } } },
+    ], [
+      { exists: { field: 'f0rtika.auto_resolve_attempted_at' } },
+      // A real receipt also satisfies a dry run; a dry-run receipt only dry runs.
+      ...(mode === 'dry_run' ? [{ exists: { field: 'f0rtika.auto_resolve_dry_run_at' } }] : []),
+    ]);
+  }
+
+  /** Alerts of this tenant with a mark and no receipt, whatever their status, oldest mark first. */
+  private async findMarked(): Promise<AlertRef[]> {
+    const marked = await this.findAlerts(MAX_SETTLED_PER_PASS, 'f0rtika.auto_resolve_attempted_at', [
+      { exists: { field: 'f0rtika.auto_resolve_attempted_at' } },
+    ]);
+    return marked.filter((c) => c.docId === cortexDocId(this.apiUrl, c.alertId) && CORTEX_ALERT_ID_RE.test(c.alertId));
+  }
+
+  /** Alert documents of this tenant without a real receipt. */
+  private async findAlerts(
+    size: number, oldestBy: string, filter: QueryDslQueryContainer[], mustNot: QueryDslQueryContainer[] = [],
+  ): Promise<AlertRef[]> {
+    const res = await this.es.search<AlertSource>({
       index: CORTEX_INDEX,
       size,
       query: {
         bool: {
-          filter: [
-            { term: { doc_type: 'alert' } },
-            { term: { tenant: cortexTenantKey(this.apiUrl) } },
-            { term: { 'f0rtika.achilles_correlated': true } },
-            { exists: { field: 'f0rtika.achilles_test_uuid' } },
-            { term: { status: OPEN_STATUS } },
-          ],
-          must_not: [
-            // A real receipt also satisfies a dry run; a dry-run receipt only dry runs.
-            { term: { 'f0rtika.auto_resolved': true } },
-            ...(mode === 'dry_run' ? [{ exists: { field: 'f0rtika.auto_resolve_dry_run_at' } }] : []),
-          ],
+          filter: [{ term: { doc_type: 'alert' } }, { term: { tenant: cortexTenantKey(this.apiUrl) } }, ...filter],
+          must_not: [{ term: { 'f0rtika.auto_resolved': true } }, ...mustNot],
         },
       },
-      sort: [{ 'f0rtika.achilles_matched_at': { order: 'asc', unmapped_type: 'date' } }],
+      sort: [{ [oldestBy]: { order: 'asc', unmapped_type: 'date' } }],
       _source: ['alert_id', 'f0rtika.achilles_test_uuid'],
     });
-    const text = (v: unknown): string => (typeof v === 'string' ? v : '');
     return res.hits.hits.map((h) => ({
       docId: text(h._id),
       alertId: text(h._source?.alert_id),
@@ -169,20 +279,51 @@ export class CortexAutoResolveService {
     }));
   }
 
-  /** The status Cortex has now, per alert it returned; null when the alert could not be read. */
-  private async liveStatuses(ids: string[]): Promise<Map<string, LiveStatus | null>> {
-    const live = new Map<string, LiveStatus | null>();
+  /** What Cortex has now, per alert it returned. */
+  private async readLive(ids: string[]): Promise<Map<string, LiveAlert>> {
+    const live = new Map<string, LiveAlert>();
     for (const raw of await this.client.getAlertsByIds(ids, this.alertsApi)) {
       const id = cortexAlertId(raw);
       // Sent twice: a status that forbids the write wins.
-      if (id === undefined || (live.has(id) && live.get(id)?.status !== OPEN_STATUS)) continue;
+      if (id === undefined || (live.has(id) && live.get(id)?.doc?.status !== OPEN_STATUS)) continue;
       const doc = transformCortexAlert(raw);
-      live.set(id, doc && { status: doc.status, resolved_at: doc.resolved_at });
+      live.set(id, { resolution: cortexResolution(raw), doc: doc && { status: doc.status, resolved_at: doc.resolved_at } });
     }
     return live;
   }
 
-  private async writeReceipt(c: Candidate, mode: 'enabled' | 'dry_run', result: AutoResolvePassResult, error?: string): Promise<void> {
+  // ---------------------------------------------------------------------------
+  // The alert document
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Store the mark; only then may the alert be sent. A search can lag behind the
+   * last update, so the document itself is read, and the mark is stored only
+   * when nothing changed it since.
+   */
+  private async mark(c: AlertRef, result: AutoResolvePassResult): Promise<boolean> {
+    try {
+      const now = await this.es.get<AlertSource>({ index: CORTEX_INDEX, id: c.docId });
+      const f0rtika = now._source?.f0rtika;
+      if (f0rtika?.auto_resolved === true || f0rtika?.auto_resolve_attempted_at != null) return false;
+      await this.es.update({
+        index: CORTEX_INDEX,
+        id: c.docId,
+        doc: { f0rtika: { auto_resolve_attempted_at: new Date().toISOString() } },
+        if_seq_no: now._seq_no,
+        if_primary_term: now._primary_term,
+      });
+      return true;
+    } catch (err) {
+      result.errors.push(`${c.alertId}: not sent, the attempt could not be recorded: ${describeError(err)}`);
+      return false;
+    }
+  }
+
+  /** `live` is the status to store with it; without one, a receipt without an error stores `resolved`. */
+  private async writeReceipt(
+    c: AlertRef, mode: ActiveMode, result: AutoResolvePassResult, error?: string, live?: LiveAlert['doc'],
+  ): Promise<void> {
     const now = new Date().toISOString();
     if (mode === 'dry_run') {
       await this.updateAlert(c, {
@@ -191,14 +332,20 @@ export class CortexAutoResolveService {
       return;
     }
     await this.updateAlert(c, {
-      // The error is always written: one of an earlier dry run must not stay on a resolved alert.
-      f0rtika: { auto_resolved: true, auto_resolved_at: now, auto_resolve_mode: mode, auto_resolve_error: error ?? null },
-      ...(error ? {} : { status: 'resolved', resolved_at: now }),
+      f0rtika: {
+        auto_resolved: true,
+        auto_resolved_at: now,
+        auto_resolve_mode: mode,
+        // Always written: an error of an earlier dry run must not stay on a resolved alert.
+        auto_resolve_error: error ?? null,
+        auto_resolve_attempted_at: null,
+      },
+      ...(live ?? (error ? {} : { status: 'resolved', resolved_at: now })),
     }, result);
   }
 
-  /** A failure is only reported: the next pass reads the live status again before it acts. */
-  private async updateAlert(c: Candidate, doc: Record<string, unknown>, result: AutoResolvePassResult): Promise<void> {
+  /** A failure is only reported: what is stored then never allows a second write. */
+  private async updateAlert(c: AlertRef, doc: Record<string, unknown>, result: AutoResolvePassResult): Promise<void> {
     try {
       await this.es.update({ index: CORTEX_INDEX, id: c.docId, doc, retry_on_conflict: 3 });
     } catch (err) {

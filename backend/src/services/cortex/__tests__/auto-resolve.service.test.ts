@@ -76,17 +76,26 @@ const es = {
       .slice(0, req.size).map(([_id, _source]) => ({ _id, _index: 'achilles-cortex', _source }));
     return { hits: { hits } };
   }),
-  update: vi.fn(async ({ id, doc }: { index: string; id: string; doc: Doc }) => {
+  get: vi.fn(async ({ id }: { index: string; id: string }) => (
+    { _id: id, _source: store.get(id), _seq_no: seq.get(id) ?? 0, _primary_term: 1 }
+  )),
+  update: vi.fn(async ({ id, doc, if_seq_no }: { index: string; id: string; doc: Doc; if_seq_no?: number }) => {
+    const current = seq.get(id) ?? 0;
+    if (if_seq_no !== undefined && if_seq_no !== current) throw new Error('version_conflict_engine_exception');
+    seq.set(id, current + 1);
     store.set(id, merge(store.get(id)!, doc));
   }),
 };
+/** Change number per document, as Elasticsearch counts them. */
+let seq: Map<string, number>;
+let allowed: () => boolean;
 
 /** A stored alert matched to a test, new in Cortex too. */
 function addAlert(n: number, over: Doc = {}, f0rtika: Doc = {}, url = URL_A): string {
   const id = String(n);
   const docId = cortexDocId(url, id);
   store.set(docId, {
-    doc_type: 'alert', tenant: cortexTenantKey(url), alert_id: id, status: 'new', resolved_at: null,
+    doc_type: 'alert', tenant: cortexTenantKey(url), alert_id: id, status: 'new', resolved_at: null, created_at: '2026-12-01T00:00:00.000Z',
     f0rtika: {
       achilles_correlated: true, achilles_test_uuid: uuid(n),
       achilles_matched_at: new Date(Date.parse('2026-12-01T00:00:00Z') + n * 1000).toISOString(), ...f0rtika,
@@ -103,12 +112,12 @@ async function pass(
 ) {
   __resetCortexRateLimitersForTests();
   const client = new CortexClient({ api_url: URL_A, api_key_id: '7', api_key: 'example-cortex-api-key', key_type: 'advanced', permission_mode: permission });
-  const running = new CortexAutoResolveService(es as never, client, mode, URL_A, api).runAutoResolvePass(opts);
+  const running = new CortexAutoResolveService(es as never, client, mode, URL_A, api, () => allowed()).runAutoResolvePass(opts);
   await vi.runAllTimersAsync();
   return running;
 }
 const f0 = (docId: string) => store.get(docId)!.f0rtika as Doc;
-const RECEIPT_FIELDS = ['auto_resolved', 'auto_resolved_at', 'auto_resolve_mode', 'auto_resolve_error', 'auto_resolve_dry_run_at'];
+const RECEIPT_FIELDS = ['auto_resolved', 'auto_resolved_at', 'auto_resolve_mode', 'auto_resolve_error', 'auto_resolve_dry_run_at', 'auto_resolve_attempted_at'];
 const expectNoReceipt = (docId: string) => {
   for (const name of RECEIPT_FIELDS) expect(f0(docId), name).not.toHaveProperty(name);
 };
@@ -119,6 +128,8 @@ beforeEach(() => {
   mockFetch.mockImplementation(cortex);
   live = new Map();
   store = new Map();
+  seq = new Map();
+  allowed = () => true;
   reads = [];
   writes = [];
   onRead = () => null;
@@ -129,6 +140,9 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+const unclear = (): Response => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); };
+const MARK = 'auto_resolve_attempted_at';
 
 describe('CortexAutoResolveService: modes', () => {
   it('disabled does nothing', async () => {
@@ -193,6 +207,8 @@ describe('CortexAutoResolveService: candidates', () => {
     ['no longer new', { status: 'in_progress' }, {}],
     ['of another document type', { doc_type: 'other' }, {}],
     ['already resolved by us', {}, { auto_resolved: true }],
+    ['older than 30 days', { created_at: '2026-11-22T11:00:00.000Z' }, {}],
+    ['without a time', { created_at: null }, {}],
   ])('an alert %s is no candidate', async (_name, over, f0rtika) => {
     addAlert(1, over, f0rtika);
     expect(await pass('enabled')).toMatchObject({ candidates: 0 });
@@ -217,7 +233,9 @@ describe('CortexAutoResolveService: candidates', () => {
 
   it.each(['not-a-uuid', `${uuid(1)}\nmore`, `${uuid(1)} `])('a test id that is no UUID (%j) is skipped before any request', async (bad) => {
     const docId = addAlert(1, {}, { achilles_test_uuid: bad });
-    expect(await pass('enabled')).toMatchObject({ candidates: 1, skipped: 1, patched: 0 });
+    addAlert(2, {}, { achilles_test_uuid: bad });
+    const result = await pass('enabled');
+    expect(result).toMatchObject({ candidates: 2, skipped: 2, patched: 0, errors: [expect.stringMatching(/^2 alert\(s\) skipped: .*not a UUID/)] });
     expect(mockFetch).not.toHaveBeenCalled();
     expectNoReceipt(docId);
   });
@@ -241,7 +259,7 @@ describe('CortexAutoResolveService: candidates', () => {
   it('stops when its time is up; the rest waits for the next pass', async () => {
     const docs = [addAlert(1), addAlert(2)];
     onWrite = () => { vi.setSystemTime(Date.now() + 31_000); return null; };
-    expect(await pass('enabled')).toMatchObject({ patched: 1 });
+    expect(await pass('enabled')).toMatchObject({ patched: 1, leftForNextPass: 1, errors: [] });
     expect(writes).toHaveLength(1);
     expectNoReceipt(docs[1]);
   });
@@ -311,6 +329,7 @@ describe('CortexAutoResolveService: the live status decides', () => {
     ['a 403', () => json({}, 403)],
     ['a 500', () => json({}, 500)],
     ['a reply of another shape', () => json({ reply: {} })],
+    ['a reply that says it is not complete', () => json({ reply: { total_count: 2, alerts: [rawAlert('1', NEW)] } })],
   ])('after %s to the re-read nothing is acted on', async (_name, answer) => {
     const docId = addAlert(1);
     onRead = answer;
@@ -327,16 +346,21 @@ describe('CortexAutoResolveService: the write', () => {
     [403, /may not change alerts/],
     [401, /Check the API key/],
     [404, /HTTP 404/],
+    [429, /HTTP 429/],
   ])('a %i stops the pass after one request', async (status, hint) => {
     const docs = [addAlert(1), addAlert(2)];
     onWrite = () => json({}, status);
     const result = await pass('enabled');
     expect(writes).toHaveLength(1);
-    expect(result).toMatchObject({ patched: 0, errors: [expect.stringMatching(hint)] });
+    expect(result).toMatchObject({ patched: 0, leftForNextPass: 2, errors: [expect.stringMatching(hint)] });
     for (const docId of docs) {
       expect(store.get(docId)!.status).toBe('new');
-      expectNoReceipt(docId);
+      expect(f0(docId)).not.toHaveProperty('auto_resolved');
+      expect(f0(docId).auto_resolve_attempted_at ?? null).toBeNull();
     }
+    // Nothing was applied, so the next pass may try again.
+    onWrite = () => null;
+    expect(await pass('enabled')).toMatchObject({ candidates: 2, patched: 2 });
   });
 
   it('an id not in the reply is not_applied, not resolved', async () => {
@@ -344,42 +368,22 @@ describe('CortexAutoResolveService: the write', () => {
     onWrite = (id) => (id === '1' ? json({ reply: [] }) : null);
     const result = await pass('enabled');
     expect(result).toMatchObject({ patched: 1, errors: ['1: not_applied'] });
-    expect(f0(first)).toMatchObject({ auto_resolved: true, auto_resolve_error: 'not_applied' });
+    expect(f0(first)).toMatchObject({ auto_resolved: true, auto_resolve_error: 'not_applied', auto_resolve_attempted_at: null });
     expect(store.get(first)).toMatchObject({ status: 'new', resolved_at: null });
     expect(store.get(second)!.status).toBe('resolved');
   });
 
-  it('after a timeout there is no receipt, and the next pass mirrors resolved without a second write', async () => {
+  it('takes the ids from reply.alerts_ids too', async () => {
     const docId = addAlert(1);
-    onWrite = (id) => {
-      live.set(id, RESOLVED);
-      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
-    };
-    const result = await pass('enabled');
-    expect(result).toMatchObject({ patched: 0, errors: [expect.stringMatching(/^1: .*no complete answer/)] });
-    expect(store.get(docId)!.status).toBe('new');
-    expectNoReceipt(docId);
-
-    expect(await pass('enabled')).toMatchObject({ candidates: 1, patched: 0, skipped: 1, errors: [] });
-    expect(writes).toHaveLength(1);
-    expect(store.get(docId)).toMatchObject({ status: 'resolved', resolved_at: expect.any(String) });
-    expectNoReceipt(docId);
+    onWrite = (id) => json({ reply: { alerts_ids: [Number(id)] } });
+    expect(await pass('enabled')).toMatchObject({ patched: 1, errors: [] });
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_error: null, [MARK]: null });
   });
 
-  it('a reply of another shape resolves nothing here, and the next alert still goes', async () => {
-    const docId = addAlert(1);
-    addAlert(2);
-    onWrite = (id) => (id === '1' ? json({ reply: true }) : null);
-    expect(await pass('enabled')).toMatchObject({ patched: 1, errors: [expect.stringMatching(/unexpected reply/)] });
-    expectNoReceipt(docId);
-  });
-
-  it('a receipt that could not be stored is reported, and the alert is not sent again', async () => {
-    addAlert(1);
-    es.update.mockRejectedValueOnce(new Error('es unreachable'));
-    expect(await pass('enabled')).toMatchObject({ patched: 1, errors: [expect.stringMatching(/^1: .*es unreachable/)] });
-    expect(await pass('enabled')).toMatchObject({ patched: 0, skipped: 1, errors: [] });
-    expect(writes).toHaveLength(1);
+  it('logs each real resolve with the alert id and the test, and nothing else of the alert', async () => {
+    addAlert(1, { alert_title: 'Example title' });
+    await pass('enabled');
+    expect(vi.mocked(console.log).mock.calls).toEqual([[`[Cortex-AutoResolve] resolved id=1 test_uuid=${uuid(1)}`]]);
   });
 
   it('never throws: a failing search is an error in the result', async () => {
@@ -391,5 +395,199 @@ describe('CortexAutoResolveService: the write', () => {
     addAlert(1);
     await pass('enabled');
     for (const [req] of es.update.mock.calls) expect(req.index).toBe('achilles-cortex');
+  });
+});
+
+describe('CortexAutoResolveService: the opt-in ends during a pass', () => {
+  it('switching off during the first write stops the second', async () => {
+    const docs = [addAlert(1), addAlert(2)];
+    onWrite = () => { allowed = () => false; return null; };
+    expect(await pass('enabled')).toMatchObject({ patched: 1, leftForNextPass: 1, errors: [] });
+    expect(writes.map((w) => w.id)).toEqual(['1']);
+    expect(f0(docs[0])).toMatchObject({ auto_resolved: true, auto_resolve_error: null });
+    expectNoReceipt(docs[1]);
+  });
+
+  it('switching off after the mark was stored sends nothing and clears the mark', async () => {
+    const docId = addAlert(1);
+    allowed = () => !f0(docId)[MARK];
+    expect(await pass('enabled')).toMatchObject({ patched: 0, leftForNextPass: 1, errors: [] });
+    expect(writes).toEqual([]);
+    expect(f0(docId)[MARK]).toBeNull();
+    expect(f0(docId)).not.toHaveProperty('auto_resolved');
+  });
+
+  it('a mark that could not be cleared stays, and keeps the alert from being sent', async () => {
+    const docId = addAlert(1);
+    allowed = () => {
+      if (!f0(docId)[MARK]) return true;
+      es.update.mockRejectedValueOnce(new Error('es unreachable'));
+      return false;
+    };
+    expect(await pass('enabled')).toMatchObject({ errors: [expect.stringMatching(/es unreachable/)] });
+    expect(f0(docId)[MARK]).toEqual(expect.any(String));
+    allowed = () => true;
+    await pass('enabled');
+    expect(writes).toEqual([]);
+  });
+
+  it('a check that throws counts as no', async () => {
+    addAlert(1);
+    allowed = () => { throw new Error('settings unreadable'); };
+    expect(await pass('enabled')).toMatchObject({ patched: 0, leftForNextPass: 1 });
+    expect(writes).toEqual([]);
+  });
+
+  it('a dry run stops too, without a receipt', async () => {
+    const docs = [addAlert(1), addAlert(2)];
+    allowed = () => !f0(docs[0]).auto_resolve_dry_run_at;
+    expect(await pass('dry_run')).toMatchObject({ wouldPatch: 1, leftForNextPass: 1 });
+    expectNoReceipt(docs[1]);
+  });
+});
+
+describe('CortexAutoResolveService: never twice', () => {
+  it('the mark is stored before the write', async () => {
+    const docId = addAlert(1);
+    let atWrite: unknown;
+    onWrite = () => { atWrite = f0(docId)[MARK]; return null; };
+    await pass('enabled');
+    expect(atWrite).toEqual(expect.any(String));
+    expect(f0(docId)[MARK]).toBeNull();
+  });
+
+  it('without a stored mark nothing is sent', async () => {
+    const docId = addAlert(1);
+    es.update.mockRejectedValueOnce(new Error('es unreachable'));
+    expect(await pass('enabled')).toMatchObject({ patched: 0, skipped: 1, errors: [expect.stringMatching(/^1: .*es unreachable/)] });
+    expect(writes).toEqual([]);
+    expectNoReceipt(docId);
+  });
+
+  it.each([
+    ['a mark', { [MARK]: NOW }],
+    ['a receipt', { auto_resolved: true }],
+  ])('%s the search did not show yet is found before the write', async (_name, f0rtika) => {
+    const docId = addAlert(1);
+    const stale = structuredClone(store.get(docId)!);
+    store.set(docId, merge(stale, { f0rtika }));
+    // The search for marked alerts comes first, then the one for candidates.
+    es.search.mockResolvedValueOnce({ hits: { hits: [] } })
+      .mockResolvedValueOnce({ hits: { hits: [{ _id: docId, _index: 'achilles-cortex', _source: stale }] } });
+    expect(await pass('enabled')).toMatchObject({ candidates: 1, skipped: 1, patched: 0 });
+    expect(writes).toEqual([]);
+  });
+
+  it('a document changed between the look and the mark is not sent', async () => {
+    const docId = addAlert(1);
+    es.get.mockImplementationOnce(async ({ id }) => {
+      const seen = { _id: id, _source: store.get(id), _seq_no: 0, _primary_term: 1 };
+      seq.set(id, 1);
+      return seen;
+    });
+    expect(await pass('enabled')).toMatchObject({ patched: 0, skipped: 1, errors: [expect.stringMatching(/version_conflict/)] });
+    expect(writes).toEqual([]);
+    expectNoReceipt(docId);
+  });
+
+  it.each([
+    ['a timeout', unclear],
+    ['a network error', () => { throw new TypeError('fetch failed'); }],
+    ['a body that breaks off', () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')); } }))],
+    ['a 503', () => json({}, 503)],
+    ['a 400', () => json({}, 400)],
+    ['a reply of another shape', () => json({ reply: true })],
+  ])('an unclear outcome stops the pass: %s', async (_name, answer) => {
+    const docs = [addAlert(1), addAlert(2)];
+    onWrite = answer;
+    expect(await pass('enabled')).toMatchObject({ patched: 0, leftForNextPass: 1, errors: [expect.stringMatching(/^1: /)] });
+    expect(writes).toHaveLength(1);
+    expect(f0(docs[0])).toMatchObject({ [MARK]: expect.any(String) });
+    expect(f0(docs[0])).not.toHaveProperty('auto_resolved');
+    expect(store.get(docs[0])!.status).toBe('new');
+    expectNoReceipt(docs[1]);
+  });
+
+  it('an unclear write that did apply gets its receipt at the next pass', async () => {
+    const docId = addAlert(1);
+    onWrite = (id) => { live.set(id, RESOLVED); return unclear(); };
+    await pass('enabled');
+    addAlert(2);
+    reads = [];
+    onWrite = () => null;
+    expect(await pass('enabled')).toMatchObject({ candidates: 1, patched: 1, errors: [] });
+    // One read for both.
+    expect(reads.map((r) => r.ids)).toEqual([['1', '2']]);
+    expect(writes.map((w) => w.id)).toEqual(['1', '2']);
+    expect(store.get(docId)).toMatchObject({ status: 'resolved', resolved_at: expect.any(String) });
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_mode: 'enabled', auto_resolve_error: null, [MARK]: null });
+  });
+
+  it('it gets the receipt as well when the sync stored the new status first', async () => {
+    const docId = addAlert(1, { status: 'resolved' }, { [MARK]: NOW });
+    live.set('1', RESOLVED);
+    await pass('enabled');
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_error: null });
+  });
+
+  it.each([
+    ['new again', NEW, 'new'],
+    ['under investigation', 'STATUS_020_UNDER_INVESTIGATION', 'in_progress'],
+    ['resolved in another way', 'STATUS_060_RESOLVED_FALSE_POSITIVE', 'resolved'],
+  ])('an unclear write is never sent again, even when the alert is %s', async (_name, status, mirrored) => {
+    const docId = addAlert(1);
+    onWrite = unclear;
+    await pass('enabled');
+    live.set('1', status);
+    onWrite = () => null;
+    expect(await pass('enabled')).toMatchObject({ candidates: 0, patched: 0, errors: ['1: unconfirmed'] });
+    expect(store.get(docId)!.status).toBe(mirrored);
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_error: 'unconfirmed', [MARK]: null });
+
+    live.set('1', NEW);
+    store.get(docId)!.status = 'new';
+    expect(await pass('enabled')).toMatchObject({ candidates: 0, errors: [] });
+    expect(writes).toHaveLength(1);
+  });
+
+  it('a receipt that failed after a good write is settled by the next pass, without a second write', async () => {
+    const docId = addAlert(1);
+    onWrite = () => { es.update.mockRejectedValueOnce(new Error('es unreachable')); return null; };
+    expect(await pass('enabled')).toMatchObject({ patched: 1, errors: [expect.stringMatching(/^1: .*es unreachable/)] });
+    expect(f0(docId)[MARK]).toEqual(expect.any(String));
+    expect(await pass('enabled')).toMatchObject({ candidates: 0, patched: 0, errors: [] });
+    expect(writes).toHaveLength(1);
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_error: null, [MARK]: null });
+  });
+
+  it('a marked alert missing from the answer follows the not_found rule', async () => {
+    const docId = addAlert(1, {}, { [MARK]: NOW });
+    live.delete('1');
+    expect(await pass('enabled')).toMatchObject({ errors: [expect.stringMatching(/none of the 1/)] });
+    expect(f0(docId)[MARK]).toBe(NOW);
+    addAlert(2);
+    await pass('enabled');
+    expect(f0(docId)).toMatchObject({ auto_resolved: true, auto_resolve_error: 'not_found', [MARK]: null });
+  });
+
+  it('a failed re-read, a dry run and another tenant leave a marked alert as it is', async () => {
+    const docs = [addAlert(1, {}, { [MARK]: NOW }), addAlert(1, {}, { [MARK]: NOW }, URL_B)];
+    const before = docs.map((d) => store.get(d));
+    onRead = () => json({}, 403);
+    await pass('enabled');
+    onRead = () => null;
+    expect(await pass('dry_run')).toMatchObject({ candidates: 0 });
+    expect(docs.map((d) => store.get(d))).toEqual(before);
+    await pass('enabled');
+    expect(store.get(docs[1])).toEqual(before[1]);
+  });
+
+  it('settles the 30 oldest marks, beside 30 candidates', async () => {
+    for (let n = 1; n <= 35; n++) addAlert(n, {}, { [MARK]: new Date(Date.parse(NOW) - n * 1000).toISOString() });
+    for (let n = 101; n <= 135; n++) addAlert(n);
+    onWrite = () => { allowed = () => false; return null; };
+    await pass('enabled');
+    expect(reads).toHaveLength(1);
+    expect(new Set(reads[0].ids)).toEqual(new Set([...Array.from({ length: 30 }, (_v, i) => String(i + 6)), ...Array.from({ length: 30 }, (_v, i) => String(i + 101))]));
   });
 });

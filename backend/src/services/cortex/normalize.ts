@@ -142,8 +142,15 @@ function severityOf(raw: string | undefined): SentinelOneSeverity {
   }
 }
 
+const resolutionOf = (raw: string | undefined): string => (raw ?? '').replace(/^STATUS_\d+_/i, '').toLowerCase();
+
+/** Cortex's own status, e.g. `resolved_security_testing`; the document's `status` has only `resolved`. */
+export function cortexResolution(raw: CortexRawAlert): string {
+  return resolutionOf(collector(raw)('resolution_status')[0]);
+}
+
 function statusOf(raw: string | undefined): string {
-  const status = (raw ?? '').replace(/^STATUS_\d+_/i, '').toLowerCase();
+  const status = resolutionOf(raw);
   if (status === 'under_investigation') return 'in_progress';
   return status.startsWith('resolved') ? 'resolved' : status;
 }

@@ -93,9 +93,11 @@ vi.mock('../enrichment.service.js', () => ({
 const autoResolved = (mode: AutoResolveMode) => ({ mode, candidates: 0, patched: 0, wouldPatch: 0, skipped: 0, errors: [] as string[], durationMs: 0 });
 const mockAutoResolve = vi.fn(async (mode: AutoResolveMode) => { order.push('autoResolve'); return autoResolved(mode); });
 const autoResolveCtor = vi.fn();
+let mayWriteNow: () => boolean;
 vi.mock('../auto-resolve.service.js', () => ({
   CortexAutoResolveService: class {
-    constructor(private es: unknown, private client: unknown, private mode: AutoResolveMode, private url: string, private api: string) {
+    constructor(private es: unknown, private client: unknown, private mode: AutoResolveMode, private url: string, private api: string, mayWrite: () => boolean) {
+      mayWriteNow = mayWrite;
       autoResolveCtor(this.es, this.client, this.mode, this.url, this.api);
     }
     runAutoResolvePass = () => mockAutoResolve(this.mode);
@@ -868,6 +870,42 @@ describe('CortexSyncService: auto-resolve', () => {
     await svc.syncAll();
     expect(mockEnrichment).toHaveBeenCalledTimes(2);
     expect(autoResolveCtor).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (svc: InstanceType<typeof CortexSyncService>) => void]>([
+    ['switched off', () => { autoResolveMode = 'disabled'; }],
+    ['set to dry run', () => { autoResolveMode = 'dry_run'; }],
+    ['disconnected', () => { settings = null; }],
+    ['moved to another tenant', () => { settings = { ...settings, api_url: URL_B }; }],
+    ['given another key', () => { settings = { ...settings, api_key: 'another-cortex-api-key' }; }],
+    ['set to read-only', () => { settings = { ...settings, permission_mode: 'read_only' }; }],
+    ['reset', (svc) => { svc.resetCheckpoints(); }],
+  ])('a running pass may no longer write once the integration is %s', async (_name, change) => {
+    settings = { ...settings, permission_mode: 'response' };
+    autoResolveMode = 'enabled';
+    const svc = new CortexSyncService();
+    const seen: boolean[] = [];
+    mockAutoResolve.mockImplementationOnce(async (mode) => {
+      seen.push(mayWriteNow());
+      change(svc);
+      seen.push(mayWriteNow());
+      return autoResolved(mode);
+    });
+    await svc.syncAll();
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('a running dry run ends when its mode does', async () => {
+    autoResolveMode = 'dry_run';
+    const seen: boolean[] = [];
+    mockAutoResolve.mockImplementationOnce(async (mode) => {
+      seen.push(mayWriteNow());
+      autoResolveMode = 'enabled';
+      seen.push(mayWriteNow());
+      return autoResolved(mode);
+    });
+    await new CortexSyncService().syncAll();
+    expect(seen).toEqual([true, false]);
   });
 
   it('does not run until every alert was read by this version', async () => {

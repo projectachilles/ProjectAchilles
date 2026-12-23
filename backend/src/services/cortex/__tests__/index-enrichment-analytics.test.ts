@@ -45,6 +45,10 @@ describe('Cortex index mapping', () => {
     expect(props.tenant).toEqual({ type: 'keyword' });
   });
 
+  it('maps the mark of an attempted write as a date', () => {
+    expect(props.f0rtika).toMatchObject({ properties: { auto_resolve_attempted_at: { type: 'date' } } });
+  });
+
   it('maps dates as date, and every field it shares with SentinelOne the same way', () => {
     for (const field of ['timestamp', 'created_at', 'updated_at', 'resolved_at']) expect(props[field], field).toEqual({ type: 'date' });
     const s1: Record<string, object> = SENTINELONE_INDEX_MAPPING.mappings.properties;

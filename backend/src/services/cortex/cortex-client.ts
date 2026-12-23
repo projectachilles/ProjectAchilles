@@ -1,7 +1,8 @@
 // Lightweight Cortex XDR public API client using fetch — no SDK.
 // Auth: a Standard key is sent as it is; an Advanced key is sent as a SHA-256
 // hash over key, nonce and timestamp. Handles pacing. Reads are retried on 429,
-// 5xx and network errors, the one write only on 429.
+// 5xx and network errors, the one write never: it may have been applied, and
+// after a wait the alert may no longer be what the caller saw.
 //
 // SECURITY: every Cortex call is a POST, reads included, so the method cannot
 // tell a read from a write. What protects the tenant is two closed lists, the
@@ -85,6 +86,14 @@ export class CortexPermissionError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'CortexPermissionError';
+  }
+}
+
+/** The caller withdrew a write before it was sent: nothing was changed. */
+export class CortexWriteStoppedError extends Error {
+  constructor() {
+    super('Cortex XDR write stopped before it was sent');
+    this.name = 'CortexWriteStoppedError';
   }
 }
 
@@ -261,8 +270,17 @@ export class CortexClient {
     return out;
   }
 
-  /** POST `{ request_data }` to a path of that kind and return `reply` (an object or an array), `{}` without one. */
-  private async request(path: string, requestData: Record<string, unknown>, kind: 'read' | 'write' = 'read'): Promise<unknown> {
+  /**
+   * POST `{ request_data }` to a path of that kind and return `reply` (an object
+   * or an array), `{}` without one. `maySend` is asked directly before the send,
+   * after the wait for a slot.
+   */
+  private async request(
+    path: string,
+    requestData: Record<string, unknown>,
+    kind: 'read' | 'write' = 'read',
+    maySend: () => boolean = () => true,
+  ): Promise<unknown> {
     const isWrite = kind === 'write';
     if (!(isWrite ? WRITE_PATHS : READ_PATHS).has(path)) {
       throw new Error(`Refusing Cortex XDR request to a path that is not a ${kind} path: ${path}`);
@@ -275,6 +293,8 @@ export class CortexClient {
 
     while (true) {
       await acquireSlot(this.baseUrl);
+      // Nothing may be awaited between this and fetch().
+      if (!maySend()) throw new CortexWriteStoppedError();
       // Signed per attempt: the nonce and timestamp must be fresh.
       const auth = this.authHeaders();
       let res: Response;
@@ -314,9 +334,8 @@ export class CortexClient {
         );
       }
 
-      // 429 / 5xx — back off (Retry-After or exponential) up to MAX_RETRIES.
-      // A write only on 429, which Cortex refused: after a 5xx it may have been applied.
-      if ((res.status === 429 || (!isWrite && res.status >= 500)) && attempt < MAX_RETRIES) {
+      // 429 / 5xx — back off (Retry-After or exponential) up to MAX_RETRIES; reads only.
+      if (!isWrite && (res.status === 429 || res.status >= 500) && attempt < MAX_RETRIES) {
         await sleep(backOffMs(attempt, res.headers.get('Retry-After')));
         attempt++;
         continue;
@@ -408,10 +427,14 @@ export class CortexClient {
     );
   }
 
+  /** The alerts with these ids that the tenant has. An answer that holds fewer than it counts is an error. */
   async getAlertsByIds(ids: string[], api: CortexAlertsApi = 'v2'): Promise<CortexRawAlert[]> {
     if (ids.length > PAGE_SIZE) throw new Error(`getAlertsByIds: at most ${PAGE_SIZE} ids per call`);
     if (ids.length === 0) return [];
     const res = await this.alertPage(api, [{ field: 'alert_id_list', operator: 'in', value: ids }], 0);
+    if (res.total > res.alerts.length) {
+      throw this.unexpectedReply(ALERT_PATHS[api], `${res.alerts.length} of ${res.total} alerts`);
+    }
     return res.alerts;
   }
 
@@ -463,9 +486,13 @@ export class CortexClient {
   /**
    * Resolve alerts as security testing, with a comment: the only change this
    * client makes. Returns the ids Cortex says it updated, which may be fewer.
-   * Follows the public documentation; not validated live.
+   * `mayWrite` is asked directly before the send; on no, nothing is sent and a
+   * CortexWriteStoppedError is thrown. Never sent twice.
+   *
+   * The documentation shows `reply` as the list of ids, Palo Alto's own XSOAR
+   * connector reads `reply.alerts_ids`: both are accepted, neither is validated live.
    */
-  async resolveAlertsAsSecurityTesting(ids: string[], comment: string): Promise<string[]> {
+  async resolveAlertsAsSecurityTesting(ids: string[], comment: string, mayWrite?: () => boolean): Promise<string[]> {
     if (ids.length < 1 || ids.length > PAGE_SIZE || !ids.every((id) => CORTEX_ALERT_ID_RE.test(id))) {
       throw new Error(`Refusing the Cortex XDR alert update: it takes 1 to ${PAGE_SIZE} numeric alert ids`);
     }
@@ -473,11 +500,13 @@ export class CortexClient {
       UPDATE_ALERTS_PATH,
       { alert_id_list: ids, update_data: { status: RESOLVED_STATUS, comment } },
       'write',
+      mayWrite,
     );
-    if (!Array.isArray(reply) || !reply.every((id) => typeof id === 'string' || typeof id === 'number')) {
+    const updated = Array.isArray(reply) ? reply : (reply as { alerts_ids?: unknown }).alerts_ids;
+    if (!Array.isArray(updated) || !updated.every((id) => typeof id === 'string' || typeof id === 'number')) {
       throw this.unexpectedReply(UPDATE_ALERTS_PATH, 'reply is not a list of alert ids');
     }
-    return reply.map(String);
+    return updated.map(String);
   }
 
   // ---------------------------------------------------------------------------

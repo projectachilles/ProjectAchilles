@@ -5,6 +5,7 @@ import {
   CortexClient,
   CortexApiError,
   CortexPermissionError,
+  CortexWriteStoppedError,
   normalizeCortexApiUrl,
   __resetCortexRateLimitersForTests,
 } from '../cortex-client.js';
@@ -215,6 +216,12 @@ describe('CortexClient', () => {
       expect(res).toEqual([{ alert_id: '5' }]);
       expect(sentPath(0)).toBe(V1);
       expect(sentBody(0).request_data.filters).toEqual([{ field: 'alert_id_list', operator: 'in', value: ['5', '6'] }]);
+    });
+
+    it('an answer that says it left alerts out is an error', async () => {
+      mockFetch.mockResolvedValueOnce(alertsReply([{ alert_id: '5' }], 2));
+      const err = await failure(new CortexClient(creds()).getAlertsByIds(['5', '6']));
+      expect(err.message).toMatch(/1 of 2/);
     });
 
     it('sends nothing for no ids, and refuses more than 100', async () => {
@@ -570,11 +577,35 @@ describe('CortexClient', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
-    it('a 429 is retried', async () => {
-      mockFetch.mockResolvedValueOnce(jsonResponse({}, 429)).mockResolvedValueOnce(updated(['1']));
-      await expect(settle(writer().resolveAlertsAsSecurityTesting(['1'], 'c'))).resolves.toEqual(['1']);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
-      expect(sentBody(1)).toEqual(sentBody(0));
+    it('a 429 is thrown, not waited out: the alert may have changed by then', async () => {
+      mockFetch.mockImplementation(async () => jsonResponse({}, 429, { 'Retry-After': '1' }));
+      const err = await failure(writer().resolveAlertsAsSecurityTesting(['1'], 'c'));
+      expect(err).toMatchObject({ name: 'CortexApiError', statusCode: 429 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks whether it may still write after the wait for a slot, directly before the send', async () => {
+      const client = writer();
+      mockFetch.mockImplementation(async () => alertsReply([]));
+      await settle(Promise.all([1, 2, 3].map(() => client.searchAlerts(WINDOW))));
+      mockFetch.mockClear();
+      let allowed = true;
+      const mayWrite = vi.fn(() => allowed);
+      const write = client.resolveAlertsAsSecurityTesting(['1'], 'c', mayWrite);
+      const outcome = expect(write).rejects.toBeInstanceOf(CortexWriteStoppedError);
+      // Held back by the pacing: the opt-in ends meanwhile.
+      await Promise.resolve();
+      expect(mayWrite).not.toHaveBeenCalled();
+      allowed = false;
+      await vi.runAllTimersAsync();
+      await outcome;
+      expect(mayWrite).toHaveBeenCalledTimes(1);
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
+    it('reads the ids from reply.alerts_ids too', async () => {
+      mockFetch.mockResolvedValueOnce(updated({ alerts_ids: [1, '3'] }));
+      await expect(settle(writer().resolveAlertsAsSecurityTesting(['1', '2', '3'], 'c'))).resolves.toEqual(['1', '3']);
     });
 
     it.each([

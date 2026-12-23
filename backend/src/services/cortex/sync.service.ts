@@ -256,7 +256,7 @@ export class CortexSyncService {
         result.enrichment = await this.runEnrichmentPass(es);
         // Asked again: a reset, another tenant or another key may have come since.
         if (this.alertsAreCurrent() && this.credentialsAre(creds)) {
-          result.autoResolve = await this.runAutoResolvePass(client, es, creds.api_url);
+          result.autoResolve = await this.runAutoResolvePass(client, es, creds);
         }
         result.agentKill = await runAgentKillReconciliation().catch(failedAgentKillPass);
         result.launchBlock = await runLaunchBlockReconciliation().catch(failedLaunchBlockPass);
@@ -455,16 +455,21 @@ export class CortexSyncService {
   }
 
   /** Resolve the alerts of tests in Cortex (off by default). Never throws. */
-  private async runAutoResolvePass(client: CortexClient, es: Client, apiUrl: string): Promise<AutoResolvePassResult> {
+  private async runAutoResolvePass(client: CortexClient, es: Client, creds: CortexCredentials): Promise<AutoResolvePassResult> {
     let mode: AutoResolveMode = 'disabled';
     try {
       mode = this.settingsService().getCortexAutoResolveMode();
+      const resets = this.resets;
+      // Asked before each write: the opt-in must still stand, for this tenant and these credentials.
+      const mayWrite = (): boolean => this.resets === resets
+        && this.credentialsAre(creds)
+        && this.settingsService().getCortexAutoResolveMode() === mode;
       const alertsApi = this.tenantState().alerts_api ?? 'v2';
-      const result = await new CortexAutoResolveService(es, client, mode, apiUrl, alertsApi).runAutoResolvePass();
+      const result = await new CortexAutoResolveService(es, client, mode, creds.api_url, alertsApi, mayWrite).runAutoResolvePass();
       if (mode !== 'disabled') {
         console.log(
           `[Cortex-AutoResolve] mode=${mode} candidates=${result.candidates} resolved=${result.patched} ` +
-          `wouldResolve=${result.wouldPatch} skipped=${result.skipped} errors=${result.errors.length}`,
+          `wouldResolve=${result.wouldPatch} skipped=${result.skipped} left=${result.leftForNextPass ?? 0} errors=${result.errors.length}`,
         );
         for (const e of result.errors.slice(0, 5)) console.warn(`[Cortex-AutoResolve-ERROR] ${e}`);
       }
