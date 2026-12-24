@@ -114,8 +114,8 @@ Let's Encrypt certificate, and agents connect over the internet.
 
 | Host | Used for |
 |------|----------|
-| `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` | Docker Hub image pulls (the registry redirects layer downloads to its CDN) |
-| `docker.elastic.co` | The Elasticsearch image (`ES_MODE=self`) |
+| `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com` | Docker Hub image pulls (the registry redirects layer downloads to one of its CDN hosts) |
+| `docker.elastic.co`, `docker-auth.elastic.co`, `docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com` | The Elasticsearch image (`ES_MODE=self`): registry, its token service, and the storage it redirects layer downloads to (as of December 2026). Don't allow all of `*.r2.cloudflarestorage.com`: it serves every Cloudflare R2 customer |
 | `get.docker.com`, `download.docker.com` | Installing Docker when it is missing: the engine runs the `get.docker.com` script, which installs from Docker's package repository |
 | `github.com` | `install-onprem.sh` (clone, release tags, and release downloads from `github.com/projectachilles/ProjectAchilles/releases/download/…`), and the test library's git sync |
 | `release-assets.githubusercontent.com` (older: `objects.githubusercontent.com`) | GitHub redirects those release downloads to its asset host |
@@ -127,6 +127,72 @@ Let's Encrypt certificate, and agents connect over the internet.
 | OIDC installs, instead of Clerk: your identity provider's issuer host (for Entra ID `login.microsoftonline.com`) | The provider's discovery document, keys and token endpoint (sign-in and the regular re-check). Browsers must reach the provider's sign-in page too |
 
 The server's own package mirrors (for `git`, `curl`, `make`) come on top.
+
+#### TLS inspection on the network firewall \{#tls-inspection}
+
+A firewall that does SSL/TLS inspection (deep inspection) re-signs HTTPS
+traffic with its own CA. Downloads then fail with, for example,
+`SSL certificate problem: self-signed certificate in certificate chain`.
+Allowing the hosts above isn't enough: their traffic must also pass
+uninspected. Ask your security team to approve an exception that is:
+
+- **scoped** to this server as the source and the hosts above as destinations,
+  not a server-wide exemption;
+- **reviewed** like any other exception. Upgrades and test builds use the same
+  hosts, so agree with them whether it stays in place or is opened for each
+  maintenance window.
+
+Keep certificate verification on: no `curl -k`, and no insecure registries in
+Docker. Adding the firewall's CA to the server's trust store does not replace
+the exception. The image builds run npm and download Go inside containers, which
+don't use that store, and our Dockerfiles have no option to add a CA (background:
+[Docker: use CA certificates](https://docs.docker.com/engine/network/ca-certs/)).
+
+**1. Host connectivity check.** From the server:
+
+```bash
+for h in github.com raw.githubusercontent.com release-assets.githubusercontent.com \
+  registry-1.docker.io auth.docker.io production.cloudfront.docker.com \
+  production.cloudflare.docker.com get.docker.com download.docker.com \
+  docker.elastic.co docker-auth.elastic.co \
+  docker-registry-production.d24a988e385e0074d717b6bdaea58f0d.r2.cloudflarestorage.com \
+  go.dev dl.google.com proxy.golang.org sum.golang.org registry.npmjs.org \
+  deb.debian.org dl-cdn.alpinelinux.org api.clerk.com; do
+  printf '%s  ' "$h"; curl -sS -m 15 -o /dev/null -w 'HTTP %{http_code}\n' "https://$h"
+done
+```
+
+An HTTP code means only that the host answered over a certificate the server
+trusts. Several of these hosts answer 4xx at `/` when all is well, and a
+firewall's block page also has an HTTP code, so this check can't prove that
+downloads work. Curl error 60 means that certificate verification failed. TLS
+inspection is one cause; a wrong clock or an outdated CA bundle are others. The
+issuer tells you which:
+
+```bash
+openssl s_client -connect github.com:443 -servername github.com </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer -dates
+```
+
+An issuer that names your firewall or your own organization means inspection.
+
+**2. Real pulls and a clean build.** This is the test that counts. Run it on the
+approved network, on a server with Docker installed. `--no-run` downloads the
+installer without starting it:
+
+```bash
+sudo bash install-onprem.sh --no-run
+cd /opt/projectachilles
+sudo docker pull caddy:2.10.0-alpine
+sudo docker pull docker.elastic.co/elasticsearch/elasticsearch:8.17.0   # ES_MODE=self only
+sudo docker build --pull --no-cache -t achilles-check-backend ./backend
+sudo docker build --pull --no-cache -t achilles-check-frontend ./frontend
+```
+
+All of them must finish without an error. Use a server that has not pulled these
+images before: Docker doesn't download layers that it already has. Then remove the
+test images with `sudo docker image rm achilles-check-backend achilles-check-frontend`
+and run the installer.
 
 ### Cloud server
 
@@ -1166,6 +1232,7 @@ active; it never enables an inactive firewall and never touches port 22.
 | Engine: `Compose project '…' already belongs to <dir>` | Another checkout on this host (a dev clone, an earlier install) runs containers under the same project name, and `up` would take over its containers and volumes. Install from that directory, or set another `COMPOSE_PROJECT_NAME` in `deploy.config.env` and re-run. |
 | Engine: `COMPOSE_PROJECT_NAME is '…' but this install runs as '…'` | The project name can't change after the first install: the data is in the old name's volumes. Remove `COMPOSE_PROJECT_NAME` from `deploy.config.env`. |
 | OIDC: a sign-in fails, or lands on "Your account has no role in this console." | The backend's log has the reason: see [OIDC troubleshooting](./oidc-sign-in#troubleshooting). |
+| `curl: (60) SSL certificate problem: self-signed certificate in certificate chain`, or an image build fails on a certificate error | Certificate verification failed, often because a firewall inspects the server's outbound TLS. Check the issuer, then ask for a scoped exception: [TLS inspection](#tls-inspection). Don't turn verification off. |
 | Preflight: `Port 443 available` fails | Another service holds the port. Stop it, then press **r**. |
 | A `.local` name works on some machines only | mDNS conflict. Use another name. |
 
