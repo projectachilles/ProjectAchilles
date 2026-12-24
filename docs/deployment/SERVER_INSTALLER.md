@@ -114,8 +114,8 @@ Collect these from IT before running the installer.
 
 | Host | Used for |
 |------|----------|
-| `registry-1.docker.io`, `auth.docker.io`, `production.cloudflare.docker.com` | Docker Hub image pulls (the registry redirects layer downloads to its CDN) |
-| `docker.elastic.co` | The Elasticsearch image (`ES_MODE=self`) |
+| `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`, `production.cloudflare.docker.com` | Docker Hub image pulls (the registry redirects layer downloads to one of its CDN hosts) |
+| `docker.elastic.co`, `docker-auth.elastic.co`, `*.r2.cloudflarestorage.com` | The Elasticsearch image (`ES_MODE=self`): registry, its token service, and the storage it redirects layer downloads to |
 | `get.docker.com`, `download.docker.com` | Installing Docker when it is missing: the engine runs the `get.docker.com` script, which installs from Docker's package repository |
 | `github.com` | `install-onprem.sh` (clone, release tags, and release downloads from `github.com/projectachilles/ProjectAchilles/releases/download/…`), and the test library's git sync |
 | `release-assets.githubusercontent.com` (older: `objects.githubusercontent.com`) | GitHub redirects those release downloads to its asset host |
@@ -127,6 +127,41 @@ Collect these from IT before running the installer.
 | OIDC installs, instead of Clerk: your identity provider's issuer host (for Entra ID `login.microsoftonline.com`) | The provider's discovery document, keys and token endpoint (sign-in and the regular re-check). Browsers must reach the provider's sign-in page too |
 
 The server's own package mirrors (for `git`, `curl`, `make`) come on top.
+
+### TLS inspection on the network firewall
+
+A firewall that does SSL/TLS inspection (deep inspection) re-signs HTTPS
+traffic with its own CA, and downloads then fails with
+`SSL certificate problem: self-signed certificate in certificate chain`.
+Allowing the hosts above isn't enough: exempt the server's outbound HTTPS from
+inspection, by the server's IP address or for these hosts. Keep the exemption
+after the install, because upgrades and test builds use the same hosts.
+
+Adding the firewall's CA to the server's trust store does not replace the
+exemption: the image builds run npm and download Go inside containers, which
+don't use the server's trust store. Don't use `curl -k` either.
+
+Check from the server before you install. Every host should print `OK`; curl
+error 60 means that the traffic is still inspected:
+
+```bash
+for h in github.com raw.githubusercontent.com release-assets.githubusercontent.com \
+  registry-1.docker.io auth.docker.io production.cloudfront.docker.com \
+  production.cloudflare.docker.com get.docker.com download.docker.com \
+  docker.elastic.co docker-auth.elastic.co go.dev dl.google.com \
+  proxy.golang.org sum.golang.org registry.npmjs.org deb.debian.org \
+  dl-cdn.alpinelinux.org api.clerk.com; do
+  printf '%-42s' "$h"; curl -sS -m 15 -o /dev/null "https://$h" && echo OK
+done
+```
+
+The check does not cover the Elastic image's storage host, your Clerk Frontend
+API host or your identity provider. To see who issued a certificate:
+
+```bash
+openssl s_client -connect github.com:443 -servername github.com </dev/null 2>/dev/null \
+  | openssl x509 -noout -issuer
+```
 
 > **Defender ASR:** if attack surface reduction rule `01443614` runs in block
 > mode, add a per-rule exclusion for `C:\F0` (the folder the bootstrap installs
@@ -1335,6 +1370,7 @@ subnets can reach the LAN IP, use your network firewall (or Docker's
 | `install-onprem.sh`: `… has local changes` | Same: stash them (`git -C /opt/projectachilles stash`) or keep running `deploy-server.sh` as before. |
 | Engine: `Compose project '…' already belongs to <dir>` | Another checkout on this host (a dev clone, an earlier install) runs containers under the same project name, and `up` would take over its containers and volumes. Install from that directory, or set another `COMPOSE_PROJECT_NAME` in `deploy.config.env` and re-run. |
 | Engine: `COMPOSE_PROJECT_NAME is '…' but this install runs as '…'` | The project name can't change after the first install: the data is in the old name's volumes. Remove `COMPOSE_PROJECT_NAME` from `deploy.config.env`. |
+| `curl: (60) SSL certificate problem: self-signed certificate in certificate chain`, or an image build fails on a certificate error | A firewall inspects the server's outbound TLS. Exempt the server from inspection: section 3, [TLS inspection](#tls-inspection-on-the-network-firewall). |
 | Preflight: `Port 443 available` fails | Another service holds the port. Stop it, then press **r**. |
 | A `.local` name works on some machines only | mDNS conflict (section 4). Use another name. |
 
