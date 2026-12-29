@@ -239,8 +239,8 @@ This means:
 | Feature | Status | Reason |
 |---------|--------|--------|
 | Go agent builds, test builds | 503 | Vercel has no Go toolchain |
-| Certificate generation | Available | Done in JavaScript (`node-forge`), stored in Vercel Blob |
-| Certificate upload | Available | Stored in Vercel Blob |
+| Certificate generation | Available | Done in JavaScript (`node-forge`), stored encrypted (`ENCRYPTION_SECRET`) in Vercel Blob |
+| Certificate upload | Available | Stored encrypted (`ENCRYPTION_SECRET`) in Vercel Blob |
 | Runtime git sync | Disabled | No persistent filesystem — tests cloned at build time |
 | Agent binary upload | Available | Stored in Vercel Blob |
 | Campaigns | Not available | Not in the serverless backend |

@@ -172,8 +172,13 @@ describe('Cortex XDR analytics routes', () => {
   it('exclusion-gaps gets the results index, the window and the active certificate', async () => {
     await send('get', '/posture/exclusion-gaps?from=2026-12-01&to=2026-12-22');
     expect(mocks.getExclusionGaps).toHaveBeenCalledWith(
-      'achilles-results-*', { from: '2026-12-01T00:00:00.000Z', to: '2026-12-22T00:00:00.000Z' }, CERT,
+      'achilles-results-*', { from: '2026-12-01T00:00:00.000Z', to: '2026-12-22T00:00:00.000Z' }, CERT, undefined,
     );
+  });
+
+  it('exclusion-gaps is limited to the organization of the request', async () => {
+    await send('get', '/posture/exclusion-gaps?org=org_a');
+    expect(mocks.getExclusionGaps).toHaveBeenCalledWith('achilles-results-*', null, CERT, 'org_a');
   });
 
   it('profiles come with the state of their part', async () => {

@@ -7,15 +7,14 @@ const mockBlobReadText = vi.fn<(key: string) => Promise<string | null>>();
 const mockBlobWrite = vi.fn<(key: string, data: string | Buffer) => Promise<string>>();
 const mockBlobDelete = vi.fn<(key: string) => Promise<void>>();
 const mockBlobList = vi.fn<(prefix: string) => Promise<{ key: string; url: string; size: number }[]>>();
-const mockBlobUrl = vi.fn<(key: string) => Promise<string | null>>();
+const mockBlobRead = vi.fn<(key: string) => Promise<Buffer | null>>();
 
 vi.mock('../../storage.js', () => ({
   blobReadText: mockBlobReadText,
   blobWrite: mockBlobWrite,
   blobDelete: mockBlobDelete,
   blobList: mockBlobList,
-  blobUrl: mockBlobUrl,
-  blobRead: vi.fn().mockResolvedValue(null),
+  blobRead: mockBlobRead,
   blobHead: vi.fn().mockResolvedValue(null),
   blobExists: vi.fn().mockResolvedValue(false),
 }));
@@ -72,7 +71,7 @@ describe('TestsSettingsService', () => {
     mockBlobWrite.mockResolvedValue('https://blob.example.com/mock');
     mockBlobDelete.mockResolvedValue(undefined);
     mockBlobList.mockResolvedValue([]);
-    mockBlobUrl.mockResolvedValue(null);
+    mockBlobRead.mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -212,6 +211,65 @@ describe('TestsSettingsService', () => {
 
       const password = await service.getCertificatePassword(certId);
       expect(password).toBe('plaintext-password');
+    });
+  });
+
+  // ── The PFX at rest ────────────────────────────────────────
+
+  describe('the stored PFX', () => {
+    const ID = 'cert-1700000000000';
+    const PFX = Buffer.concat([Buffer.from([0x30, 0x82]), Buffer.from('a private key container')]);
+    const subject = { commonName: 'CN', organization: 'Org', country: 'US' };
+    let store: Map<string, Buffer>;
+
+    beforeEach(() => {
+      store = new Map();
+      mockBlobWrite.mockImplementation(async (key, data) => { store.set(key, Buffer.from(data)); return 'https://blob.example.com/mock'; });
+      mockBlobDelete.mockImplementation(async (key) => { store.delete(key); });
+      mockBlobRead.mockImplementation(async (key) => store.get(key) ?? null);
+      mockBlobReadText.mockImplementation(async (key) => store.get(key)?.toString('utf8') ?? null);
+      mockBlobList.mockImplementation(async (prefix) => [...store.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key, url: '', size: 1 })));
+      mockParsePfxCertificate.mockReturnValue({ fingerprint: 'AA', expiresAt: '', subject });
+      mockForgeCertGenerate.mockResolvedValue({ pfxBuffer: PFX, password: 'p', fingerprint: 'AA', expiresAt: '', subject });
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    const readable = () => [...store.values()].some((v) => v.includes('a private key container'));
+
+    it.each([
+      ['uploaded', () => service.uploadCertificate(PFX, 'p', 'Mine')],
+      ['generated', () => service.generateCertificate(subject, 'Mine')],
+    ])('an %s one is never written readable, and downloads as it was', async (_name, create) => {
+      const { id } = await create();
+      expect(readable()).toBe(false);
+      expect(await service.getCertDownload(id)).toEqual({ pfx: PFX, filename: 'Mine.pfx' });
+    });
+
+    it('one stored readable by an earlier version is encrypted when certificates are listed', async () => {
+      store.set(`certs/${ID}/cert.pfx`, PFX);
+      store.set(`certs/${ID}/cert-meta.json`, Buffer.from(JSON.stringify(makeMetadata())));
+      expect((await service.getCertDownload(ID))?.pfx).toEqual(PFX);
+      expect((await service.listCertificates()).certificates).toHaveLength(1);
+      expect(readable()).toBe(false);
+      expect([...store.keys()].sort()).toEqual([`certs/${ID}/cert-meta.json`, `certs/${ID}/cert.pfx.enc`]);
+      expect((await service.getCertDownload(ID))?.pfx).toEqual(PFX);
+    });
+
+    it('keeps the readable file when the encrypted copy could not be written', async () => {
+      store.set(`certs/${ID}/cert.pfx`, PFX);
+      store.set(`certs/${ID}/cert-meta.json`, Buffer.from(JSON.stringify(makeMetadata())));
+      mockBlobWrite.mockRejectedValue(new Error('store unavailable'));
+      expect((await service.listCertificates()).certificates).toHaveLength(1);
+      expect(store.has(`certs/${ID}/cert.pfx`)).toBe(true);
+    });
+
+    it('a changed file is refused, not handed out', async () => {
+      const { id } = await service.uploadCertificate(PFX, 'p');
+      const sealed = store.get(`certs/${id}/cert.pfx.enc`)!;
+      sealed[sealed.length - 1] ^= 1;
+      await expect(service.getCertDownload(id)).rejects.toThrow();
     });
   });
 
@@ -404,7 +462,7 @@ describe('TestsSettingsService', () => {
       expect(result.fingerprint).toBe('AA:BB:CC:DD');
 
       const pfxWriteCall = mockBlobWrite.mock.calls.find(
-        (call) => (call[0] as string).endsWith('cert.pfx'),
+        (call) => (call[0] as string).endsWith('cert.pfx.enc'),
       );
       expect(pfxWriteCall).toBeDefined();
     });
@@ -490,7 +548,7 @@ describe('TestsSettingsService', () => {
 
       // Check PFX was written
       const pfxWriteCall = mockBlobWrite.mock.calls.find(
-        (call) => (call[0] as string).endsWith('cert.pfx'),
+        (call) => (call[0] as string).endsWith('cert.pfx.enc'),
       );
       expect(pfxWriteCall).toBeDefined();
     });

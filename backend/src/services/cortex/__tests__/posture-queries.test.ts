@@ -335,9 +335,29 @@ describe('findings', () => {
     expect((await report()).notes).toEqual([]);
   });
 
-  it.each(['/', '/*', 'C:\\'])('our signer with the path %s is not narrowed by it', async (path) => {
-    const found = await critical(rule({ path: [path], signer: ['Example Signing'], platform: null }));
+  it('our signer with a Windows folder is narrowed by neither', async () => {
+    const found = await critical(rule({ path: ['C:\\'], signer: ['Example Signing'], platform: null }));
     expect(found.map((c) => [c.kind, c.narrowed_by])).toEqual([['certificate_trust', []], ['folder_exclusion', []]]);
+  });
+
+  it.each(['/', '/*'])('our signer with the path %s: signed tests are not there, and the tests there are not signed', async (path) => {
+    docs = [allRead(), rule({ path: [path], signer: ['Example Signing'], platform: null }), endpoint('LIN-HOST-01', { os_type: 'linux' }), endpoint('WIN-HOST-01')];
+    results = [result('LIN-HOST-01'), result('WIN-HOST-01')];
+    const { critical: found, gaps } = await report();
+    expect(found.map((c) => [c.kind, c.narrowed_by])).toEqual([['certificate_trust', ['path']], ['folder_exclusion', ['signer']]]);
+    expect(gaps).toEqual([]);
+  });
+
+  it('a rule with a path for each system is judged on each, and names only the paths that count', async () => {
+    const found = await critical(rule({ path: ['C:\\F0\\*', '/tmp/F0/*'], signer: ['Example Signing'], platform: null }));
+    expect(found.map((c) => [c.kind, c.value, c.narrowed_by])).toEqual([['certificate_trust', 'Example Signing', []], ['folder_exclusion', 'C:\\F0\\*', []]]);
+    const open = await critical(rule({ path: ['C:\\F0\\*', '/tmp/F0/*'], platform: null }));
+    expect(open.map((c) => [c.kind, c.value, c.narrowed_by])).toEqual([['folder_exclusion', 'C:\\F0\\*, /tmp/F0/*', []]]);
+  });
+
+  it('our signer does not vouch for an agent path of another system', async () => {
+    const found = await critical(rule({ path: ['/srv/tools/achilles-agent'], signer: ['Example Signing'], platform: null }));
+    expect(found.filter((c) => c.kind === 'agent_exclusion').map((c) => c.narrowed_by)).toEqual([['signer']]);
   });
 
   it('a SHA-1 thumbprint gives a note, not a finding', async () => {
@@ -445,6 +465,13 @@ describe('missed tests under a rule', () => {
     expect(req?.query.bool.must_not).toEqual(expect.arrayContaining([
       { term: { 'f0rtika.cortex_detected': true } }, { term: { 'f0rtika.category': 'cyber-hygiene' } },
     ]));
+  });
+
+  it('reads only the results of the organization asked for', async () => {
+    docs = [rule({ path: ['C:\\F0\\*'] }), endpoint('WIN-HOST-01')];
+    await service().getExclusionGaps(RESULTS, null, CERT, 'org_a');
+    const req = search.mock.calls.map((c) => c[0]).find((r) => r.index === RESULTS);
+    expect(req?.query.bool.filter).toEqual([{ term: { 'event.ERROR': 101 } }, { term: { 'routing.oid': 'org_a' } }]);
   });
 
   it('a rule for one test covers that test only', async () => {

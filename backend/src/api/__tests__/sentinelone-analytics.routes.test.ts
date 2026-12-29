@@ -144,7 +144,9 @@ describe('SentinelOne analytics — source type filter and posture', () => {
     await request(app()).get('/api/analytics/sentinelone/posture/protection-score?days=90');
     expect(posture.getProtectionScore).toHaveBeenLastCalledWith(90);
     await request(app()).get('/api/analytics/sentinelone/posture/exclusion-gaps?from=2026-10-01&to=2026-10-22');
-    expect(posture.getExclusionGaps).toHaveBeenCalledWith('achilles-results-*', expect.objectContaining({ from: '2026-10-01T00:00:00.000Z' }));
+    expect(posture.getExclusionGaps).toHaveBeenCalledWith('achilles-results-*', expect.objectContaining({ from: '2026-10-01T00:00:00.000Z' }), undefined);
+    await request(app()).get('/api/analytics/sentinelone/posture/exclusion-gaps?org=org_a');
+    expect(posture.getExclusionGaps).toHaveBeenLastCalledWith('achilles-results-*', null, 'org_a');
   });
 
   it('returns empty posture when Elasticsearch is not configured', async () => {

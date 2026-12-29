@@ -11,6 +11,7 @@ import { SentinelOneAnalyticsService } from '../services/sentinelone/analytics.s
 import {
   parseAlertSource,
   parseSeverityList,
+  orgOf,
   parseWindowQuery,
 } from '../services/analytics/integration-window.js';
 import { defaultCoverageWindow } from '../services/analytics/technique-coverage.js';
@@ -167,7 +168,7 @@ router.get('/posture/exclusion-gaps', READ, asyncHandler(async (req, res) => {
     return;
   }
   const indexPattern = new AnalyticsSettingsService().getSettings().indexPattern;
-  res.json(await svc.getExclusionGaps(indexPattern, parseWindowQuery(req.query)));
+  res.json(await svc.getExclusionGaps(indexPattern, parseWindowQuery(req.query), orgOf(req.query)));
 }));
 
 export default router;

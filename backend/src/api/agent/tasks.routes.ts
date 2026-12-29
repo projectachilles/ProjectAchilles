@@ -171,9 +171,11 @@ agentTasksRouter.post(
     //   1. The data is durable. No retry from the agent is necessary.
     //   2. Re-submission of terminal tasks is handled idempotently above
     //      (TerminalStateRejection -> 200) so agents won't deadlock.
+    const stored = task.result ?? result;
     if (task.type === 'execute_test') {
       try {
-        await ingestResult(task, result);
+        // The stored result, not the request: its host and end were checked (submitResult).
+        await ingestResult(task, stored);
         markTaskIngested(task.id);
       } catch (err) {
         markIngestionFailed(task.id);
@@ -189,7 +191,7 @@ agentTasksRouter.post(
       // against whatever data IS in ES.
       alertsService.evaluateAndNotify(
         task.payload.test_name,
-        result.hostname ?? 'unknown',
+        stored.hostname ?? 'unknown',
       ).catch((err) => {
         console.error('[Alerts] Evaluation failed for task %s:', task.id,
           err instanceof Error ? err.message : err);

@@ -533,7 +533,7 @@ export class SophosPostureService {
    *  - gaps: unprotected (exit 101, no Sophos detection) runs on Sophos-managed hosts whose binary
    *    path is covered by an exclusion or a path allowed item
    */
-  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, activeCert: ActiveAchillesCert | null): Promise<SophosExclusionGapReport> {
+  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, activeCert: ActiveAchillesCert | null, org?: string): Promise<SophosExclusionGapReport> {
     const report: SophosExclusionGapReport = { critical: [], gaps: [], notes: [] };
     const exclusions = (await this.loadDocs('exclusion', 'exclusion'))
       .map((x) => ({ type: str(x.type) ?? 'unknown', value: typeof x.value === 'string' ? x.value : '' }))
@@ -582,6 +582,7 @@ export class SophosPostureService {
     const range = windowRange('routing.event_time', window);
     const filter: QueryDslQueryContainer[] = [{ term: { 'event.ERROR': 101 } }];
     if (range) filter.push(range);
+    if (org) filter.push({ term: { 'routing.oid': org } });
     const res = await this.es.search({
       index: resultsIndexPattern,
       size: 2000,

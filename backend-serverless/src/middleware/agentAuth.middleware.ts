@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../services/agent/database.js';
 import { cancelPendingKey, promotePendingKey, ROTATION_GRACE_PERIOD_SECONDS } from '../services/agent/enrollment.service.js';
+import { AGENT_FAILED_AUTH_WINDOW_MS, unknownAgentOverLimit } from './agentFailedAuthLimiter.js';
 import type { AuthenticatedAgent, AgentStatus, AgentOS, AgentArch } from '../types/agent.js';
 
 const MAX_TIMESTAMP_SKEW_SECONDS = 300; // 5 minutes
@@ -67,6 +68,14 @@ export function requireAgentAuth(req: Request, res: Response, next: NextFunction
     // NOTE: the rotation is deliberately NOT resolved here based on elapsed
     // time. At expiry the server cannot know which key the agent actually
     // holds, and guessing bricks an agent either way — see the branches below.
+
+    // An unknown agent id always ends in the uniform 401 below. Counted per
+    // address before the compare, so rotating the id can't buy more of them.
+    if (!row && await unknownAgentOverLimit(req)) {
+      res.set('Retry-After', String(AGENT_FAILED_AUTH_WINDOW_MS / 1000));
+      res.status(429).json({ success: false, error: 'Too many failed agent authentication attempts' });
+      return;
+    }
 
     // M2: Always run bcrypt.compare to prevent timing oracle — use dummy hash if agent not found
     const hashToCompare = row?.api_key_hash ?? DUMMY_HASH;

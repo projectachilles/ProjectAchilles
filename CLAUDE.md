@@ -243,7 +243,7 @@ Rules that reach across subsystems:
 - **The Tasks page never labels a run Protected, Prevented, Detected or Unprotected**: its labels say what the test reported. The one exception is the verdict line in the detail panel (`TaskVerdictLine`).
 - **EDR and run-readings settings are deployment-wide**; alerts and pre-execution notices are per organization.
 - **Backend-only features** report `false` in `backend-serverless/`'s `GET /api/capabilities`, and the frontend hides them.
-- **Shared files kept byte-identical in both backends**: `analytics/posture.ts`, `analytics/technique-coverage.ts`, `data/techniqueAliases.ts`.
+- **Shared files kept byte-identical in both backends**: `analytics/posture.ts`, `analytics/technique-coverage.ts`, `analytics/esAddressGuard.ts`, `data/techniqueAliases.ts`.
 - **Build subprocesses** get their environment from `buildSubprocessEnv()`, never `process.env`. Never write a secret into `~/.projectachilles/builds/`.
 - **All binaries share one signing certificate**: never advise trusting it, or a global exclusion, on an endpoint.
 

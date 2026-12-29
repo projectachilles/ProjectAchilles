@@ -68,6 +68,8 @@ These env vars are set automatically in `buildService.ts` when a `build_all.sh` 
 - **macOS signing**: `rcodesign sign --code-signature-flags adhoc` (in-place, no certificate needed)
 - **Linux**: No code signing
 - Both agent builds (`agentBuild.service.ts`) and test builds (`buildService.ts`) follow the same signing logic
+- `last-build-failure.json` is written and cleared only while the build holds its `.building` marker (`noteOutcome`), or another process's newer outcome could be overwritten
+- Serverless: a PFX is stored only encrypted (`cert.pfx.enc`, `sealPfx`), because every blob of the store is public. Never hand out a Blob URL for one
 - Signing failures are non-fatal — builds continue unsigned
 
 ### Source-Built vs External Embed Dependencies

@@ -133,7 +133,7 @@ The serverless backend is a separate, smaller codebase. The console reads `GET /
 |---------|--------|--------|
 | Go agent builds, test builds | 503 | No Go toolchain. Upload pre-built binaries instead |
 | Runtime git sync | Disabled | No persistent filesystem. The library is cloned at build time |
-| Certificate generation | **Available** | Done in JavaScript (`node-forge`), stored in Vercel Blob |
+| Certificate generation | **Available** | Done in JavaScript (`node-forge`), stored encrypted (`ENCRYPTION_SECRET`) in Vercel Blob. Replace a certificate stored by v2.14.0 or earlier: its file was readable by anyone who found its address |
 | Certificate upload | **Available** | Stored in Vercel Blob |
 | Agent binary upload | **Available** | Stored in Vercel Blob |
 | Campaigns | Not available | Not in the serverless backend |

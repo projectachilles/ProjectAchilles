@@ -536,7 +536,7 @@ export class SentinelOnePostureService {
    * Tests SentinelOne missed (exit 101, no S1 detection) on S1-managed hosts
    * whose on-disk path is covered by a path exclusion that applies to the host.
    */
-  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null): Promise<ExclusionGapReport> {
+  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, org?: string): Promise<ExclusionGapReport> {
     const exclusions = await this.getExclusions();
     const byType: Record<string, number> = {};
     for (const x of exclusions) byType[x.exclusion_type] = (byType[x.exclusion_type] ?? 0) + 1;
@@ -547,6 +547,7 @@ export class SentinelOnePostureService {
     const range = windowRange('routing.event_time', window);
     const must: QueryDslQueryContainer[] = [{ term: { 'event.ERROR': 101 } }];
     if (range) must.push(range);
+    if (org) must.push({ term: { 'routing.oid': org } });
     const resultsRes = await this.es.search({
       index: resultsIndexPattern,
       size: 2000,

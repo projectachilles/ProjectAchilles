@@ -567,6 +567,22 @@ describe('tasks routes', () => {
   });
 
   describe('POST /agent/tasks/:id/result', () => {
+    it('ingests the stored result, whose host and end were checked, not the request', async () => {
+      const { ingestResult } = await import('../../../services/agent/results.service.js');
+      vi.mocked(ingestResult).mockClear();
+      insertTestAgent(testDb, { id: 'agent-002', hostname: 'VICTIM' });
+      insertTestTask(testDb, { id: 't-host', agent_id: 'agent-001', status: 'executing' });
+      const res = await request(createApp()).post('/agent/tasks/t-host/result').send({
+        task_id: 't-host', test_uuid: 'test-uuid-001', exit_code: 101, stdout: '', stderr: '',
+        started_at: '2099-01-01T00:00:00Z', completed_at: '2099-01-01T00:01:00Z', execution_duration_ms: 1,
+        binary_sha256: 'abc', hostname: 'VICTIM', os: 'linux', arch: 'amd64',
+      });
+      expect(res.status).toBe(200);
+      const [, ingested] = vi.mocked(ingestResult).mock.calls[0];
+      expect(ingested.hostname).toBe('test-host');
+      expect(Date.parse(ingested.completed_at)).toBeLessThanOrEqual(Date.now());
+    });
+
     it('submits result for executing task', async () => {
       const app = createApp();
       insertTestTask(testDb, { id: 't1', agent_id: 'agent-001', status: 'executing' });

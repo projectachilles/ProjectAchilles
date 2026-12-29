@@ -15,6 +15,7 @@ import { getSharedEsClient } from '../services/analytics/sharedClient.js';
 import {
   parseAlertSource,
   parseSeverityList,
+  orgOf,
   parseWindowQuery,
 } from '../services/analytics/integration-window.js';
 import { defaultCoverageWindow } from '../services/analytics/technique-coverage.js';
@@ -173,7 +174,7 @@ router.get('/posture/exclusion-gaps', READ, asyncHandler(async (req, res) => {
     return;
   }
   const indexPattern = new AnalyticsSettingsService().getSettings().indexPattern;
-  res.json(await svc.getExclusionGaps(indexPattern, parseWindowQuery(req.query), resolveActiveAchillesCert()));
+  res.json(await svc.getExclusionGaps(indexPattern, parseWindowQuery(req.query), resolveActiveAchillesCert(), orgOf(req.query)));
 }));
 
 export default router;

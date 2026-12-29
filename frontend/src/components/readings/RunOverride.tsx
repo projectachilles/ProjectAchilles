@@ -70,6 +70,8 @@ export function RunOverride({ taskId, onChanged, listNote, className }: {
   useEffect(() => {
     setOpen(false);
     setRevoking(false);
+    // A revocation still under way for the last run is dropped when it answers, so it can't clear this.
+    setSaving(false);
     setError(null);
     setDone(null);
   }, [taskId]);

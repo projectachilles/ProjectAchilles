@@ -459,8 +459,8 @@ export class CortexPostureService {
   }
 
   /** Rules and exceptions that blind Cortex XDR to Achilles, and the missed tests a rule covers. */
-  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, activeCert: ActiveAchillesCert | null): Promise<CortexExclusionGapReport> {
-    return cortexExclusionGaps(this.es, this.tenant, resultsIndexPattern, window, activeCert);
+  async getExclusionGaps(resultsIndexPattern: string, window: TimeWindow | null, activeCert: ActiveAchillesCert | null, org?: string): Promise<CortexExclusionGapReport> {
+    return cortexExclusionGaps(this.es, this.tenant, resultsIndexPattern, window, activeCert, org);
   }
 
   /**

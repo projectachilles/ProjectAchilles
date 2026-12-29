@@ -97,3 +97,11 @@ export function trendInterval(window: TimeWindow): 'day' | 'week' {
   const span = Date.parse(window.to) - Date.parse(window.from);
   return span <= 90 * DAY_MS ? 'day' : 'week';
 }
+
+/**
+ * The organization the results of a request are limited to: `?org=`, which
+ * scopeResultsToCallerOrg fills in for a caller with an organization.
+ */
+export function orgOf(query: Record<string, unknown>): string | undefined {
+  return typeof query.org === 'string' && query.org !== '' ? query.org : undefined;
+}

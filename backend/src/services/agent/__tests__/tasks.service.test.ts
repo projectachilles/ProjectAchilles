@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createTestDatabase, insertTestAgent, insertTestTask } from '../../../__tests__/helpers/db.js';
 
@@ -250,6 +250,38 @@ describe('tasks.service', () => {
       expect(task.status).toBe('completed');
       expect(task.result).toBeDefined();
       expect(task.result!.exit_code).toBe(0);
+    });
+
+    describe('the host and the end an agent reports', () => {
+      const report = (fields: Record<string, unknown>) => {
+        insertTestTask(testDb, { id: 't1', agent_id: 'agent-001', status: 'executing', assigned_at: new Date(Date.now() - 60_000).toISOString() });
+        const now = new Date().toISOString();
+        return (submitResult('t1', 'agent-001', { exit_code: 101, hostname: 'test-host', completed_at: now, ...fields } as any)).result!;
+      };
+      beforeEach(() => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        insertTestAgent(testDb, { id: 'agent-002', hostname: 'VICTIM' });
+        insertTestAgent(testDb, { id: 'agent-003', hostname: 'GONE', status: 'decommissioned' });
+        insertTestAgent(testDb, { id: 'agent-004', hostname: 'ELSEWHERE', org_id: 'org-002' });
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('records another active agent\'s name as the agent\'s own, for a bundle too', () => {
+        const stored = report({ hostname: 'victim', bundle_results: { bundle_id: 'b', controls: [] } });
+        expect(stored.hostname).toBe('test-host');
+        expect(stored.bundle_results).toEqual({ bundle_id: 'b', controls: [] });
+      });
+
+      it.each(['RENAMED', 'GONE', 'ELSEWHERE'])('keeps a name no other active agent of the organization has: %s', (hostname) => {
+        expect((report({ hostname })).hostname).toBe(hostname);
+      });
+
+      it.each(['2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z', 'nonsense'])('records the time of receipt for an end at %s', (completed_at) => {
+        const before = Date.now();
+        const end = Date.parse((report({ completed_at })).completed_at);
+        expect(end).toBeGreaterThanOrEqual(before);
+        expect(end).toBeLessThanOrEqual(Date.now());
+      });
     });
 
     it('rejects submission for wrong status', () => {

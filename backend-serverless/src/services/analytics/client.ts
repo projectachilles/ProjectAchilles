@@ -5,6 +5,7 @@ import { Client } from '@elastic/elasticsearch';
 import type { ClientOptions } from '@elastic/elasticsearch';
 import type { AnalyticsSettings } from '../../types/analytics.js';
 import { instrumentEsClient } from './esTiming.js';
+import { assertNodeAddressAllowed, guardedLookup } from './esAddressGuard.js';
 
 let insecureWarningEmitted = false;
 
@@ -14,6 +15,8 @@ export function createEsClient(settings: AnalyticsSettings): Client {
     return instrumentEsClient(new Client({
       cloud: { id: settings.cloudId },
       auth: { apiKey: settings.apiKey || '' },
+      // A Cloud ID carries the host it names, and that can be any host.
+      tls: { lookup: guardedLookup },
     }));
   }
 
@@ -22,10 +25,9 @@ export function createEsClient(settings: AnalyticsSettings): Client {
       ? { apiKey: settings.apiKey }
       : { username: settings.username || '', password: settings.password || '' };
 
-    const opts: ClientOptions = { node: settings.node, auth };
-
-    const tls = buildTlsOptions(settings);
-    if (tls) opts.tls = tls;
+    assertNodeAddressAllowed(settings.node);
+    // The client hands `tls` to its connector, for http:// nodes too, so the lookup guards both.
+    const opts: ClientOptions = { node: settings.node, auth, tls: { ...buildTlsOptions(settings), lookup: guardedLookup } };
 
     return instrumentEsClient(new Client(opts));
   }

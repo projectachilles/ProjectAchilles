@@ -52,6 +52,7 @@ const mockGetCertInfo = vi.fn().mockReturnValue(null);
 const mockListCerts = vi.fn().mockReturnValue({ certificates: [], activeCertId: null });
 const mockGenerateCert = vi.fn();
 
+const { getCertDownload } = vi.hoisted(() => ({ getCertDownload: vi.fn() }));
 vi.mock('../../services/tests/settings.js', () => ({
   TestsSettingsService: class MockSettingsService {
     getPlatformSettings = mockGetPlatform;
@@ -64,7 +65,7 @@ vi.mock('../../services/tests/settings.js', () => ({
     setActiveCertificateId = vi.fn();
     updateCertificateLabel = vi.fn();
     getActiveCertificateId = vi.fn().mockResolvedValue(null);
-    getCertDownloadUrl = vi.fn().mockResolvedValue(null);
+    getCertDownload = getCertDownload;
   },
 }));
 
@@ -504,5 +505,23 @@ describe('tests routes', () => {
       expect(res.status).toBe(400);
       expect(res.body.error).toContain('Invalid certificate ID');
     });
+  });
+});
+
+describe('GET /certificates/:id/download', () => {
+  it('sends the certificate itself, never the address of a blob', async () => {
+    getCertDownload.mockResolvedValue({ pfx: Buffer.from([0x30, 0x82, 0x01]), filename: 'Mine.pfx' });
+    const res = await request(createApp()).get('/api/tests/certificates/cert-1700000000000/download').buffer(true)
+      .parse((r, done) => { const parts: Buffer[] = []; r.on('data', (c) => parts.push(c)); r.on('end', () => done(null, Buffer.concat(parts))); });
+    expect(res.status).toBe(200);
+    expect(res.headers.location).toBeUndefined();
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.headers['content-disposition']).toBe('attachment; filename="Mine.pfx"');
+    expect(res.body).toEqual(Buffer.from([0x30, 0x82, 0x01]));
+  });
+
+  it('answers 404 for one that is not there', async () => {
+    getCertDownload.mockResolvedValue(null);
+    expect((await request(createApp()).get('/api/tests/certificates/cert-1700000000000/download')).status).toBe(404);
   });
 });

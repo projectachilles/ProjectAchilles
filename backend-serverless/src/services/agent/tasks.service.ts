@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { getDb } from './database.js';
 import { AppError } from '../../middleware/error.middleware.js';
 import { blobRead, blobReadText } from '../storage.js';
+import { resultCompletedAt, resultHostname } from './resultOrigin.js';
 import type {
   Task,
   TaskGroup,
@@ -618,12 +619,34 @@ export async function updateTaskStatus(
 }
 
 /**
+ * The result as it is stored: the host and the end of the run are the agent's
+ * word, corrected where they can't be true (resultOrigin.ts).
+ */
+async function withCheckedOrigin(row: TaskRow, result: TaskResult): Promise<TaskResult> {
+  const db = await getDb();
+  const agent = await db.get('SELECT hostname, org_id FROM agents WHERE id = ?', [row.agent_id]) as unknown as { hostname: string; org_id: string };
+  const others = await db.all(
+    `SELECT hostname FROM agents WHERE org_id = ? AND status = 'active' AND id != ?`,
+    [agent.org_id, row.agent_id],
+  ) as unknown as Array<{ hostname: string }>;
+  const hostname = resultHostname(result.hostname, agent.hostname, others.map((o) => o.hostname));
+  const completed_at = resultCompletedAt(result.completed_at, row.assigned_at, Date.now());
+  if (hostname !== result.hostname && result.hostname) {
+    console.warn('[tasks] Task %s: agent %s reported the name of another agent\'s host; recorded under its own', row.id, row.agent_id);
+  }
+  if (completed_at !== result.completed_at && result.completed_at) {
+    console.warn('[tasks] Task %s: agent %s reported an end outside the time it held the task; recorded the time of receipt', row.id, row.agent_id);
+  }
+  return { ...result, hostname, completed_at };
+}
+
+/**
  * Submit a result for a task, marking it as completed.
  */
 export async function submitResult(
   taskId: string,
   agentId: string,
-  result: TaskResult
+  reported: TaskResult
 ): Promise<Task> {
   const db = await getDb();
 
@@ -636,6 +659,7 @@ export async function submitResult(
   if (row.agent_id !== agentId) {
     throw new AppError('Agent does not own this task', 403);
   }
+  const result = await withCheckedOrigin(row, reported);
 
   // A result for a task the offline watchdog already failed is a real result
   // that arrived late. Keep it instead of discarding it — see backend/
@@ -657,12 +681,20 @@ export async function submitResult(
     );
   }
 
-  await db.run(
+  // Guarded on the state read above: of two results sent at once, or a result
+  // and an expiry, only the first is recorded and ingested.
+  const written = await db.run(
     `UPDATE tasks
      SET result = ?, status = 'completed', completed_at = datetime('now')
-     WHERE id = ?`,
-    [JSON.stringify(result), taskId]
+     WHERE id = ? AND agent_id = ? AND status IN ('executing', 'downloading')`,
+    [JSON.stringify(result), taskId, agentId]
   );
+  if (written.changes !== 1) {
+    const current = await db.get('SELECT * FROM tasks WHERE id = ?', [taskId]) as unknown as TaskRow | undefined;
+    if (!current) throw new AppError('Task not found', 404);
+    if (TERMINAL_STATUSES.has(current.status as TaskStatus)) throw new TerminalStateRejection(parseTaskRow(current));
+    throw new AppError(`Cannot submit result for task in status: ${current.status}`, 400);
+  }
 
   // Post-completion hook: mark agent as uninstalled when an uninstall task completes
   if (row.type === 'uninstall') {

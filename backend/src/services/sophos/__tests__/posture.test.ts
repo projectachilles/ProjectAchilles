@@ -164,6 +164,18 @@ describe('SophosPostureService.getExclusionGaps', () => {
     expect(r.critical[0].detail).toMatch(/every Achilles test/);
   });
 
+  it('reads only the results of the organization asked for', async () => {
+    const es = esWith({ exclusion: [{ exclusion: { exclusion_id: 'e1', type: 'path', value: 'C:\\F0\\' } }] });
+    const filterFor = async (org?: string) => {
+      es.search.mockClear();
+      await svc(es).getExclusionGaps('results-*', null, cert, org);
+      const call = es.search.mock.calls.map((c) => c[0] as { index: string; query: { bool: { filter: unknown[] } } }).find((c) => c.index === 'results-*');
+      return call!.query.bool.filter;
+    };
+    expect(await filterFor('org_a')).toContainEqual({ term: { 'routing.oid': 'org_a' } });
+    expect(JSON.stringify(await filterFor())).not.toContain('routing.oid');
+  });
+
   it('matches a certificate allow by normalized SHA-256 too', async () => {
     const es = esWith({ allowed: [{ allowed_item: { item_id: 'a1', type: 'certificateSigner', value: 'x', sha256: 'abcdef01' } }] });
     const r = await svc(es).getExclusionGaps('results-*', null, cert);

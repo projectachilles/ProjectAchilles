@@ -10,6 +10,10 @@ vi.mock('@elastic/elasticsearch', () => ({
 }));
 
 const { createEsClient, _resetInsecureWarningForTests } = await import('../client.js');
+const { guardedLookup } = await import('../esAddressGuard.js');
+
+/** Every client gets the guarded lookup (esAddressGuard.test.ts), whatever else is set. */
+const GUARD = { lookup: guardedLookup };
 
 beforeEach(() => {
   MockClient.mockClear();
@@ -45,6 +49,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       cloud: { id: 'my-cloud:base64data' },
       auth: { apiKey: 'cloud-api-key' },
+      tls: GUARD,
     });
   });
 
@@ -60,6 +65,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'https://es.example.com:9200',
       auth: { apiKey: 'my-api-key' },
+      tls: GUARD,
     });
   });
 
@@ -77,6 +83,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'http://localhost:9200',
       auth: { username: 'elastic', password: 'changeme' },
+      tls: GUARD,
     });
   });
 
@@ -94,6 +101,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'http://localhost:9200',
       auth: { username: '', password: '' },
+      tls: GUARD,
     });
   });
 
@@ -109,7 +117,7 @@ describe('createEsClient', () => {
 
   // ── TLS / self-signed cert support ─────────────────────────────────
 
-  it('omits the tls option when no caCert and no tlsInsecureSkipVerify are set', () => {
+  it('sets no TLS override when no caCert and no tlsInsecureSkipVerify are set', () => {
     const settings = makeSettings({
       connectionType: 'direct',
       node: 'https://es.example.com:9200',
@@ -119,7 +127,7 @@ describe('createEsClient', () => {
     createEsClient(settings);
 
     const args = MockClient.mock.calls[0][0];
-    expect(args).not.toHaveProperty('tls');
+    expect(args.tls).toEqual(GUARD);
   });
 
   it('passes caCert through as tls.ca when set on a direct connection', () => {
@@ -136,7 +144,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'https://es.lab.local:9200',
       auth: { apiKey: 'k' },
-      tls: { ca: pem },
+      tls: { ca: pem, ...GUARD },
     });
   });
 
@@ -151,7 +159,7 @@ describe('createEsClient', () => {
     createEsClient(settings);
 
     const args = MockClient.mock.calls[0][0];
-    expect(args).not.toHaveProperty('tls');
+    expect(args.tls).toEqual(GUARD);
   });
 
   it('sets tls.rejectUnauthorized=false when tlsInsecureSkipVerify is true', () => {
@@ -168,7 +176,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'https://es.lab.local:9200',
       auth: { apiKey: 'k' },
-      tls: { rejectUnauthorized: false },
+      tls: { rejectUnauthorized: false, ...GUARD },
     });
     expect(warnSpy).toHaveBeenCalledOnce();
     expect(warnSpy.mock.calls[0][0]).toMatch(/TLS certificate validation is DISABLED/);
@@ -191,11 +199,11 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       node: 'https://es.lab.local:9200',
       auth: { apiKey: 'k' },
-      tls: { ca: pem, rejectUnauthorized: false },
+      tls: { ca: pem, rejectUnauthorized: false, ...GUARD },
     });
   });
 
-  it('does not pass tls option to the cloud branch even when caCert/insecure are set', () => {
+  it('does not pass the TLS overrides to the cloud branch even when caCert/insecure are set', () => {
     const settings = makeSettings({
       connectionType: 'cloud',
       cloudId: 'my-cloud:base64',
@@ -209,6 +217,7 @@ describe('createEsClient', () => {
     expect(MockClient).toHaveBeenCalledWith({
       cloud: { id: 'my-cloud:base64' },
       auth: { apiKey: 'k' },
+      tls: GUARD,
     });
   });
 

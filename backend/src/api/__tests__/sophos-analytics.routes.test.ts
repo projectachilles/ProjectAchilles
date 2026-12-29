@@ -186,7 +186,10 @@ describe('Sophos analytics routes', () => {
       'achilles-results-*',
       { from: '2026-10-01T00:00:00.000Z', to: '2026-10-22T00:00:00.000Z' },
       { subjectCn: 'F0RT1KA', sha256: 'ab' },
+      undefined,
     );
+    await request(app()).get(`${P}/posture/exclusion-gaps?org=org_a`);
+    expect(posture.getExclusionGaps).toHaveBeenLastCalledWith('achilles-results-*', null, { subjectCn: 'F0RT1KA', sha256: 'ab' }, 'org_a');
   });
 
   it('posture routes answer empty when Elasticsearch is not configured', async () => {
