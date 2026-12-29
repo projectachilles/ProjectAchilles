@@ -1,6 +1,6 @@
 # Stage 1: Build
 # Pin updated: 2026-03-26. Run 'docker pull node:22-alpine' to get latest digest.
-FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS builder
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -11,7 +11,7 @@ RUN npx vite build
 
 # Stage 2: Serve via nginx
 # Pin updated: 2026-03-26. Run 'docker pull nginx:alpine' to get latest digest.
-FROM nginx:alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
+FROM nginx:alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
 # No `apk add` here: the image must build without reaching the Alpine package
 # CDN (some installs only allow Docker Hub and npm egress). The entrypoint
 # JSON-encodes env vars with busybox awk instead of jq.
