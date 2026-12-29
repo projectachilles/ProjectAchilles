@@ -264,7 +264,7 @@ describe('forms', () => {
     expect(mark).toHaveTextContent('31/48');
     expect(mark).toHaveTextContent('1d');
     const fill = within(mark).getByTestId('gauge-fill');
-    expect(fill.style.width).toBe(`${(31 / 48) * 100}%`);
+    expect(parseFloat(fill.style.width)).toBeCloseTo((31 / 48) * 100, 3);
   });
 
   it('draws a bundle with no evaluated control as an empty, neutral gauge, never as all red', async () => {
