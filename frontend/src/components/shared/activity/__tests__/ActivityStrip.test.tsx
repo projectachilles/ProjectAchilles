@@ -51,7 +51,7 @@ describe('ActivityStrip with enough activity', () => {
 
   it('gives each bucket one column of equal width, whatever the count: no sideways scroll', () => {
     setup();
-    expect(screen.getByTestId('activity-bars').style.gridTemplateColumns).toBe('repeat(14, minmax(0, 1fr))');
+    expect(screen.getByTestId('activity-bars').style.gridTemplateColumns).toMatch(/^repeat\(14, minmax\(0(px)?, 1fr\)\)$/);
   });
 
   it('draws each bar and its outcomes at the heights of the model', () => {

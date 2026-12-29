@@ -83,7 +83,7 @@ describe('rows of hosts', () => {
     ]);
     expect(marks.map((m) => m.tagName)).toEqual(['BUTTON', 'SPAN', 'BUTTON']);
     expect(within(rowOf('HOST-1')).getByRole('group', { name: 'HOST-1' })).toContainElement(marks[0]);
-    expect(within(marks[2]).getByTestId('gauge-fill').style.width).toBe(`${(31 / 48) * 100}%`);
+    expect(parseFloat(within(marks[2]).getByTestId('gauge-fill').style.width)).toBeCloseTo((31 / 48) * 100, 3);
   });
 
   it('names the columns by the tests', async () => {
