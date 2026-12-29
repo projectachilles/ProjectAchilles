@@ -174,14 +174,17 @@ export function createTestsRouter(options: { testsSourcePath: string }): Router 
     }
   }));
 
-  // GET /api/tests/certificates/:id/download — Download cert PFX (redirect to Blob URL)
+  // GET /api/tests/certificates/:id/download — Download cert PFX (decrypted here, never by a Blob URL)
   router.get('/certificates/:id/download', requirePermission('settings:certificates:read'), asyncHandler(async (req, res) => {
     validateCertId(req.params.id);
-    const result = await testsSettings.getCertDownloadUrl(req.params.id);
+    const result = await testsSettings.getCertDownload(req.params.id);
     if (!result) {
       throw new AppError('Certificate not found', 404);
     }
-    res.redirect(302, result.url);
+    res.setHeader('Content-Type', 'application/x-pkcs12');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(result.pfx);
   }));
 
   // ── Build Routes ─────────────────────────────────────────

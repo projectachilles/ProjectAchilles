@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url';
 import Anthropic from '@anthropic-ai/sdk';
 import { parseAnswer } from '../../src/services/readings/answer.js';
 import { messageParams } from '../../src/services/readings/anthropicProvider.js';
+import { costOf, costOfAttempts, noUsage } from '../../src/services/readings/scoreCost.js';
+import type { Usage } from '../../src/services/readings/scoreCost.js';
 import type { ReadingAnswer } from '../../src/services/readings/answer.js';
 import { buildEvidencePack, packHash, renderPack } from '../../src/services/readings/evidencePack.js';
 import { GATE_THRESHOLDS, scoreGates } from '../../src/services/readings/gates.js';
@@ -50,13 +52,6 @@ Options:
   --out <file>       Write the full report, answers included, as JSON.
   --help             Show this message.
 `;
-
-/** US dollars per million tokens. A model missing here is scored with no cost figure. */
-const PRICES: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> = {
-  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
-  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-};
 
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 /** The models the API accepts as a server-side fallback target. */
@@ -123,16 +118,6 @@ function loadCases(dir: string): ReadingCase[] {
     .filter((f) => f.endsWith('.json'))
     .sort()
     .map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as ReadingCase);
-}
-
-interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number }
-
-const noUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
-
-function costOf(model: string, u: Usage): number | null {
-  const p = PRICES[model];
-  if (!p) return null;
-  return (u.input * p.input + u.output * p.output + u.cacheRead * p.cacheRead + u.cacheWrite * p.cacheWrite) / 1_000_000;
 }
 
 interface Attempt { outcome: RunOutcome; answer: ReadingAnswer | null; usage: Usage; servedBy: string | null }
@@ -302,7 +287,7 @@ async function main(): Promise<void> {
   const gates = scoreGates(byCase);
   printGates(gates);
 
-  const cost = costOf(o.model, total);
+  const cost = costOfAttempts(o.model, attempts);
   const served = [...new Set(attempts.map((a) => a.servedBy).filter(Boolean))];
   console.log('\nCost');
   console.log(`  Tokens: ${total.input} input, ${total.cacheRead} read from cache, ${total.cacheWrite} written to cache, ${total.output} output`);

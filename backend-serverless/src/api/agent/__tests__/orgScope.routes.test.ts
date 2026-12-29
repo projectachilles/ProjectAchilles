@@ -29,6 +29,7 @@ vi.mock('@clerk/express', () => ({
 }));
 
 const { requireClerkAuth, requireOrgAccess } = await import('../../../middleware/clerk.middleware.js');
+const { adminEnrollmentRouter } = await import('../enrollment.routes.js');
 const { adminAgentRouter } = await import('../heartbeat.routes.js');
 const { adminTasksRouter } = await import('../tasks.routes.js');
 const { adminSchedulesRouter } = await import('../schedules.routes.js');
@@ -50,7 +51,7 @@ function appAs(orgId?: string) {
     };
     next();
   });
-  for (const router of [adminAgentRouter, adminTasksRouter, adminSchedulesRouter]) {
+  for (const router of [adminEnrollmentRouter, adminAgentRouter, adminTasksRouter, adminSchedulesRouter]) {
     app.use('/admin', requireClerkAuth(), requireOrgAccess, router);
   }
   app.use(errorHandler);
@@ -169,5 +170,44 @@ describe('a caller without an organization', () => {
     expect((await request(app).get('/admin/tasks')).status).toBe(403);
     expect((await request(app).get('/admin/tasks/t-a')).status).toBe(403);
     expect((await request(app).get('/admin/schedules')).status).toBe(403);
+  });
+});
+
+describe('org_id left out, as the console sends it', () => {
+  const tokenOrg = async () => (await testDb.get('SELECT org_id FROM enrollment_tokens'))?.org_id;
+
+  it.each(['/admin/tasks/update', '/admin/tasks/uninstall'])('POST %s uses the caller org', async (path) => {
+    const before = await taskCount();
+    const res = await request(appAs(ORG_A)).post(path).send({ agent_ids: ['a1'] });
+    // An update may have no version to offer here; what matters is that the request is not refused for its form.
+    expect(res.body.error ?? '').not.toMatch(/org_id|Validation/);
+    if (res.status === 201) {
+      expect(await taskCount()).toBe(before + 1);
+      const row = await testDb.get('SELECT org_id FROM tasks WHERE id = ?', [res.body.data.task_ids[0]]);
+      expect(row?.org_id).toBe(ORG_A);
+    }
+  });
+
+  it('POST /tokens creates the token in the caller org, or "default" for a caller without one', async () => {
+    expect((await request(appAs(ORG_A)).post('/admin/tokens').send({})).status).toBe(201);
+    expect(await tokenOrg()).toBe(ORG_A);
+    await testDb.run('DELETE FROM enrollment_tokens');
+    expect((await request(appAs()).post('/admin/tokens').send({})).status).toBe(201);
+    expect(await tokenOrg()).toBe('default');
+  });
+
+  it('an org_id that is sent must still be the caller org', async () => {
+    for (const path of ['/admin/tokens', '/admin/tasks/update', '/admin/tasks/uninstall']) {
+      expect((await request(appAs(ORG_A)).post(path).send({ org_id: ORG_B, agent_ids: ['b1'] })).status, path).toBe(403);
+    }
+    expect((await request(appAs(ORG_A)).get(`/admin/tokens?org_id=${ORG_B}`)).status).toBe(403);
+  });
+
+  it('a caller without an organization is refused under REQUIRE_ORG_ISOLATION=true', async () => {
+    vi.stubEnv('REQUIRE_ORG_ISOLATION', 'true');
+    for (const path of ['/admin/tokens', '/admin/tasks/update', '/admin/tasks/uninstall']) {
+      expect((await request(appAs()).post(path).send({ agent_ids: ['a1'] })).status, path).toBe(403);
+    }
+    vi.unstubAllEnvs();
   });
 });

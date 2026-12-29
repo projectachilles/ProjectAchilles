@@ -96,6 +96,7 @@ The only code that changes anything in the organization's Cortex XDR. Modes: `di
 Rules and exceptions that blind Cortex to Achilles. Agent and Windows tests share one certificate, so trusting it hides every Windows test.
 - `critical` lists rules that cover our certificate, working folders or agent. `narrowed_by` names what else the rule asks for, unreadable conditions included. A legacy exception is only a *mention*, for a person to check.
 - Paths are matched by `globMatches`, never as a regular expression: a rule with many `*` would block the server for minutes.
+- A rule's conditions must match on one system, so `ruleFindings` judges each system the rule applies to and reports, per kind, the systems with the fewest open conditions. Never combine a path of one system with the certificate, which only Windows builds carry.
 - `gaps` lists missed tests only for rules with nothing in `narrowed_by`: a rule that needs more may not explain the miss. Certificate rules count for Windows only, since other builds are not signed with our certificate.
 - A disabled rule and one for a platform we have no tests for are left out; a missing or unrecognized platform counts for all.
 - A thumbprint is compared only as SHA-256; otherwise `notes` has `cert_thumbprint_unchecked`, and without an active certificate `cert_unavailable`.

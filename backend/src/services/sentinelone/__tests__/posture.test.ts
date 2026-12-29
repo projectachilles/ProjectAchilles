@@ -170,6 +170,10 @@ describe('SentinelOnePostureService.getExclusionGaps', () => {
     const resultsQuery = JSON.stringify(search.mock.calls.find((c) => c[0].index === 'achilles-results-*')![0].query);
     expect(resultsQuery).toContain('"event.ERROR":101');
     expect(resultsQuery).toContain('"f0rtika.sentinelone_detected":true');
+    expect(resultsQuery).not.toContain('routing.oid');
+    search.mockClear();
+    await new SentinelOnePostureService({ search } as never, {} as never).getExclusionGaps('achilles-results-*', null, 'org_a');
+    expect(search.mock.calls.find((c) => c[0].index === 'achilles-results-*')![0].query.bool.filter).toContainEqual({ term: { 'routing.oid': 'org_a' } });
   });
 
   it('pages through more agents than one search can return (max_result_window is 10,000)', async () => {

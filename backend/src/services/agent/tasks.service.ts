@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { taskDownloadBytes, tryReserveDownload, logDeferredHandout } from './downloadBudget.js';
 import { getDatabase } from './database.js';
 import { AppError } from '../../middleware/error.middleware.js';
+import { resultCompletedAt, resultHostname } from './resultOrigin.js';
 import type {
   Task,
   TaskGroup,
@@ -686,6 +687,26 @@ export function updateTaskStatus(
 }
 
 /**
+ * The result as it is stored: the host and the end of the run are the agent's
+ * word, corrected where they can't be true (resultOrigin.ts).
+ */
+function withCheckedOrigin(row: TaskRow, result: TaskResult): TaskResult {
+  const db = getDatabase();
+  const agent = db.prepare('SELECT hostname, org_id FROM agents WHERE id = ?').get(row.agent_id) as { hostname: string; org_id: string };
+  const others = db.prepare(`SELECT hostname FROM agents WHERE org_id = ? AND status = 'active' AND id != ?`)
+    .all(agent.org_id, row.agent_id) as Array<{ hostname: string }>;
+  const hostname = resultHostname(result.hostname, agent.hostname, others.map((o) => o.hostname));
+  const completed_at = resultCompletedAt(result.completed_at, row.assigned_at, Date.now());
+  if (hostname !== result.hostname && result.hostname) {
+    console.warn('[tasks] Task %s: agent %s reported the name of another agent\'s host; recorded under its own', row.id, row.agent_id);
+  }
+  if (completed_at !== result.completed_at && result.completed_at) {
+    console.warn('[tasks] Task %s: agent %s reported an end outside the time it held the task; recorded the time of receipt', row.id, row.agent_id);
+  }
+  return { ...result, hostname, completed_at };
+}
+
+/**
  * Submit a result for a task, marking it as completed.
  */
 export function submitResult(
@@ -740,7 +761,7 @@ export function submitResult(
         AND completed_at >= ?
         AND json_extract(result, '$.error') = ?
         AND json_extract(result, '$.edr_terminated') IS NULL` : ''}
-    `).run(JSON.stringify(result), taskId, ...(lateAfterOffline ? [lateCutoff, OFFLINE_ERROR] : []));
+    `).run(JSON.stringify(withCheckedOrigin(row, result)), taskId, ...(lateAfterOffline ? [lateCutoff, OFFLINE_ERROR] : []));
     if (written.changes === 0) {
       const current = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as TaskRow;
       throw new TerminalStateRejection(parseTaskRow(current));

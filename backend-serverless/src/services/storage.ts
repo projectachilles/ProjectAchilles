@@ -8,7 +8,7 @@ import { put, del, head, list } from '@vercel/blob';
  *   settings/analytics.json
  *   settings/tests.json
  *   settings/agent-settings.json
- *   certs/cert-<timestamp>/cert.pfx
+ *   certs/cert-<timestamp>/cert.pfx.enc   (AES-256-GCM: blobs are public)
  *   certs/cert-<timestamp>/cert-meta.json
  *   certs/active-cert.txt
  *   binaries/<os>-<arch>/<filename>

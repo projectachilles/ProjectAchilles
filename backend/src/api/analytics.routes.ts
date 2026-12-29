@@ -3,7 +3,7 @@ import { requireClerkAuth, requirePermission, hasRequestPermission } from '../mi
 import { scopeResultsToCallerOrg } from '../middleware/orgScope.js';
 import { requireInstallOperator } from '../middleware/installScope.js';
 import { asyncHandler, AppError } from '../middleware/error.middleware.js';
-import { validateUrlForSSRF } from '../middleware/urlValidation.js';
+import { assertNodeAddressAllowed } from '../services/analytics/esAddressGuard.js';
 import { SettingsService } from '../services/analytics/settings.js';
 import { ElasticsearchService } from '../services/analytics/elasticsearch.js';
 import { createResultsIndex, listResultsIndices } from '../services/analytics/index-management.service.js';
@@ -208,10 +208,11 @@ router.post('/settings', requirePermission('analytics:settings:write'), requireI
   // For a new target, fall back to empty rather than the saved cluster's value.
   const fallback = <T>(prev: T | undefined): T | string => (isNewTarget ? '' : (prev ?? ''));
 
-  // Validate self-hosted ES node URL against SSRF before saving
+  // Refuse a node at a link-local or metadata address before saving. Names are checked when
+  // the client connects (esAddressGuard.ts); private addresses are a documented setup.
   const effectiveNode = node || (isNewTarget ? '' : existingSettings.node);
-  if (connectionType === 'self-hosted' && effectiveNode) {
-    await validateUrlForSSRF(effectiveNode);
+  if (connectionType !== 'cloud' && effectiveNode) {
+    assertNodeAddressAllowed(effectiveNode);
   }
 
   // Merge: use new values if provided, otherwise keep existing ones (unless the target changed).
@@ -262,10 +263,10 @@ router.post('/settings/test', requirePermission('analytics:settings:write'), val
   const fallback = <T>(prev: T | undefined): T | string => (isNewTarget ? '' : (prev ?? ''));
 
   try {
-    // Validate self-hosted ES node URL against SSRF (cloud IDs are safe — they resolve to *.elastic-cloud.com)
+    // Same rule as the save handler; a name is checked when the client connects.
     const effectiveNode = node || (isNewTarget ? '' : existingSettings.node);
-    if (effectiveType === 'self-hosted' && effectiveNode) {
-      await validateUrlForSSRF(effectiveNode);
+    if (effectiveType !== 'cloud' && effectiveNode) {
+      assertNodeAddressAllowed(effectiveNode);
     }
 
     const testService = new ElasticsearchService({

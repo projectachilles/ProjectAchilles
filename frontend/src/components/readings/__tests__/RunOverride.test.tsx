@@ -202,6 +202,27 @@ describe('an answer for a run no longer shown', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
+  it.each(['answers', 'fails'])('a revocation that %s after the panel moved leaves the next run\'s form usable', async (how) => {
+    let settle!: () => void;
+    api.revokeOverride.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => (how === 'fails' ? reject(new Error('gone')) : resolve({ ...override(), snapshot: null }));
+    })).mockResolvedValue({ ...override(), snapshot: null });
+    api.getRunOverride.mockResolvedValue({ override: override(), counted: true });
+    const revokeWith = async (reason: string) => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+      write(reason);
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke the override' }));
+    };
+    const { rerender } = render(<RunOverride taskId="task-1" />);
+    await revokeWith('The block was on another stage.');
+    await waitFor(() => expect(api.revokeOverride).toHaveBeenCalledTimes(1));
+    rerender(<RunOverride taskId="task-2" />);
+    settle();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await revokeWith('This one does not hold either.');
+    await waitFor(() => expect(api.revokeOverride).toHaveBeenCalledTimes(2));
+  });
+
   it('drops a revocation that lands after the panel moved to another run', async () => {
     let answer!: (value: unknown) => void;
     api.revokeOverride.mockReturnValue(new Promise((resolve) => { answer = resolve; }));

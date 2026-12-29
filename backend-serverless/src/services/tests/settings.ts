@@ -3,7 +3,7 @@
 
 import * as crypto from 'crypto';
 import type { PlatformSettings, CertificateSubject, CertificateInfo, CertificateMetadata, CertificateListResponse } from '../../types/tests.js';
-import { blobReadText, blobWrite, blobDelete, blobList, blobUrl } from '../storage.js';
+import { blobRead, blobReadText, blobWrite, blobDelete, blobList } from '../storage.js';
 import { validateSubject, generateCertificate as forgeCertGenerate, parsePfxCertificate } from './certificate.js';
 
 const SETTINGS_KEY = 'settings/tests.json';
@@ -21,6 +21,10 @@ const defaultPlatform: PlatformSettings = {
 const INVALID_COMBOS: Array<{ os: string; arch: string }> = [
   { os: 'darwin', arch: '386' },
 ];
+
+/** The encrypted PFX (sealPfx). Older installs may still have a readable `cert.pfx` beside it. */
+const sealedPfxKey = (id: string): string => `${CERTS_PREFIX}${id}/cert.pfx.enc`;
+const plainPfxKey = (id: string): string => `${CERTS_PREFIX}${id}/cert.pfx`;
 
 export class TestsSettingsService {
   // Derive encryption key from ENCRYPTION_SECRET env var
@@ -63,12 +67,53 @@ export class TestsSettingsService {
     return decrypted;
   }
 
+  /**
+   * A PFX as it is stored. Every blob of a public store can be read by anyone
+   * who knows its address, and these are guessable, so the key container is
+   * encrypted: IV (16 bytes), auth tag (16), ciphertext.
+   */
+  private sealPfx(pfx: Buffer): Buffer {
+    const iv = crypto.randomBytes(16);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.getEncryptionKey(), iv);
+    const body = Buffer.concat([cipher.update(pfx), cipher.final()]);
+    return Buffer.concat([iv, cipher.getAuthTag(), body]);
+  }
+
+  private openPfx(sealed: Buffer): Buffer {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', this.getEncryptionKey(), sealed.subarray(0, 16), { authTagLength: 16 });
+    decipher.setAuthTag(sealed.subarray(16, 32));
+    return Buffer.concat([decipher.update(sealed.subarray(32)), decipher.final()]);
+  }
+
+  /**
+   * Certificates stored before PFX files were encrypted: write the encrypted
+   * copy, then delete the readable one. Under a new name, because the old
+   * address may be answered from a cache. Runs whenever certificates are listed;
+   * a failure leaves the file for the next time.
+   */
+  private async sealStoredPfx(keys: string[]): Promise<void> {
+    for (const key of keys) {
+      const id = /^certs\/(cert-\d+)\/cert\.pfx$/.exec(key)?.[1];
+      if (!id) continue;
+      try {
+        const plain = await blobRead(key);
+        if (!plain) continue;
+        if (!keys.includes(sealedPfxKey(id))) await blobWrite(sealedPfxKey(id), this.sealPfx(plain));
+        await blobDelete(key);
+        console.warn('[certs] The PFX of %s was stored readable and is now encrypted. Consider replacing this certificate.', id);
+      } catch (err) {
+        console.error('[certs] Could not encrypt the stored PFX of %s: %s', id, err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
   private generateCertDirName(): string {
     return `cert-${Date.now()}`;
   }
 
   private async getCertSubdirs(): Promise<string[]> {
     const blobs = await blobList(CERTS_PREFIX);
+    await this.sealStoredPfx(blobs.map((b) => b.key));
     // Extract unique cert-* directory names from blob keys like certs/cert-12345/cert-meta.json
     const dirs = new Set<string>();
     for (const blob of blobs) {
@@ -219,19 +264,19 @@ export class TestsSettingsService {
     }
   }
 
-  // ── Certificate Download URL ────────────────────────────────
+  // ── Certificate Download ────────────────────────────────────
 
-  async getCertDownloadUrl(id: string): Promise<{ url: string; filename: string } | null> {
+  async getCertDownload(id: string): Promise<{ pfx: Buffer; filename: string } | null> {
     if (!CERT_DIR_REGEX.test(id)) return null;
 
-    const pfxKey = `${CERTS_PREFIX}${id}/cert.pfx`;
-    const url = await blobUrl(pfxKey);
-    if (!url) return null;
+    const sealed = await blobRead(sealedPfxKey(id));
+    const pfx = sealed ? this.openPfx(sealed) : await blobRead(plainPfxKey(id));
+    if (!pfx) return null;
 
     const meta = await this.readMetadata(id);
     const baseName = meta?.label || meta?.subject?.commonName || id;
     const safeName = baseName.replace(/[^a-zA-Z0-9 .\-_()]/g, '').trim() || id;
-    return { url, filename: `${safeName}.pfx` };
+    return { pfx, filename: `${safeName}.pfx` };
   }
 
   // ── Generate Certificate (pure-JS via node-forge) ──────────────
@@ -246,14 +291,14 @@ export class TestsSettingsService {
     validateSubject(subject);
 
     const dirName = this.generateCertDirName();
-    const pfxKey = `${CERTS_PREFIX}${dirName}/cert.pfx`;
+    const pfxKey = sealedPfxKey(dirName);
     const metaKey = `${CERTS_PREFIX}${dirName}/cert-meta.json`;
 
     const result = await forgeCertGenerate(subject, password);
 
     try {
-      // Store PFX in Blob
-      await blobWrite(pfxKey, result.pfxBuffer);
+      // Store the encrypted PFX in Blob
+      await blobWrite(pfxKey, this.sealPfx(result.pfxBuffer));
 
       // Write metadata with encrypted password
       const meta: CertificateMetadata = {
@@ -293,11 +338,11 @@ export class TestsSettingsService {
     }
 
     const dirName = this.generateCertDirName();
-    const pfxKey = `${CERTS_PREFIX}${dirName}/cert.pfx`;
+    const pfxKey = sealedPfxKey(dirName);
     const metaKey = `${CERTS_PREFIX}${dirName}/cert-meta.json`;
 
-    // Store PFX in Blob
-    await blobWrite(pfxKey, pfxBuffer);
+    // Store the encrypted PFX in Blob
+    await blobWrite(pfxKey, this.sealPfx(pfxBuffer));
 
     // Try to extract real metadata from the PFX using node-forge
     let subject: CertificateSubject;

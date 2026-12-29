@@ -197,6 +197,12 @@ async function initializeTables(c: Client): Promise<void> {
       FOREIGN KEY (agent_id) REFERENCES agents(id)
     )`,
     // Indexes
+    // Failed agent sign-ins by unknown ids, per client address (agentFailedAuthLimiter.ts)
+    `CREATE TABLE IF NOT EXISTS agent_auth_failures (
+      client_key TEXT PRIMARY KEY,
+      window_start INTEGER NOT NULL,
+      count INTEGER NOT NULL
+    )`,
     `CREATE INDEX IF NOT EXISTS idx_schedules_status_next_run ON schedules(status, next_run_at)`,
     `CREATE INDEX IF NOT EXISTS idx_schedules_org ON schedules(org_id)`,
     `CREATE INDEX IF NOT EXISTS idx_agents_org ON agents(org_id)`,

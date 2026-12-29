@@ -127,14 +127,11 @@ describe('enrollment routes', () => {
       expect(res.body.data.max_uses).toBe(10);
     });
 
-    it('returns 400 without org_id', async () => {
-      const app = createApp();
+    it('takes the organization from the caller when org_id is left out, as the console sends it', async () => {
+      const res = await request(createApp()).post('/agent/admin/tokens').send({});
 
-      const res = await request(app)
-        .post('/agent/admin/tokens')
-        .send({});
-
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(201);
+      expect(await testDb.get('SELECT org_id FROM enrollment_tokens')).toMatchObject({ org_id: 'default' });
     });
   });
 
@@ -151,12 +148,18 @@ describe('enrollment routes', () => {
       expect(res.body.data).toHaveLength(1);
     });
 
-    it('returns 400 without org_id query', async () => {
-      const app = createApp();
+    it('lists the caller\'s own when org_id is left out', async () => {
+      await createToken('default', 'user-001');
+      await createToken('org-other', 'user-001');
 
-      const res = await request(app).get('/agent/admin/tokens');
+      const res = await request(createApp()).get('/agent/admin/tokens');
 
-      expect(res.status).toBe(400);
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+    });
+
+    it('refuses a repeated org_id', async () => {
+      expect((await request(createApp()).get('/agent/admin/tokens?org_id=a&org_id=b')).status).toBe(400);
     });
   });
 

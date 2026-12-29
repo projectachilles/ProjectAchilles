@@ -275,13 +275,8 @@ export class BuildService {
     // running immediately, so polling works even while a build waits its turn.
     return this.jobs.run(uuid, () => this.buildSlot.run(async () => {
       try {
-        const info = await this.buildAndSign(uuid);
-        this.noteOutcome(() => clearBuildFailure(uuid), uuid);
-        return info;
+        return await this.buildAndSign(uuid);
       } catch (err) {
-        if (err instanceof BuildError && !(err instanceof BuildSupersededError)) {
-          this.noteOutcome(() => recordBuildFailure(uuid, err.message), uuid);
-        }
         // A background build has no request to fail, so the error middleware
         // never sees it; log here so the host keeps a record of every failure.
         // Constant format string: console.error treats the first argument as
@@ -292,9 +287,14 @@ export class BuildService {
     }));
   }
 
-  /** Keeping the last-failure record must never change a build's result. */
-  private noteOutcome(write: () => void, uuid: string): void {
+  /**
+   * Keeping the last-failure record must never change a build's result. Written
+   * only while this build holds the marker: after that, another process's build
+   * may have recorded a newer outcome.
+   */
+  private noteOutcome(marker: BuildMarkerHandle, write: () => void, uuid: string): void {
     try {
+      if (this.markerState(marker) !== 'ours') return;
       write();
     } catch (e) {
       console.warn('Could not update the last build failure for %s: %s', uuid, e instanceof Error ? e.message : String(e));
@@ -1129,7 +1129,14 @@ const ARTIFACT_DIR = \`${artifactDir}\`
     // Before anything is read for the stamp or written to the test folder.
     const marker = this.acquireBuildMarker(uuid);
     try {
-      return await this.runBuild(uuid, testDir, marker);
+      const info = await this.runBuild(uuid, testDir, marker);
+      this.noteOutcome(marker, () => clearBuildFailure(uuid), uuid);
+      return info;
+    } catch (err) {
+      if (err instanceof BuildError && !(err instanceof BuildSupersededError)) {
+        this.noteOutcome(marker, () => recordBuildFailure(uuid, err.message), uuid);
+      }
+      throw err;
     } finally {
       this.releaseBuildMarker(marker, uuid);
     }

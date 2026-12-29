@@ -53,6 +53,16 @@ export function agentDeviceKey(req: Request): string {
 }
 
 /**
+ * Failed agent-auth key: the normalized IP alone. Deliberately ignores the
+ * client-chosen X-Agent-ID, which an attacker rotates to escape
+ * agentDeviceKey. Only failures by unknown agent ids are counted under it
+ * (agentFailedAuthLimiter.ts), so a fleet behind one address never fills it.
+ */
+export function agentFailedAuthKey(req: Request): string {
+  return `ip:${normalizedIp(req)}`;
+}
+
+/**
  * Global UI key: the Clerk user id when authenticated, else the normalized IP.
  */
 export function uiLimiterKey(req: Request): string {

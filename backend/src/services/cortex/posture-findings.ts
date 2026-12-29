@@ -101,14 +101,12 @@ function appliesTo(rule: CortexPreventionRuleDoc, os: TestOs): boolean {
   return platform === undefined || platform === os;
 }
 
-const coversTestFolder = (rule: CortexPreventionRuleDoc, value: string): boolean =>
-  OSES.some((os) => appliesTo(rule, os) && testPaths(os, 'probe').some((p) => pathCovers(value, p, os)));
+const coversTestFolder = (value: string, os: TestOs): boolean => testPaths(os, 'probe').some((p) => pathCovers(value, p, os));
 
-const namesAgent = (value: string): boolean =>
-  value.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase().startsWith('achilles-agent') ?? false;
-
-const coversAgent = (rule: CortexPreventionRuleDoc, value: string): boolean =>
-  OSES.some((os) => appliesTo(rule, os) && pathCovers(value, AGENT_PATHS[os], os));
+/** The file name says it on every system, unless the path is one of another system. */
+const namesAgent = (value: string, os: TestOs): boolean =>
+  !(os === 'windows' ? /^\s*\// : /^\s*[a-z]:|\\/i).test(value)
+  && (value.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase().startsWith('achilles-agent') ?? false);
 
 /** A path without the user whose home folder it is in: the whole folder name, which may hold wildcards. */
 const withoutUser = (value: string): string =>
@@ -137,12 +135,19 @@ const EFFECTS: Record<CortexExclusionFinding['kind'], { covers: string; effect: 
   agent_exclusion: { covers: 'covers the Achilles agent', effect: 'what the agent does' },
 };
 
-function ruleFindings(rule: CortexPreventionRuleDoc, cert: CertificateMatch, certName: string | null): CortexExclusionFinding[] {
-  const folders = (rule.path ?? []).filter((value) => coversTestFolder(rule, value));
-  // A folder rule covers the agent in it too: that is one finding, not two.
-  const agents = (rule.path ?? []).filter((value) => namesAgent(value) || (folders.length === 0 && coversAgent(rule, value)));
+const NO_CERTIFICATE: CertificateMatch = { signer: false, thumbprint: null };
 
-  const finding = (kind: CortexExclusionFinding['kind'], value: string | null): CortexExclusionFinding => {
+/** What a rule covers on one system, and the conditions there that may still keep it from applying. */
+interface SystemFinding { kind: CortexExclusionFinding['kind']; paths: string[]; narrowed_by: string[] }
+
+function systemFindings(rule: CortexPreventionRuleDoc, os: TestOs, ruleCert: CertificateMatch): SystemFinding[] {
+  // Only the Windows builds are signed with the certificate.
+  const cert = os === 'windows' ? ruleCert : NO_CERTIFICATE;
+  const folders = (rule.path ?? []).filter((value) => coversTestFolder(value, os));
+  // A folder rule covers the agent in it too: that is one finding, not two.
+  const agents = (rule.path ?? []).filter((value) => namesAgent(value, os) || (folders.length === 0 && pathCovers(value, AGENT_PATHS[os], os)));
+
+  const finding = (kind: SystemFinding['kind'], paths: string[]): SystemFinding => {
     const narrowed = new Set<string>();
     // A path to the agent alone does not cover the tests the certificate signs.
     if (kind === 'certificate_trust' && rule.path && folders.length === 0) narrowed.add('path');
@@ -151,21 +156,41 @@ function ruleFindings(rule: CortexPreventionRuleDoc, cert: CertificateMatch, cer
     if (rule.thumbprint && cert.thumbprint === null) narrowed.add('thumbprint');
     if (rule.has_command) narrowed.add('command');
     for (const field of rule.unreadable_conditions) narrowed.add(field);
-    const narrowed_by = [...narrowed];
+    return { kind, paths, narrowed_by: [...narrowed] };
+  };
+
+  const out: SystemFinding[] = [];
+  if (cert.signer || cert.thumbprint !== null) out.push(finding('certificate_trust', []));
+  if (folders.length > 0) out.push(finding('folder_exclusion', folders));
+  if (agents.length > 0) out.push(finding('agent_exclusion', agents));
+  return out;
+}
+
+/**
+ * A rule's conditions must all match on the same system, so it is judged on
+ * each system it applies to. One finding per kind is reported, from the systems
+ * where the fewest conditions are left open.
+ */
+function ruleFindings(rule: CortexPreventionRuleDoc, cert: CertificateMatch, certName: string | null): CortexExclusionFinding[] {
+  const found = OSES.filter((os) => appliesTo(rule, os)).flatMap((os) => systemFindings(rule, os, cert));
+  return (['certificate_trust', 'folder_exclusion', 'agent_exclusion'] as const).flatMap((kind) => {
+    const all = found.filter((f) => f.kind === kind);
+    if (all.length === 0) return [];
+    const fewest = Math.min(...all.map((f) => f.narrowed_by.length));
+    const shown = all.filter((f) => f.narrowed_by.length === fewest);
+    const { narrowed_by } = shown[0];
+    const covered = new Set(shown.flatMap((f) => f.paths));
+    const value = kind === 'certificate_trust'
+      ? (cert.signer ? certName : cert.thumbprint)
+      : (rule.path ?? []).filter((p) => covered.has(p)).map(withoutUser).join(', ');
     const { covers, effect } = EFFECTS[kind];
-    return {
-      kind, source: 'prevention_rule', name: rule.name ?? rule.rule_id, value, scope: rule.scope, narrowed_by,
+    return [{
+      kind, source: 'prevention_rule' as const, name: rule.name ?? rule.rule_id, value, scope: rule.scope, narrowed_by,
       detail: narrowed_by.length === 0
         ? `This rule ${covers}, so Cortex XDR does not prevent ${effect}.`
         : `This rule ${covers}, but has further conditions (${narrowed_by.join(', ')}). Where they match too, Cortex XDR does not prevent ${effect}.`,
-    };
-  };
-
-  const out: CortexExclusionFinding[] = [];
-  if (cert.signer || cert.thumbprint !== null) out.push(finding('certificate_trust', cert.signer ? certName : cert.thumbprint));
-  if (folders.length > 0) out.push(finding('folder_exclusion', folders.map(withoutUser).join(', ')));
-  if (agents.length > 0) out.push(finding('agent_exclusion', agents.map(withoutUser).join(', ')));
-  return out;
+    }];
+  });
 }
 
 const MENTIONS: Record<CortexExceptionMention, { kind: CortexExclusionFinding['kind']; what: string }> = {
@@ -250,6 +275,7 @@ export async function cortexExclusionGaps(
   resultsIndexPattern: string,
   window: TimeWindow | null,
   activeCert: ActiveAchillesCert | null,
+  org?: string,
 ): Promise<CortexExclusionGapReport> {
   const isActive = (d: { status: string | null; platform: string | null }) => (
     d.status !== 'disabled' && !UNTESTED_PLATFORMS.has(d.platform ?? ''));
@@ -288,6 +314,7 @@ export async function cortexExclusionGaps(
   const filter: QueryDslQueryContainer[] = [{ term: { 'event.ERROR': 101 } }];
   const range = windowRange('routing.event_time', window);
   if (range) filter.push(range);
+  if (org) filter.push({ term: { 'routing.oid': org } });
   const res = await es.search<ResultSource>({
     index: resultsIndexPattern,
     size: MAX_RESULTS,

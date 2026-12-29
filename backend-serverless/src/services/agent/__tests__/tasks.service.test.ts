@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type { DbHelper } from '../database.js';
 import { createTestDatabase, insertTestAgent, insertTestTask } from '../../../__tests__/helpers/db.js';
 
@@ -197,6 +197,60 @@ describe('tasks.service', () => {
       expect(task.status).toBe('completed');
       expect(task.result).toBeDefined();
       expect(task.result!.exit_code).toBe(0);
+    });
+
+    describe('the host and the end an agent reports', () => {
+      const report = async (fields: Record<string, unknown>) => {
+        await insertTestTask(testDb, { id: 't1', agent_id: 'agent-001', status: 'executing', assigned_at: new Date(Date.now() - 60_000).toISOString() });
+        const now = new Date().toISOString();
+        return (await submitResult('t1', 'agent-001', { exit_code: 101, hostname: 'test-host', completed_at: now, ...fields } as any)).result!;
+      };
+      beforeEach(async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        await insertTestAgent(testDb, { id: 'agent-002', hostname: 'VICTIM' });
+        await insertTestAgent(testDb, { id: 'agent-003', hostname: 'GONE', status: 'decommissioned' });
+        await insertTestAgent(testDb, { id: 'agent-004', hostname: 'ELSEWHERE', org_id: 'org-002' });
+      });
+      afterEach(() => { vi.restoreAllMocks(); });
+
+      it('records another active agent\'s name as the agent\'s own, for a bundle too', async () => {
+        const stored = await report({ hostname: 'victim', bundle_results: { bundle_id: 'b', controls: [] } });
+        expect(stored.hostname).toBe('test-host');
+        expect(stored.bundle_results).toEqual({ bundle_id: 'b', controls: [] });
+      });
+
+      it.each(['RENAMED', 'GONE', 'ELSEWHERE'])('keeps a name no other active agent of the organization has: %s', async (hostname) => {
+        expect((await report({ hostname })).hostname).toBe(hostname);
+      });
+
+      it.each(['2020-01-01T00:00:00Z', '2099-01-01T00:00:00Z', 'nonsense'])('records the time of receipt for an end at %s', async (completed_at) => {
+        const before = Date.now();
+        const end = Date.parse((await report({ completed_at })).completed_at);
+        expect(end).toBeGreaterThanOrEqual(before);
+        expect(end).toBeLessThanOrEqual(Date.now());
+      });
+    });
+
+    it('of two results sent at once, records one and refuses the other', async () => {
+      await insertTestTask(testDb, { id: 't1', agent_id: 'agent-001', status: 'executing' });
+      const outcomes = await Promise.allSettled([101, 126].map((exit_code) => submitResult('t1', 'agent-001', { exit_code } as any)));
+      const kept = outcomes.filter((o) => o.status === 'fulfilled');
+      const refused = outcomes.filter((o) => o.status === 'rejected');
+      expect([kept.length, refused.length]).toEqual([1, 1]);
+      expect((refused[0] as PromiseRejectedResult).reason).toBeInstanceOf(TerminalStateRejection);
+      const row = await testDb.get('SELECT result FROM tasks WHERE id = ?', ['t1']) as unknown as { result: string };
+      expect(JSON.parse(row.result).exit_code).toBe((kept[0] as PromiseFulfilledResult<any>).value.result.exit_code);
+    });
+
+    it('a task that expires while its result is on the way stays expired', async () => {
+      await insertTestTask(testDb, { id: 't1', agent_id: 'agent-001', status: 'executing' });
+      const run = testDb.run.bind(testDb);
+      vi.spyOn(testDb, 'run').mockImplementationOnce(async (sql, args) => {
+        await run(`UPDATE tasks SET status = 'expired' WHERE id = 't1'`);
+        return run(sql, args);
+      });
+      await expect(submitResult('t1', 'agent-001', { exit_code: 101 } as any)).rejects.toBeInstanceOf(TerminalStateRejection);
+      expect(await testDb.get('SELECT status, result FROM tasks WHERE id = ?', ['t1'])).toMatchObject({ status: 'expired', result: null });
     });
 
     it('rejects submission for wrong status', async () => {
