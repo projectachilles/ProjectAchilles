@@ -14,7 +14,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^1.24.0",
+    "@anthropic-ai/sdk": "^1.25.0",
     "@clerk/backend": "^3.41.0",
     "@clerk/express": "^2.1.112",
     "@elastic/elasticsearch": "^8.19.2",
@@ -63,7 +63,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "jose": "^6.3.1",
     "supertest": "^7.3.2",
-    "tsx": "^4.23.16",
+    "tsx": "^4.23.18",
     "typescript": "^5.9.3",
     "vitest": "^5.0.1"
   }
